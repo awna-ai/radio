@@ -484,7 +484,13 @@ impl Server {
             | Request::DeliberationStep { room, networks, .. }
                 if *networks =>
             {
-                Some(room.clone())
+                let label = if let Some(row) = self.store.room(room)? {
+                    let scope = self.room_scope(&row.network)?;
+                    Some((row.network, scope))
+                } else {
+                    None
+                };
+                Some((room.clone(), label))
             }
             _ => None,
         };
@@ -792,7 +798,11 @@ impl Server {
                                 "local".to_owned()
                             } else {
                                 if index.is_none() {
-                                    index = Some(self.fleet_db()?.networks()?);
+                                    index = Some(
+                                        self.fleet_db()
+                                            .and_then(|db| db.networks().map_err(String::from))
+                                            .map_err(|error| network_phrase(&error).to_owned())?,
+                                    );
                                 }
                                 index
                                     .as_ref()
@@ -1002,10 +1012,17 @@ impl Server {
                 response.seq = seq;
             }
         }
-        if let Some(room) = labelled_room {
-            let row = self.store.room(&room)?.ok_or("no such room")?;
-            response.room_scope = Some(self.room_scope(&row.network)?);
-            response.room_network = Some(row.network);
+        if let Some((room, label)) = labelled_room {
+            // A label lookup must never turn a committed write into a failed answer.
+            let label = label.or_else(|| {
+                let row = self.store.room(&room).ok()??;
+                let scope = self.room_scope(&row.network).ok()?;
+                Some((row.network, scope))
+            });
+            if let Some((network, scope)) = label {
+                response.room_network = Some(network);
+                response.room_scope = Some(scope);
+            }
         }
         Ok(response)
     }
@@ -1412,10 +1429,13 @@ impl Server {
         if network == "local" {
             return Ok("local".into());
         }
-        match self.fleet_db()?.network(network) {
+        match self
+            .fleet_db()
+            .and_then(|db| db.network(network).map_err(String::from))
+        {
             Ok(row) => Ok(row.scope.as_str().into()),
-            Err("no such network") => Ok("unknown".into()),
-            Err(error) => Err(error.into()),
+            Err(error) if error == "no such network" => Ok("unknown".into()),
+            Err(error) => Err(network_phrase(&error).to_owned()),
         }
     }
 

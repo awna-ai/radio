@@ -5433,6 +5433,96 @@ fn room_network_opening_normalizes_store_errors() {
 }
 
 #[test]
+fn room_network_label_failure_writes_nothing() {
+    let mut changed = Vec::new();
+    for op in ["post", "status_set", "status_clear"] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        let network = "ab".repeat(32);
+        server
+            .fleet_db()
+            .unwrap()
+            .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+            .unwrap();
+        server
+            .dispatch(room_network_open("create_room", "garden", &network))
+            .unwrap();
+        let author = serde_json::json!({"kind":"human","name":"wren"});
+        if op == "status_clear" {
+            server
+                .dispatch(serde_json::json!({
+                    "v":1,"op":"status_set","room":"garden","author":author,
+                    "key":"busy","line":"working","networks":true
+                }))
+                .unwrap();
+        }
+        let before = server.store.room("garden").unwrap().unwrap().last_seq;
+        server.link_dir = None;
+        server.fleet_db_path = None;
+        let request = match op {
+            "post" => serde_json::json!({
+                "v":1,"op":op,"room":"garden","author":author,"body":"hello","networks":true
+            }),
+            "status_set" => serde_json::json!({
+                "v":1,"op":op,"room":"garden","author":author,
+                "key":"busy","line":"working","networks":true
+            }),
+            _ => serde_json::json!({
+                "v":1,"op":op,"room":"garden","author":author,"key":"busy","networks":true
+            }),
+        };
+        assert_eq!(
+            server.dispatch(request).unwrap_err(),
+            "the link is not set up"
+        );
+        let after = server.store.room("garden").unwrap().unwrap().last_seq;
+        let status = server.store.status("garden", now().unwrap()).unwrap();
+        let status_unchanged = if op == "status_clear" {
+            status.len() == 1 && status[0].key == "busy" && status[0].line == "working"
+        } else {
+            status.is_empty()
+        };
+        if after != before || !status_unchanged {
+            changed.push(op);
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "label failure changed room state for {changed:?}"
+    );
+}
+
+#[test]
+fn room_network_labels_normalize_index_errors() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "ab".repeat(32);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    let blocked = fixture.0.join("blocked");
+    fs::write(&blocked, b"file").unwrap();
+    server.fleet_db = None;
+    server.fleet_db_path = Some(blocked.join("fleet.db"));
+    let errors: Vec<_> = ["read", "list_rooms"]
+        .into_iter()
+        .map(|op| {
+            let mut request = serde_json::json!({"v":1,"op":op,"networks":true});
+            if op == "read" {
+                request["room"] = serde_json::json!("garden");
+            }
+            server.dispatch(request).unwrap_err()
+        })
+        .collect();
+    assert_eq!(errors, vec!["the network folder is not usable"; 2]);
+}
+
+#[test]
 fn room_network_listing_local_needs_no_index() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
