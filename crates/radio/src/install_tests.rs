@@ -82,6 +82,21 @@ impl Launchd for Fake {
             }
             ["bootstrap", _, path] => {
                 let text = fs::read_to_string(path).unwrap();
+                let text = if text.starts_with("[Unit]\n") {
+                    let binary = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("ExecStart="))
+                        .unwrap()
+                        .strip_suffix(" serve")
+                        .unwrap();
+                    let log = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("StandardOutput=append:"))
+                        .unwrap();
+                    plist(Path::new(binary), Path::new(log))
+                } else {
+                    text
+                };
                 let escaped = text
                     .split("<array>")
                     .nth(1)
@@ -201,7 +216,7 @@ impl Fixture {
     }
 
     fn paths(&self) -> Paths {
-        Paths::new(&self.home).unwrap()
+        Paths::for_platform(&self.home, Platform::Launchd).unwrap()
     }
 
     fn installer(&self, version: &str) -> Installer<'_> {
@@ -1898,4 +1913,225 @@ fn a_failed_install_logs_the_valid_app() {
         f.last_log_line(),
         "install failed app=\"gardenapp\" error=\"not a version\" code=2"
     );
+}
+
+#[test]
+fn systemd_unit_renders_binary_and_log() {
+    assert_eq!(
+        systemd_unit(
+            Path::new("/home/wren/.local/libexec/radio/1.2.3/radio"),
+            Path::new("/home/wren/.local/state/radio/radio.log"),
+        )
+        .unwrap(),
+        "[Unit]\nDescription=Radio\n\n[Service]\nType=simple\nExecStart=/home/wren/.local/libexec/radio/1.2.3/radio serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:/home/wren/.local/state/radio/radio.log\nStandardError=append:/home/wren/.local/state/radio/radio.log\n\n[Install]\nWantedBy=default.target\n"
+    );
+}
+
+#[test]
+fn systemd_unit_refuses_paths_it_cannot_hold() {
+    let plain = Path::new("/home/wren/radio");
+    let non_utf8 = PathBuf::from(OsString::from_vec(b"/home/wren/\xff".to_vec()));
+    for bad in [
+        Path::new("/home/wren/a b"),
+        Path::new("/home/wren/a%b"),
+        Path::new("/home/wren/a\nb"),
+        Path::new("/home/wren/a\"b"),
+        Path::new("/home/wren/é"),
+        Path::new("/home/wren/a\\b"),
+        non_utf8.as_path(),
+    ] {
+        for (binary, log) in [(bad, plain), (plain, bad)] {
+            assert_eq!(
+                systemd_unit(binary, log),
+                Err("the install path cannot be written into a systemd unit".into())
+            );
+        }
+    }
+    assert!(systemd_unit(Path::new("/A-Z_a.z+0/1"), plain).is_ok());
+}
+
+#[test]
+fn systemd_paths_put_the_unit_in_the_user_unit_folder() {
+    let home = Path::new("/home/wren");
+    let launchd = Paths::for_platform(home, Platform::Launchd).unwrap();
+    let systemd = Paths::for_platform(home, Platform::Systemd).unwrap();
+    assert_eq!(systemd.platform, Platform::Systemd);
+    assert_eq!(launchd.platform, Platform::Launchd);
+    assert_eq!(
+        systemd.agent,
+        home.join(".config/systemd/user/ai.awna.radio.service")
+    );
+    assert_eq!(
+        launchd.agent,
+        home.join("Library/LaunchAgents/ai.awna.radio.plist")
+    );
+    assert_eq!(systemd.home, launchd.home);
+    assert_eq!(systemd.state, launchd.state);
+    assert_eq!(systemd.lock, launchd.lock);
+    assert_eq!(systemd.record, launchd.record);
+    assert_eq!(systemd.clients, launchd.clients);
+    assert_eq!(systemd.log, launchd.log);
+    assert_eq!(systemd.rooms, launchd.rooms);
+    assert_eq!(systemd.fleet, launchd.fleet);
+    assert_eq!(systemd.socket, launchd.socket);
+    assert_eq!(systemd.binaries, launchd.binaries);
+    assert_eq!(Paths::new(home).unwrap().platform, HOST);
+}
+
+fn systemctl_program(home: &Path) -> Systemctl {
+    let program = home.join("fake-systemctl");
+    fs::write(
+        &program,
+        b"#!/bin/sh\ndir=$(dirname \"$0\")\nprintf '%s\\n' \"$*\" >> \"$dir/calls\"\nexit \"$(cat \"$dir/exit\")\"\n",
+    ).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(home.join("exit"), b"0").unwrap();
+    fs::write(home.join("calls"), b"").unwrap();
+    Systemctl { program }
+}
+
+#[test]
+fn systemctl_translates_each_launchctl_call() {
+    let f = Fixture::new();
+    let systemctl = systemctl_program(&f.home);
+    for (call, expected) in [
+        (vec!["print", "gui/123"], "--user show-environment\n"),
+        (
+            vec!["print", "gui/123/ai.awna.radio"],
+            "--user is-active --quiet ai.awna.radio.service\n",
+        ),
+        (
+            vec!["kickstart", "-k", "gui/123/ai.awna.radio"],
+            "--user restart ai.awna.radio.service\n",
+        ),
+        (
+            vec!["bootout", "gui/123/ai.awna.radio"],
+            "--user disable --now ai.awna.radio.service\n",
+        ),
+        (
+            vec!["bootstrap", "gui/123", "ignored"],
+            "--user daemon-reload\n--user enable --now ai.awna.radio.service\n",
+        ),
+    ] {
+        fs::write(f.home.join("calls"), b"").unwrap();
+        assert_eq!(systemctl.run(&call), Ok(true));
+        assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), expected);
+    }
+    fs::write(f.home.join("exit"), b"1").unwrap();
+    fs::write(f.home.join("calls"), b"").unwrap();
+    assert_eq!(
+        systemctl.run(&["bootstrap", "gui/123", "ignored"]),
+        Ok(false)
+    );
+    assert_eq!(
+        fs::read_to_string(f.home.join("calls")).unwrap(),
+        "--user daemon-reload\n"
+    );
+    assert_eq!(systemctl.run(&["print", "gui/123"]), Ok(false));
+    let missing = Systemctl {
+        program: f.home.join("missing"),
+    };
+    assert_eq!(
+        missing.run(&["print", "gui/123"]),
+        Err("systemctl could not be run".into())
+    );
+}
+
+#[test]
+fn systemctl_refuses_a_call_it_does_not_know() {
+    let f = Fixture::new();
+    let systemctl = systemctl_program(&f.home);
+    for call in [
+        vec!["list"],
+        vec!["print"],
+        vec!["bootout", "gui/123"],
+        vec!["kickstart", "-k", "gui/123"],
+        vec!["bootstrap", "gui/123/ai.awna.radio", "ignored"],
+        vec!["print", "gui/123", "extra"],
+    ] {
+        assert_eq!(
+            systemctl.run(&call),
+            Err("systemctl could not be run".into())
+        );
+        assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), "");
+    }
+}
+
+#[test]
+fn systemctl_resolve_refuses_another_home_and_takes_a_fake() {
+    let f = Fixture::new();
+    let refusal = "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in";
+    for fake in [None, Some(OsString::new())] {
+        assert_eq!(
+            Systemctl::resolve(&f.home, fake).err(),
+            Some(refusal.into())
+        );
+    }
+    let stand_in = systemctl_program(&f.home);
+    let resolved =
+        Systemctl::resolve(&f.home, Some(stand_in.program.clone().into_os_string())).unwrap();
+    assert_eq!(resolved.program, stand_in.program);
+    assert_eq!(resolved.run(&["print", "gui/123"]), Ok(true));
+    let own_home = account_home().unwrap();
+    assert_eq!(
+        Systemctl::resolve(&own_home, None).unwrap().program,
+        Path::new("/usr/bin/systemctl")
+    );
+}
+
+fn systemd_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    let home = f.home.with_file_name(
+        f.home
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_end_matches('&'),
+    );
+    fs::rename(&f.home, &home).unwrap();
+    f.home = home;
+    f
+}
+
+#[test]
+fn systemd_fresh_install_writes_the_unit() {
+    let f = systemd_fixture();
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    let p = &installer.paths;
+    fs::create_dir_all(p.agent.parent().unwrap()).unwrap();
+    let stale = p.agent.with_file_name(".ai.awna.radio.service.123.tmp");
+    fs::write(&stale, b"stale").unwrap();
+    assert!(matches!(
+        installer.install(&f.args("kiteapp"), 1).unwrap().installed,
+        Installed::Fresh { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(&p.agent).unwrap(),
+        systemd_unit(&p.binary("1.2.3"), &p.log).unwrap()
+    );
+    assert_eq!(mode(&p.agent), 0o644);
+    assert!(!stale.exists());
+    fs::write(&stale, b"stale").unwrap();
+    assert_eq!(
+        installer.uninstall("kiteapp").unwrap(),
+        Uninstalled::Removed { last: true }
+    );
+    assert!(!stale.exists());
+    assert!(!p.agent.exists());
+}
+
+#[test]
+fn systemd_install_without_a_session_names_the_service_manager() {
+    let f = systemd_fixture();
+    f.fake.state.lock().unwrap().no_gui = true;
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    error(
+        installer.install(&f.args("kiteapp"), 1),
+        3,
+        "no user service manager for this user",
+    );
+    assert!(!installer.paths.state.exists());
 }

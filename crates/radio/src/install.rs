@@ -25,9 +25,30 @@ const OTHER_HOME: &str = "HOME is not this account's own, so no real launch agen
 /// The per-user launch agent label.
 pub const LABEL: &str = "ai.awna.radio";
 
+/// The per-user systemd unit name.
+pub const UNIT: &str = "ai.awna.radio.service";
+
+/// The service manager used for this installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// A launch agent.
+    Launchd,
+    /// A systemd user unit.
+    Systemd,
+}
+
+/// The service manager selected for this operating system.
+#[cfg(target_os = "linux")]
+pub const HOST: Platform = Platform::Systemd;
+/// The service manager selected for this operating system.
+#[cfg(not(target_os = "linux"))]
+pub const HOST: Platform = Platform::Launchd;
+
 /// Install locations beneath one account home.
 #[derive(Debug, Clone)]
 pub struct Paths {
+    /// The service manager for these paths.
+    pub platform: Platform,
     /// The account home from which every install path is derived.
     pub home: PathBuf,
     /// The private directory holding records, rooms and the socket.
@@ -55,11 +76,17 @@ pub struct Paths {
 impl Paths {
     /// Derives install paths from an absolute, UTF-8 home path.
     pub fn new(home: &Path) -> Result<Self, String> {
+        Self::for_platform(home, HOST)
+    }
+
+    /// Derives install paths for a specific service manager.
+    pub fn for_platform(home: &Path, platform: Platform) -> Result<Self, String> {
         if !home.is_absolute() || home.to_str().is_none() {
             return Err("HOME is not a plain path".into());
         }
         let state = home.join(".local/state/radio");
         Ok(Self {
+            platform,
             home: home.into(),
             lock: state.join("install.lock"),
             record: state.join("install.json"),
@@ -70,7 +97,10 @@ impl Paths {
             socket: radio_client::socket_path(home),
             state,
             binaries: home.join(".local/libexec/radio"),
-            agent: home.join("Library/LaunchAgents/ai.awna.radio.plist"),
+            agent: match platform {
+                Platform::Launchd => home.join("Library/LaunchAgents/ai.awna.radio.plist"),
+                Platform::Systemd => home.join(".config/systemd/user").join(UNIT),
+            },
         })
     }
 
@@ -124,6 +154,58 @@ impl Launchd for Launchctl {
             .status()
             .map(|status| status.success())
             .map_err(|_| "launchctl could not be run".into())
+    }
+}
+
+/// The real systemctl command or an explicitly supplied stand-in.
+pub struct Systemctl {
+    program: PathBuf,
+}
+
+impl Systemctl {
+    /// Selects a stand-in, or real systemctl only for this account's own home.
+    pub fn resolve(home: &Path, fake: Option<OsString>) -> Result<Self, String> {
+        if let Some(program) = fake.filter(|value| !value.is_empty()) {
+            return Ok(Self {
+                program: program.into(),
+            });
+        }
+        if account_home().as_deref() != Some(home) {
+            return Err("HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in".into());
+        }
+        Ok(Self {
+            program: "/usr/bin/systemctl".into(),
+        })
+    }
+}
+
+impl Launchd for Systemctl {
+    fn run(&self, args: &[&str]) -> Result<bool, String> {
+        let run = |args: &[&str]| {
+            Command::new(&self.program)
+                .arg("--user")
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .map_err(|_| "systemctl could not be run".to_owned())
+        };
+        let target = |value: &str| value.ends_with(&format!("/{LABEL}"));
+        match args {
+            ["print", value] if target(value) => run(&["is-active", "--quiet", UNIT]),
+            ["print", _] => run(&["show-environment"]),
+            ["kickstart", "-k", value] if target(value) => run(&["restart", UNIT]),
+            ["bootout", value] if target(value) => run(&["disable", "--now", UNIT]),
+            ["bootstrap", domain, _] if !target(domain) => {
+                if !run(&["daemon-reload"])? {
+                    return Ok(false);
+                }
+                run(&["enable", "--now", UNIT])
+            }
+            _ => Err("systemctl could not be run".into()),
+        }
     }
 }
 
@@ -328,6 +410,26 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+/// Renders a user unit with binary and log paths.
+pub fn systemd_unit(binary: &Path, log: &Path) -> Result<String, String> {
+    let refuse = "the install path cannot be written into a systemd unit";
+    let plain = |path: &Path| {
+        path.to_str().is_some_and(|text| {
+            text.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'+')
+            })
+        })
+    };
+    if !plain(binary) || !plain(log) {
+        return Err(refuse.into());
+    }
+    let binary = binary.to_str().ok_or(refuse)?;
+    let log = log.to_str().ok_or(refuse)?;
+    Ok(format!(
+        "[Unit]\nDescription=Radio\n\n[Service]\nType=simple\nExecStart={binary} serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
+    ))
 }
 
 /// Renders the launch agent plist with escaped binary and log paths.
@@ -809,12 +911,19 @@ impl Installer<'_> {
         let version = parse_version(&self.version)
             .ok_or_else(|| Failure::new(1, "this build has no valid version"))?;
         let domain = self.domain();
+        let (command_failed, no_session) = match self.paths.platform {
+            Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),
+            Platform::Systemd => (
+                "systemctl could not be run",
+                "no user service manager for this user",
+            ),
+        };
         if !self
             .launchd
             .run(&["print", &domain])
-            .map_err(|_| Failure::new(1, "launchctl could not be run"))?
+            .map_err(|_| Failure::new(1, command_failed))?
         {
-            return Err(Failure::new(3, "no GUI session for this user"));
+            return Err(Failure::new(3, no_session));
         }
         let _lock = lock(&self.paths, self.timing)?;
         self.binary_directories()?;
@@ -1100,16 +1209,22 @@ impl Installer<'_> {
 
     fn write_agent(&self, version: &str) -> Result<(), String> {
         public_dir(self.paths.agent.parent().ok_or(FILES)?)?;
+        let name = self
+            .paths
+            .agent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(FILES)?;
         let temp = self
             .paths
             .agent
-            .with_file_name(format!(".{LABEL}.plist.{}.tmp", std::process::id()));
-        atomic_write(
-            &self.paths.agent,
-            &temp,
-            plist(&self.paths.binary(version), &self.paths.log).as_bytes(),
-            0o644,
-        )
+            .with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        let binary = self.paths.binary(version);
+        let text = match self.paths.platform {
+            Platform::Launchd => plist(&binary, &self.paths.log),
+            Platform::Systemd => systemd_unit(&binary, &self.paths.log).map_err(|_| FILES)?,
+        };
+        atomic_write(&self.paths.agent, &temp, text.as_bytes(), 0o644)
     }
 
     fn create_log(&self) -> Result<(), String> {
@@ -1202,8 +1317,15 @@ impl Installer<'_> {
             };
             app_name(app) && numbered_temp(tail, "")
         })?;
+        let agent_name = self
+            .paths
+            .agent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(FILES)?;
+        let prefix = format!(".{agent_name}.");
         remove_temps(self.paths.agent.parent().ok_or(FILES)?, |name| {
-            numbered_temp(name, ".ai.awna.radio.plist.")
+            numbered_temp(name, &prefix)
         })?;
         if !self.paths.binaries.exists() {
             return Ok(());

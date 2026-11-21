@@ -1,6 +1,6 @@
 use radio::install::{
-    self, InstallArgs, Installed, Installer, Launchctl, Paths, RoomsOutcome, SocketProbe, Timing,
-    Uninstalled,
+    self, InstallArgs, Installed, Installer, Launchctl, Paths, RoomsOutcome, SocketProbe,
+    Systemctl, Timing, Uninstalled,
 };
 use radio::log::{Field, Log};
 use std::{
@@ -313,13 +313,20 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
         print!("{}", install::render(&status));
         std::process::exit(if status.ok { 0 } else { 1 });
     }
-    let launchd = Launchctl::resolve(&home, env::var_os("RADIO_LAUNCHCTL")).map_err(failed)?;
+    let launchd: Box<dyn install::Launchd> = match install::HOST {
+        install::Platform::Launchd => {
+            Box::new(Launchctl::resolve(&home, env::var_os("RADIO_LAUNCHCTL")).map_err(failed)?)
+        }
+        install::Platform::Systemd => {
+            Box::new(Systemctl::resolve(&home, env::var_os("RADIO_SYSTEMCTL")).map_err(failed)?)
+        }
+    };
     let source = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|_| failed("this binary's path could not be read".into()))?;
     let installer = Installer {
         paths,
-        launchd: &launchd,
+        launchd: launchd.as_ref(),
         probe: &SocketProbe,
         timing: Timing::REAL,
         version: env!("CARGO_PKG_VERSION").into(),
