@@ -4016,7 +4016,8 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     }
                     continue;
                 }
-                // Scoped code ops now use their own store; the separate scoped-code test covers them.
+                // This row has no key, so the code ops answer the key's phrase, not `no such network`;
+                // `scoped_network_code_ops_refuse_missing_store_or_key` pins that and that no store is made.
                 if initialized && id == "b".repeat(64) && op.starts_with("network_code_") {
                     continue;
                 }
@@ -4987,5 +4988,61 @@ fn network_codes_and_admitters_refuse_unknown_networks() {
             "no such network",
             "{op}"
         );
+    }
+}
+
+#[test]
+fn scoped_network_code_ops_refuse_missing_store_or_key() {
+    for missing_store in [true, false] {
+        let fixture = Fixture::new();
+        let link = fixture.0.join("link");
+        let db_path = fixture.0.join("fleet.db");
+        let mut server = fixture
+            .bind()
+            .with_link_dir(link.clone())
+            .with_fleet_db(db_path.clone());
+        let network = server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+            )
+            .unwrap()
+            .network
+            .unwrap()
+            .id;
+        let store = radio_link::fleet_db::network_store_path(&db_path, &network).unwrap();
+        let key = link.join("networks").join(format!("{network}.key"));
+        fs::remove_file(if missing_store { &store } else { &key }).unwrap();
+        for op in [
+            "network_code_create",
+            "network_code_list",
+            "network_code_revoke",
+            "network_admitter_add",
+            "network_admitter_remove",
+        ] {
+            let mut request = serde_json::json!({"v":1,"op":op,"network":network});
+            if op == "network_code_revoke" {
+                request["id"] = "bad".into();
+            }
+            if op.starts_with("network_admitter_") {
+                request["computer"] = radio_link::SecretKey::generate()
+                    .public()
+                    .to_string()
+                    .into();
+            }
+            assert_eq!(
+                server.dispatch(request).unwrap_err(),
+                if missing_store {
+                    "no such network"
+                } else {
+                    "the link key could not be read"
+                },
+                "{op}"
+            );
+            if missing_store {
+                assert!(!store.exists(), "{op} recreated the store");
+            } else {
+                assert!(!key.exists(), "{op} recreated the key");
+            }
+        }
     }
 }

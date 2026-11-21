@@ -419,3 +419,42 @@ fn network_debug_hides_the_secret() {
     assert!(!debug.contains(&data_encoding::HEXLOWER.encode(&c.secret)));
     assert!(!debug.contains(&format!("{:?}", c.secret)));
 }
+
+#[test]
+fn network_refuses_ip_shaped_relay_hosts_and_accepts_names() {
+    for relay in [
+        "https://0x7f000001",
+        "https://0x7f.0.0.1",
+        "https://0x7f.1",
+        "https://1.2.3.0xa",
+        "https://0x",
+        "https://relay.123",
+        "https://a.0x1",
+        "https://127.1",
+        "https://017700000001",
+    ] {
+        let mut c = network_code();
+        c.hints.relays = vec![relay.into()];
+        assert_eq!(
+            NetworkCode::parse(&c.encode()).err(),
+            Some("not a join code"),
+            "{relay}"
+        );
+        assert_eq!(
+            NetworkCode::new(c.network, c.inviter, c.hints).err(),
+            Some("the join code could not be made"),
+            "{relay}"
+        );
+    }
+    for relay in [
+        "https://relay.example",
+        "https://r1.example:8443/path",
+        "https://xn--relay.example",
+    ] {
+        let hints = NetworkHints {
+            relays: vec![relay.into()],
+        };
+        let c = NetworkCode::new("ab".repeat(32), code().inviter, hints).unwrap();
+        assert_eq!(NetworkCode::parse(&c.encode()).unwrap(), c);
+    }
+}

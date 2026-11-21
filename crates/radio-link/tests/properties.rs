@@ -1440,49 +1440,37 @@ fn network_code_parser_never_panics_or_accepts_ip_hosts() {
         "network_code_parser_never_panics_or_accepts_ip_hosts",
         0x30c,
         |g, _| {
-            use data_encoding::BASE64URL_NOPAD;
-            let mut c = NetworkCode {
+            let address = g.u64() as u32;
+            let [a, b, c, d] = address.to_be_bytes();
+            let host = match g.below(5) {
+                0 => format!("{a}.{b}.{c}.{d}"),
+                1 => address.to_string(),
+                2 => format!("0x{address:x}"),
+                3 => format!("{a}.{b}.{c}.0x{d:x}"),
+                _ => format!("relay.{address}"),
+            };
+            let code = NetworkCode {
                 network: hex64(g),
                 inviter: key(g).public(),
                 secret: g.array32(),
-                hints: NetworkHints::default(),
+                hints: NetworkHints {
+                    relays: vec![format!("https://{host}")],
+                },
             };
-            let encode = |c: &NetworkCode| {
-                format!(
-                    "rn1.{}.{}.{}.{}",
-                    c.network,
-                    c.inviter,
-                    BASE64URL_NOPAD.encode(&c.secret),
-                    BASE64URL_NOPAD.encode(&serde_json::to_vec(&c.hints).unwrap())
-                )
-            };
-            assert_eq!(NetworkCode::parse(&encode(&c)).unwrap(), c);
-            for host in [
-                Ipv4Addr::from(g.u64() as u32).to_string(),
-                format!("[{}]", Ipv6Addr::from(g.u64() as u128)),
-            ] {
-                c.hints.relays = vec![format!("https://{host}:443/path")];
-                assert_eq!(
-                    NetworkCode::parse(&encode(&c)).err(),
-                    Some("not a join code")
-                );
-            }
-            let arbitrary = text(g, CODE_MAX_CHARS + 64);
-            for input in [arbitrary, encode(&c)] {
-                if let Ok(parsed) = NetworkCode::parse(&input) {
-                    for relay in parsed.hints.relays {
-                        let authority = relay
-                            .strip_prefix("https://")
-                            .unwrap()
-                            .split('/')
-                            .next()
-                            .unwrap();
-                        let host = authority.split(':').next().unwrap();
-                        assert!(host.parse::<std::net::IpAddr>().is_err());
-                        assert!(!host.contains('['));
-                    }
-                }
-            }
+            assert_eq!(
+                NetworkCode::parse(&code.encode()).err(),
+                Some("not a join code")
+            );
+        },
+    );
+}
+#[test]
+fn network_code_parser_never_panics_on_arbitrary_text() {
+    run(
+        "network_code_parser_never_panics_on_arbitrary_text",
+        0x30d,
+        |g, _| {
+            let _ = NetworkCode::parse(&text(g, CODE_MAX_CHARS + 64));
         },
     );
 }

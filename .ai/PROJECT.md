@@ -171,7 +171,7 @@ The link's property tests (`crates/radio-link/tests/properties.rs`, D21) run 256
 fixed seed. `RADIO_PROPERTY_CASES=100000 cargo test --locked -p radio-link --test properties` runs
 more, and `RADIO_PROPERTY_SEED=<n>` replays the seed a failure names.
 
-The fuzz targets in `fuzz/` (`frame`, `records`, `join_code`) are never fuzzed by the gate. Fuzzing
+The fuzz targets in `fuzz/` (`frame`, `records`, `join_code`, `network_code`) are never fuzzed by the gate. Fuzzing
 needs a nightly toolchain and `cargo-fuzz`; from the repo root:
 
 ```sh

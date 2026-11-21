@@ -87,7 +87,12 @@ It is false until then, and always false for the personal network and an externa
 governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
 non-personal network in the index. Leaving or removing a scoped network comes in a later minor.
 The code ops also serve non-personal networks through their own stores and keys, without
-starting an endpoint or making network traffic. The computer, join and leave ops still serve
+starting an endpoint or making network traffic. The five ops `network_code_create`,
+`network_code_list`, `network_code_revoke`, `network_admitter_add` and `network_admitter_remove`
+load the network key first and may answer `the link folder is not usable`, `the link key could not be read`,
+`the link key is not a regular file`, `the link key belongs to another user`,
+`the link key is open to others` or `the link key is damaged`.
+A network whose store is missing or is not a regular file answers `no such network`, without creating a store. The computer, join and leave ops still serve
 only the personal network; any other id answers `no such network`.
 
 An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and at most
@@ -95,13 +100,14 @@ An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and a
 and hints are JSON `{"relays":[...]}` with no unknown fields, at most 1024 bytes; both use canonical
 base64url without padding. Hints hold at most 8 distinct relay names, each at most 256 bytes:
 `https://<host>[:<port>][/<path>]`. Host labels contain lowercase letters, digits and hyphens,
-never an empty label or a leading or trailing hyphen; the host has a letter and is never an IP
-address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
+never an empty label or a leading or trailing hyphen; the last label starts with a letter, so the host
+is never an IP address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
 spaces, `?`, `#` or `@`. Userinfo and IP literals are refused. `rj1.` and `rn1.` are distinct
 formats; joining a non-personal network comes in a later minor.
+Hints are empty today until a record can name relays, in a later step.
 
-Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`,
-`the join code could not be made`, `not a join code` and `not a live join code`.
+Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`
+and `the join code could not be made`.
 Both admitter ops answer `the personal network has no admitters yet` on the personal network and
 `no such network` on an unknown id. Other refusals are `only the founder changes the network's record`,
 `not a computer key`, `the founder already admits`, `already an admitter`,

@@ -155,8 +155,11 @@ fn relay_name(relay: &str) -> bool {
     let (host, port) = authority
         .split_once(':')
         .map_or((authority, None), |(host, port)| (host, Some(port)));
-    if host.parse::<std::net::Ipv4Addr>().is_ok()
-        || !host.bytes().any(|b| b.is_ascii_lowercase())
+    // A last label of digits or `0x` hex makes URL parsers read the host as IPv4.
+    if !host
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.starts_with(|c: char| c.is_ascii_lowercase()))
         || !host.split('.').all(|label| {
             !label.is_empty()
                 && !label.starts_with('-')

@@ -284,7 +284,7 @@ A first session looks like this:
 | --- | --- |
 | **`id`** | This computer's link id: the public half of its key, 64 lowercase hex characters. The first call makes the key. |
 | **`network_init`** | Starts the person's network of computers by default. With `scope: internal` or `scope: external`, starts another network with its own key, store and recovery file. The recovery key is written once to a file: the person moves it into a password manager and deletes the file. |
-| **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. |
+| **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints are empty today until a record can name relays, in a later step. |
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
@@ -302,11 +302,12 @@ network's scope is fixed. `network_init` with optional `scope` (`internal` or `e
 starts another network; `radio network init <name> --scope internal` does the same. Its key and recovery
 file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder, and its store is
 `networks/<id>.db` beside `fleet.db`. The code ops serve that store with the network's own key
-(protocol minor 16); they never start the link. The computer, join and leave ops still take only
+(protocol minor 16); for a non-personal network they never start the link. The computer, join and leave ops still take only
 the personal network's id as `network`; another id answers `no such network`. Leaving or removing a
 scoped network comes in a later minor. Each answer carries a `network`
 object with its id, name, scope, state (`member`) and `work_together` (`false`, always so for the
-personal network); init and join also include its version and founder.
+personal network); init and join also include its version and founder, and the two admitter ops
+include its version and admitters.
 
 The `network_computer_*` ops take a computer's name or id.
 
@@ -583,10 +584,10 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network scope <network> <internal\|external>` | `network_scope_set` |
 | `radio network init <name>` | `network_init` |
 | `radio network code create <network> [--name <name>] [--ttl <seconds>\|<n>m\|<n>h] [--uses <count>]` | `network_code_create` |
-| `radio network admitter add <network> <computer>` | `network_admitter_add` |
-| `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
 | `radio network code list <network>` | `network_code_list` |
 | `radio network code revoke <network> <id>` | `network_code_revoke` |
+| `radio network admitter add <network> <computer>` | `network_admitter_add` |
+| `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
 | `radio network computer list <network>` | `network_computer_list` |
 | `radio network computer accept <network> <computer>` | `network_computer_accept` |
 | `radio network computer block <network> <computer>` | `network_computer_block` |

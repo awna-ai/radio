@@ -115,9 +115,10 @@ folder, and store (`networks/<id>.db`) beside `fleet.db`. N2 is built for keys a
 step. `network_scope_set` re-marks any non-personal network in the index; the personal network's
 scope stays fixed. `network_list` lists every network in the index. The code ops now serve each network's own store,
 using `rn1.` codes for non-personal networks without starting an endpoint or making network traffic.
-These codes carry only HTTPS relay names, never an IP address: N9 is built for codes, while
+These codes carry only HTTPS relay names whose last label starts with a lowercase letter, never an IP address: N9 is built for codes, while
 endpoints, the join exchange and computer records remain unbuilt. Tests are in `code_tests.rs`,
 `tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
+Relay hints are empty today until a record can name relays, in a later step.
 The computer, join and leave ops still serve only the personal network. No other control N1 to
 N15 is built. Each row marked **not built**
 remains the design that the step building it is held to: that step replaces **not built** with its
@@ -133,6 +134,14 @@ codes already used or revoked. Every create checks the budget and records the is
 immediate transaction as its code row; use consumption compares the secret's SHA-256 in constant
 time and decrements or deletes the row in one transaction. Refused admitter changes leave the
 stored record unchanged (`fleet_db_tests.rs`).
+
+The issuing computer's own daemon enforces the founder/admitter check and the 3-a-day budget
+against its own copy of the record. Nothing yet refreshes a network store's record from the
+network, so a removed admitter's own computer keeps making multi-use codes until it learns
+the new record. Its codes live in its own store, where the founder cannot revoke them.
+The step that admits joiners (joining waits for an admitter's accept) must check the inviter's
+standing against the newest record. The admitter ops are socket ops any same-user client can
+drive, like every other op (the N15 gap).
 
 ### What may cross: the controls
 
@@ -359,6 +368,7 @@ members already hold.
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
+| **not built**: a removed admitter can keep making multi-use codes against its own stale record, and the founder cannot revoke codes in that computer's store; any same-user client can drive admitter ops (N15) | authority and the 3-a-day budget are checked only by the issuing daemon against its local record, with no network-store record refresh yet | network-code step, 2026-11-21 | when joiners are admitted, check the inviter's standing against the newest record; when N15 is built, confirm the person's steps outside the socket |
 | The lowest-scope rule for an agent's turn and the leak check are enforced by the app that runs the turn; Radio sees only bound members, held posts and the app's mark of where a draft came from | the app holds the turn's brief, which Radio never reads; Radio holds anything sent into a public network by a member not bound there, so a wrong scope in an app still waits for the person's review, which no process can give through the socket once N15 is built, unless the app bound the member to that network (the gap on `register` below), or a same-user process goes around the socket (the next gap) | several-networks design, 2026-11-20 | when apps are told apart on the socket |
 | A same-user process can read every membership key and speak as this computer in any network with a client of its own, edit marks, bindings and held posts in Radio's stores directly, or drive Radio's own prompt, so neither the hold nor N15 stops it | the same-user boundary, as for the link key (the row below); N15 and the hold stop what reaches Radio through the socket | several-networks design, 2026-11-20 | if Radio can hold its keys and stores where only Radio reaches them |
 | Until N15 is built, any same-user process can post as `human` under any name, approve or decline a held post, bring in a quote agents may read, and change every mark, so the hold stops an honest app's mistake, not a prompt-injected agent with shell access | the socket can't tell which app is calling (the same-user rows below); N15 is designed with the hold, and none of these steps can reach another network before the network steps are built | several-networks design, 2026-11-20 | when the hold is built, with N15 |
@@ -633,5 +643,4 @@ missing objects, and reads ref names.
 - 2026-11-20: a computer in several networks is designed (D30, D31): § *Several networks* with fifteen controls (N15, the person's own steps confirmed outside the socket, not yet designed), eight boundary rows, twelve data classes and twenty-two gaps, all not built; the worst outcomes take two more; six gaps' revisit cells, the relay row, *External integrations*, the identity line, the endpoint row and § *Where secrets live* now point at it.
 - 2026-11-21: `fleet.db` version 8 adds the `networks` table, with the personal network kept in step with the fleet, the person's scope mark and the cap of one personal and 8 other networks. Protocol minor 14 adds the `network_*` ops; the old ops are deprecated and unchanged. No control N1 to N15 is built.
 - 2026-11-21: protocol minor 15 lets `network_init` start an internal or external network with its own key, store and recovery file. `fleet.db` version 9 accepts `left` and forbids external working together. N2 is built for keys and stores; endpoints remain unbuilt.
-
 - 2026-11-21: protocol minor 16 adds `rn1.` network codes with HTTPS relay hints (N9 for codes), multi-use codes for the founder and admitters, and founder-only admitter changes. `fleet.db` version 10 adds `code_issues` for the single-use daily code budget; personal codes and record bytes are unchanged.

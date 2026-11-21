@@ -1166,17 +1166,20 @@ impl Server {
         &self,
         id: &str,
     ) -> Result<(radio_link::fleet_db::FleetDb, radio_link::SecretKey), String> {
+        let key = radio_link::key::load_network_key(
+            self.link_dir.as_deref().ok_or("the link is not set up")?,
+            id,
+        )?;
         let path = radio_link::fleet_db::network_store_path(
             self.fleet_db_path
                 .as_deref()
                 .ok_or("the link is not set up")?,
             id,
         )?;
+        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err("no such network".into());
+        }
         let db = radio_link::fleet_db::FleetDb::open(&path)?;
-        let key = radio_link::key::load_network_key(
-            self.link_dir.as_deref().ok_or("the link is not set up")?,
-            id,
-        )?;
         Ok((db, key))
     }
 

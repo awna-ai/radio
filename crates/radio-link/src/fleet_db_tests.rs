@@ -4773,6 +4773,11 @@ fn network_codes_validate_counts_and_daily_limit() {
             .unwrap(),
         3
     );
+    assert_eq!(
+        db.create_network_code(&other, None, None, None, 86410.0)
+            .err(),
+        Some("at most 3 join codes a day")
+    );
     db.create_network_code(&other, None, None, None, 86411.0)
         .unwrap();
     assert_eq!(
@@ -4835,6 +4840,10 @@ fn network_code_consumption_and_admitter_authority() {
         db.consume_network_code(&code, &other.public(), 10.0),
         Err(NOT_LIVE)
     );
+    for _ in 0..3 {
+        db.create_network_code(&other, None, None, None, 10.0)
+            .unwrap();
+    }
     let removed = db
         .remove_admitter(&founder, &other.public().to_string())
         .unwrap();
