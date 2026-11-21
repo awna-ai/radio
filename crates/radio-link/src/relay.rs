@@ -7,7 +7,7 @@ use iroh_relay::server::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    ffi::CString,
+    ffi::{CStr, CString},
     fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Write},
     net::SocketAddr,
@@ -18,7 +18,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -65,6 +65,7 @@ impl State {
 #[derive(Clone, Debug)]
 pub struct Registry {
     folder: Arc<File>,
+    writers: Arc<Mutex<()>>,
     state: Arc<RwLock<State>>,
 }
 #[derive(Serialize, Deserialize)]
@@ -90,13 +91,13 @@ fn endpoint_set(members: &[String]) -> Result<HashSet<iroh::EndpointId>, String>
     Ok(set)
 }
 
-fn private_folder(path: &Path) -> Result<File, String> {
+fn private_folder(path: &Path, create: bool) -> Result<File, String> {
     // A trailing slash must not turn a symlink into an accepted directory.
     let normalized: PathBuf = path.components().collect();
     let path = normalized.as_path();
     match fs::symlink_metadata(path) {
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -112,10 +113,105 @@ fn private_folder(path: &Path) -> Result<File, String> {
         .map_err(|_| FOLDER)?;
     let metadata = folder.metadata().map_err(|_| FOLDER)?;
     // SAFETY: geteuid has no arguments or memory preconditions.
-    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o7777 != 0o700 {
         return Err(FOLDER.into());
     }
     Ok(folder)
+}
+
+struct Directory(*mut libc::DIR);
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // SAFETY: fdopendir transferred ownership of the duplicated descriptor to this stream.
+        unsafe { libc::closedir(self.0) };
+    }
+}
+
+fn folder_names(folder: &File) -> Result<Vec<String>, String> {
+    // SAFETY: folder is live; dup returns a new descriptor, owned here until fdopendir succeeds.
+    let fd = unsafe { libc::dup(folder.as_raw_fd()) };
+    if fd < 0 {
+        return Err(FOLDER.into());
+    }
+    // SAFETY: fd is a newly duplicated directory descriptor.
+    let stream = unsafe { libc::fdopendir(fd) };
+    if stream.is_null() {
+        // SAFETY: fdopendir failed, so fd is still ours.
+        unsafe { libc::close(fd) };
+        return Err(FOLDER.into());
+    }
+    let stream = Directory(stream);
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: the errno pointer is thread-local and valid on each supported platform.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            *libc::__error() = 0
+        };
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *libc::__errno_location() = 0
+        };
+        // SAFETY: the directory stream is owned here; its entry remains valid until the next call.
+        let entry = unsafe { libc::readdir(stream.0) };
+        if entry.is_null() {
+            if std::io::Error::last_os_error().raw_os_error() != Some(0) {
+                return Err(FOLDER.into());
+            }
+            break;
+        }
+        // SAFETY: readdir supplies a NUL-terminated d_name for this entry.
+        if let Ok(name) = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_str() {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn stale_temp(name: &str) -> bool {
+    let Some((network, suffix)) = name.strip_prefix('.').and_then(|s| s.split_once('.')) else {
+        return false;
+    };
+    let Some((pid, counter)) = suffix.split_once('-') else {
+        return false;
+    };
+    crate::wire::hex64(network)
+        && !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !counter.is_empty()
+        && counter.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn regular_at(folder: &File, name: &str) -> Result<bool, String> {
+    let name = CString::new(name).map_err(|_| FOLDER)?;
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: name is terminated, folder is live and metadata has room for one stat result.
+    if unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            metadata.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(FOLDER.into());
+    }
+    // SAFETY: fstatat succeeded and initialized metadata.
+    Ok(unsafe { metadata.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFREG)
+}
+
+fn unlink_at(folder: &File, name: &str) -> Result<bool, String> {
+    let name = CString::new(name).map_err(|_| FOLDER)?;
+    // SAFETY: name is terminated and folder is a live directory descriptor.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        folder.sync_all().map_err(|_| FOLDER)?;
+        return Ok(true);
+    }
+    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+        return Ok(false);
+    }
+    Err(FOLDER.into())
 }
 
 fn open_at(folder: &File, name: &str, flags: i32) -> Result<File, String> {
@@ -137,21 +233,28 @@ fn open_at(folder: &File, name: &str, flags: i32) -> Result<File, String> {
 }
 
 impl Registry {
+    pub fn open_existing(path: &Path) -> Result<Self, String> {
+        Self::from_folder(private_folder(path, false)?, false)
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
-        let folder = private_folder(path)?;
+        Self::from_folder(private_folder(path, true)?, true)
+    }
+
+    fn from_folder(folder: File, sweep: bool) -> Result<Self, String> {
         let mut state = State::default();
-        for entry in fs::read_dir(path).map_err(|_| FOLDER)? {
-            let name = entry.map_err(|_| FOLDER)?.file_name();
-            let Some(name) = name.to_str() else {
+        for name in folder_names(&folder)? {
+            if sweep && stale_temp(&name) && regular_at(&folder, &name)? {
+                unlink_at(&folder, &name)?;
                 continue;
-            };
+            }
             let Some(id) = name
                 .strip_suffix(".json")
                 .filter(|id| crate::wire::hex64(id))
             else {
                 continue;
             };
-            match Self::load(&folder, name) {
+            match Self::load(&folder, &name) {
                 Ok(members) => state.replace(id, Some(members)),
                 Err(_) => {
                     state.unreadable.insert(name.to_owned());
@@ -160,6 +263,7 @@ impl Registry {
         }
         Ok(Self {
             folder: Arc::new(folder),
+            writers: Arc::new(Mutex::new(())),
             state: Arc::new(RwLock::new(state)),
         })
     }
@@ -198,8 +302,8 @@ impl Registry {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("too many members".into());
         }
-        // Serialize disk writes with the in-memory swap across all clones.
-        let mut state = self.state.write().map_err(|_| FOLDER)?;
+        // Order writers across clones without making connection checks wait on disk.
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let temporary = format!(
             ".{network}.{}-{}",
@@ -230,34 +334,26 @@ impl Registry {
             {
                 return Err(FOLDER);
             }
-            Ok(())
+            self.folder.sync_all().map_err(|_| FOLDER)
         })();
         if let Err(error) = result {
-            let _ = self.unlink(&temporary);
+            let _ = unlink_at(&self.folder, &temporary);
             return Err(error.into());
         }
-        state.replace(network, Some(set));
+        self.state
+            .write()
+            .map_err(|_| FOLDER)?
+            .replace(network, Some(set));
         Ok(())
-    }
-
-    fn unlink(&self, name: &str) -> Result<bool, String> {
-        let name = CString::new(name).map_err(|_| FOLDER)?;
-        // SAFETY: name is terminated and folder is a live directory descriptor.
-        if unsafe { libc::unlinkat(self.folder.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-            return Ok(true);
-        }
-        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
-            return Ok(false);
-        }
-        Err(FOLDER.into())
     }
 
     pub fn remove(&self, network: &str) -> Result<bool, String> {
         if !crate::wire::hex64(network) {
             return Err("not a network".into());
         }
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let removed = unlink_at(&self.folder, &format!("{network}.json"))?;
         let mut state = self.state.write().map_err(|_| FOLDER)?;
-        let removed = self.unlink(&format!("{network}.json"))?;
         let existed = state.networks.contains_key(network);
         state.replace(network, None);
         Ok(removed || existed)
@@ -302,8 +398,32 @@ impl AccessControl for RelayAccess {
 
 pub struct RelayOptions {
     pub http: SocketAddr,
-    /// Certificate chain PEM, key PEM, HTTPS bind address and QUIC bind address.
-    pub tls: Option<(PathBuf, PathBuf, SocketAddr, SocketAddr)>,
+    pub tls: Option<Tls>,
+}
+
+pub struct Tls {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    pub https: SocketAddr,
+    pub quic: Option<SocketAddr>,
+}
+
+fn private_tls_key(path: &Path) -> Result<File, String> {
+    const CERTIFICATE: &str = "the relay certificate is not usable";
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| CERTIFICATE)?;
+    let metadata = file.metadata().map_err(|_| CERTIFICATE)?;
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(CERTIFICATE.into());
+    }
+    Ok(file)
 }
 
 pub async fn serve(options: RelayOptions, registry: Registry) -> Result<Server, String> {
@@ -313,13 +433,21 @@ pub async fn serve(options: RelayOptions, registry: Registry) -> Result<Server, 
     rate.max_burst_bytes = NonZeroU32::new(RECEIVE_BURST);
     relay.limits.client_rx = Some(rate);
     let mut config = ServerConfig::default();
-    if let Some((cert, key, https, quic)) = options.tls {
+    if let Some(Tls {
+        cert,
+        key,
+        https,
+        quic,
+    }) = options.tls
+    {
+        let _key_file = private_tls_key(&key)?;
         let builder = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|_| "TLS is not usable")?
         .with_no_client_auth();
+        // This checks the initial key only: the resolver reopens its path on reload.
         let resolver = reloading_resolver(
             builder.crypto_provider(),
             cert,
@@ -334,7 +462,7 @@ pub async fn serve(options: RelayOptions, registry: Registry) -> Result<Server, 
                 server_config: builder.with_cert_resolver(resolver),
             },
         ));
-        config.quic = Some(QuicConfig::new(quic));
+        config.quic = quic.map(QuicConfig::new);
     }
     config.relay = Some(relay);
     Server::spawn(config)

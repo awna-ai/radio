@@ -137,9 +137,51 @@ fn only_one_endpoint_builder_and_no_early_data() {
 }
 
 fn enables_relay(source: &str) -> bool {
-    source
-        .split(['"', '\''])
-        .any(|token| token == "relay" || token == "radio-link/relay")
+    let mut chars = source.chars();
+    while let Some(quote) = chars.next() {
+        if quote == '#' {
+            for ch in chars.by_ref() {
+                if ch == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let mut token = String::new();
+        while let Some(ch) = chars.next() {
+            if ch == quote {
+                break;
+            }
+            if quote == '"' && ch == '\\' {
+                match chars.next() {
+                    Some(escape @ ('u' | 'U')) => {
+                        let digits: String = chars
+                            .by_ref()
+                            .take(if escape == 'u' { 4 } else { 8 })
+                            .collect();
+                        if let Some(decoded) = u32::from_str_radix(&digits, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                        {
+                            token.push(decoded);
+                        }
+                    }
+                    Some(escaped) => token.push(escaped),
+                    None => break,
+                }
+            } else {
+                token.push(ch);
+            }
+        }
+        // Feature forwarding can name any dependency alias, including optional ones.
+        if token == "relay" || token.ends_with("/relay") {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
@@ -148,6 +190,40 @@ fn relay_feature_is_recognized() {
         r#"radio-link = { path = "../radio-link", features = ["relay"] }"#
     ));
     assert!(!enables_relay(r#"radio-link = { path = "../radio-link" }"#));
+}
+
+#[test]
+fn comments_cannot_hide_relay_features() {
+    assert!(enables_relay(
+        "# \"\n[features]\ndefault = [\"radio-link/relay\"]"
+    ));
+    assert!(!enables_relay("# \"relay\"\n[features]\ndefault = []"));
+}
+
+#[test]
+fn renamed_dependency_relay_feature_is_recognized() {
+    assert!(enables_relay(
+        r#"[dependencies]
+link = { package = "radio-link", path = "../radio-link" }
+[features]
+default = ["link/relay"]"#
+    ));
+}
+
+#[test]
+fn optional_dependency_relay_feature_is_recognized() {
+    assert!(enables_relay(r#"default = ["radio-link?/relay"]"#));
+}
+
+#[test]
+fn escaped_relay_features_are_recognized() {
+    for feature in [
+        r#"features = ["r\u0065lay"]"#,
+        r#"default = ["link/\U00000072elay"]"#,
+    ] {
+        assert!(enables_relay(feature), "{feature}");
+    }
+    assert!(!enables_relay(r#"default = ["link/relay-client"]"#));
 }
 
 fn scan_relay_features(dir: &Path, allowed: &Path) {

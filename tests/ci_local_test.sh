@@ -16,6 +16,10 @@ failed=0
 # --list runs nothing: every tool but cargo's dependency queries records its call and fails.
 cat > "$tmp/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
+if [ "$1" = tree ] && [ "$*" = 'tree --locked -p radio -e features -i iroh-relay' ]; then
+    [ "${STUB_SERVER:-}" != 1 ] || printf 'iroh-relay feature "server"\n'
+    exit 0
+fi
 if [ "$1" = tree ]; then
     case "${STUB_TREE:-}" in
         fail) exit 101 ;;
@@ -25,12 +29,14 @@ fi
 case "$1" in
     tree | metadata) exec "$STUB_CARGO" "$@" ;;
 esac
+[ "${STUB_CHECKS:-}" != pass ] || exit 0
 printf 'cargo %s\n' "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
 STUB
 for tool in shellcheck gitleaks; do
     cat > "$tmp/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
+[ "${STUB_CHECKS:-}" != pass ] || exit 0
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
 STUB
@@ -80,6 +86,7 @@ always() {
     has "$1" 'bash scripts/term-check.sh'
     has "$1" 'gitleaks git --redact --no-banner .'
     has "$1" 'gitleaks dir --redact --no-banner <tmp>'
+    has "$1" 'cargo tree --locked -p radio -e features -i iroh-relay'
     has "$1" 'cargo fmt --all --check'
     has "$1" 'cargo fmt --manifest-path fuzz/Cargo.toml --check'
 }
@@ -105,10 +112,20 @@ lacks rooms 'bash tests/term_check_test.sh'
 reset
 printf '// touched\n' >> "$repo/crates/radio-link/src/lib.rs"
 list --tier touched --list || fail "link: exit $?"
-has link 'cargo clippy --all-targets --locked -p radio -p radio-link -- -D warnings'
+has link 'cargo clippy --all-targets --locked -p radio -p radio-link -p radio-relay -- -D warnings'
+has link 'cargo test --locked -p radio'
+has link 'cargo clippy --locked -p radio --all-targets -- -D warnings'
 has link "$fuzz_test"
 lacks link 'cargo test --locked -p radio-link --test one_builder'
 has link 'cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings'
+
+# Relay sources select their own feature-enabled tests.
+for path in crates/radio-relay/src/main.rs crates/radio-link/src/relay.rs crates/radio-link/src/relay_tests.rs; do
+    reset
+    printf '// touched\n' >> "$repo/$path"
+    list --tier touched --list || fail "$path: exit $?"
+    has "$path" 'cargo test --locked -p radio-link --features relay'
+done
 
 # A new, untracked file counts.
 reset
@@ -221,9 +238,23 @@ list --list || fail "full: exit $?"
 always full
 has full 'cargo test --locked'
 has full 'cargo test --locked -p radio-client -p radio-rooms'
+has full 'cargo test --locked -p radio'
+has full 'cargo clippy --locked -p radio --all-targets -- -D warnings'
+has full 'cargo test --locked -p radio-link --features relay'
 has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'
 has full 'bash tests/verify_main_test.sh'
+
+# The resolved feature graph is checked even when only documentation changed.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+(cd "$repo" && STUB_CHECKS=pass STUB_SERVER=1 RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
+    > "$tmp/out" 2> "$tmp/err")
+result=$?
+[ "$result" -eq 1 ] || fail "server feature: exit $result, want 1"
+grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server feature: no refusal'
+(cd "$repo" && STUB_CHECKS=pass RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
+    > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
 
 # Bad arguments are refused.
 for args in '--tier' '--tier fast' '--bogus'; do

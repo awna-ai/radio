@@ -2591,6 +2591,7 @@ dependencies = [
  "iroh-relay",
  "libc",
  "rand",
+ "rcgen",
  "rusqlite",
  "rustls",
  "serde",

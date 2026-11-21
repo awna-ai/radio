@@ -50,9 +50,13 @@ all_shell_tests=(term_check_test release_test ci_local_test verify_main_test)
 shell_tests=("${all_shell_tests[@]}")
 crates=()
 fuzz=1
+relay=1
+app_alone=1
 if [ "$tier" = touched ]; then
     base=${RADIO_CI_BASE:-origin/main}
     everything=0
+    relay=0
+    app_alone=0
     touched_crates=()
     touched_shell=()
     fork=''
@@ -64,6 +68,12 @@ if [ "$tier" = touched ]; then
     } | sort -u); then
         while IFS= read -r path; do
             [ -n "$path" ] || continue
+            case "$path" in
+                crates/radio-relay/* | crates/radio-link/src/relay*.rs) relay=1 ;;
+            esac
+            case "$path" in
+                crates/radio-link/*) app_alone=1 ;;
+            esac
             case "$path" in
                 crates/*/*)
                     folder=${path#crates/}
@@ -111,6 +121,8 @@ if [ "$tier" = touched ]; then
     fi
     if [ "$everything" -eq 1 ]; then
         tier=full
+        relay=1
+        app_alone=1
         crates=()
     else
         shell_tests=()
@@ -178,10 +190,18 @@ else
 fi
 
 if command -v cargo > /dev/null 2>&1; then
+    echo 'cargo tree --locked -p radio -e features -i iroh-relay'
+    if [ "$listing" -eq 0 ]; then
+        features=$(cargo tree --locked -p radio -e features -i iroh-relay)
+        if [[ "$features" == *'feature "server"'* ]]; then
+            echo 'the radio app builds the relay server' >&2
+            exit 1
+        fi
+    fi
     run cargo fmt --all --check
     run cargo fmt --manifest-path fuzz/Cargo.toml --check
-    # radio-panels turns on serde_json features the client and the rooms store ship without; each tier
-    # tests them again on their own, as they ship. The daemon depends on radio-panels, so it ships with them.
+    # Workspace feature unification differs from the shipped client, rooms store and daemon;
+    # check those configurations separately, and enable the relay explicitly for its tests.
     if [ "$tier" = full ]; then
         run cargo clippy --all-targets --locked -- -D warnings
         run cargo test --locked
@@ -202,6 +222,13 @@ if command -v cargo > /dev/null 2>&1; then
         if [ "${#alone[@]}" -gt 0 ] && [ "${#alone[@]}" -lt "${#packages[@]}" ]; then
             run cargo test --locked "${alone[@]}"
         fi
+    fi
+    if [ "$app_alone" -eq 1 ]; then
+        run cargo test --locked -p radio
+        run cargo clippy --locked -p radio --all-targets -- -D warnings
+    fi
+    if [ "$relay" -eq 1 ]; then
+        run cargo test --locked -p radio-link --features relay
     fi
     if [ "$fuzz" -eq 1 ]; then
         run cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings

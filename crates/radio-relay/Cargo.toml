@@ -9,4 +9,4 @@ description = "A relay for Radio's networks"
 
 [dependencies]
 radio-link = { path = "../radio-link", features = ["relay"] }
-tokio = { version = "=1.54.1", features = ["rt", "macros", "signal"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "signal"] }

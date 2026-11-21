@@ -1,7 +1,12 @@
-use radio_link::relay::{Registry, RelayOptions, serve};
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use radio_link::relay::{Registry, RelayOptions, Tls, serve};
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+    net::SocketAddr,
+    path::PathBuf,
+};
 
-const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--tls-cert <pem> --tls-key <pem> --https <addr> --quic <addr>]\n       radio-relay status [--state <folder>]";
+const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--tls-cert <pem> --tls-key <pem> --https <addr> [--quic <addr>]]\n       radio-relay status [--state <folder>]";
 
 enum Command {
     Status(PathBuf),
@@ -63,12 +68,14 @@ fn parse() -> Result<Command, ()> {
             .map_err(|_| ())?;
         let quic = flags
             .remove("--quic")
-            .ok_or(())?
-            .to_str()
-            .ok_or(())?
-            .parse()
-            .map_err(|_| ())?;
-        Some((cert, key, https, quic))
+            .map(|value| value.to_str().ok_or(())?.parse().map_err(|_| ()))
+            .transpose()?;
+        Some(Tls {
+            cert,
+            key,
+            https,
+            quic,
+        })
     };
     if !flags.is_empty() {
         return Err(());
@@ -76,46 +83,64 @@ fn parse() -> Result<Command, ()> {
     Ok(Command::Serve(state, RelayOptions { http, tls }))
 }
 
-async fn run(command: Command) -> Result<(), String> {
+async fn run(command: Command) -> Result<i32, String> {
     match command {
         Command::Status(state) => {
-            let registry = Registry::open(&state)?;
+            let registry = Registry::open_existing(&state)?;
+            let mut stdout = io::stdout().lock();
             for (id, members) in registry.networks() {
-                println!("{id} {members}");
+                let _ = writeln!(stdout, "{id} {members}");
             }
-            for file in registry.unreadable() {
-                println!("unreadable {file}");
+            let unreadable = registry.unreadable();
+            for file in &unreadable {
+                let _ = writeln!(stdout, "unreadable {file}");
             }
+            return Ok(if unreadable.is_empty() { 0 } else { 3 });
         }
         Command::Serve(state, options) => {
             let registry = Registry::open(&state)?;
             let count = registry.networks().len();
+            for file in registry.unreadable() {
+                eprintln!("radio-relay: unreadable {file}");
+            }
+            if options.tls.is_none() {
+                eprintln!(
+                    "radio-relay: serving without TLS; member keys cross the network in the clear (use this behind a TLS proxy or for tests)"
+                );
+            }
             let mut interrupt =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
                     .map_err(|_| "signals are not usable")?;
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .map_err(|_| "signals are not usable")?;
-            let server = serve(options, registry).await?;
+            let mut server = serve(options, registry).await?;
             let mut line = format!(
                 "radio-relay: serving {count} networks on {}",
                 server.http_addr().ok_or("the relay did not start")?
             );
-            if let (Some(https), Some(quic)) = (server.https_addr(), server.quic_addr()) {
-                line.push_str(&format!(", https {https}, quic {quic}"));
+            if let Some(https) = server.https_addr() {
+                line.push_str(&format!(", https {https}"));
             }
-            println!("{line}");
-            tokio::select! { _ = interrupt.recv() => {}, _ = terminate.recv() => {} }
+            if let Some(quic) = server.quic_addr() {
+                line.push_str(&format!(", quic {quic}"));
+            }
+            let _ = writeln!(io::stdout().lock(), "{line}");
+            tokio::select! {
+                _ = interrupt.recv() => {},
+                _ = terminate.recv() => {},
+                _ = server.join() => return Err("the relay stopped".into()),
+            }
             server
                 .shutdown()
                 .await
                 .map_err(|_| "the relay could not shut down")?;
         }
     }
-    Ok(())
+    Ok(0)
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() {
     let command = match parse() {
         Ok(command) => command,
@@ -124,8 +149,11 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    if let Err(error) = run(command).await {
-        eprintln!("radio-relay: {error}");
-        std::process::exit(1);
+    match run(command).await {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("radio-relay: {error}");
+            std::process::exit(1);
+        }
     }
 }

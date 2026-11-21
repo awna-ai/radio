@@ -171,6 +171,186 @@ fn the_relay_folder_must_be_private() {
     );
 }
 #[test]
+fn a_read_only_relay_folder_is_refused() {
+    let temp = Temp::new();
+    fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = Registry::open(&temp.0);
+    fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.unwrap_err(), "the relay folder is not usable");
+}
+#[test]
+fn opening_an_existing_registry_never_creates_a_folder() {
+    let temp = Temp::new();
+    let missing = temp.0.join("missing");
+    let result = Registry::open_existing(&missing);
+    assert_eq!(result.unwrap_err(), "the relay folder is not usable");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn only_open_sweeps_regular_stale_temp_files() {
+    let temp = Temp::new();
+    let stale = format!(".{}.123-456", net(1));
+    temp.write(&stale, b"partial", 0o600);
+    let unrelated = format!(".{}.123-x", net(1));
+    temp.write(&unrelated, b"keep", 0o600);
+    let directory = format!(".{}.1-2", net(2));
+    fs::create_dir(temp.0.join(&directory)).unwrap();
+    let link = format!(".{}.3-4", net(3));
+    symlink(temp.0.join(&stale), temp.0.join(&link)).unwrap();
+    Registry::open_existing(&temp.0).unwrap();
+    assert!(temp.0.join(&stale).exists());
+    temp.registry();
+    assert!(!temp.0.join(&stale).exists());
+    assert!(temp.0.join(&unrelated).exists());
+    assert!(temp.0.join(&directory).is_dir());
+    assert!(
+        fs::symlink_metadata(temp.0.join(&link))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+fn assert_skipped_without_blocking(temp: &Temp, name: String) {
+    let path = temp.0.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(Registry::open(&path)).unwrap());
+    let registry = receive
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(registry.unreadable(), vec![name]);
+    assert!(registry.networks().is_empty());
+}
+
+#[test]
+fn a_symlink_network_file_is_skipped_without_blocking() {
+    let temp = Temp::new();
+    temp.write("target", br#"{"members":[]}"#, 0o600);
+    let name = format!("{}.json", net(1));
+    symlink(temp.0.join("target"), temp.0.join(&name)).unwrap();
+    assert_skipped_without_blocking(&temp, name);
+}
+
+#[test]
+fn a_fifo_network_file_is_skipped_without_blocking() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = Temp::new();
+    let name = format!("{}.json", net(1));
+    let path = CString::new(temp.0.join(&name).as_os_str().as_bytes()).unwrap();
+    // SAFETY: path is a terminated filename; mkfifo reads it and creates no descriptor.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert_skipped_without_blocking(&temp, name);
+}
+
+#[test]
+fn a_failed_write_preserves_admitted_members() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = key().public();
+    let replacement = key().public();
+    registry.admit(&net(1), &[member.to_string()]).unwrap();
+    fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = registry.admit(&net(1), &[replacement.to_string()]);
+    fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert!(registry.allows(&member));
+    assert!(!registry.allows(&replacement));
+    assert_eq!(registry.networks(), vec![(net(1), 1)]);
+    assert!(temp.registry().allows(&member));
+}
+
+fn tls(temp: &Temp, quic: bool) -> Tls {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    temp.write("cert.pem", cert.pem().as_bytes(), 0o644);
+    temp.write("key.pem", signing_key.serialize_pem().as_bytes(), 0o600);
+    Tls {
+        cert: temp.0.join("cert.pem"),
+        key: temp.0.join("key.pem"),
+        https: "127.0.0.1:0".parse().unwrap(),
+        quic: quic.then(|| "127.0.0.1:0".parse().unwrap()),
+    }
+}
+
+async fn assert_key_refused(temp: &Temp, tls: Tls) {
+    let result = serve(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: Some(tls),
+        },
+        temp.registry(),
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), "the relay certificate is not usable");
+}
+
+#[tokio::test]
+async fn a_public_tls_key_is_refused() {
+    let temp = Temp::new();
+    let tls = tls(&temp, false);
+    fs::set_permissions(&tls.key, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_key_refused(&temp, tls).await;
+}
+
+#[tokio::test]
+async fn a_symlink_tls_key_is_refused() {
+    let temp = Temp::new();
+    let mut tls = tls(&temp, false);
+    let alias = temp.0.join("alias.pem");
+    symlink(&tls.key, &alias).unwrap();
+    tls.key = alias;
+    assert_key_refused(&temp, tls).await;
+}
+
+#[tokio::test]
+async fn another_users_tls_key_is_refused_when_chown_is_available() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = Temp::new();
+    let tls = tls(&temp, false);
+    let path = CString::new(tls.key.as_os_str().as_bytes()).unwrap();
+    // SAFETY: geteuid has no preconditions, and chown reads a terminated path.
+    let changed = unsafe { libc::chown(path.as_ptr(), libc::geteuid().wrapping_add(1), !0) };
+    if changed != 0 {
+        eprintln!("skipped ownership case: chown is not permitted");
+        return;
+    }
+    assert_key_refused(&temp, tls).await;
+}
+
+async fn assert_tls_serves(quic: bool) {
+    let temp = Temp::new();
+    let tls = tls(&temp, quic);
+    let server = serve(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: Some(tls),
+        },
+        temp.registry(),
+    )
+    .await
+    .expect("TLS relay must start");
+    let https = server.https_addr().expect("HTTPS must be bound");
+    assert!(https.ip().is_loopback());
+    assert_ne!(https.port(), 0);
+    assert_eq!(server.quic_addr().is_some(), quic);
+    if let Some(address) = server.quic_addr() {
+        assert!(address.ip().is_loopback());
+        assert_ne!(address.port(), 0);
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tls_serves_without_quic() {
+    assert_tls_serves(false).await;
+}
+
+#[tokio::test]
+async fn tls_serves_with_quic() {
+    assert_tls_serves(true).await;
+}
+#[test]
 fn refusals_are_exact() {
     let temp = Temp::new();
     let registry = temp.registry();
