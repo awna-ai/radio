@@ -2123,6 +2123,29 @@ fn systemd_fresh_install_writes_the_unit() {
 }
 
 #[test]
+fn systemd_install_makes_a_missing_config_folder_private() {
+    for existing in [false, true] {
+        let f = systemd_fixture();
+        let config = f.home.join(".config");
+        if existing {
+            fs::create_dir(&config).unwrap();
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
+        } else {
+            assert!(!config.exists());
+        }
+        let mut installer = f.installer("1.2.3");
+        installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+        assert!(matches!(
+            installer.install(&f.args("kiteapp"), 1).unwrap().installed,
+            Installed::Fresh { .. }
+        ));
+        assert_eq!(mode(&config), if existing { 0o755 } else { 0o700 });
+        assert_eq!(mode(&config.join("systemd")), 0o755);
+        assert_eq!(mode(&config.join("systemd/user")), 0o755);
+    }
+}
+
+#[test]
 fn systemd_install_without_a_session_names_the_service_manager() {
     let f = systemd_fixture();
     f.fake.state.lock().unwrap().no_gui = true;

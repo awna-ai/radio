@@ -1208,6 +1208,17 @@ impl Installer<'_> {
     }
 
     fn write_agent(&self, version: &str) -> Result<(), String> {
+        if self.paths.platform == Platform::Systemd {
+            let config = self.paths.home.join(".config");
+            match fs::symlink_metadata(&config) {
+                Ok(meta) if meta.is_dir() => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&config)
+                    .map_err(|_| FILES)?,
+                _ => return Err(FILES.into()),
+            }
+        }
         public_dir(self.paths.agent.parent().ok_or(FILES)?)?;
         let name = self
             .paths
