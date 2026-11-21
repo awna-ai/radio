@@ -471,7 +471,23 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
-        self.require_room_visibility(&request)?;
+        let labelled_room = match &request {
+            Request::Post { room, networks, .. }
+            | Request::StatusSet { room, networks, .. }
+            | Request::StatusClear { room, networks, .. }
+            | Request::Read { room, networks, .. }
+            | Request::Status { room, networks }
+            | Request::DeliberationTurn { room, networks, .. }
+            | Request::DeliberationState { room, networks }
+            | Request::DeliberationResult { room, networks }
+            | Request::DeliberationTimeBox { room, networks, .. }
+            | Request::DeliberationStep { room, networks, .. }
+                if *networks =>
+            {
+                Some(room.clone())
+            }
+            _ => None,
+        };
         let mut response = success();
         match request {
             Request::Hello {} => {
@@ -759,6 +775,7 @@ impl Server {
                     return Err("not a limit".into());
                 }
                 let limit = limit.unwrap_or(500) as usize;
+                let mut index = None;
                 let mut cursor = after;
                 let mut rooms = Vec::new();
                 // Filter before applying the page limit, so hidden rooms cannot shorten a page.
@@ -771,7 +788,20 @@ impl Server {
                             continue;
                         }
                         let scope = if networks {
-                            Some(self.room_scope(&row.network)?)
+                            Some(if row.network == "local" {
+                                "local".to_owned()
+                            } else {
+                                if index.is_none() {
+                                    index = Some(self.fleet_db()?.networks()?);
+                                }
+                                index
+                                    .as_ref()
+                                    .unwrap()
+                                    .iter()
+                                    .find(|network| network.id == row.network)
+                                    .map_or("unknown", |network| network.scope.as_str())
+                                    .to_owned()
+                            })
                         } else {
                             None
                         };
@@ -800,12 +830,7 @@ impl Server {
                 limit,
                 networks,
             } => {
-                self.require_room(&room)?;
-                if networks {
-                    let row = self.store.room(&room)?.ok_or("no such room")?;
-                    response.scope = Some(self.room_scope(&row.network)?);
-                    response.network = Some(radio_client::NetworkValue::Id(row.network));
-                }
+                self.require_room(&room, networks)?;
                 if limit.is_some_and(|limit| limit == 0 || limit as usize > READ_MAX) {
                     return Err("not a limit".into());
                 }
@@ -830,8 +855,8 @@ impl Server {
                         .collect(),
                 );
             }
-            Request::Status { room, .. } => {
-                self.require_room(&room)?;
+            Request::Status { room, networks } => {
+                self.require_room(&room, networks)?;
                 response.status = Some(
                     self.store
                         .status(&room, now)?
@@ -857,10 +882,15 @@ impl Server {
                     .create_room(&room, &self.host, &title, now, network)?;
             }
             Request::Post {
-                room, author, body, ..
+                room,
+                author,
+                body,
+                networks,
             } => {
                 let author = self.member(author)?;
-                let seq = self.store.post(&room, &self.host, &author, &body, now)?;
+                let seq = self
+                    .store
+                    .post_visible(&room, &self.host, &author, &body, now, networks)?;
                 response.seq = Some(seq);
             }
             Request::StatusSet {
@@ -869,12 +899,12 @@ impl Server {
                 line,
                 author,
                 expires_at,
-                ..
+                networks,
             } => {
                 let author = self.member(author)?;
-                let seq = self
-                    .store
-                    .set_status(&room, &key, &line, &self.host, &author, expires_at, now)?;
+                let seq = self.store.set_status_visible(
+                    &room, &key, &line, &self.host, &author, expires_at, now, networks,
+                )?;
                 response.seq = Some(seq);
             }
             Request::DeliberationConvene {
@@ -906,12 +936,15 @@ impl Server {
                 )?;
             }
             Request::DeliberationTurn {
-                room, author, body, ..
+                room,
+                author,
+                body,
+                networks,
             } => {
                 let author = self.seat(author)?;
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
-                let mut record = self.deliberation(&room, now)?;
+                let mut record = self.deliberation(&room, now, networks)?;
                 record.turn(&author, &body)?;
                 response.seq = Some(self.store.post_turn(
                     &room,
@@ -923,11 +956,11 @@ impl Server {
                 )?);
                 response.deliberation = Some(record.view());
             }
-            Request::DeliberationState { room, .. } => {
-                response.deliberation = Some(self.deliberation(&room, now)?.view());
+            Request::DeliberationState { room, networks } => {
+                response.deliberation = Some(self.deliberation(&room, now, networks)?.view());
             }
-            Request::DeliberationResult { room, .. } => {
-                let (result, markdown) = self.deliberation(&room, now)?.result()?;
+            Request::DeliberationResult { room, networks } => {
+                let (result, markdown) = self.deliberation(&room, now, networks)?.result()?;
                 response.result = Some(result);
                 response.markdown = Some(markdown);
             }
@@ -935,32 +968,44 @@ impl Server {
                 room,
                 author,
                 time_box,
-                ..
+                networks,
             } => {
                 self.member(author)?;
                 TimeBox::parse(&time_box).map_err(|_| TIME_BOX)?;
-                let mut record = self.deliberation(&room, now)?;
+                let mut record = self.deliberation(&room, now, networks)?;
                 record.set_time_box(&time_box, now)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
             }
-            Request::DeliberationStep { room, author, .. } => {
+            Request::DeliberationStep {
+                room,
+                author,
+                networks,
+            } => {
                 let author = self.seat(author)?;
-                let mut record = self.deliberation(&room, now)?;
+                let mut record = self.deliberation(&room, now, networks)?;
                 record.step(&author)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
             }
             Request::StatusClear {
-                room, key, author, ..
+                room,
+                key,
+                author,
+                networks,
             } => {
                 let author = self.member(author)?;
                 let seq = self
                     .store
-                    .clear_status(&room, &key, &self.host, &author, now)?;
+                    .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
                 response.removed = Some(seq.is_some());
                 response.seq = seq;
             }
+        }
+        if let Some(room) = labelled_room {
+            let row = self.store.room(&room)?.ok_or("no such room")?;
+            response.room_scope = Some(self.room_scope(&row.network)?);
+            response.room_network = Some(row.network);
         }
         Ok(response)
     }
@@ -1105,9 +1150,9 @@ impl Server {
                     return Err("a network's scope is internal or external".into());
                 }
                 return Ok(Response {
-                    network: Some(
-                        network_info(self.fleet_db()?.set_network_scope(&network, scope)?).into(),
-                    ),
+                    network: Some(network_info(
+                        self.fleet_db()?.set_network_scope(&network, scope)?,
+                    )),
                     ..success()
                 });
             }
@@ -1132,7 +1177,7 @@ impl Server {
                     let (code, row) =
                         db.create_network_code(&key, name.as_deref(), ttl, uses, now)?;
                     return Ok(Response {
-                        network: Some(info.into()),
+                        network: Some(info),
                         code: Some(code.encode()),
                         code_id: Some(row.id),
                         expires_at: Some(row.expires_at),
@@ -1160,7 +1205,7 @@ impl Server {
                         })
                         .collect();
                     return Ok(Response {
-                        network: Some(info.into()),
+                        network: Some(info),
                         codes: Some(codes),
                         ..success()
                     });
@@ -1172,7 +1217,7 @@ impl Server {
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
                     return Ok(Response {
-                        network: Some(info.into()),
+                        network: Some(info),
                         removed: Some(db.revoke_code(&id, now)?),
                         ..success()
                     });
@@ -1258,7 +1303,7 @@ impl Server {
         network.version = Some(record.body.version);
         network.admitters = Some(record.body.admitters);
         Ok(Response {
-            network: Some(network.into()),
+            network: Some(network),
             ..success()
         })
     }
@@ -1329,7 +1374,7 @@ impl Server {
             network.version = Some(record.body.version);
             network.founder = Some(record.body.founder);
             Ok(Response {
-                network: Some(network.into()),
+                network: Some(network),
                 recovery_file: Some(recovery_path.to_string_lossy().into_owned()),
                 ..success()
             })
@@ -1340,32 +1385,6 @@ impl Server {
             }
         }
         result
-    }
-
-    /// Existing-room requests opt in before any author, status or deliberation checks.
-    fn require_room_visibility(&self, request: &Request) -> Result<(), String> {
-        let (room, networks) = match request {
-            Request::Post { room, networks, .. }
-            | Request::StatusSet { room, networks, .. }
-            | Request::StatusClear { room, networks, .. }
-            | Request::Read { room, networks, .. }
-            | Request::Status { room, networks }
-            | Request::DeliberationTurn { room, networks, .. }
-            | Request::DeliberationState { room, networks }
-            | Request::DeliberationResult { room, networks }
-            | Request::DeliberationTimeBox { room, networks, .. }
-            | Request::DeliberationStep { room, networks, .. } => (room, networks),
-            _ => return Ok(()),
-        };
-        if !networks
-            && self
-                .store
-                .room(room)?
-                .is_some_and(|row| row.network != "local")
-        {
-            return Err("no such room".into());
-        }
-        Ok(())
     }
 
     fn require_room_network(&mut self, network: &str) -> Result<(), String> {
@@ -1379,7 +1398,10 @@ impl Server {
         {
             return Err("not a network".into());
         }
-        let row = self.fleet_db()?.network(network)?;
+        let row = self
+            .fleet_db()
+            .and_then(|db| db.network(network).map_err(String::from))
+            .map_err(|error| network_phrase(&error).to_owned())?;
         if row.state != "member" {
             return Err("that network was left".into());
         }
@@ -1397,9 +1419,10 @@ impl Server {
         }
     }
 
-    fn require_room(&self, room: &str) -> Result<(), String> {
+    fn require_room(&self, room: &str, networks: bool) -> Result<(), String> {
         self.store
             .room(room)?
+            .filter(|row| networks || row.network == "local")
             .ok_or_else(|| "no such room".to_owned())
             .map(|_| ())
     }
@@ -1419,8 +1442,8 @@ impl Server {
     }
 
     /// A deliberation's record, first ended and kept so if its time box has run out at `now`.
-    fn deliberation(&mut self, room: &str, now: f64) -> Result<Record, String> {
-        self.require_room(room)?;
+    fn deliberation(&mut self, room: &str, now: f64, networks: bool) -> Result<Record, String> {
+        self.require_room(room, networks)?;
         let mut record =
             Record::from_json(&self.store.deliberation(room)?.ok_or(NOT_DELIBERATION)?)?;
         if record.expire(now) {
@@ -1707,7 +1730,7 @@ fn twin_answer(
         network.version = Some(fleet.version);
         network.founder = Some(fleet.founder);
     }
-    response.network = Some(network.into());
+    response.network = Some(network);
     Ok(response)
 }
 

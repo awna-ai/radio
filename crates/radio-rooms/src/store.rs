@@ -366,12 +366,26 @@ impl RoomStore {
         body: &str,
         now: f64,
     ) -> Result<u64, String> {
+        self.post_visible(room, author_host, author, body, now, true)
+    }
+
+    /// Uses the caller's network visibility at the room-existence check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_visible(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        now: f64,
+        networks: bool,
+    ) -> Result<u64, String> {
         let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        require_room(&tx, room)?;
+        require_room(&tx, room, networks)?;
         let seq = append(
             &tx,
             room,
@@ -488,6 +502,22 @@ impl RoomStore {
         expires_at: Option<f64>,
         now: f64,
     ) -> Result<u64, String> {
+        self.set_status_visible(room, key, line, author_host, by, expires_at, now, true)
+    }
+
+    /// Uses the caller's network visibility at the room-existence check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_status_visible(
+        &mut self,
+        room: &str,
+        key: &str,
+        line: &str,
+        author_host: &str,
+        by: &Author,
+        expires_at: Option<f64>,
+        now: f64,
+        networks: bool,
+    ) -> Result<u64, String> {
         if !is_key(key, KEY_MAX_CHARS) {
             return Err("not a status key".into());
         }
@@ -506,7 +536,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        require_room(&tx, room)?;
+        require_room(&tx, room, networks)?;
         drop_expired(&tx, room, now)?;
         require_owner(&tx, room, key, &by)?;
         let (keys, bytes): (i64, i64) = tx.prepare_cached("SELECT COUNT(*), COALESCE(SUM(length(CAST(line AS BLOB))), 0) FROM room_status WHERE room = ?1 AND key != ?2")
@@ -543,6 +573,20 @@ impl RoomStore {
         by: &Author,
         now: f64,
     ) -> Result<Option<u64>, String> {
+        self.clear_status_visible(room, key, author_host, by, now, true)
+    }
+
+    /// Uses the caller's network visibility at the room-existence check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn clear_status_visible(
+        &mut self,
+        room: &str,
+        key: &str,
+        author_host: &str,
+        by: &Author,
+        now: f64,
+        networks: bool,
+    ) -> Result<Option<u64>, String> {
         if !is_key(key, KEY_MAX_CHARS) {
             return Err("not a status key".into());
         }
@@ -553,7 +597,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        require_room(&tx, room)?;
+        require_room(&tx, room, networks)?;
         drop_expired(&tx, room, now)?;
         require_owner(&tx, room, key, &by)?;
         let removed = tx
@@ -888,10 +932,12 @@ fn is_key(key: &str, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn require_room(conn: &Connection, room: &str) -> Result<(), String> {
+fn require_room(conn: &Connection, room: &str, networks: bool) -> Result<(), String> {
     let exists: bool = conn
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1)")
-        .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND (?2 OR network = 'local'))",
+        )
+        .and_then(|mut stmt| stmt.query_row(params![room, networks], |row| row.get(0)))
         .map_err(|_| UNREADABLE)?;
     if exists {
         Ok(())

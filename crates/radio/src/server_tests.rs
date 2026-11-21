@@ -4024,17 +4024,11 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     );
                     match extra["scope"].as_str().unwrap() {
                         "external" => {
-                            assert_eq!(
-                                result.unwrap().network.unwrap().into_info().unwrap().scope,
-                                "external"
-                            );
+                            assert_eq!(result.unwrap().network.unwrap().scope, "external");
                             let answer = server
                                 .dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":"internal"}))
                                 .unwrap();
-                            assert_eq!(
-                                answer.network.unwrap().into_info().unwrap().scope,
-                                "internal"
-                            );
+                            assert_eq!(answer.network.unwrap().scope, "internal");
                         }
                         "personal" => assert_eq!(
                             result.unwrap_err(),
@@ -4335,7 +4329,7 @@ fn network_twin_answer_keeps_the_network_on_a_slow_leave() {
         answer.error.as_deref(),
         Some("still telling the other computers; check network_computer_list later")
     );
-    assert_eq!(answer.network, Some(before.into()));
+    assert_eq!(answer.network, Some(before));
 }
 
 #[test]
@@ -4369,7 +4363,7 @@ fn network_twin_answer_keeps_a_done_code_when_the_row_vanishes() {
     assert_eq!(
         answer.unwrap(),
         Response {
-            network: Some(before.into()),
+            network: Some(before),
             ..response
         }
     );
@@ -4393,7 +4387,7 @@ fn network_twin_answer_uses_the_new_row_and_moves_the_fleet_record() {
     let answer = twin_answer(Ok(response), false, Some(before), Some(after.clone())).unwrap();
     after.version = Some(7);
     after.founder = Some("c".repeat(64));
-    assert_eq!(answer.network, Some(after.into()));
+    assert_eq!(answer.network, Some(after));
     assert!(answer.fleet.is_none());
     assert!(answer.ok);
 }
@@ -4436,19 +4430,16 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
         answer,
         Response {
             fleet: None,
-            network: Some(
-                radio_client::NetworkInfo {
-                    id: "b".repeat(64),
-                    name: "birch".into(),
-                    scope: "personal".into(),
-                    state: "member".into(),
-                    work_together: false,
-                    version: Some(7),
-                    founder: Some("c".repeat(64)),
-                    admitters: None,
-                }
-                .into()
-            ),
+            network: Some(radio_client::NetworkInfo {
+                id: "b".repeat(64),
+                name: "birch".into(),
+                scope: "personal".into(),
+                state: "member".into(),
+                work_together: false,
+                version: Some(7),
+                founder: Some("c".repeat(64)),
+                admitters: None,
+            }),
             ..response
         }
     );
@@ -4483,7 +4474,7 @@ fn scoped_network_init_has_own_files_and_preserves_personal_bytes() {
                 )
                 .unwrap();
             assert!(answer.ok);
-            let network = answer.network.unwrap().into_info().unwrap();
+            let network = answer.network.unwrap();
             assert_eq!(network.name, "orchard");
             assert_eq!(network.scope, scope);
             assert_eq!(network.state, "member");
@@ -4674,10 +4665,7 @@ fn network_init_personal_scope_keeps_the_personal_paths() {
     let answer = server
         .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":"personal"}))
         .unwrap();
-    assert_eq!(
-        answer.network.unwrap().into_info().unwrap().scope,
-        "personal"
-    );
+    assert_eq!(answer.network.unwrap().scope, "personal");
     assert_eq!(
         Path::new(answer.recovery_file.as_ref().unwrap()),
         link.canonicalize().unwrap().join("recovery.key")
@@ -4699,14 +4687,14 @@ fn scoped_network_can_be_remarked_and_unknown_id_is_refused() {
             serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
         )
         .unwrap();
-    let id = initial.network.unwrap().into_info().unwrap().id;
+    let id = initial.network.unwrap().id;
     for scope in ["external", "internal"] {
         let response = server
             .dispatch(
                 serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope}),
             )
             .unwrap();
-        assert_eq!(response.network.unwrap().into_info().unwrap().scope, scope);
+        assert_eq!(response.network.unwrap().scope, scope);
         let rows = server.fleet_db().unwrap().networks().unwrap();
         assert_eq!(rows[0].scope.as_str(), scope);
     }
@@ -4894,8 +4882,6 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
         .unwrap()
         .network
         .unwrap()
-        .into_info()
-        .unwrap()
         .id;
     let node_before = fs::read(link.join("node.key")).unwrap();
     let recovery_before = fs::read(link.join("recovery.key")).unwrap();
@@ -4907,25 +4893,17 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
         .unwrap()
         .network
         .unwrap()
-        .into_info()
-        .unwrap()
         .id;
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network,"uses":3}))
         .unwrap();
-    assert_eq!(
-        created.network.as_ref().unwrap().as_info().unwrap().id,
-        network
-    );
+    assert_eq!(created.network.as_ref().unwrap().id, network);
     let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
     assert_eq!(code.network, network);
     let listed = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
         .unwrap();
-    assert_eq!(
-        listed.network.as_ref().unwrap().as_info().unwrap().id,
-        network
-    );
+    assert_eq!(listed.network.as_ref().unwrap().id, network);
     let codes = listed.codes.unwrap();
     assert_eq!(codes.len(), 1);
     assert_eq!(codes[0].uses, 3);
@@ -4933,7 +4911,7 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
     assert_eq!(Some(codes[0].expires_at), created.expires_at);
     let revoked = server.dispatch(serde_json::json!({"v":1,"op":"network_code_revoke","network":network,"id":codes[0].id})).unwrap();
     assert_eq!(revoked.removed, Some(true));
-    assert_eq!(revoked.network.unwrap().into_info().unwrap().id, network);
+    assert_eq!(revoked.network.unwrap().id, network);
     assert!(
         server
             .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
@@ -5052,8 +5030,6 @@ fn scoped_network_code_ops_refuse_missing_store_or_key() {
             )
             .unwrap()
             .network
-            .unwrap()
-            .into_info()
             .unwrap()
             .id;
         let store = radio_link::fleet_db::network_store_path(&db_path, &network).unwrap();
@@ -5247,15 +5223,34 @@ fn room_network_ops_require_opt_in() {
             server.dispatch(request.clone()).unwrap_err(),
             "no such room"
         );
-        // An unregistered caller or invalid limit must not reveal a hidden room.
-        let mut invalid = request.clone();
-        if invalid.get("author").is_some() {
-            invalid["author"] = serde_json::json!({"kind":"helper","name":"stranger"});
+        // Hidden and missing rooms must refuse every input in the same order.
+        for author in [
+            author.clone(),
+            serde_json::json!({"kind":"helper","name":"stranger"}),
+        ] {
+            for (field, value) in [
+                ("unchanged", serde_json::Value::Null),
+                ("body", serde_json::json!("")),
+                ("key", serde_json::json!("bad key")),
+                ("time_box", serde_json::json!("bad box")),
+                ("limit", serde_json::json!(0)),
+            ] {
+                let mut hidden = request.clone();
+                if hidden.get("author").is_some() {
+                    hidden["author"] = author.clone();
+                }
+                if hidden.get(field).is_some() || (field == "limit" && hidden["op"] == "read") {
+                    hidden[field] = value;
+                }
+                let mut missing = hidden.clone();
+                missing["room"] = serde_json::json!("missing-room");
+                assert_eq!(
+                    server.dispatch(hidden.clone()),
+                    server.dispatch(missing),
+                    "{hidden}"
+                );
+            }
         }
-        if invalid["op"] == "read" {
-            invalid["limit"] = serde_json::json!(0);
-        }
-        assert_eq!(server.dispatch(invalid).unwrap_err(), "no such room");
         request["networks"] = serde_json::json!(true);
         if request["op"] == "deliberation_result" {
             assert_eq!(
@@ -5263,13 +5258,23 @@ fn room_network_ops_require_opt_in() {
                 "no round has finished yet"
             );
         } else {
-            assert!(
-                server.dispatch(request.clone()).unwrap().ok,
-                "{}",
-                request["op"]
-            );
+            let answer = serde_json::to_value(server.dispatch(request.clone()).unwrap()).unwrap();
+            assert_eq!(answer["room_network"], network, "{}", request["op"]);
+            assert_eq!(answer["room_scope"], "internal", "{}", request["op"]);
+            assert!(answer.get("network").is_none());
+            assert!(answer.get("scope").is_none());
         }
     }
+    let result = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"deliberation_result","room":"panel","networks":true
+            }))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["room_network"], network);
+    assert_eq!(result["room_scope"], "internal");
     assert_eq!(server.store.since("panel", 0, 500).unwrap().len(), 4);
 }
 
@@ -5351,8 +5356,8 @@ fn room_network_listing_and_reads_label_only_when_opted_in() {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(read["network"], row["network"]);
-        assert_eq!(read["scope"], row["scope"]);
+        assert_eq!(read["room_network"], row["network"]);
+        assert_eq!(read["room_scope"], row["scope"]);
         assert_eq!(
             row["scope"],
             match row["id"].as_str().unwrap() {
@@ -5399,8 +5404,8 @@ fn room_network_unknown_scope_and_paging() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(read["network"], network);
-    assert_eq!(read["scope"], "unknown");
+    assert_eq!(read["room_network"], network);
+    assert_eq!(read["room_scope"], "unknown");
     let listed = serde_json::to_value(
         server
             .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true,"limit":1}))
@@ -5408,4 +5413,36 @@ fn room_network_unknown_scope_and_paging() {
     )
     .unwrap();
     assert_eq!(listed["rooms"][0]["scope"], "unknown");
+}
+
+#[test]
+fn room_network_opening_normalizes_store_errors() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let blocked = fixture.0.join("blocked");
+    fs::write(&blocked, b"file").unwrap();
+    server.fleet_db_path = Some(blocked.join("fleet.db"));
+    for op in ["create_room", "deliberation_convene"] {
+        assert_eq!(
+            server
+                .dispatch(room_network_open(op, "garden", &"ab".repeat(32)))
+                .unwrap_err(),
+            "the network folder is not usable"
+        );
+    }
+}
+
+#[test]
+fn room_network_listing_local_needs_no_index() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server.link_dir = None;
+    server.fleet_db_path = None;
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true}))
+        .unwrap();
+    let rooms = answer.rooms.unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].network.as_deref(), Some("local"));
+    assert_eq!(rooms[0].scope.as_deref(), Some("local"));
 }

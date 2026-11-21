@@ -410,10 +410,13 @@ pub struct Response {
     pub fleet: Option<Fleet>,
     /// The network named by the operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<NetworkValue>,
-    /// A room network's scope, present on opted-in reads only.
+    pub network: Option<NetworkInfo>,
+    /// The room's immutable network id, present only with network opt-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    pub room_network: Option<String>,
+    /// The room network's scope, present only with network opt-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_scope: Option<String>,
     /// This computer's networks, personal first, then by name and id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub networks: Option<Vec<NetworkInfo>>,
@@ -566,35 +569,6 @@ pub struct Delivery {
     pub size: u64,
     /// When the arrival was recorded, in seconds since the Unix epoch.
     pub at: f64,
-}
-
-/// The network object on network operations, or its id on an opted-in room read.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum NetworkValue {
-    Info(NetworkInfo),
-    Id(String),
-}
-impl NetworkValue {
-    /// Reads the network-operation form, when present.
-    pub fn as_info(&self) -> Option<&NetworkInfo> {
-        match self {
-            Self::Info(info) => Some(info),
-            Self::Id(_) => None,
-        }
-    }
-    /// Takes the network-operation form, when present.
-    pub fn into_info(self) -> Option<NetworkInfo> {
-        match self {
-            Self::Info(info) => Some(info),
-            Self::Id(_) => None,
-        }
-    }
-}
-impl From<NetworkInfo> for NetworkValue {
-    fn from(info: NetworkInfo) -> Self {
-        Self::Info(info)
-    }
 }
 
 /// A room returned by the daemon.

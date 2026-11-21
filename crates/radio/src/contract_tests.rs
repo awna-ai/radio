@@ -49,7 +49,7 @@ fn link_replay_major_one_contract() {
                 .to_str()
                 .unwrap()
                 .split_once('-')
-                .is_some_and(|(number, _)| matches!(number, "78" | "79" | "80"))
+                .is_some_and(|(number, _)| matches!(number, "78" | "79" | "80" | "81"))
         });
     let (network, legacy): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(fixture, _)| {
         fixture["request"]["op"]
@@ -90,7 +90,7 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
                 serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
             )
             .unwrap();
-        network_id = Some(answer.network.unwrap().into_info().unwrap().id);
+        network_id = Some(answer.network.unwrap().id);
     }
     let connections = fixtures.len();
     let worker = thread::spawn(move || {
@@ -142,12 +142,13 @@ fn room_network_contract_fixtures_in_process() {
             serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
         )
         .unwrap();
-    let network = answer.network.unwrap().into_info().unwrap().id;
+    let network = answer.network.unwrap().id;
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/v1"));
     for name in [
         "78-create_room_network.json",
         "79-list_rooms_networks.json",
         "80-read_network_room_hidden.json",
+        "81-read_network_room_labelled.json",
     ] {
         let fixture: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
         let mut request = fixture["request"].clone();

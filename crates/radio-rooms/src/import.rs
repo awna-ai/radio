@@ -214,8 +214,17 @@ impl RoomStore {
         for room in rooms {
             let room = room.map_err(|_| READ_SOURCE)?;
             let cleaned_room = clean_room(&room.id, &room.home, &room.title, room.created);
-            let valid_room = cleaned_room.is_ok();
-            if let Ok((home, title, created)) = cleaned_room {
+            let network_room: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND network != 'local')",
+                    [&room.id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| UNWRITABLE)?;
+            let valid_room = cleaned_room.is_ok() && !network_room;
+            if network_room {
+                report.skipped += 1;
+            } else if let Ok((home, title, created)) = cleaned_room {
                 let added = tx.execute("INSERT INTO rooms (id, home, title, created) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING", params![room.id, home, title, created])
                     .map_err(|_| UNWRITABLE)?;
                 if added == 1 {

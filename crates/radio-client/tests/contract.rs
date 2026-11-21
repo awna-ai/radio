@@ -203,8 +203,8 @@ fn room_network_contract_round_trips() {
         assert!(serde_json::from_value::<Request>(value).is_err());
     }
     for value in [
-        json!({"ok":true,"messages":[],"network":"local","scope":"local"}),
-        json!({"ok":true,"messages":[],"network":"ab".repeat(32),"scope":"internal"}),
+        json!({"ok":true,"messages":[],"room_network":"local","room_scope":"local"}),
+        json!({"ok":true,"messages":[],"room_network":"ab".repeat(32),"room_scope":"internal"}),
         json!({"ok":true,"rooms":[{"id":"orchard","home":"node-a","title":"Orchard","created":1.0,"last_seq":0,"network":"local","scope":"local"}]}),
     ] {
         let response: Response = serde_json::from_value(value.clone()).unwrap();

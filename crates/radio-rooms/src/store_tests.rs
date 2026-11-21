@@ -2920,3 +2920,45 @@ fn rooms_keep_the_network_they_are_opened_with() {
         ]
     );
 }
+
+#[test]
+fn import_never_merges_into_a_network_room() {
+    let source = Store::new("import-source");
+    let _source = import_source(&source, 2);
+    let target = Store::new("import-target");
+    let mut store = target.open();
+    let network = "ab".repeat(32);
+    store
+        .create_room("porch", "node-a", "Here", 0.0, &network)
+        .unwrap();
+    store
+        .post("porch", "node-a", &Author::human("Wren"), "kept", 1.0)
+        .unwrap();
+    store
+        .set_status(
+            "porch",
+            "busy",
+            "Kept",
+            "node-a",
+            &Author::human("Wren"),
+            None,
+            2.0,
+        )
+        .unwrap();
+    let room = store.room("porch").unwrap();
+    let messages = store.tail("porch", 10).unwrap();
+    let statuses = store.status("porch", 10.0).unwrap();
+    assert_eq!(
+        store.import_rooms(&source.path(), 10.0),
+        imported(1, 0, 1, 0, 4)
+    );
+    assert_eq!(store.room("porch").unwrap(), room);
+    assert_eq!(store.tail("porch", 10).unwrap(), messages);
+    assert_eq!(store.status("porch", 10.0).unwrap(), statuses);
+    assert_eq!(store.room("yard").unwrap().unwrap().network, "local");
+    assert_eq!(store.tail("yard", 10).unwrap().len(), 1);
+    assert_eq!(
+        store.import_rooms(&source.path(), 11.0),
+        Ok(Import::AlreadyImported)
+    );
+}

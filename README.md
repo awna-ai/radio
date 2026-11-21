@@ -285,12 +285,15 @@ unknown id `no such network`, and a left network `that network was left`.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean
-that defaults to `false`. Without `networks: true`, a network room answers `no such room` before
-other room checks, and listings contain only local rooms. With it, every `list_rooms` entry and
-the top level of `read` carry `network` and `scope`: `local` for a local room, otherwise
-`personal`, `internal` or `external` from the index, or `unknown` if the index no longer holds
-that network. Local answers without the opt-in keep their existing shape. Rooms are not yet
-carried between computers (CN3.2); making rooms read only after leaving follows in CN1.2d.
+that defaults to `false`. Without `networks: true`, a network room answers exactly as a missing
+room, at the same point in each op's checks, and listings contain only local rooms. With it,
+every `list_rooms` entry carries `network` and `scope`; every successful existing-room answer
+carries top-level `room_network` and `room_scope`. The id is `local` for a local room, and its
+scope is `local`, otherwise `personal`, `internal` or `external` from the index, or `unknown`
+if the index no longer holds that network. Local answers without the opt-in keep their existing
+shape. Room ids are shared across networks, so opening an id another network's room holds is
+refused even when that room is not shown. Rooms are not yet carried between computers;
+making rooms read only after leaving comes in a later minor.
 
 ### This computer and its network
 
@@ -587,6 +590,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio hello` | `hello` |
 | `radio id` | `id` |
 | `radio register --app <app> --app-version <version> --member <kind>:<name>` (repeat `--member`; none clears the list) | `register` |
+| Room commands below | Local rooms only; use the socket to opt in to network rooms. |
 | `radio room create <room> --title <title>` | `create_room` |
 | `radio rooms [--after <room>] [--limit <n>]` | `list_rooms` |
 | `radio post <room> --as <kind>:<name> --body <text>`, or `--body-file <path>` (`-` reads stdin) | `post` |
