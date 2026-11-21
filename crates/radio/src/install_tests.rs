@@ -1291,7 +1291,9 @@ fn a_failed_upgrade_restores_the_rooms_store() {
     let path = f.paths().rooms;
     {
         let mut store = radio_rooms::RoomStore::open(&path).unwrap();
-        store.create_room("porch", "node-a", "Porch", 1.0).unwrap();
+        store
+            .create_room("porch", "node-a", "Porch", 1.0, "local")
+            .unwrap();
         store
             .post(
                 "porch",

@@ -26,7 +26,9 @@ impl Store {
 
     fn room(&self) -> RoomStore {
         let mut store = self.open();
-        store.create_room("room", "node-a", "Room", 1.0).unwrap();
+        store
+            .create_room("room", "node-a", "Room", 1.0, "local")
+            .unwrap();
         store
     }
 }
@@ -126,11 +128,25 @@ fn rooms_check_ids_and_clean_titles() {
     let fixture = Store::new("rooms");
     let mut store = fixture.open();
     for id in ["", "a/b", "two words", "é", &"a".repeat(65)] {
-        assert!(store.create_room(id, "node-a", "Room", 1.0).is_err());
+        assert!(
+            store
+                .create_room(id, "node-a", "Room", 1.0, "local")
+                .is_err()
+        );
     }
-    assert!(store.create_room("empty", "node-a", "\0\t ", 1.0).is_err());
+    assert!(
+        store
+            .create_room("empty", "node-a", "\0\t ", 1.0, "local")
+            .is_err()
+    );
     store
-        .create_room("A.z_9-", "node-a", &format!("\0{}", "t".repeat(121)), 1.0)
+        .create_room(
+            "A.z_9-",
+            "node-a",
+            &format!("\0{}", "t".repeat(121)),
+            1.0,
+            "local",
+        )
         .unwrap();
     let title: String = store
         .conn
@@ -141,7 +157,7 @@ fn rooms_check_ids_and_clean_titles() {
     assert_eq!(title, format!("{}…", "t".repeat(120)));
     assert!(
         store
-            .create_room("A.z_9-", "node-a", "Duplicate", 2.0)
+            .create_room("A.z_9-", "node-a", "Duplicate", 2.0, "local")
             .is_err()
     );
 }
@@ -150,7 +166,9 @@ fn rooms_check_ids_and_clean_titles() {
 fn posts_sequence_per_room_and_preserve_authors_and_times() {
     let fixture = Store::new("posts");
     let mut store = fixture.room();
-    store.create_room("other", "node-b", "Other", 1.0).unwrap();
+    store
+        .create_room("other", "node-b", "Other", 1.0, "local")
+        .unwrap();
     for seq in 1..=3 {
         assert_eq!(
             store.post("room", "node-a", &author(), "hello", seq as f64),
@@ -508,7 +526,7 @@ fn names_are_bounded_for_every_field() {
         let fixture = Store::new("names");
         let mut store = fixture.room();
         let results = [
-            store.create_room("other", text, "Other", 1.0),
+            store.create_room("other", text, "Other", 1.0, "local"),
             store.post("room", text, &author(), "hi", 1.0).map(|_| ()),
             store
                 .post("room", "node-a", &Author::member("helper", text), "hi", 1.0)
@@ -544,7 +562,7 @@ fn names_are_cleaned_before_storage() {
     let fixture = Store::new("clean-names");
     let mut store = fixture.open();
     store
-        .create_room("room", " \0node-a\0 ", "Room", 1.0)
+        .create_room("room", " \0node-a\0 ", "Room", 1.0, "local")
         .unwrap();
     store
         .post(
@@ -606,7 +624,9 @@ fn names_replace_inner_newlines_and_tabs_before_storage() {
     for text in ["mi\nmi", "mi\tmi"] {
         let fixture = Store::new("single-line-names");
         let mut store = fixture.open();
-        store.create_room("room", text, "Room", 1.0).unwrap();
+        store
+            .create_room("room", text, "Room", 1.0, "local")
+            .unwrap();
         for author in [Author::member("helper", text), Author::human(text)] {
             store.post("room", text, &author, "hi", 1.0).unwrap();
         }
@@ -645,7 +665,7 @@ fn times_must_be_finite_at_every_boundary() {
         let fixture = Store::new("times");
         let mut store = fixture.room();
         actual.extend([
-            store.create_room("other", "node-a", "Other", at),
+            store.create_room("other", "node-a", "Other", at, "local"),
             store
                 .post("room", "node-a", &author(), "hi", at)
                 .map(|_| ()),
@@ -883,13 +903,16 @@ fn ensure_room_creates_once_and_rooms_list_with_their_last_number() {
         Ok(false)
     );
     assert!(store.ensure_room("a/b", "node-a", "Bad", 1.0).is_err());
-    store.create_room("room", "node-b", "Room", 3.0).unwrap();
+    store
+        .create_room("room", "node-b", "Room", 3.0, "local")
+        .unwrap();
     store.post("room", "node-b", &author(), "hi", 4.0).unwrap();
     store.post("room", "node-b", &author(), "hi", 5.0).unwrap();
     assert_eq!(
         store.rooms(None, READ_MAX).unwrap(),
         [
             RoomRow {
+                network: "local".into(),
                 id: "room".into(),
                 home: "node-b".into(),
                 title: "Room".into(),
@@ -897,6 +920,7 @@ fn ensure_room_creates_once_and_rooms_list_with_their_last_number() {
                 last_seq: 2,
             },
             RoomRow {
+                network: "local".into(),
                 id: "z-node-a".into(),
                 home: "node-a".into(),
                 title: "Room room on node-a".into(),
@@ -1002,6 +1026,7 @@ fn check_earlier(version: usize) {
     assert_eq!(
         store.rooms(None, READ_MAX).unwrap(),
         [RoomRow {
+            network: "local".into(),
             id: "room".into(),
             home: "node-a".into(),
             title: "Room".into(),
@@ -1333,7 +1358,9 @@ fn register_replaces_lists_per_app() {
     let mut store = fixture.open();
     assert_eq!(store.is_member(&raw), Ok(true));
     assert_eq!(store.is_member(&other), Ok(true));
-    store.create_room("room", "node-a", "Room", 1.0).unwrap();
+    store
+        .create_room("room", "node-a", "Room", 1.0, "local")
+        .unwrap();
     store.post("room", "node-a", &raw, "hi", 1.0).unwrap();
     assert_eq!(store.tail("room", 1).unwrap()[0].author.name, "jun iper");
 }
@@ -1490,7 +1517,7 @@ fn room_pages_are_bounded_and_ordered() {
     let mut store = fixture.open();
     for i in (0..501).rev() {
         store
-            .create_room(&format!("r{i:03}"), "node-a", "Room", 1.0)
+            .create_room(&format!("r{i:03}"), "node-a", "Room", 1.0, "local")
             .unwrap();
     }
     let first = store.rooms(None, usize::MAX).unwrap();
@@ -1587,13 +1614,13 @@ fn creating_an_existing_room_names_the_conflict_and_preserves_it() {
     let mut store = fixture.room();
     let before = store.room("room").unwrap();
     assert_eq!(
-        store.create_room("room", "node-b", "Changed", 2.0),
+        store.create_room("room", "node-b", "Changed", 2.0, "local"),
         Err("the room already exists".into())
     );
     assert_eq!(store.room("room").unwrap(), before);
     store.conn().execute_batch("CREATE TRIGGER refuse_room BEFORE INSERT ON rooms BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
     assert_eq!(
-        store.create_room("other", "node-a", "Other", 2.0),
+        store.create_room("other", "node-a", "Other", 2.0, "local"),
         Err(UNWRITABLE.into())
     );
 }
@@ -1714,6 +1741,7 @@ fn imports_rooms_messages_and_status_into_an_empty_store() {
         store.rooms(None, READ_MAX).unwrap(),
         [
             RoomRow {
+                network: "local".into(),
                 id: "porch".into(),
                 home: "node-b".into(),
                 title: "Porch".into(),
@@ -1721,6 +1749,7 @@ fn imports_rooms_messages_and_status_into_an_empty_store() {
                 last_seq: 2
             },
             RoomRow {
+                network: "local".into(),
                 id: "yard".into(),
                 home: "node-c".into(),
                 title: "Yard".into(),
@@ -1841,7 +1870,9 @@ fn rooms_that_exist_here_are_merged_after_this_stores_messages() {
     conn.execute_batch("INSERT INTO messages VALUES ('porch', 8, 'node-b', 'human', 'Wren', 'middle', 3.0, NULL, 'post');").unwrap();
     let target = Store::new("import-target");
     let mut store = target.open();
-    store.create_room("porch", "node-a", "Here", 0.0).unwrap();
+    store
+        .create_room("porch", "node-a", "Here", 0.0, "local")
+        .unwrap();
     store
         .post("porch", "node-a", &Author::human("Wren"), "first", 1.0)
         .unwrap();
@@ -2132,10 +2163,10 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations;").unwrap();
+    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
     drop(store);
     let store = target.open();
-    assert_eq!(schema_version(store.conn()), Ok(5));
+    assert_eq!(schema_version(store.conn()), Ok(6));
     assert_eq!(store.tail("room", 10).unwrap()[0].body, "kept");
     assert_eq!(import_count(&store), 0);
 }
@@ -2448,7 +2479,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
         .unwrap();
     let rooms = store.rooms(None, READ_MAX).unwrap();
     let messages = store.tail("room", 10).unwrap();
-    assert_eq!(schema_version(store.conn()), Ok(5));
+    assert_eq!(schema_version(store.conn()), Ok(6));
     let snapshot = fixture.0.join("snapshot.db");
     assert_eq!(snapshot_store(&fixture.path(), &snapshot), Ok(()));
     assert_eq!(
@@ -2457,7 +2488,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
     );
     store
         .conn()
-        .execute_batch("UPDATE schema_version SET version = 6; DELETE FROM rooms")
+        .execute_batch("UPDATE schema_version SET version = 7; DELETE FROM rooms")
         .unwrap();
     drop(store);
     assert_eq!(
@@ -2482,7 +2513,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
         );
     }
     let restored = fixture.open();
-    assert_eq!(schema_version(restored.conn()), Ok(5));
+    assert_eq!(schema_version(restored.conn()), Ok(6));
     assert_eq!(restored.rooms(None, READ_MAX).unwrap(), rooms);
     assert_eq!(restored.tail("room", 10).unwrap(), messages);
 }
@@ -2668,19 +2699,21 @@ fn registered_tracks_apps_even_without_members() {
 fn deliberation_records_open_their_room_and_change_only_with_a_turn() {
     let dir = Store::new("deliberation");
     let mut store = dir.open();
-    store.create_room("plain", "node-a", "Plain", 1.0).unwrap();
     store
-        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 2.0)
+        .create_room("plain", "node-a", "Plain", 1.0, "local")
+        .unwrap();
+    store
+        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 2.0, "local")
         .unwrap();
     assert_eq!(
         store
-            .create_deliberation("council", "node-a", "Again", "{}", 3.0)
+            .create_deliberation("council", "node-a", "Again", "{}", 3.0, "local")
             .unwrap_err(),
         "the room already exists"
     );
     assert_eq!(
         store
-            .create_deliberation("plain", "node-a", "Plain", "{}", 3.0)
+            .create_deliberation("plain", "node-a", "Plain", "{}", 3.0, "local")
             .unwrap_err(),
         "the room already exists"
     );
@@ -2722,9 +2755,11 @@ fn deliberation_records_open_their_room_and_change_only_with_a_turn() {
 fn a_record_is_replaced_without_a_post_only_in_a_deliberation() {
     let dir = Store::new("deliberation-replace");
     let mut store = dir.open();
-    store.create_room("plain", "node-a", "Plain", 1.0).unwrap();
     store
-        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 2.0)
+        .create_room("plain", "node-a", "Plain", 1.0, "local")
+        .unwrap();
+    store
+        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 2.0, "local")
         .unwrap();
     store.replace_deliberation("council", "{\"r\":1}").unwrap();
     assert_eq!(
@@ -2744,7 +2779,7 @@ fn a_turn_whose_post_fails_keeps_the_old_record() {
     let dir = Store::new("deliberation-atomic");
     let mut store = dir.open();
     store
-        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 1.0)
+        .create_deliberation("council", "node-a", "Council", "{\"r\":0}", 1.0, "local")
         .unwrap();
     store
         .conn()
@@ -2761,5 +2796,127 @@ fn a_turn_whose_post_fails_keeps_the_old_record() {
     assert_eq!(
         store.deliberation("council").unwrap().as_deref(),
         Some("{\"r\":0}")
+    );
+}
+
+#[test]
+fn network_migration_keeps_existing_rooms_local() {
+    let fixture = Store::new("network-migration");
+    fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+    let conn = Connection::open(fixture.path()).unwrap();
+    for version in 0..5 {
+        conn.execute_batch(&migration_sql(version)).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO schema_version VALUES (5);
+        INSERT INTO rooms VALUES ('porch', 'node-a', 'Porch', 1.0);
+        INSERT INTO rooms VALUES ('yard', 'node-b', 'Yard', 2.0);",
+    )
+    .unwrap();
+    drop(conn);
+    let store = fixture.open();
+    let networks: Vec<String> = store
+        .conn()
+        .prepare("SELECT network FROM rooms ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(networks, ["local", "local"]);
+    assert_eq!(schema_version(store.conn()), Ok(6));
+}
+
+#[test]
+fn room_network_rejects_invalid_values() {
+    let fixture = Store::new("network-invalid");
+    let store = fixture.open();
+    for network in [
+        "",
+        "remote",
+        &"a".repeat(63),
+        &"a".repeat(65),
+        &"A".repeat(64),
+        &format!("{}g", "a".repeat(63)),
+    ] {
+        assert!(store.conn().execute("INSERT INTO rooms (id, home, title, created, network) VALUES ('room', 'node-a', 'Room', 1.0, ?1)", [network]).is_err(), "{network}");
+    }
+    assert!(store.rooms(None, READ_MAX).unwrap().is_empty());
+}
+
+#[test]
+fn room_network_is_immutable() {
+    let fixture = Store::new("network-immutable");
+    let store = fixture.room();
+    for network in ["local", &"a".repeat(64)] {
+        let error = store
+            .conn()
+            .execute("UPDATE rooms SET network = ?1 WHERE id = 'room'", [network])
+            .unwrap_err();
+        assert!(error.to_string().contains("the room network cannot change"));
+    }
+    let network: String = store
+        .conn()
+        .query_row("SELECT network FROM rooms WHERE id = 'room'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(network, "local");
+    store
+        .conn()
+        .execute(
+            "UPDATE rooms SET title = 'Another title' WHERE id = 'room'",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn rooms_keep_the_network_they_are_opened_with() {
+    let fixture = Store::new("network-create");
+    let network = "a".repeat(64);
+    let mut store = fixture.open();
+    store
+        .create_room("plain", "node-a", "Plain", 1.0, &network)
+        .unwrap();
+    store
+        .create_deliberation("council", "node-a", "Council", "{}", 2.0, &network)
+        .unwrap();
+    store
+        .ensure_room("imported", "node-a", "Imported", 3.0)
+        .unwrap();
+    drop(store);
+    let store = fixture.open();
+    for id in ["council", "plain"] {
+        let stored: String = store
+            .conn()
+            .query_row("SELECT network FROM rooms WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, network);
+        assert_eq!(store.room(id).unwrap().unwrap().network, network);
+    }
+    let local: String = store
+        .conn()
+        .query_row(
+            "SELECT network FROM rooms WHERE id = 'imported'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local, "local");
+    assert_eq!(
+        store
+            .rooms(None, READ_MAX)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.id, row.network))
+            .collect::<Vec<_>>(),
+        [
+            ("council".into(), network.clone()),
+            ("imported".into(), "local".into()),
+            ("plain".into(), network)
+        ]
     );
 }

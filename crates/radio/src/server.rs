@@ -471,6 +471,7 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
+        self.require_room_visibility(&request)?;
         let mut response = success();
         match request {
             Request::Hello {} => {
@@ -749,26 +750,62 @@ impl Server {
                 let members: Vec<_> = members.into_iter().map(author).collect();
                 self.store.register(&app, &app_version, &members, now)?;
             }
-            Request::ListRooms { after, limit } => {
+            Request::ListRooms {
+                after,
+                limit,
+                networks,
+            } => {
                 if limit.is_some_and(|limit| limit == 0 || limit as usize > READ_MAX) {
                     return Err("not a limit".into());
                 }
-                response.rooms = Some(
-                    self.store
-                        .rooms(after.as_deref(), limit.unwrap_or(500) as usize)?
-                        .into_iter()
-                        .map(|row| Room {
+                let limit = limit.unwrap_or(500) as usize;
+                let mut cursor = after;
+                let mut rooms = Vec::new();
+                // Filter before applying the page limit, so hidden rooms cannot shorten a page.
+                while rooms.len() < limit {
+                    let page = self.store.rooms(cursor.as_deref(), READ_MAX)?;
+                    let finished = page.len() < READ_MAX;
+                    for row in page {
+                        cursor = Some(row.id.clone());
+                        if !networks && row.network != "local" {
+                            continue;
+                        }
+                        let scope = if networks {
+                            Some(self.room_scope(&row.network)?)
+                        } else {
+                            None
+                        };
+                        rooms.push(Room {
                             id: row.id,
                             home: row.home,
                             title: row.title,
                             created: row.created,
                             last_seq: row.last_seq,
-                        })
-                        .collect(),
-                );
+                            network: networks.then_some(row.network),
+                            scope,
+                        });
+                        if rooms.len() == limit {
+                            break;
+                        }
+                    }
+                    if finished {
+                        break;
+                    }
+                }
+                response.rooms = Some(rooms);
             }
-            Request::Read { room, since, limit } => {
+            Request::Read {
+                room,
+                since,
+                limit,
+                networks,
+            } => {
                 self.require_room(&room)?;
+                if networks {
+                    let row = self.store.room(&room)?.ok_or("no such room")?;
+                    response.scope = Some(self.room_scope(&row.network)?);
+                    response.network = Some(radio_client::NetworkValue::Id(row.network));
+                }
                 if limit.is_some_and(|limit| limit == 0 || limit as usize > READ_MAX) {
                     return Err("not a limit".into());
                 }
@@ -793,7 +830,7 @@ impl Server {
                         .collect(),
                 );
             }
-            Request::Status { room } => {
+            Request::Status { room, .. } => {
                 self.require_room(&room)?;
                 response.status = Some(
                     self.store
@@ -809,10 +846,19 @@ impl Server {
                         .collect(),
                 );
             }
-            Request::CreateRoom { room, title } => {
-                self.store.create_room(&room, &self.host, &title, now)?;
+            Request::CreateRoom {
+                room,
+                title,
+                network,
+            } => {
+                let network = network.as_deref().unwrap_or("local");
+                self.require_room_network(network)?;
+                self.store
+                    .create_room(&room, &self.host, &title, now, network)?;
             }
-            Request::Post { room, author, body } => {
+            Request::Post {
+                room, author, body, ..
+            } => {
                 let author = self.member(author)?;
                 let seq = self.store.post(&room, &self.host, &author, &body, now)?;
                 response.seq = Some(seq);
@@ -823,6 +869,7 @@ impl Server {
                 line,
                 author,
                 expires_at,
+                ..
             } => {
                 let author = self.member(author)?;
                 let seq = self
@@ -838,7 +885,10 @@ impl Server {
                 n,
                 seats,
                 time_box,
+                network,
             } => {
+                let network = network.as_deref().unwrap_or("local");
+                self.require_room_network(network)?;
                 self.member(author)?;
                 let seats = seats
                     .into_iter()
@@ -852,9 +902,12 @@ impl Server {
                     &title,
                     &record.to_json()?,
                     now,
+                    network,
                 )?;
             }
-            Request::DeliberationTurn { room, author, body } => {
+            Request::DeliberationTurn {
+                room, author, body, ..
+            } => {
                 let author = self.seat(author)?;
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
@@ -870,10 +923,10 @@ impl Server {
                 )?);
                 response.deliberation = Some(record.view());
             }
-            Request::DeliberationState { room } => {
+            Request::DeliberationState { room, .. } => {
                 response.deliberation = Some(self.deliberation(&room, now)?.view());
             }
-            Request::DeliberationResult { room } => {
+            Request::DeliberationResult { room, .. } => {
                 let (result, markdown) = self.deliberation(&room, now)?.result()?;
                 response.result = Some(result);
                 response.markdown = Some(markdown);
@@ -882,6 +935,7 @@ impl Server {
                 room,
                 author,
                 time_box,
+                ..
             } => {
                 self.member(author)?;
                 TimeBox::parse(&time_box).map_err(|_| TIME_BOX)?;
@@ -890,14 +944,16 @@ impl Server {
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
             }
-            Request::DeliberationStep { room, author } => {
+            Request::DeliberationStep { room, author, .. } => {
                 let author = self.seat(author)?;
                 let mut record = self.deliberation(&room, now)?;
                 record.step(&author)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
             }
-            Request::StatusClear { room, key, author } => {
+            Request::StatusClear {
+                room, key, author, ..
+            } => {
                 let author = self.member(author)?;
                 let seq = self
                     .store
@@ -1049,9 +1105,9 @@ impl Server {
                     return Err("a network's scope is internal or external".into());
                 }
                 return Ok(Response {
-                    network: Some(network_info(
-                        self.fleet_db()?.set_network_scope(&network, scope)?,
-                    )),
+                    network: Some(
+                        network_info(self.fleet_db()?.set_network_scope(&network, scope)?).into(),
+                    ),
                     ..success()
                 });
             }
@@ -1076,7 +1132,7 @@ impl Server {
                     let (code, row) =
                         db.create_network_code(&key, name.as_deref(), ttl, uses, now)?;
                     return Ok(Response {
-                        network: Some(info),
+                        network: Some(info.into()),
                         code: Some(code.encode()),
                         code_id: Some(row.id),
                         expires_at: Some(row.expires_at),
@@ -1104,7 +1160,7 @@ impl Server {
                         })
                         .collect();
                     return Ok(Response {
-                        network: Some(info),
+                        network: Some(info.into()),
                         codes: Some(codes),
                         ..success()
                     });
@@ -1116,7 +1172,7 @@ impl Server {
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
                     return Ok(Response {
-                        network: Some(info),
+                        network: Some(info.into()),
                         removed: Some(db.revoke_code(&id, now)?),
                         ..success()
                     });
@@ -1202,7 +1258,7 @@ impl Server {
         network.version = Some(record.body.version);
         network.admitters = Some(record.body.admitters);
         Ok(Response {
-            network: Some(network),
+            network: Some(network.into()),
             ..success()
         })
     }
@@ -1273,7 +1329,7 @@ impl Server {
             network.version = Some(record.body.version);
             network.founder = Some(record.body.founder);
             Ok(Response {
-                network: Some(network),
+                network: Some(network.into()),
                 recovery_file: Some(recovery_path.to_string_lossy().into_owned()),
                 ..success()
             })
@@ -1284,6 +1340,61 @@ impl Server {
             }
         }
         result
+    }
+
+    /// Existing-room requests opt in before any author, status or deliberation checks.
+    fn require_room_visibility(&self, request: &Request) -> Result<(), String> {
+        let (room, networks) = match request {
+            Request::Post { room, networks, .. }
+            | Request::StatusSet { room, networks, .. }
+            | Request::StatusClear { room, networks, .. }
+            | Request::Read { room, networks, .. }
+            | Request::Status { room, networks }
+            | Request::DeliberationTurn { room, networks, .. }
+            | Request::DeliberationState { room, networks }
+            | Request::DeliberationResult { room, networks }
+            | Request::DeliberationTimeBox { room, networks, .. }
+            | Request::DeliberationStep { room, networks, .. } => (room, networks),
+            _ => return Ok(()),
+        };
+        if !networks
+            && self
+                .store
+                .room(room)?
+                .is_some_and(|row| row.network != "local")
+        {
+            return Err("no such room".into());
+        }
+        Ok(())
+    }
+
+    fn require_room_network(&mut self, network: &str) -> Result<(), String> {
+        if network == "local" {
+            return Ok(());
+        }
+        if network.len() != 64
+            || !network
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("not a network".into());
+        }
+        let row = self.fleet_db()?.network(network)?;
+        if row.state != "member" {
+            return Err("that network was left".into());
+        }
+        Ok(())
+    }
+
+    fn room_scope(&mut self, network: &str) -> Result<String, String> {
+        if network == "local" {
+            return Ok("local".into());
+        }
+        match self.fleet_db()?.network(network) {
+            Ok(row) => Ok(row.scope.as_str().into()),
+            Err("no such network") => Ok("unknown".into()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn require_room(&self, room: &str) -> Result<(), String> {
@@ -1596,7 +1707,7 @@ fn twin_answer(
         network.version = Some(fleet.version);
         network.founder = Some(fleet.founder);
     }
-    response.network = Some(network);
+    response.network = Some(network.into());
     Ok(response)
 }
 

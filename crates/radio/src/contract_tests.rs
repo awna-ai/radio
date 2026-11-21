@@ -42,16 +42,25 @@ fn link_replay_major_one_contract() {
             value
         })
         .collect();
-    let (network, legacy): (Vec<_>, Vec<_>) =
-        fixtures.into_iter().zip(paths).partition(|(fixture, _)| {
-            fixture["request"]["op"]
-                .as_str()
+    let (rooms, fixtures): (Vec<_>, Vec<_>) =
+        fixtures.into_iter().zip(paths).partition(|(_, path)| {
+            path.file_name()
                 .unwrap()
-                .starts_with("network_")
+                .to_str()
+                .unwrap()
+                .split_once('-')
+                .is_some_and(|(number, _)| matches!(number, "78" | "79" | "80"))
         });
+    let (network, legacy): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(fixture, _)| {
+        fixture["request"]["op"]
+            .as_str()
+            .unwrap()
+            .starts_with("network_")
+    });
     let (scoped, network): (Vec<_>, Vec<_>) = network.into_iter().partition(|(fixture, _)| {
         fixture["request"]["op"] == "network_init" && fixture["request"]["scope"].is_string()
     });
+    replay_contract(rooms);
     replay_contract(legacy);
     replay_contract(network);
     for fixture in scoped {
@@ -71,6 +80,18 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         .unwrap()
         .with_link_dir(temp.0.join(".config/radio"))
         .with_fleet_db(temp.0.join("fleet.db"));
+    // Room network fixtures have their own member network, independent of leave fixtures.
+    let mut network_id = None;
+    if fixtures.first().is_some_and(|(fixture, _)| {
+        fixture["request"]["op"] == "create_room" && fixture["request"]["network"] == "<network>"
+    }) {
+        let answer = server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+            )
+            .unwrap();
+        network_id = Some(answer.network.unwrap().into_info().unwrap().id);
+    }
     let connections = fixtures.len();
     let worker = thread::spawn(move || {
         for _ in 0..connections {
@@ -78,7 +99,6 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
             server.serve_one(stream);
         }
     });
-    let mut network_id = None;
     for (fixture, path) in fixtures {
         let mut request = fixture["request"].clone();
         // The personal network has a random id, captured from its creation answer.
@@ -111,4 +131,43 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         }
     }
     worker.join().unwrap();
+}
+
+#[test]
+fn room_network_contract_fixtures_in_process() {
+    let fixture = super::tests::Fixture::new();
+    let mut server = super::tests::room_network_server(&fixture);
+    let answer = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap();
+    let network = answer.network.unwrap().into_info().unwrap().id;
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/v1"));
+    for name in [
+        "78-create_room_network.json",
+        "79-list_rooms_networks.json",
+        "80-read_network_room_hidden.json",
+    ] {
+        let fixture: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        let mut request = fixture["request"].clone();
+        if request["network"] == "<network>" {
+            request["network"] = Value::String(network.clone());
+        }
+        let response = match server.dispatch(request) {
+            Ok(answer) => answer,
+            Err(error) => failure(error),
+        };
+        let actual = serde_json::to_value(response).unwrap();
+        if fixture["exact"] == true {
+            assert_eq!(fixture["response"], actual, "{name}");
+        } else {
+            assert!(
+                contained(&fixture["response"], &actual, ""),
+                "{name}: expected {} in {}",
+                fixture["response"],
+                actual
+            );
+        }
+    }
 }

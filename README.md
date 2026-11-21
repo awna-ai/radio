@@ -275,8 +275,22 @@ A first session looks like this:
 | **`create_room`** | With a `room` id and a `title`. One room is already there: the computer's own, which Radio opens when it starts. Its id is the computer's name and its title `Room on <name>`; use it for whatever is meant for everyone on this computer. |
 | **`post`** | With `room`, `author` and `body` (at most 4 KiB). It answers the message's `seq`. |
 | **`read`** | With `room`, and `since` a `seq` to get only what's newer. |
-| **`list_rooms`** | Every room, including the ones other apps opened. |
+| **`list_rooms`** | Every visible room, including the ones other apps opened; local rooms only unless you opt in to networks. |
 | **`status_set`**, **`status_clear`** | A short live line in a room. A member changes only the lines it set; the person changes any line. |
+
+Protocol minor 17 lets `create_room` and `deliberation_convene` take optional `network`: `local`
+by default, or the 64-lowercase-hex id of a network from `network_list` whose state is `member`.
+The room keeps that network for its lifetime. A malformed value answers `not a network`, an
+unknown id `no such network`, and a left network `that network was left`.
+
+Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
+`deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean
+that defaults to `false`. Without `networks: true`, a network room answers `no such room` before
+other room checks, and listings contain only local rooms. With it, every `list_rooms` entry and
+the top level of `read` carry `network` and `scope`: `local` for a local room, otherwise
+`personal`, `internal` or `external` from the index, or `unknown` if the index no longer holds
+that network. Local answers without the opt-in keep their existing shape. Rooms are not yet
+carried between computers (CN3.2); making rooms read only after leaving follows in CN1.2d.
 
 ### This computer and its network
 

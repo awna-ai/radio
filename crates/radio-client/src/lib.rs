@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 16;
+pub const PROTOCOL_MINOR: u32 = 17;
 
-/// The ops major 1, minor 16 serves, in this order.
+/// The ops major 1, minor 17 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -88,15 +88,26 @@ pub enum Request {
         members: Vec<Member>,
     },
     /// Creates a room homed on the serving computer.
-    CreateRoom { room: String, title: String },
+    CreateRoom {
+        room: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Posts a message as a member.
     Post {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         author: Member,
         body: String,
     },
     /// Sets a status line and logs the change as a message.
     StatusSet {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         key: String,
         line: String,
@@ -107,12 +118,18 @@ pub enum Request {
     },
     /// Clears a status line and logs its removal when present.
     StatusClear {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         key: String,
         author: Member,
     },
     /// Lists a page of rooms in identifier order.
     ListRooms {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         /// Returns rooms whose identifiers are strictly greater than this string.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
@@ -122,6 +139,9 @@ pub enum Request {
     },
     /// Reads the newest messages, or those after `since`, in ascending sequence order.
     Read {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         /// Returns only messages with a sequence number strictly greater than this value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,7 +151,11 @@ pub enum Request {
         limit: Option<u32>,
     },
     /// Lists live status lines in key order.
-    Status { room: String },
+    Status {
+        room: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
+    },
     /// Returns this computer's public link id, creating its key on the first call.
     Id {},
     /// Makes a fleet with this computer as its founding member.
@@ -215,6 +239,9 @@ pub enum Request {
     Kept { app: String },
     /// Opens a room of the deliberation kind: its seats deliberate in rounds and Radio keeps the result.
     DeliberationConvene {
+        /// The immutable room network; absent means local.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
         room: String,
         title: String,
         author: Member,
@@ -231,22 +258,41 @@ pub enum Request {
     },
     /// Posts a seat's turn: a message holding a deliberation block.
     DeliberationTurn {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         author: Member,
         body: String,
     },
     /// Reads a deliberation's round, who has posted in the open round, and its outcome.
-    DeliberationState { room: String },
+    DeliberationState {
+        room: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
+    },
     /// Reads a deliberation's result after its first round.
-    DeliberationResult { room: String },
+    DeliberationResult {
+        room: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
+    },
     /// Sets the time box of an open deliberation convened without one, counted from now; once.
     DeliberationTimeBox {
+        /// Opts in to rooms belonging to networks (protocol minor 17).
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
         room: String,
         author: Member,
         time_box: String,
     },
     /// Steps an open deliberation's round with the seats that have posted; a seat that has not is silent.
-    DeliberationStep { room: String, author: Member },
+    DeliberationStep {
+        room: String,
+        author: Member,
+        #[serde(default, skip_serializing_if = "is_false")]
+        networks: bool,
+    },
     /// Lists the networks this computer belongs to.
     NetworkList {},
     /// Marks any non-personal network in the index internal or external; unknown ids answer
@@ -364,7 +410,10 @@ pub struct Response {
     pub fleet: Option<Fleet>,
     /// The network named by the operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<NetworkInfo>,
+    pub network: Option<NetworkValue>,
+    /// A room network's scope, present on opted-in reads only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// This computer's networks, personal first, then by name and id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub networks: Option<Vec<NetworkInfo>>,
@@ -519,9 +568,44 @@ pub struct Delivery {
     pub at: f64,
 }
 
+/// The network object on network operations, or its id on an opted-in room read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NetworkValue {
+    Info(NetworkInfo),
+    Id(String),
+}
+impl NetworkValue {
+    /// Reads the network-operation form, when present.
+    pub fn as_info(&self) -> Option<&NetworkInfo> {
+        match self {
+            Self::Info(info) => Some(info),
+            Self::Id(_) => None,
+        }
+    }
+    /// Takes the network-operation form, when present.
+    pub fn into_info(self) -> Option<NetworkInfo> {
+        match self {
+            Self::Info(info) => Some(info),
+            Self::Id(_) => None,
+        }
+    }
+}
+impl From<NetworkInfo> for NetworkValue {
+    fn from(info: NetworkInfo) -> Self {
+        Self::Info(info)
+    }
+}
+
 /// A room returned by the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Room {
+    /// The immutable network id, present only when networks were requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    /// The network scope, or local or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// The room identifier.
     pub id: String,
     /// The host where the room is homed.
@@ -684,7 +768,7 @@ mod tests {
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 16);
+        assert_eq!(PROTOCOL_MINOR, 17);
         assert_eq!(
             &OPS[39..],
             &[
@@ -757,7 +841,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 16);
+        assert_eq!(PROTOCOL_MINOR, 17);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -794,7 +878,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 16);
+        assert_eq!(PROTOCOL_MINOR, 17);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -822,7 +906,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 16);
+        assert_eq!(PROTOCOL_MINOR, 17);
         assert_eq!(
             &OPS[20..23],
             &[

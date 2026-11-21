@@ -1,0 +1,8 @@
+{
+  "request": {"v": 1, "op": "list_rooms", "networks": true},
+  "response": {"ok": true, "rooms": [
+    {"id": "network-room", "home": "test-host", "title": "Network room", "created": "<time>", "last_seq": 0, "network": "<string>", "scope": "internal"},
+    {"id": "test-host", "home": "test-host", "title": "Room on test-host", "created": "<time>", "last_seq": 0, "network": "local", "scope": "local"}
+  ]},
+  "exact": false
+}

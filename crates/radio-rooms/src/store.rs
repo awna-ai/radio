@@ -114,6 +114,10 @@ const MIGRATIONS: &[&str] = &[
         room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, record TEXT NOT NULL
     ) STRICT, WITHOUT ROWID;
 ",
+    "ALTER TABLE rooms ADD COLUMN network TEXT NOT NULL DEFAULT 'local'
+        CHECK (network = 'local' OR (length(network) = 64 AND network NOT GLOB '*[^0-9a-f]*'));
+    CREATE TRIGGER room_network_immutable BEFORE UPDATE OF network ON rooms
+        BEGIN SELECT RAISE(ABORT, 'the room network cannot change'); END;",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -213,6 +217,8 @@ pub struct Message {
 pub struct RoomRow {
     /// The room identifier.
     pub id: String,
+    /// The network fixed when this room was opened.
+    pub network: String,
     /// The host where the room is homed.
     pub home: String,
     /// The room title.
@@ -296,13 +302,15 @@ impl RoomStore {
         home: &str,
         title: &str,
         now: f64,
+        network: &str,
     ) -> Result<(), String> {
         self.insert_room(
-            "INSERT INTO rooms (id, home, title, created) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
             id,
             home,
             title,
             now,
+            network,
         )
         .map(|_| ())
     }
@@ -316,11 +324,12 @@ impl RoomStore {
         now: f64,
     ) -> Result<bool, String> {
         self.insert_room(
-            "INSERT INTO rooms (id, home, title, created) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO NOTHING",
             id,
             home,
             title,
             now,
+            "local",
         )
     }
 
@@ -331,11 +340,12 @@ impl RoomStore {
         home: &str,
         title: &str,
         now: f64,
+        network: &str,
     ) -> Result<bool, String> {
         let (home, title, now) = clean_room(id, home, title, now)?;
         self.conn
             .prepare_cached(sql)
-            .and_then(|mut stmt| stmt.execute(params![id, home, title, now]))
+            .and_then(|mut stmt| stmt.execute(params![id, home, title, now, network]))
             .map(|inserted| inserted == 1)
             .map_err(|error| match error {
                 rusqlite::Error::SqliteFailure(code, _)
@@ -384,22 +394,25 @@ impl RoomStore {
         title: &str,
         record: &str,
         now: f64,
+        network: &str,
     ) -> Result<(), String> {
         let (home, title, now) = clean_room(id, home, title, now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        tx.prepare_cached("INSERT INTO rooms (id, home, title, created) VALUES (?1, ?2, ?3, ?4)")
-            .and_then(|mut stmt| stmt.execute(params![id, home, title, now]))
-            .map_err(|error| match error {
-                rusqlite::Error::SqliteFailure(code, _)
-                    if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
-                {
-                    "the room already exists".to_owned()
-                }
-                _ => UNWRITABLE.to_owned(),
-            })?;
+        tx.prepare_cached(
+            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![id, home, title, now, network]))
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
+            {
+                "the room already exists".to_owned()
+            }
+            _ => UNWRITABLE.to_owned(),
+        })?;
         tx.prepare_cached("INSERT INTO deliberations (room, record) VALUES (?1, ?2)")
             .and_then(|mut stmt| stmt.execute(params![id, record]))
             .map_err(|_| UNWRITABLE)?;
@@ -567,7 +580,7 @@ impl RoomStore {
 
     /// Lists rooms after `after` in identifier order, capped at `READ_MAX`.
     pub fn rooms(&self, after: Option<&str>, limit: usize) -> Result<Vec<RoomRow>, String> {
-        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0) FROM rooms WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2")
+        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network FROM rooms WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2")
             .map_err(|_| UNREADABLE)?;
         stmt.query_map(params![after, limit.min(READ_MAX) as i64], room_row)
             .and_then(|rows| rows.collect())
@@ -576,7 +589,7 @@ impl RoomStore {
 
     /// Returns a room by identifier, or none when it is missing.
     pub fn room(&self, id: &str) -> Result<Option<RoomRow>, String> {
-        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0) FROM rooms WHERE id = ?1")
+        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network FROM rooms WHERE id = ?1")
             .map_err(|_| UNREADABLE)?;
         let mut rows = stmt.query_map([id], room_row).map_err(|_| UNREADABLE)?;
         rows.next().transpose().map_err(|_| UNREADABLE.to_owned())
@@ -786,6 +799,7 @@ pub fn clean_author(author: &Author) -> Result<Author, String> {
 fn room_row(row: &Row) -> rusqlite::Result<RoomRow> {
     Ok(RoomRow {
         id: row.get(0)?,
+        network: row.get(5)?,
         home: row.get(1)?,
         title: row.get(2)?,
         created: row.get(3)?,

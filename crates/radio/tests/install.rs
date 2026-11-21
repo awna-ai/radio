@@ -361,6 +361,7 @@ fn install_imports_an_older_rooms_store() {
     let messages = request(
         &socket_path(&f.home),
         &Request::Read {
+            networks: false,
             room: "porch".into(),
             since: None,
             limit: None,

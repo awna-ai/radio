@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "create_room", "room": "network-room", "title": "Network room", "network": "<network>"},
+  "response": {"ok": true},
+  "exact": true
+}

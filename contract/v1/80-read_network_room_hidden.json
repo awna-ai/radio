@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "read", "room": "network-room"},
+  "response": {"ok": false, "error": "no such room"},
+  "exact": true
+}

@@ -26,10 +26,10 @@ fn build_hash_is_read_once_and_matches_the_binary() {
     );
 }
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(PathBuf::from(format!(
             "/tmp/rd-{}-{}",
@@ -77,6 +77,7 @@ fn start(mut server: Server, connections: usize) -> JoinHandle<()> {
 
 fn create() -> Request {
     Request::CreateRoom {
+        network: None,
         room: "garden".into(),
         title: "Garden".into(),
     }
@@ -84,6 +85,7 @@ fn create() -> Request {
 
 fn post(body: &str) -> Request {
     Request::Post {
+        networks: false,
         room: "garden".into(),
         author: Member {
             kind: "human".into(),
@@ -314,6 +316,7 @@ fn status_set_and_clear_report_the_removed_key() {
         request(
             &fixture.socket(),
             &Request::StatusSet {
+                networks: false,
                 room: "garden".into(),
                 key: "work".into(),
                 line: "Ready".into(),
@@ -332,6 +335,7 @@ fn status_set_and_clear_report_the_removed_key() {
         "Ready"
     );
     let clear = Request::StatusClear {
+        networks: false,
         room: "garden".into(),
         key: "work".into(),
         author: Member {
@@ -380,6 +384,7 @@ fn request_size_limit_includes_the_newline() {
     let fixture = Fixture::new();
     let worker = start(fixture.bind(), 2);
     let mut request = Request::CreateRoom {
+        network: None,
         room: "garden".into(),
         title: String::new(),
     };
@@ -543,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":16},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":17},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -692,11 +697,13 @@ fn membership_is_checked_afresh_for_every_write() {
     fixture.create();
     let socket = fixture.socket();
     let member_post = Request::Post {
+        networks: false,
         room: "garden".into(),
         author: helper(),
         body: "hi".into(),
     };
     let set = Request::StatusSet {
+        networks: false,
         room: "garden".into(),
         key: "mood".into(),
         line: "Ready".into(),
@@ -704,6 +711,7 @@ fn membership_is_checked_afresh_for_every_write() {
         expires_at: None,
     };
     let clear = Request::StatusClear {
+        networks: false,
         room: "garden".into(),
         key: "mood".into(),
         author: helper(),
@@ -740,6 +748,7 @@ fn ownership_refusals_and_clear_sequences() {
             .ok
     );
     let mut set = Request::StatusSet {
+        networks: false,
         room: "garden".into(),
         key: "mood".into(),
         line: "Ready".into(),
@@ -761,6 +770,7 @@ fn ownership_refusals_and_clear_sequences() {
     let refused = request(
         &fixture.socket(),
         &Request::StatusClear {
+            networks: false,
             room: "garden".into(),
             key: "mood".into(),
             author: helper(),
@@ -774,6 +784,7 @@ fn ownership_refusals_and_clear_sequences() {
     let cleared = request(
         &fixture.socket(),
         &Request::StatusClear {
+            networks: false,
             room: "garden".into(),
             key: "mood".into(),
             author: Member {
@@ -793,7 +804,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
     let mut server = fixture.bind();
     server
         .store
-        .create_room("garden", "test-host", "Garden", now().unwrap())
+        .create_room("garden", "test-host", "Garden", now().unwrap(), "local")
         .unwrap();
     for _ in 0..501 {
         server
@@ -836,6 +847,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
     let rooms = request(
         &socket,
         &Request::ListRooms {
+            networks: false,
             after: None,
             limit: None,
         },
@@ -855,6 +867,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
         ("test-host", "test-host", "Room on test-host", 0)
     );
     let read = |since, limit| Request::Read {
+        networks: false,
         room: "garden".into(),
         since,
         limit,
@@ -891,6 +904,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
     let status = request(
         &socket,
         &Request::Status {
+            networks: false,
             room: "garden".into(),
         },
     )
@@ -901,11 +915,13 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
     assert_eq!(status[0].key, "plan");
     for op in [
         Request::Read {
+            networks: false,
             room: "missing".into(),
             since: None,
             limit: None,
         },
         Request::Status {
+            networks: false,
             room: "missing".into(),
         },
     ] {
@@ -1066,7 +1082,7 @@ fn unread_answer_hits_the_deadline_and_server_keeps_accepting() {
         .with_answer_deadline(Duration::from_millis(300));
     server
         .store
-        .create_room("garden", "test-host", "Garden", 0.0)
+        .create_room("garden", "test-host", "Garden", 0.0, "local")
         .unwrap();
     let body = "x".repeat(4096);
     for _ in 0..500 {
@@ -1115,7 +1131,7 @@ fn room_lists_are_paged_and_validate_limits() {
     for i in 0..500 {
         server
             .store
-            .create_room(&format!("r{i:03}"), "node-a", "Room", 1.0)
+            .create_room(&format!("r{i:03}"), "node-a", "Room", 1.0, "local")
             .unwrap();
     }
     let worker = start(server, 7);
@@ -1163,12 +1179,16 @@ fn largest_room_page_fits_and_round_trips_through_the_client() {
     let title = "😀".repeat(118) + "\"\\";
     for i in 0..500 {
         let id = format!("r{i:063}");
-        server.store.create_room(&id, &home, &title, 1.0).unwrap();
+        server
+            .store
+            .create_room(&id, &home, &title, 1.0, "local")
+            .unwrap();
     }
     let worker = start(server, 1);
     let response = request(
         &fixture.socket(),
         &Request::ListRooms {
+            networks: false,
             after: None,
             limit: None,
         },
@@ -1252,6 +1272,7 @@ fn id_refuses_a_loose_key_without_stopping_rooms_or_repairing_it() {
     let read = request(
         &fixture.socket(),
         &Request::Read {
+            networks: false,
             room: "garden".into(),
             since: None,
             limit: None,
@@ -2289,6 +2310,7 @@ fn an_unusable_link_name_does_not_stop_rooms() {
     assert!(
         server
             .apply(Request::Post {
+                networks: false,
                 room: "Garden_Shed".into(),
                 author: Member {
                     kind: "human".into(),
@@ -4002,11 +4024,17 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     );
                     match extra["scope"].as_str().unwrap() {
                         "external" => {
-                            assert_eq!(result.unwrap().network.unwrap().scope, "external");
+                            assert_eq!(
+                                result.unwrap().network.unwrap().into_info().unwrap().scope,
+                                "external"
+                            );
                             let answer = server
                                 .dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":"internal"}))
                                 .unwrap();
-                            assert_eq!(answer.network.unwrap().scope, "internal");
+                            assert_eq!(
+                                answer.network.unwrap().into_info().unwrap().scope,
+                                "internal"
+                            );
                         }
                         "personal" => assert_eq!(
                             result.unwrap_err(),
@@ -4307,7 +4335,7 @@ fn network_twin_answer_keeps_the_network_on_a_slow_leave() {
         answer.error.as_deref(),
         Some("still telling the other computers; check network_computer_list later")
     );
-    assert_eq!(answer.network, Some(before));
+    assert_eq!(answer.network, Some(before.into()));
 }
 
 #[test]
@@ -4341,7 +4369,7 @@ fn network_twin_answer_keeps_a_done_code_when_the_row_vanishes() {
     assert_eq!(
         answer.unwrap(),
         Response {
-            network: Some(before),
+            network: Some(before.into()),
             ..response
         }
     );
@@ -4365,7 +4393,7 @@ fn network_twin_answer_uses_the_new_row_and_moves_the_fleet_record() {
     let answer = twin_answer(Ok(response), false, Some(before), Some(after.clone())).unwrap();
     after.version = Some(7);
     after.founder = Some("c".repeat(64));
-    assert_eq!(answer.network, Some(after));
+    assert_eq!(answer.network, Some(after.into()));
     assert!(answer.fleet.is_none());
     assert!(answer.ok);
 }
@@ -4408,16 +4436,19 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
         answer,
         Response {
             fleet: None,
-            network: Some(radio_client::NetworkInfo {
-                id: "b".repeat(64),
-                name: "birch".into(),
-                scope: "personal".into(),
-                state: "member".into(),
-                work_together: false,
-                version: Some(7),
-                founder: Some("c".repeat(64)),
-                admitters: None,
-            }),
+            network: Some(
+                radio_client::NetworkInfo {
+                    id: "b".repeat(64),
+                    name: "birch".into(),
+                    scope: "personal".into(),
+                    state: "member".into(),
+                    work_together: false,
+                    version: Some(7),
+                    founder: Some("c".repeat(64)),
+                    admitters: None,
+                }
+                .into()
+            ),
             ..response
         }
     );
@@ -4452,7 +4483,7 @@ fn scoped_network_init_has_own_files_and_preserves_personal_bytes() {
                 )
                 .unwrap();
             assert!(answer.ok);
-            let network = answer.network.unwrap();
+            let network = answer.network.unwrap().into_info().unwrap();
             assert_eq!(network.name, "orchard");
             assert_eq!(network.scope, scope);
             assert_eq!(network.state, "member");
@@ -4643,7 +4674,10 @@ fn network_init_personal_scope_keeps_the_personal_paths() {
     let answer = server
         .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":"personal"}))
         .unwrap();
-    assert_eq!(answer.network.unwrap().scope, "personal");
+    assert_eq!(
+        answer.network.unwrap().into_info().unwrap().scope,
+        "personal"
+    );
     assert_eq!(
         Path::new(answer.recovery_file.as_ref().unwrap()),
         link.canonicalize().unwrap().join("recovery.key")
@@ -4665,14 +4699,14 @@ fn scoped_network_can_be_remarked_and_unknown_id_is_refused() {
             serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
         )
         .unwrap();
-    let id = initial.network.unwrap().id;
+    let id = initial.network.unwrap().into_info().unwrap().id;
     for scope in ["external", "internal"] {
         let response = server
             .dispatch(
                 serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope}),
             )
             .unwrap();
-        assert_eq!(response.network.unwrap().scope, scope);
+        assert_eq!(response.network.unwrap().into_info().unwrap().scope, scope);
         let rows = server.fleet_db().unwrap().networks().unwrap();
         assert_eq!(rows[0].scope.as_str(), scope);
     }
@@ -4860,6 +4894,8 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
         .unwrap()
         .network
         .unwrap()
+        .into_info()
+        .unwrap()
         .id;
     let node_before = fs::read(link.join("node.key")).unwrap();
     let recovery_before = fs::read(link.join("recovery.key")).unwrap();
@@ -4871,17 +4907,25 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
         .unwrap()
         .network
         .unwrap()
+        .into_info()
+        .unwrap()
         .id;
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network,"uses":3}))
         .unwrap();
-    assert_eq!(created.network.as_ref().unwrap().id, network);
+    assert_eq!(
+        created.network.as_ref().unwrap().as_info().unwrap().id,
+        network
+    );
     let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
     assert_eq!(code.network, network);
     let listed = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
         .unwrap();
-    assert_eq!(listed.network.as_ref().unwrap().id, network);
+    assert_eq!(
+        listed.network.as_ref().unwrap().as_info().unwrap().id,
+        network
+    );
     let codes = listed.codes.unwrap();
     assert_eq!(codes.len(), 1);
     assert_eq!(codes[0].uses, 3);
@@ -4889,7 +4933,7 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
     assert_eq!(Some(codes[0].expires_at), created.expires_at);
     let revoked = server.dispatch(serde_json::json!({"v":1,"op":"network_code_revoke","network":network,"id":codes[0].id})).unwrap();
     assert_eq!(revoked.removed, Some(true));
-    assert_eq!(revoked.network.unwrap().id, network);
+    assert_eq!(revoked.network.unwrap().into_info().unwrap().id, network);
     assert!(
         server
             .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
@@ -5009,6 +5053,8 @@ fn scoped_network_code_ops_refuse_missing_store_or_key() {
             .unwrap()
             .network
             .unwrap()
+            .into_info()
+            .unwrap()
             .id;
         let store = radio_link::fleet_db::network_store_path(&db_path, &network).unwrap();
         let key = link.join("networks").join(format!("{network}.key"));
@@ -5046,4 +5092,320 @@ fn scoped_network_code_ops_refuse_missing_store_or_key() {
             }
         }
     }
+}
+
+pub(super) fn room_network_server(fixture: &Fixture) -> Server {
+    // These tests exercise dispatch directly; no listener is bound or served.
+    use std::os::fd::FromRawFd;
+    // SAFETY: socket has no pointer arguments; a successful fd is owned below exactly once.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    assert!(fd >= 0);
+    // SAFETY: fd is a new, owned Unix socket, used only as an unbound listener handle.
+    let listener = unsafe { UnixListener::from_raw_fd(fd) };
+    let mut store = fixture.reader();
+    store
+        .ensure_room(
+            "test-host",
+            "test-host",
+            "Room on test-host",
+            now().unwrap(),
+        )
+        .unwrap();
+    Server {
+        listener,
+        _lock: fs::File::create(fixture.0.join("dispatch.lock")).unwrap(),
+        store,
+        host: "test-host".into(),
+        link_dir: Some(fixture.0.join("link")),
+        clients_dir: None,
+        pending_send: None,
+        waiting_sends: Arc::new(AtomicUsize::new(0)),
+        pending_message: None,
+        waiting_messages: Arc::new(AtomicUsize::new(0)),
+        handlers: Arc::new(radio_link::handler::NoHandlers),
+        send_cap: 4,
+        fleet_db_path: Some(fixture.0.join("fleet.db")),
+        fleet_db: None,
+        link: None,
+        link_port: radio_link::endpoint::PORT,
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        own_uid: unsafe { libc::geteuid() },
+        request_deadline: TIMEOUT,
+        answer_deadline: TIMEOUT,
+        log: Log::none(),
+        busy: Arc::new(Mutex::new(())),
+        stopping: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn room_network_open(op: &str, room: &str, network: &str) -> serde_json::Value {
+    let mut value =
+        serde_json::json!({"v":1,"op":op,"room":room,"title":"Orchard","network":network});
+    if op == "deliberation_convene" {
+        value["author"] = serde_json::json!({"kind":"human","name":"wren"});
+        value["kind"] = serde_json::json!("text");
+        value["seats"] =
+            serde_json::json!([{"kind":"human","name":"wren"},{"kind":"human","name":"finch"}]);
+    }
+    value
+}
+
+#[test]
+fn room_network_opening_requires_membership() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "ab".repeat(32);
+    for op in ["create_room", "deliberation_convene"] {
+        for bad in [
+            "",
+            "LOCAL",
+            &"A".repeat(64),
+            &"a".repeat(63),
+            &"g".repeat(64),
+        ] {
+            assert_eq!(
+                server
+                    .dispatch(room_network_open(op, "bad", bad))
+                    .unwrap_err(),
+                "not a network",
+                "{op}: {bad}"
+            );
+        }
+        assert_eq!(
+            server
+                .dispatch(room_network_open(op, "missing", &network))
+                .unwrap_err(),
+            "no such network"
+        );
+    }
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    for (op, room) in [("create_room", "plain"), ("deliberation_convene", "panel")] {
+        assert!(
+            server
+                .dispatch(room_network_open(op, room, &network))
+                .unwrap()
+                .ok
+        );
+        assert_eq!(server.store.room(room).unwrap().unwrap().network, network);
+    }
+    // Simulate a retained index row after leaving, without starting a link.
+    let db = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+    db.execute(
+        "UPDATE networks SET state = 'left' WHERE id = ?1",
+        [&network],
+    )
+    .unwrap();
+    for op in ["create_room", "deliberation_convene"] {
+        assert_eq!(
+            server
+                .dispatch(room_network_open(op, "left-room", &network))
+                .unwrap_err(),
+            "that network was left"
+        );
+        assert!(server.store.room("left-room").unwrap().is_none());
+    }
+}
+
+#[test]
+fn room_network_ops_require_opt_in() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "ab".repeat(32);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    server
+        .dispatch(room_network_open("deliberation_convene", "panel", &network))
+        .unwrap();
+    let author = serde_json::json!({"kind":"human","name":"wren"});
+    for mut request in [
+        serde_json::json!({"v":1,"op":"post","room":"panel","author":author,"body":"hello"}),
+        serde_json::json!({"v":1,"op":"status_set","room":"panel","author":author,"key":"busy","line":"working"}),
+        serde_json::json!({"v":1,"op":"status_clear","room":"panel","author":author,"key":"busy"}),
+        serde_json::json!({"v":1,"op":"read","room":"panel"}),
+        serde_json::json!({"v":1,"op":"status","room":"panel"}),
+        serde_json::json!({"v":1,"op":"deliberation_state","room":"panel"}),
+        serde_json::json!({"v":1,"op":"deliberation_result","room":"panel"}),
+        serde_json::json!({"v":1,"op":"deliberation_time_box","room":"panel","author":author,"time_box":"15m"}),
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"panel","author":author,"body":"hello\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"}),
+        serde_json::json!({"v":1,"op":"deliberation_step","room":"panel","author":author}),
+    ] {
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            "no such room",
+            "{}",
+            request["op"]
+        );
+        request["networks"] = serde_json::json!(false);
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            "no such room"
+        );
+        // An unregistered caller or invalid limit must not reveal a hidden room.
+        let mut invalid = request.clone();
+        if invalid.get("author").is_some() {
+            invalid["author"] = serde_json::json!({"kind":"helper","name":"stranger"});
+        }
+        if invalid["op"] == "read" {
+            invalid["limit"] = serde_json::json!(0);
+        }
+        assert_eq!(server.dispatch(invalid).unwrap_err(), "no such room");
+        request["networks"] = serde_json::json!(true);
+        if request["op"] == "deliberation_result" {
+            assert_eq!(
+                server.dispatch(request).unwrap_err(),
+                "no round has finished yet"
+            );
+        } else {
+            assert!(
+                server.dispatch(request.clone()).unwrap().ok,
+                "{}",
+                request["op"]
+            );
+        }
+    }
+    assert_eq!(server.store.since("panel", 0, 500).unwrap().len(), 4);
+}
+
+#[test]
+fn room_network_listing_and_reads_label_only_when_opted_in() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"garden","title":"Garden"}))
+        .unwrap();
+    let before = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms"}))
+            .unwrap(),
+    )
+    .unwrap();
+    let local_read = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"read","room":"garden"}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(local_read, serde_json::json!({"ok":true,"messages":[]}));
+    for row in before["rooms"].as_array().unwrap() {
+        assert_eq!(row.as_object().unwrap().len(), 5);
+    }
+    for (id, scope) in [
+        ("a".repeat(64), "personal"),
+        ("b".repeat(64), "internal"),
+        ("c".repeat(64), "external"),
+    ] {
+        if scope == "personal" {
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"home"}))
+                .unwrap();
+            let id = server
+                .fleet_db()
+                .unwrap()
+                .personal_network()
+                .unwrap()
+                .unwrap()
+                .id;
+            server
+                .dispatch(room_network_open("create_room", "personal-room", &id))
+                .unwrap();
+        } else {
+            server
+                .fleet_db()
+                .unwrap()
+                .add_network(
+                    &id,
+                    scope,
+                    radio_link::fleet_db::Scope::parse(scope).unwrap(),
+                )
+                .unwrap();
+            server
+                .dispatch(room_network_open("create_room", scope, &id))
+                .unwrap();
+        }
+    }
+    let legacy = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms"}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(legacy, before);
+    let labelled = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(labelled["rooms"].as_array().unwrap().len(), 5);
+    for row in labelled["rooms"].as_array().unwrap() {
+        let read = serde_json::to_value(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"read","room":row["id"],"networks":true}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read["network"], row["network"]);
+        assert_eq!(read["scope"], row["scope"]);
+        assert_eq!(
+            row["scope"],
+            match row["id"].as_str().unwrap() {
+                "personal-room" => "personal",
+                "internal" => "internal",
+                "external" => "external",
+                _ => "local",
+            }
+        );
+    }
+}
+
+#[test]
+fn room_network_unknown_scope_and_paging() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "ab".repeat(32);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    for room in ["a-hidden", "b-hidden"] {
+        server
+            .dispatch(room_network_open("create_room", room, &network))
+            .unwrap();
+    }
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"c-local","title":"Local"}))
+        .unwrap();
+    let page = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms","limit":1}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["rooms"][0]["id"], "c-local");
+    let db = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+    db.execute("DELETE FROM networks WHERE id = ?1", [&network])
+        .unwrap();
+    let read = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"read","room":"a-hidden","networks":true}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read["network"], network);
+    assert_eq!(read["scope"], "unknown");
+    let listed = serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true,"limit":1}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed["rooms"][0]["scope"], "unknown");
 }

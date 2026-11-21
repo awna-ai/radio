@@ -21,6 +21,7 @@ fn member(kind: &str, name: &str) -> Member {
 
 fn post() -> Request {
     Request::Post {
+        networks: false,
         room: "garden".into(),
         author: member("helper", "juniper"),
         body: String::new(),
@@ -34,6 +35,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["room", "create", "--garden", "--title", "Garden"],
             Request::CreateRoom {
+                network: None,
                 room: "--garden".into(),
                 title: "Garden".into(),
             },
@@ -42,6 +44,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["read", "--garden"],
             Request::Read {
+                networks: false,
                 room: "--garden".into(),
                 since: None,
                 limit: None,
@@ -51,6 +54,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["line", "clear", "garden", "--k", "--as", "human:sam"],
             Request::StatusClear {
+                networks: false,
                 room: "garden".into(),
                 key: "--k".into(),
                 author: member("human", "sam"),
@@ -88,6 +92,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["room", "create", "garden", "--title", "Garden"],
             Request::CreateRoom {
+                network: None,
                 room: "garden".into(),
                 title: "Garden".into(),
             },
@@ -96,6 +101,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["rooms"],
             Request::ListRooms {
+                networks: false,
                 after: None,
                 limit: None,
             },
@@ -104,6 +110,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["rooms", "--after", "garden", "--limit", "2"],
             Request::ListRooms {
+                networks: false,
                 after: Some("garden".into()),
                 limit: Some(2),
             },
@@ -112,6 +119,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["rooms", "--limit", "0", "--after", "--garden"],
             Request::ListRooms {
+                networks: false,
                 after: Some("--garden".into()),
                 limit: Some(0),
             },
@@ -120,6 +128,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["rooms", "--limit", "501"],
             Request::ListRooms {
+                networks: false,
                 after: None,
                 limit: Some(501),
             },
@@ -128,6 +137,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["rooms", "--limit", "4294967295"],
             Request::ListRooms {
+                networks: false,
                 after: None,
                 limit: Some(u32::MAX),
             },
@@ -184,6 +194,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["read", "garden"],
             Request::Read {
+                networks: false,
                 room: "garden".into(),
                 since: None,
                 limit: None,
@@ -193,6 +204,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["read", "garden", "--since", "2", "--limit", "1"],
             Request::Read {
+                networks: false,
                 room: "garden".into(),
                 since: Some(2),
                 limit: Some(1),
@@ -209,6 +221,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "18446744073709551615",
             ],
             Request::Read {
+                networks: false,
                 room: "garden".into(),
                 since: Some(u64::MAX),
                 limit: Some(501),
@@ -218,6 +231,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["read", "garden", "--since", "0"],
             Request::Read {
+                networks: false,
                 room: "garden".into(),
                 since: Some(0),
                 limit: None,
@@ -227,6 +241,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["line", "list", "garden"],
             Request::Status {
+                networks: false,
                 room: "garden".into(),
             },
             None,
@@ -242,6 +257,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "helper:juniper",
             ],
             Request::StatusSet {
+                networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
                 line: "--Ready".into(),
@@ -261,6 +277,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "human:sam",
             ],
             Request::StatusSet {
+                networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
                 line: "Ready".into(),
@@ -282,6 +299,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "4102444800",
             ],
             Request::StatusSet {
+                networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
                 line: "Ready".into(),
@@ -303,6 +321,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "helper:juniper:scribe",
             ],
             Request::StatusSet {
+                networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
                 line: "Ready".into(),
@@ -314,6 +333,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["line", "clear", "garden", "mood", "--as", "helper:juniper"],
             Request::StatusClear {
+                networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
                 author: member("helper", "juniper"),
@@ -629,6 +649,7 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
             assert_eq!(
                 resolve(source, Cursor::new(text.as_bytes())),
                 Ok(Request::Post {
+                    networks: false,
                     room: "garden".into(),
                     author: member("helper", "juniper"),
                     body: text.clone(),
@@ -652,6 +673,7 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
     assert_eq!(
         resolve(BodySource::Text(text.into()), io::empty()),
         Ok(Request::Post {
+            networks: false,
             room: "garden".into(),
             author: member("helper", "juniper"),
             body: text.into(),
@@ -718,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1350,6 +1372,7 @@ fn deliberation_commands_build_their_requests() {
         convene,
         Command {
             request: Request::DeliberationConvene {
+                network: None,
                 room: "council".into(),
                 title: "Council".into(),
                 author: member("human", "sam"),
@@ -1396,6 +1419,7 @@ fn deliberation_commands_build_their_requests() {
     assert_eq!(
         turn.resolve(Cursor::new("a turn")).unwrap(),
         Request::DeliberationTurn {
+            networks: false,
             room: "council".into(),
             author: member("helper", "juniper"),
             body: "a turn".into(),
@@ -1406,6 +1430,7 @@ fn deliberation_commands_build_their_requests() {
             .unwrap()
             .request,
         Request::DeliberationState {
+            networks: false,
             room: "council".into()
         }
     );
@@ -1414,6 +1439,7 @@ fn deliberation_commands_build_their_requests() {
             .unwrap()
             .request,
         Request::DeliberationResult {
+            networks: false,
             room: "council".into()
         }
     );

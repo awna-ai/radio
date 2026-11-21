@@ -152,6 +152,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
     let mut body = None;
     let request = match op {
         "deliberation_convene" => Request::DeliberationConvene {
+            network: None,
             room: positionals[0].into(),
             title: required("--title")?.into(),
             author: author()?,
@@ -167,24 +168,29 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 _ => return Err(()),
             });
             Request::DeliberationTurn {
+                networks: false,
                 room: positionals[0].into(),
                 author: author()?,
                 body: String::new(),
             }
         }
         "deliberation_state" => Request::DeliberationState {
+            networks: false,
             room: positionals[0].into(),
         },
         "deliberation_time_box" => Request::DeliberationTimeBox {
+            networks: false,
             room: positionals[0].into(),
             author: author()?,
             time_box: required("--time-box")?.into(),
         },
         "deliberation_step" => Request::DeliberationStep {
+            networks: false,
             room: positionals[0].into(),
             author: author()?,
         },
         "deliberation_result" => Request::DeliberationResult {
+            networks: false,
             room: positionals[0].into(),
         },
         "message" => {
@@ -361,10 +367,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             members,
         },
         "create" => Request::CreateRoom {
+            network: None,
             room: positionals[0].into(),
             title: required("--title")?.into(),
         },
         "rooms" => Request::ListRooms {
+            networks: false,
             after: seen.get("--after").map(|value| (*value).into()),
             limit: limit()?,
         },
@@ -375,17 +383,20 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 _ => return Err(()),
             });
             Request::Post {
+                networks: false,
                 room: positionals[0].into(),
                 author: author()?,
                 body: String::new(),
             }
         }
         "read" => Request::Read {
+            networks: false,
             room: positionals[0].into(),
             since: seen.get("--since").map(|value| digits(value)).transpose()?,
             limit: limit()?,
         },
         "list" => Request::Status {
+            networks: false,
             room: positionals[0].into(),
         },
         "set" => {
@@ -402,6 +413,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 })
                 .transpose()?;
             Request::StatusSet {
+                networks: false,
                 room: positionals[0].into(),
                 key: positionals[1].into(),
                 line: positionals[2].into(),
@@ -410,6 +422,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             }
         }
         "clear" => Request::StatusClear {
+            networks: false,
             room: positionals[0].into(),
             key: positionals[1].into(),
             author: author()?,

@@ -119,8 +119,9 @@ These codes carry only HTTPS relay names whose last label starts with a lowercas
 endpoints, the join exchange and computer records remain unbuilt. Tests are in `code_tests.rs`,
 `tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
 Relay hints are empty today until a record can name relays, in a later step.
-The computer, join and leave ops still serve only the personal network. No other control N1 to
-N15 is built. Each row marked **not built**
+The computer, join and leave ops still serve only the personal network. N1 is built for room
+bindings and local-client visibility (below); its network transport remains unbuilt. No other
+control N3 to N15 is built except N9 for codes. Each row marked **not built**
 remains the design that the step building it is held to: that step replaces **not built** with its
 tests and names the control it proves. The fleet rows below (§ *Trust boundaries* and the gaps) keep
 holding for the personal network.
@@ -149,7 +150,22 @@ drive, like every other op (the N15 gap).
   op moves a room or copies a message between networks, except the person's own carry (N6) and a
   link's shared rooms (N7). Radio refuses a room message, seat request or result that arrives on a
   connection whose network isn't the room's, or, for a shared room, isn't a network linked to it.
-  Test: a member of one network posting into another network's room on this computer is refused.
+  **Built for the room binding:** `rooms.network` is non-null, defaults existing rooms to `local`,
+  accepts only `local` or a 64-lowercase-hex id, and a trigger refuses every update of the column.
+  The daemon checks that a non-local network is in the index with state `member` at opening.
+  Existing-room ops check visibility before other room checks; without `networks: true`, a
+  non-local room answers `no such room` and is omitted from listings. Only opted-in reads and
+  listings label rooms with their network and scope, including `unknown` for a missing index row.
+  Tests: `crates/radio/src/server_tests.rs`:
+  `room_network_opening_requires_membership`, `room_network_ops_require_opt_in`,
+  `room_network_listing_and_reads_label_only_when_opted_in`, `room_network_unknown_scope_and_paging`.
+  Store tests in `crates/radio-rooms/src/store_tests.rs`:
+  `network_migration_keeps_existing_rooms_local`, `rooms_keep_the_network_they_are_opened_with`,
+  `room_network_is_immutable`, `room_network_rejects_invalid_values`.
+  **Not built:** carrying rooms between computers per network (CN3.2), including refusing a
+  message on the wrong network connection; making rooms read only after leaving (CN1.2d).
+  Transport test still owed: a member of one network posting into another network's room on this
+  computer is refused.
 - **N2. A key and an endpoint per membership.** `node.key` is only an ordinary computer's personal
   identity, and a shared computer's first personal one. Every other membership has its own key and
   its own endpoint and UDP socket (the transport's endpoint has exactly one id). Separate keys and
@@ -644,3 +660,4 @@ missing objects, and reads ref names.
 - 2026-11-21: `fleet.db` version 8 adds the `networks` table, with the personal network kept in step with the fleet, the person's scope mark and the cap of one personal and 8 other networks. Protocol minor 14 adds the `network_*` ops; the old ops are deprecated and unchanged. No control N1 to N15 is built.
 - 2026-11-21: protocol minor 15 lets `network_init` start an internal or external network with its own key, store and recovery file. `fleet.db` version 9 accepts `left` and forbids external working together. N2 is built for keys and stores; endpoints remain unbuilt.
 - 2026-11-21: protocol minor 16 adds `rn1.` network codes with HTTPS relay hints (N9 for codes), multi-use codes for the founder and admitters, and founder-only admitter changes. `fleet.db` version 10 adds `code_issues` for the single-use daily code budget; personal codes and record bytes are unchanged.
+- 2026-11-21: protocol minor 17 binds rooms immutably to one network and hides non-local rooms from local clients unless they opt in. N1 is built for room bindings, opening membership checks and labelled opted-in reads/listings; network room transport (CN3.2) and read-only rooms after leaving (CN1.2d) remain unbuilt.

@@ -180,7 +180,7 @@ impl RoomStore {
             }
         }
         let mut rooms_stmt = snapshot
-            .prepare("SELECT id, home, title, created, 0 FROM rooms ORDER BY id")
+            .prepare("SELECT id, home, title, created, 0, 'local' FROM rooms ORDER BY id")
             .map_err(|_| READ_SOURCE)?;
         let rooms = rooms_stmt
             .query_map([], room_row)

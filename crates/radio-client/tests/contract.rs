@@ -40,7 +40,7 @@ fn file_ops_and_protocol_minor_are_available() {
     ] {
         assert!(radio_client::OPS.contains(&op), "{op}");
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn delivery_type_round_trips_and_accepts_future_fields() {
 fn deliberation_contract_round_trips() {
     use radio_client::{Request, Response};
     use serde_json::json;
-    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
     assert_eq!(
         &radio_client::OPS[33..39],
         &[
@@ -153,7 +153,7 @@ fn setting_a_deliberations_time_box_is_an_additive_request() {
     let mut wrong_type = value;
     wrong_type["time_box"] = json!(15);
     assert!(serde_json::from_value::<Request>(wrong_type).is_err());
-    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
     assert_eq!(radio_client::OPS.get(37), Some(&"deliberation_time_box"));
 }
 
@@ -165,6 +165,49 @@ fn stepping_an_open_round_round_trips() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "{request:?}");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
     assert_eq!(radio_client::OPS.get(38), Some(&"deliberation_step"));
+}
+
+#[test]
+fn room_network_contract_round_trips() {
+    use radio_client::{Request, Response};
+    use serde_json::json;
+    for op in ["create_room", "deliberation_convene"] {
+        let mut value = if op == "create_room" {
+            json!({"op":op,"room":"orchard","title":"Orchard"})
+        } else {
+            json!({"op":op,"room":"orchard","title":"Orchard","author":{"kind":"human","name":"wren"},"kind":"text","seats":[]})
+        };
+        value["network"] = json!("ab".repeat(32));
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+    }
+    for mut value in [
+        json!({"op":"post","room":"orchard","author":{"kind":"human","name":"wren"},"body":"hello"}),
+        json!({"op":"status_set","room":"orchard","key":"busy","line":"working","author":{"kind":"human","name":"wren"}}),
+        json!({"op":"status_clear","room":"orchard","key":"busy","author":{"kind":"human","name":"wren"}}),
+        json!({"op":"read","room":"orchard"}),
+        json!({"op":"status","room":"orchard"}),
+        json!({"op":"list_rooms"}),
+        json!({"op":"deliberation_turn","room":"orchard","author":{"kind":"human","name":"wren"},"body":"hello"}),
+        json!({"op":"deliberation_state","room":"orchard"}),
+        json!({"op":"deliberation_result","room":"orchard"}),
+        json!({"op":"deliberation_time_box","room":"orchard","author":{"kind":"human","name":"wren"},"time_box":"15m"}),
+        json!({"op":"deliberation_step","room":"orchard","author":{"kind":"human","name":"wren"}}),
+    ] {
+        value["networks"] = json!(true);
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+        value["networks"] = json!("yes");
+        assert!(serde_json::from_value::<Request>(value).is_err());
+    }
+    for value in [
+        json!({"ok":true,"messages":[],"network":"local","scope":"local"}),
+        json!({"ok":true,"messages":[],"network":"ab".repeat(32),"scope":"internal"}),
+        json!({"ok":true,"rooms":[{"id":"orchard","home":"node-a","title":"Orchard","created":1.0,"last_seq":0,"network":"local","scope":"local"}]}),
+    ] {
+        let response: Response = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), value);
+    }
 }

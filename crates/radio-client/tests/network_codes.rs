@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn network_codes_minor_and_ops_are_available() {
-    assert_eq!(PROTOCOL_MINOR, 16);
+    assert_eq!(PROTOCOL_MINOR, 17);
     for op in ["network_admitter_add", "network_admitter_remove"] {
         assert!(OPS.contains(&op), "{op}");
     }
