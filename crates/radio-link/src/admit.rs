@@ -339,7 +339,7 @@ impl Gate {
         false
     }
 
-    fn join_allowed(&self, key: &EndpointId, side: Side) -> bool {
+    pub(crate) fn join_allowed(&self, key: &EndpointId, side: Side) -> bool {
         self.admission.standing(key) != Standing::Refused
             && (side == Side::Client || self.admission.join_open() || self.admission.waiting(key))
     }

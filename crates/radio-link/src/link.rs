@@ -204,9 +204,7 @@ impl Link {
                                     connection.close(IDLE.into(), &[]);
                                     return;
                                 }
-                                if gate.admission.standing(&connection.remote_id()) == Standing::Refused
-                                    || !gate.admission.join_open()
-                                {
+                                if !gate.join_allowed(&connection.remote_id(), iroh::endpoint::Side::Server) {
                                     connection.close(REFUSED.into(), &[]);
                                     return;
                                 }
