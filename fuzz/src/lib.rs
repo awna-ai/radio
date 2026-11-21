@@ -124,6 +124,19 @@ pub fn join_code(data: &[u8]) -> u32 {
     1
 }
 
+pub fn network_code(data: &[u8]) -> u32 {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return 0;
+    };
+    let Ok(code) = radio_link::code::NetworkCode::parse(text) else {
+        return 0;
+    };
+    let decoded =
+        radio_link::code::NetworkCode::parse(&code.encode()).expect("an encoded code parses");
+    assert!(decoded == code);
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +304,24 @@ mod tests {
     #[test]
     fn join_code_checks_valid_input() {
         assert!(join_code(code().encode().as_bytes()) >= 1);
+    }
+    #[test]
+    fn network_code_checks_valid_and_invalid_inputs() {
+        let network = radio_link::code::NetworkCode {
+            network: "ab".repeat(32),
+            inviter: node().public(),
+            secret: [7; 32],
+            hints: radio_link::code::NetworkHints::default(),
+        };
+        assert_eq!(network_code(network.encode().as_bytes()), 1);
+        for data in [
+            vec![],
+            vec![255],
+            b"garbage".to_vec(),
+            code().encode().into_bytes(),
+        ] {
+            assert_eq!(network_code(&data), 0);
+        }
     }
     #[test]
     fn decoded_values_with_failed_checks_do_not_count() {

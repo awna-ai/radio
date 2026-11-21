@@ -3971,7 +3971,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -4363,7 +4363,7 @@ fn networks_migrate_schema_eight_preserving_rows_and_other_data() {
         db.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        9
+        SCHEMA_VERSION
     );
     assert_eq!(db.fleet().unwrap(), Some(fleet.clone()));
     assert_eq!(
@@ -4703,5 +4703,278 @@ fn network_store_path_refuses_non_hex_ids() {
             "state/networks/{}.db",
             "ab".repeat(32)
         )))
+    );
+}
+
+fn network_store(temp: &Temp) -> (FleetDb, iroh::SecretKey) {
+    let mut db = temp.open();
+    let key = iroh::SecretKey::generate();
+    db.found_network(
+        &key,
+        &"a".repeat(64),
+        "birch",
+        &temp.link().join("network-recovery.key"),
+    )
+    .unwrap();
+    (db, key)
+}
+
+#[test]
+fn network_codes_validate_counts_and_daily_limit() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let other = iroh::SecretKey::generate();
+    let (_, row) = db
+        .create_network_code(&founder, None, None, Some(1000), 10.0)
+        .unwrap();
+    assert_eq!(row.uses, 1000);
+    for uses in [0, 1001] {
+        assert_eq!(
+            db.create_network_code(&founder, None, None, Some(uses), 10.0)
+                .err(),
+            Some("not a code use count")
+        );
+    }
+    assert_eq!(
+        db.create_network_code(&other, None, None, Some(2), 10.0)
+            .err(),
+        Some("only the founder or an admitter makes a code with more than one use")
+    );
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let temp = Temp::new();
+    let (mut db, _) = network_store(&temp);
+    for index in 0..3 {
+        let (code, row) = db
+            .create_network_code(&other, None, None, None, 10.0)
+            .unwrap();
+        assert_eq!(row.uses, 1);
+        if index == 0 {
+            db.revoke_code(&row.id, 10.0).unwrap();
+        }
+        if index == 1 {
+            db.consume_network_code(&code, &other.public(), 10.0)
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        db.create_network_code(&other, None, None, None, 10.0).err(),
+        Some("at most 3 join codes a day")
+    );
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+    db.create_network_code(&other, None, None, None, 86411.0)
+        .unwrap();
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn network_code_consumption_and_admitter_authority() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let other = iroh::SecretKey::generate();
+    let current = db.fleet().unwrap().unwrap();
+    let added = db
+        .add_admitter(&founder, &other.public().to_string())
+        .unwrap();
+    assert_eq!(added.body.version, 2);
+    assert_eq!(added.body.admitters, vec![other.public().to_string()]);
+    fleet::accept(Some(&current), &added).unwrap();
+    assert_eq!(db.fleet().unwrap(), Some(added.clone()));
+    let (code, row) = db
+        .create_network_code(&other, None, None, Some(5), 10.0)
+        .unwrap();
+    assert_eq!(db.codes(10.0).unwrap(), vec![row]);
+    let mut wrong = code.clone();
+    wrong.network = "b".repeat(64);
+    assert_eq!(
+        db.consume_network_code(&wrong, &other.public(), 10.0),
+        Err(NOT_LIVE)
+    );
+    assert_eq!(
+        db.consume_network_code(&code, &founder.public(), 10.0),
+        Err(NOT_LIVE)
+    );
+    wrong = code.clone();
+    wrong.secret[0] ^= 1;
+    assert_eq!(
+        db.consume_network_code(&wrong, &other.public(), 10.0),
+        Err(NOT_LIVE)
+    );
+    for remaining in (1..=5).rev() {
+        assert_eq!(
+            db.consume_network_code(&code, &other.public(), 10.0)
+                .unwrap()
+                .uses,
+            remaining
+        );
+        let rows = db.codes(10.0).unwrap();
+        if remaining == 1 {
+            assert!(rows.is_empty());
+        } else {
+            assert_eq!(rows[0].uses, remaining - 1);
+        }
+    }
+    assert_eq!(
+        db.consume_network_code(&code, &other.public(), 10.0),
+        Err(NOT_LIVE)
+    );
+    let removed = db
+        .remove_admitter(&founder, &other.public().to_string())
+        .unwrap();
+    assert_eq!(removed.body.version, 3);
+    assert!(removed.body.admitters.is_empty());
+    fleet::accept(Some(&added), &removed).unwrap();
+    assert_eq!(db.fleet().unwrap(), Some(removed));
+}
+
+#[test]
+fn network_admitter_refusals_preserve_record_bytes() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let other = iroh::SecretKey::generate();
+    let bytes = |db: &FleetDb| {
+        db.conn
+            .query_row("SELECT record FROM fleet", [], |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+    let before = bytes(&db);
+    for remove in [false, true] {
+        let result = if remove {
+            db.remove_admitter(&other, &other.public().to_string())
+        } else {
+            db.add_admitter(&other, &other.public().to_string())
+        };
+        assert_eq!(
+            result.err(),
+            Some("only the founder changes the network's record")
+        );
+        assert_eq!(bytes(&db), before);
+    }
+    let recovery = db.fleet().unwrap().unwrap().body.recovery;
+    for (computer, expected) in [
+        ("invalid".to_owned(), "not a computer key"),
+        (recovery, "not a computer key"),
+        (founder.public().to_string(), "the founder already admits"),
+    ] {
+        assert_eq!(db.add_admitter(&founder, &computer).err(), Some(expected));
+        assert_eq!(bytes(&db), before);
+        if expected == "not a computer key" {
+            assert_eq!(
+                db.remove_admitter(&founder, &computer).err(),
+                Some(expected)
+            );
+            assert_eq!(bytes(&db), before);
+        }
+    }
+    assert_eq!(
+        db.remove_admitter(&founder, &other.public().to_string())
+            .err(),
+        Some("not an admitter")
+    );
+    assert_eq!(bytes(&db), before);
+    db.add_admitter(&founder, &other.public().to_string())
+        .unwrap();
+    let before = bytes(&db);
+    assert_eq!(
+        db.add_admitter(&founder, &other.public().to_string()).err(),
+        Some("already an admitter")
+    );
+    assert_eq!(bytes(&db), before);
+    for _ in 1..64 {
+        let previous = db.fleet().unwrap().unwrap();
+        let new = db
+            .add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+            .unwrap();
+        assert_eq!(new.body.version, previous.body.version + 1);
+        fleet::accept(Some(&previous), &new).unwrap();
+        assert_eq!(db.fleet().unwrap(), Some(new));
+    }
+    let before = bytes(&db);
+    assert_eq!(
+        db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+            .err(),
+        Some("too many admitters; at most 64")
+    );
+    assert_eq!(bytes(&db), before);
+}
+
+#[test]
+fn network_codes_keep_open_cap_and_validate_names_and_lifetimes() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    assert_eq!(
+        db.create_network_code(&founder, Some("Garden"), None, None, 10.0)
+            .err(),
+        Some("not a code name")
+    );
+    for ttl in [0, 59, 86401] {
+        assert_eq!(
+            db.create_network_code(&founder, None, Some(ttl), None, 10.0)
+                .err(),
+            Some("not a code lifetime")
+        );
+    }
+    for _ in 0..CODES_MAX {
+        db.create_network_code(&founder, None, None, None, 10.0)
+            .unwrap();
+    }
+    assert_eq!(
+        db.create_network_code(&founder, None, None, None, 10.0)
+            .err(),
+        Some("too many open join codes")
+    );
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        CODES_MAX as i64
+    );
+    db.create_network_code(&founder, None, None, None, 1811.0)
+        .unwrap();
+}
+
+#[test]
+fn migrates_schema_nine_keeping_records_and_codes() {
+    let temp = Temp::new();
+    let (mut db, key) = temp.found();
+    let record = db.fleet().unwrap();
+    let (_, row) = mint(&mut db, &key, 10.0);
+    db.conn
+        .execute_batch("DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .unwrap();
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(
+        db.conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        10
+    );
+    assert_eq!(db.fleet().unwrap(), record);
+    assert_eq!(db.codes(10.0).unwrap(), vec![row]);
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
     );
 }

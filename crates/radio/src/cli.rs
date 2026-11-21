@@ -75,11 +75,16 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
         ["network", "join", rest @ ..] => ("network_join", 0, rest, &[]),
         ["network", "leave", rest @ ..] => ("network_leave", 1, rest, &[]),
-        ["network", "code", "create", rest @ ..] => {
-            ("network_code_create", 1, rest, &["--name", "--ttl"])
-        }
+        ["network", "code", "create", rest @ ..] => (
+            "network_code_create",
+            1,
+            rest,
+            &["--name", "--ttl", "--uses"],
+        ),
         ["network", "code", "list", rest @ ..] => ("network_code_list", 1, rest, &[]),
         ["network", "code", "revoke", rest @ ..] => ("network_code_revoke", 2, rest, &[]),
+        ["network", "admitter", "add", rest @ ..] => ("network_admitter_add", 2, rest, &[]),
+        ["network", "admitter", "remove", rest @ ..] => ("network_admitter_remove", 2, rest, &[]),
         ["network", "computer", "list", rest @ ..] => ("network_computer_list", 1, rest, &[]),
         ["network", "computer", "accept", rest @ ..] => ("network_computer_accept", 2, rest, &[]),
         ["network", "computer", "block", rest @ ..] => ("network_computer_block", 2, rest, &[]),
@@ -234,6 +239,10 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             scope: seen.get("--scope").map(|value| (*value).into()),
         },
         "network_code_create" => Request::NetworkCodeCreate {
+            uses: seen
+                .get("--uses")
+                .map(|value| digits::<u32>(value))
+                .transpose()?,
             network: positionals[0].into(),
             name: seen.get("--name").map(|value| (*value).into()),
             ttl: seen
@@ -247,6 +256,14 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_code_revoke" => Request::NetworkCodeRevoke {
             network: positionals[0].into(),
             id: positionals[1].into(),
+        },
+        "network_admitter_add" => Request::NetworkAdmitterAdd {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+        },
+        "network_admitter_remove" => Request::NetworkAdmitterRemove {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
         },
         "network_join" => {
             body = Some(BodySource::File("-".into()));

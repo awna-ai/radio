@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 15
+Protocol minor: 16
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -76,7 +76,8 @@ them against these lines. They are independent of the repo's semver tags.
 `fleet` words, and stay unchanged through major 1; use the `network_*` ops.
 
 A `network` object is `{id, name, scope, state, work_together}`. `network_init` and `network_join` also
-include the record's `version` and `founder`. Its id is 64 lowercase hex characters. `scope` is
+include the record's `version` and `founder`. The two admitter ops include `version` and
+`admitters` (the list of computer keys), leaving `admitters` out of every other answer. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
 other network; `external` marks a network the person does not trust. `state` is `member` today; a
 client treats an unknown state as not a member, since a later minor may add one. `work_together` says
@@ -85,8 +86,26 @@ minor will add the switch and use it for that network's `send`, `message`, `keep
 It is false until then, and always false for the personal network and an external one. It never
 governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
 non-personal network in the index. Leaving or removing a scoped network comes in a later minor.
-The code, computer, join and leave ops
-still serve only the personal network; any other id answers `no such network`.
+The code ops also serve non-personal networks through their own stores and keys, without
+starting an endpoint or making network traffic. The computer, join and leave ops still serve
+only the personal network; any other id answers `no such network`.
+
+An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and at most
+2048 characters. The id and key are 64 lowercase hex characters. The secret is 32 random bytes,
+and hints are JSON `{"relays":[...]}` with no unknown fields, at most 1024 bytes; both use canonical
+base64url without padding. Hints hold at most 8 distinct relay names, each at most 256 bytes:
+`https://<host>[:<port>][/<path>]`. Host labels contain lowercase letters, digits and hyphens,
+never an empty label or a leading or trailing hyphen; the host has a letter and is never an IP
+address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
+spaces, `?`, `#` or `@`. Userinfo and IP literals are refused. `rj1.` and `rn1.` are distinct
+formats; joining a non-personal network comes in a later minor.
+
+Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`,
+`the join code could not be made`, `not a join code` and `not a live join code`.
+Both admitter ops answer `the personal network has no admitters yet` on the personal network and
+`no such network` on an unknown id. Other refusals are `only the founder changes the network's record`,
+`not a computer key`, `the founder already admits`, `already an admitter`,
+`too many admitters; at most 64` and `not an admitter`. A refusal leaves the stored record unchanged.
 
 The `network_*` twins keep their old ops' behavior and other answer shapes, replacing `fleet` with
 `network` for init and join and adding `network` to the other answers.
@@ -127,9 +146,11 @@ Other phrases and refusal markings stay the same.
 | `network_list` | none | `networks: [network]` | Lists this computer's networks, personal first, then by name and id |
 | `network_scope_set` | `network`, `scope` | `network` | Marks any non-personal network in the index `internal` or `external`; an unknown id answers `no such network`. Leaving or removing a scoped network comes in a later minor. `personal` answers `a network's scope is internal or external`; another word answers `not a scope`. Marking the personal network answers `the personal network's scope is fixed` |
 | `network_init` | `name`, optional `scope` | `network` (also `version`, `founder`), `recovery_file` | With absent or `personal` scope, starts this computer's personal network, following `fleet_init`'s name and recovery-file rules. `internal` or `external` starts a network with its own key at `networks/<id>.key` and recovery file at `networks/<id>.recovery.key`, relative to the link folder, and its own store at `networks/<id>.db` beside `fleet.db`. The name follows `fleet_init`'s rule. Any other scope answers `not a scope`; a ninth non-personal network answers `too many networks; at most 8 besides the personal one`. Failure removes the files this call made |
-| `network_code_create` | `network`, optional `name`, optional `ttl` (60 to 86400 seconds, 1800 by default) | `network`, `code`, `code_id`, `expires_at` | Makes a one-time join code, with `code_create`'s shape and limits |
-| `network_code_list` | `network` | `network`, `codes` | Lists open codes, with `code_list`'s shape and order |
-| `network_code_revoke` | `network`, `id` | `network`, `removed` | Closes an open code |
+| `network_code_create` | `network`, optional `name`, optional `ttl` (60 to 86400 seconds, 1800 by default), optional `uses` (1 to 1,000, 1 by default) | `network`, `code`, `code_id`, `expires_at` | The personal network keeps `code_create`'s `rj1.` codes and limits; `uses` other than 1 answers `a personal network's codes have one use`. A non-personal network makes an `rn1.` code with its id, the inviter's network key, a random secret and relay hints, never an IP address. More than one use is for the founder and admitters only; any other computer may make at most 3 single-use codes in any 24 hours. Name, TTL and the 64 open-code cap follow `code_create`. An unknown id answers `no such network` |
+| `network_code_list` | `network` | `network`, `codes` | Lists open codes from the named network's own store, with `code_list`'s shape and order; `uses` is the number of uses left. An unknown id answers `no such network` |
+| `network_code_revoke` | `network`, `id` | `network`, `removed` | Closes an open code in the named network's own store. An unknown id answers `no such network` |
+| `network_admitter_add` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key adds a computer's 64-lowercase-hex network public key to its signed admitter list, appending it and advancing the record's version. At most 64 admitters; neither the founder nor recovery key may be added |
+| `network_admitter_remove` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key removes a listed admitter and advances the signed record's version. An empty list is returned as `[]` |
 | `network_join` | `code` | `network` (also `version`, `founder`) | Joins as this computer's personal network, following `join`'s rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
 | `network_leave` | `network` | `network`, `delivered` | Leaves the personal network, following `leave`'s rules. Answers the network object as it was before leaving, including when work continues in the background |
 | `network_computer_list` | `network` | `network`, `computers` | Lists computers, with `computer_list`'s shape and order |
@@ -221,3 +242,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 ## Change log
 
 - Minor 15 adds optional `scope` to `network_init` for internal and external networks, with separate keys, stores and recovery files. `network_scope_set` also re-marks any non-personal network in the index.
+
+- Minor 16 adds `rn1.` network codes with relay hints, optional `uses`, per-store daily code limits and founder-signed admitter changes through `network_admitter_add` and `network_admitter_remove`. Personal codes keep their format and single use.

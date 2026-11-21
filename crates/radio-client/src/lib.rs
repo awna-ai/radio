@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 15;
+pub const PROTOCOL_MINOR: u32 = 16;
 
-/// The ops major 1, minor 15 serves, in this order.
+/// The ops major 1, minor 16 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -66,6 +66,8 @@ pub const OPS: &[&str] = &[
     "network_computer_block",
     "network_computer_trust",
     "network_computer_remove",
+    "network_admitter_add",
+    "network_admitter_remove",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -257,18 +259,27 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<String>,
     },
-    /// Makes a one-time code for the named network.
+    /// Makes a join code for the named network (protocol minor 16).
+    /// Personal codes remain single-use `rj1.` codes. Other networks use `rn1.` codes with
+    /// HTTPS relay hints and no IP addresses. The founder and admitters may request 1 to 1,000
+    /// uses; other computers may make at most three single-use codes per store in 24 hours.
     NetworkCodeCreate {
         network: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uses: Option<u32>,
     },
     /// Lists a network's open join codes without secrets.
     NetworkCodeList { network: String },
     /// Closes a network's join code by identifier.
     NetworkCodeRevoke { network: String, id: String },
+    /// Adds a computer's network key to a non-personal network's founder-signed admitter list.
+    NetworkAdmitterAdd { network: String, computer: String },
+    /// Removes a computer's network key from a non-personal network's admitter list.
+    NetworkAdmitterRemove { network: String, computer: String },
     /// Joins a personal network through a one-time code.
     NetworkJoin { code: String },
     /// Leaves the named personal network.
@@ -595,12 +606,15 @@ pub struct NetworkInfo {
     /// apps' sections. False until then; always false for personal and external networks.
     /// It never governs the personal network.
     pub work_together: bool,
-    /// The signed record's version, present only for init and join.
+    /// The signed record's version, present for init, join and admitter changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
     /// The founding computer's public link id, present only for init and join.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub founder: Option<String>,
+    /// The current admitters' network keys, present only after an admitter add or remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admitters: Option<Vec<String>>,
 }
 
 /// An open join code returned without its secret.
@@ -670,7 +684,7 @@ mod tests {
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 15);
+        assert_eq!(PROTOCOL_MINOR, 16);
         assert_eq!(
             &OPS[39..],
             &[
@@ -686,7 +700,9 @@ mod tests {
                 "network_computer_accept",
                 "network_computer_block",
                 "network_computer_trust",
-                "network_computer_remove"
+                "network_computer_remove",
+                "network_admitter_add",
+                "network_admitter_remove"
             ]
         );
     }
@@ -741,7 +757,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 15);
+        assert_eq!(PROTOCOL_MINOR, 16);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -778,7 +794,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 15);
+        assert_eq!(PROTOCOL_MINOR, 16);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -806,7 +822,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 15);
+        assert_eq!(PROTOCOL_MINOR, 16);
         assert_eq!(
             &OPS[20..23],
             &[

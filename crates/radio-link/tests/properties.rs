@@ -1,5 +1,5 @@
 use radio_link::{
-    code::{CODE_MAX_CHARS, Hints, JoinCode},
+    code::{CODE_MAX_CHARS, Hints, JoinCode, NetworkCode, NetworkHints},
     computer_record::{
         self, APPS_MAX, COMPUTER_RECORD_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX,
     },
@@ -1404,6 +1404,85 @@ fn fleet_list_rules_hold_whatever_the_rest_says() {
                 "list rule {}",
                 i % 12
             );
+        },
+    );
+}
+
+#[test]
+fn network_codes_round_trip_generated_valid_codes() {
+    run(
+        "network_codes_round_trip_generated_valid_codes",
+        0x30b,
+        |g, _| {
+            let hints = NetworkHints {
+                relays: (0..g.below(9))
+                    .map(|n| {
+                        format!(
+                            "https://r{n}.{}x.example:{}/path-{}",
+                            name(g),
+                            1 + g.below(65535),
+                            g.u64()
+                        )
+                    })
+                    .collect(),
+            };
+            let mut c = NetworkCode::new(hex64(g), key(g).public(), hints).unwrap();
+            c.secret = g.array32();
+            let encoded = c.encode();
+            assert!(encoded.is_ascii() && encoded.len() <= CODE_MAX_CHARS);
+            assert_eq!(NetworkCode::parse(&encoded).unwrap(), c);
+        },
+    );
+}
+#[test]
+fn network_code_parser_never_panics_or_accepts_ip_hosts() {
+    run(
+        "network_code_parser_never_panics_or_accepts_ip_hosts",
+        0x30c,
+        |g, _| {
+            use data_encoding::BASE64URL_NOPAD;
+            let mut c = NetworkCode {
+                network: hex64(g),
+                inviter: key(g).public(),
+                secret: g.array32(),
+                hints: NetworkHints::default(),
+            };
+            let encode = |c: &NetworkCode| {
+                format!(
+                    "rn1.{}.{}.{}.{}",
+                    c.network,
+                    c.inviter,
+                    BASE64URL_NOPAD.encode(&c.secret),
+                    BASE64URL_NOPAD.encode(&serde_json::to_vec(&c.hints).unwrap())
+                )
+            };
+            assert_eq!(NetworkCode::parse(&encode(&c)).unwrap(), c);
+            for host in [
+                Ipv4Addr::from(g.u64() as u32).to_string(),
+                format!("[{}]", Ipv6Addr::from(g.u64() as u128)),
+            ] {
+                c.hints.relays = vec![format!("https://{host}:443/path")];
+                assert_eq!(
+                    NetworkCode::parse(&encode(&c)).err(),
+                    Some("not a join code")
+                );
+            }
+            let arbitrary = text(g, CODE_MAX_CHARS + 64);
+            for input in [arbitrary, encode(&c)] {
+                if let Ok(parsed) = NetworkCode::parse(&input) {
+                    for relay in parsed.hints.relays {
+                        let authority = relay
+                            .strip_prefix("https://")
+                            .unwrap()
+                            .split('/')
+                            .next()
+                            .unwrap();
+                        let host = authority.split(':').next().unwrap();
+                        assert!(host.parse::<std::net::IpAddr>().is_err());
+                        assert!(!host.contains('['));
+                    }
+                }
+            }
         },
     );
 }

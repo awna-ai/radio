@@ -543,7 +543,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":15},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":16},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4016,6 +4016,10 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     }
                     continue;
                 }
+                // Scoped code ops now use their own store; the separate scoped-code test covers them.
+                if initialized && id == "b".repeat(64) && op.starts_with("network_code_") {
+                    continue;
+                }
                 let mut request = serde_json::json!({"v":1,"op":op,"network":id});
                 request
                     .as_object_mut()
@@ -4282,6 +4286,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         work_together: false,
         version: None,
         founder: None,
+        admitters: None,
     }
 }
 
@@ -4409,6 +4414,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 work_together: false,
                 version: Some(7),
                 founder: Some("c".repeat(64)),
+                admitters: None,
             }),
             ..response
         }
@@ -4835,5 +4841,151 @@ fn orphan_cleanup_never_traverses_symlinked_folders() {
         fs::write(&sentinel, b"keep").unwrap();
         remove_orphan_network_files(&link, &fixture.0.join("fleet.db"), &[]).unwrap();
         assert_eq!(fs::read(sentinel).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn scoped_network_codes_and_admitters_use_their_own_store() {
+    let fixture = Fixture::new();
+    let link = fixture.0.join("link");
+    let db_path = fixture.0.join("fleet.db");
+    let mut server = fixture
+        .bind()
+        .with_link_dir(link.clone())
+        .with_fleet_db(db_path.clone());
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let node_before = fs::read(link.join("node.key")).unwrap();
+    let recovery_before = fs::read(link.join("recovery.key")).unwrap();
+    let personal_before = serde_json::to_vec(&server.fleet_db().unwrap().fleet().unwrap()).unwrap();
+    let network = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let created = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network,"uses":3}))
+        .unwrap();
+    assert_eq!(created.network.as_ref().unwrap().id, network);
+    let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
+    assert_eq!(code.network, network);
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
+        .unwrap();
+    assert_eq!(listed.network.as_ref().unwrap().id, network);
+    let codes = listed.codes.unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0].uses, 3);
+    assert_eq!(Some(&codes[0].id), created.code_id.as_ref());
+    assert_eq!(Some(codes[0].expires_at), created.expires_at);
+    let revoked = server.dispatch(serde_json::json!({"v":1,"op":"network_code_revoke","network":network,"id":codes[0].id})).unwrap();
+    assert_eq!(revoked.removed, Some(true));
+    assert_eq!(revoked.network.unwrap().id, network);
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
+            .unwrap()
+            .codes
+            .unwrap()
+            .is_empty()
+    );
+    let computer = radio_link::SecretKey::from_bytes(&[82; 32])
+        .public()
+        .to_string();
+    for (op, version, admitters) in [
+        ("network_admitter_add", 2, vec![computer.clone()]),
+        ("network_admitter_remove", 3, vec![]),
+    ] {
+        let answer = serde_json::to_value(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":op,"network":network,"computer":computer}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["network"]["id"], network);
+        assert_eq!(answer["network"]["version"], version);
+        assert_eq!(answer["network"]["admitters"], serde_json::json!(admitters));
+    }
+    assert!(server.link.is_none());
+    for uses in [None, Some(1)] {
+        let mut request = serde_json::json!({"v":1,"op":"network_code_create","network":personal});
+        if let Some(uses) = uses {
+            request["uses"] = uses.into();
+        }
+        let code = server.dispatch(request).unwrap().code.unwrap();
+        assert!(radio_link::code::JoinCode::parse(&code).is_ok());
+    }
+    assert_eq!(
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_code_create","network":personal,"uses":2})
+            )
+            .unwrap_err(),
+        "a personal network's codes have one use"
+    );
+    for op in ["network_admitter_add", "network_admitter_remove"] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":op,"network":personal,"computer":computer}))
+                .unwrap_err(),
+            "the personal network has no admitters yet"
+        );
+    }
+    assert_eq!(fs::read(link.join("node.key")).unwrap(), node_before);
+    assert_eq!(
+        fs::read(link.join("recovery.key")).unwrap(),
+        recovery_before
+    );
+    assert_eq!(
+        serde_json::to_vec(&server.fleet_db().unwrap().fleet().unwrap()).unwrap(),
+        personal_before
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":personal}))
+            .unwrap()
+            .codes
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn network_codes_and_admitters_refuse_unknown_networks() {
+    let fixture = Fixture::new();
+    let mut server = fixture
+        .bind()
+        .with_link_dir(fixture.0.join("link"))
+        .with_fleet_db(fixture.0.join("fleet.db"));
+    for op in [
+        "network_code_create",
+        "network_code_list",
+        "network_code_revoke",
+        "network_admitter_add",
+        "network_admitter_remove",
+    ] {
+        let mut request = serde_json::json!({"v":1,"op":op,"network":"unknown"});
+        if op == "network_code_create" {
+            request["uses"] = 3.into();
+        }
+        if op == "network_code_revoke" {
+            request["id"] = "missing".into();
+        }
+        if op.starts_with("network_admitter_") {
+            request["computer"] = "a".repeat(64).into();
+        }
+        assert_eq!(
+            server.dispatch(request).unwrap_err(),
+            "no such network",
+            "{op}"
+        );
     }
 }

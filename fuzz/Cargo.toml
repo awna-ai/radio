@@ -36,3 +36,10 @@ path = "fuzz_targets/join_code.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "network_code"
+path = "fuzz_targets/network_code.rs"
+test = false
+doc = false
+bench = false

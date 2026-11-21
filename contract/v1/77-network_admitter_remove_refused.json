@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_admitter_remove",
+    "network": "unknown",
+    "computer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

@@ -1,0 +1,57 @@
+use radio_client::{OPS, PROTOCOL_MINOR, Request, Response};
+use serde_json::json;
+
+#[test]
+fn network_codes_minor_and_ops_are_available() {
+    assert_eq!(PROTOCOL_MINOR, 16);
+    for op in ["network_admitter_add", "network_admitter_remove"] {
+        assert!(OPS.contains(&op), "{op}");
+    }
+}
+
+#[test]
+fn network_code_uses_round_trip_and_refuse_bad_types() {
+    for uses in [1, 3, 1000] {
+        let value = json!({"op":"network_code_create","network":"garden","uses":uses});
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+    }
+    for uses in [json!(-1), json!(1.5), json!("3"), json!(4294967296_u64)] {
+        assert!(
+            serde_json::from_value::<Request>(json!({
+                "op":"network_code_create","network":"garden","uses":uses
+            }))
+            .is_err()
+        );
+    }
+    let value = json!({"op":"network_code_create","network":"garden"});
+    let request: Request = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+}
+
+#[test]
+fn network_admitter_requests_round_trip_and_refuse_unknown_fields() {
+    for op in ["network_admitter_add", "network_admitter_remove"] {
+        let value = json!({"op":op,"network":"garden","computer":"a".repeat(64)});
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+        let mut extra = value;
+        extra["extra"] = true.into();
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+}
+
+#[test]
+fn network_admitters_answer_round_trips_and_preserves_absence() {
+    for admitters in [None, Some(vec![]), Some(vec!["a".repeat(64)])] {
+        let mut value = json!({"ok":true,"network":{
+            "id":"garden","name":"garden","scope":"internal","state":"member",
+            "work_together":false,"version":2
+        }});
+        if let Some(admitters) = admitters {
+            value["network"]["admitters"] = json!(admitters);
+        }
+        let response: Response = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), value);
+    }
+}

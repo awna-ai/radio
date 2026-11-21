@@ -113,15 +113,26 @@ its own key (`networks/<id>.key`) and recovery file (`networks/<id>.recovery.key
 folder, and store (`networks/<id>.db`) beside `fleet.db`. N2 is built for keys and stores, tested in
 `key_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`; endpoints are the next
 step. `network_scope_set` re-marks any non-personal network in the index; the personal network's
-scope stays fixed. `network_list` lists every network in the index; the network ops other than
-`network_list`, `network_init` and `network_scope_set` still serve only the personal network. No
-other control N1 to N15 is built. Each row marked **not built**
+scope stays fixed. `network_list` lists every network in the index. The code ops now serve each network's own store,
+using `rn1.` codes for non-personal networks without starting an endpoint or making network traffic.
+These codes carry only HTTPS relay names, never an IP address: N9 is built for codes, while
+endpoints, the join exchange and computer records remain unbuilt. Tests are in `code_tests.rs`,
+`tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
+The computer, join and leave ops still serve only the personal network. No other control N1 to
+N15 is built. Each row marked **not built**
 remains the design that the step building it is held to: that step replaces **not built** with its
 tests and names the control it proves. The fleet rows below (§ *Trust boundaries* and the gaps) keep
 holding for the personal network.
 
 A founder-signed record may change its admitters, moderators and links; a recovery-signed one
 keeps them unchanged. Empty lists keep the personal record's bytes and signature.
+Only the founder's network key changes admitters, through founder-signed records accepted against
+the stored record. The founder and admitters alone may make multi-use codes (at most 1,000 uses);
+other computers make only single-use codes, at most 3 codes per store in any 24 hours, including
+codes already used or revoked. Every create checks the budget and records the issue in the same
+immediate transaction as its code row; use consumption compares the secret's SHA-256 in constant
+time and decrements or deletes the row in one transaction. Refused admitter changes leave the
+stored record unchanged (`fleet_db_tests.rs`).
 
 ### What may cross: the controls
 
@@ -227,7 +238,8 @@ keeps them unchanged. Empty lists keep the personal record's bytes and signature
   one (and a shared computer's first personal one) binds loopback UDP only, with the transport's
   default sockets cleared first so none stays beside it, and reaches its peers only through the
   relays its network's record names, so its peers never learn this computer's addresses. Its join
-  codes, its join exchange and its computer records carry no IP address, and the address it
+  codes (built in `code_tests.rs`, `tests/properties.rs` and `fuzz/fuzz_targets/network_code.rs`),
+  its join exchange and its computer records carry no IP address, and the address it
   publishes holds only its key and relays, never the loopback address the transport would add. It
   reaches relays over HTTPS only, with the transport's network report at its minimal settings (no
   captive-portal check, whose request goes out in plain HTTP) and the relays' QUIC address discovery
@@ -317,6 +329,9 @@ keeps them unchanged. Empty lists keep the personal record's bytes and signature
 | A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **not built** |
 | A network that works together → apps on this computer | `send`, `message`, `keep`, apps' sections | N11; the fleet rows for app messages and deliveries then hold per network, with the `network` and `scope` each came from | **not built** |
 
+`code_issues` keeps one issue timestamp per created network code, pruned of rows older than
+24 hours on every create. Admitters live in the network's founder-signed record.
+
 ### Data classes in several networks
 
 | Class | Examples | Where stored | Exposure impact | Retention |
@@ -325,7 +340,7 @@ keeps them unchanged. Empty lists keep the personal record's bytes and signature
 | Recovery-key secrets | the secret half of each network this computer founded | `networks/<id>.recovery.key` in the link folder, written once, under the membership key's rules, never the personal network's recovery-key path | anyone holding one rewrites that network's record | until the person moves it off the computer |
 | Relay admit tokens | what a network's record gives its relays to admit its members | `fleet.db`, per network, 0600 like the store | a holder may reach that network's relays, and make a member's endpoint do a handshake before admission refuses it | until the founder's next record replaces them; removing a member replaces them |
 | What relays hold | each network's member set (or admit tokens) that this computer's networks send their relays | on each relay, outside this computer | the relay's operator learns each network's members' keys | until the network's next record replaces it |
-| Network join codes | each open code's hash, expiry and uses left, and the relays it names | `fleet.db`, per network | a leaked multi-use code lets strangers ask to join until it expires, runs out or is revoked; an admitter still lets each one in | until used up, expired or revoked |
+| Network join codes | each open code's hash, expiry and uses left; relay hints in the issued code; issue times without secrets in `code_issues` | each network's own `networks/<id>.db`, tables `codes` and `code_issues` | a leaked multi-use code lets strangers ask to join until it expires, runs out or is revoked; an admitter still lets each one in | until used up, expired or revoked |
 | Network records | each network's signed record (id, name, founder, the recovery key's public half, relays, admitters, moderators, founder-signed links), its member list, vouches, moderation records, and this computer's own display name there | `fleet.db` for personal, `networks/<id>.db` beside it for each other network | who is in each network, and where its relays are; one network's record never names another membership of this computer | until the computer leaves the network |
 | The person's marks and blocks | each network's scope, whether it may connect directly, which relays are the person's own (with their keys), working-together choices, blocked participants | `fleet.db`, this computer's own rows, never sent | which networks the person trusts, and whom they blocked | until the person changes them |
 | Other networks' rooms | messages, names, status lines and deliberations of a network other than personal | `rooms.db`, each room tagged with its network | other people's words, untrusted; and, if read elsewhere, that this computer is in that network | read only after leaving, until the person forgets the network |
@@ -618,3 +633,5 @@ missing objects, and reads ref names.
 - 2026-11-20: a computer in several networks is designed (D30, D31): § *Several networks* with fifteen controls (N15, the person's own steps confirmed outside the socket, not yet designed), eight boundary rows, twelve data classes and twenty-two gaps, all not built; the worst outcomes take two more; six gaps' revisit cells, the relay row, *External integrations*, the identity line, the endpoint row and § *Where secrets live* now point at it.
 - 2026-11-21: `fleet.db` version 8 adds the `networks` table, with the personal network kept in step with the fleet, the person's scope mark and the cap of one personal and 8 other networks. Protocol minor 14 adds the `network_*` ops; the old ops are deprecated and unchanged. No control N1 to N15 is built.
 - 2026-11-21: protocol minor 15 lets `network_init` start an internal or external network with its own key, store and recovery file. `fleet.db` version 9 accepts `left` and forbids external working together. N2 is built for keys and stores; endpoints remain unbuilt.
+
+- 2026-11-21: protocol minor 16 adds `rn1.` network codes with HTTPS relay hints (N9 for codes), multi-use codes for the founder and admitters, and founder-only admitter changes. `fleet.db` version 10 adds `code_issues` for the single-use daily code budget; personal codes and record bytes are unchanged.

@@ -501,6 +501,8 @@ impl Server {
             | Request::NetworkCodeCreate { .. }
             | Request::NetworkCodeList { .. }
             | Request::NetworkCodeRevoke { .. }
+            | Request::NetworkAdmitterAdd { .. }
+            | Request::NetworkAdmitterRemove { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
             | Request::NetworkComputerList { .. }
@@ -1062,12 +1064,70 @@ impl Server {
                 (None, Request::FleetInit { name })
             }
             Request::NetworkJoin { code } => (None, Request::Join { code }),
-            Request::NetworkCodeCreate { network, name, ttl } => {
+            Request::NetworkCodeCreate {
+                network,
+                name,
+                ttl,
+                uses,
+            } => {
+                let info = self.require_network(&network)?;
+                if info.scope != "personal" {
+                    let (mut db, key) = self.network_store_and_key(&network)?;
+                    let (code, row) =
+                        db.create_network_code(&key, name.as_deref(), ttl, uses, now)?;
+                    return Ok(Response {
+                        network: Some(info),
+                        code: Some(code.encode()),
+                        code_id: Some(row.id),
+                        expires_at: Some(row.expires_at),
+                        ..success()
+                    });
+                }
+                if uses.is_some_and(|uses| uses != 1) {
+                    return Err("a personal network's codes have one use".into());
+                }
                 (Some(network), Request::CodeCreate { name, ttl })
             }
-            Request::NetworkCodeList { network } => (Some(network), Request::CodeList {}),
+            Request::NetworkCodeList { network } => {
+                let info = self.require_network(&network)?;
+                if info.scope != "personal" {
+                    let (mut db, _) = self.network_store_and_key(&network)?;
+                    let codes = db
+                        .codes(now)?
+                        .into_iter()
+                        .map(|row| JoinCodeInfo {
+                            id: row.id,
+                            name: row.name,
+                            created: row.created,
+                            expires_at: row.expires_at,
+                            uses: row.uses,
+                        })
+                        .collect();
+                    return Ok(Response {
+                        network: Some(info),
+                        codes: Some(codes),
+                        ..success()
+                    });
+                }
+                (Some(network), Request::CodeList {})
+            }
             Request::NetworkCodeRevoke { network, id } => {
+                let info = self.require_network(&network)?;
+                if info.scope != "personal" {
+                    let (mut db, _) = self.network_store_and_key(&network)?;
+                    return Ok(Response {
+                        network: Some(info),
+                        removed: Some(db.revoke_code(&id, now)?),
+                        ..success()
+                    });
+                }
                 (Some(network), Request::CodeRevoke { id })
+            }
+            Request::NetworkAdmitterAdd { network, computer } => {
+                return self.network_admitter_change(&network, &computer, true);
+            }
+            Request::NetworkAdmitterRemove { network, computer } => {
+                return self.network_admitter_change(&network, &computer, false);
             }
             Request::NetworkLeave { network } => (Some(network), Request::Leave {}),
             Request::NetworkComputerList { network } => (Some(network), Request::ComputerList {}),
@@ -1100,6 +1160,48 @@ impl Server {
                 .map(network_info)
         };
         twin_answer(result, leaving, before, after)
+    }
+
+    fn network_store_and_key(
+        &self,
+        id: &str,
+    ) -> Result<(radio_link::fleet_db::FleetDb, radio_link::SecretKey), String> {
+        let path = radio_link::fleet_db::network_store_path(
+            self.fleet_db_path
+                .as_deref()
+                .ok_or("the link is not set up")?,
+            id,
+        )?;
+        let db = radio_link::fleet_db::FleetDb::open(&path)?;
+        let key = radio_link::key::load_network_key(
+            self.link_dir.as_deref().ok_or("the link is not set up")?,
+            id,
+        )?;
+        Ok((db, key))
+    }
+
+    fn network_admitter_change(
+        &mut self,
+        id: &str,
+        computer: &str,
+        add: bool,
+    ) -> Result<Response, String> {
+        let mut network = self.require_network(id)?;
+        if network.scope == "personal" {
+            return Err("the personal network has no admitters yet".into());
+        }
+        let (mut db, key) = self.network_store_and_key(id)?;
+        let record = if add {
+            db.add_admitter(&key, computer)?
+        } else {
+            db.remove_admitter(&key, computer)?
+        };
+        network.version = Some(record.body.version);
+        network.admitters = Some(record.body.admitters);
+        Ok(Response {
+            network: Some(network),
+            ..success()
+        })
     }
 
     fn init_scoped_network(
@@ -1446,6 +1548,7 @@ fn network_info(row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo
         work_together: row.work_together,
         version: None,
         founder: None,
+        admitters: None,
     }
 }
 
@@ -1481,6 +1584,7 @@ fn twin_answer(
                         work_together: false,
                         version: None,
                         founder: None,
+                        admitters: None,
                     })
             })
             .ok_or("no such network")?

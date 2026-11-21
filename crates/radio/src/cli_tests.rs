@@ -718,7 +718,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 15);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 16);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1625,4 +1625,35 @@ fn network_init_scope_is_optional() {
         serde_json::to_value(command.request).unwrap(),
         serde_json::json!({"op":"network_init","name":"garden"})
     );
+}
+
+#[test]
+fn network_code_uses_and_admitter_commands_parse() {
+    for (words, expected) in [
+        (
+            vec!["network", "code", "create", "garden", "--uses", "3"],
+            serde_json::json!({"op":"network_code_create","network":"garden","uses":3}),
+        ),
+        (
+            vec!["network", "admitter", "add", "garden", "birch"],
+            serde_json::json!({"op":"network_admitter_add","network":"garden","computer":"birch"}),
+        ),
+        (
+            vec!["network", "admitter", "remove", "garden", "birch"],
+            serde_json::json!({"op":"network_admitter_remove","network":"garden","computer":"birch"}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
+            expected
+        );
+    }
+    for uses in ["-1", "1.5", "many", "4294967296"] {
+        assert!(
+            parse(&args(&[
+                "network", "code", "create", "garden", "--uses", uses
+            ]))
+            .is_err()
+        );
+    }
 }

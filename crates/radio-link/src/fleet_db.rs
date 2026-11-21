@@ -1,6 +1,6 @@
 use crate::{
     admit::Standing,
-    code::{Hints, JoinCode},
+    code::{Hints, JoinCode, NetworkCode, NetworkHints},
     computer_record::{self, APPS_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX},
     endpoint,
     fleet::{self, FleetRecord},
@@ -26,9 +26,11 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
+pub const CODE_USES_MAX: u32 = 1_000;
+pub const CODES_PER_DAY: i64 = 3;
 pub const TTL_DEFAULT: u64 = 30 * 60;
 pub const TTL_MIN: u64 = 60;
 pub const TTL_MAX: u64 = 24 * 60 * 60;
@@ -154,6 +156,8 @@ DROP TABLE networks;
 ALTER TABLE networks_new RENAME TO networks;
 CREATE UNIQUE INDEX one_personal ON networks (scope) WHERE scope = 'personal';
 ";
+
+const SCHEMA_10: &str = "CREATE TABLE code_issues (created REAL NOT NULL) STRICT;";
 
 pub const NETWORKS_OTHER_MAX: usize = 8;
 
@@ -1056,7 +1060,7 @@ impl FleetDb {
         if name == own_name || name_taken(&tx, name, &key)? {
             return Err("the name is taken");
         }
-        consume(&tx, code, now)?;
+        consume(&tx, &code.hash(), now)?;
         let introduction = if let Some(current) = current {
             if current.name.as_deref() != Some(name) {
                 tx.execute("DELETE FROM computer_records WHERE key = ?1", [&key])
@@ -1432,6 +1436,158 @@ impl FleetDb {
         tx.commit().map_err(|_| WRITE)
     }
 
+    pub fn create_network_code(
+        &mut self,
+        key: &iroh::SecretKey,
+        name: Option<&str>,
+        ttl: Option<u64>,
+        uses: Option<u32>,
+        now: f64,
+    ) -> Result<(NetworkCode, CodeRow), &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let record = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        if name.is_some_and(|name| !wire::member_name(name)) {
+            return Err("not a code name");
+        }
+        let ttl = ttl.unwrap_or(TTL_DEFAULT);
+        if !(TTL_MIN..=TTL_MAX).contains(&ttl) {
+            return Err("not a code lifetime");
+        }
+        let uses = uses.unwrap_or(1);
+        if !(1..=CODE_USES_MAX).contains(&uses) {
+            return Err("not a code use count");
+        }
+        let caller = key.public().to_string();
+        let privileged = caller == record.body.founder || record.body.admitters.contains(&caller);
+        if uses > 1 && !privileged {
+            return Err("only the founder or an admitter makes a code with more than one use");
+        }
+        let code = NetworkCode::new(
+            record.body.id,
+            key.public(),
+            NetworkHints {
+                relays: record.body.relays,
+            },
+        )?;
+        tx.execute("DELETE FROM code_issues WHERE created < ?1", [now - DAY])
+            .map_err(|_| WRITE)?;
+        if !privileged {
+            let count: i64 = tx
+                .query_row("SELECT COUNT(*) FROM code_issues", [], |r| r.get(0))
+                .map_err(|_| READ)?;
+            if count >= CODES_PER_DAY {
+                return Err("at most 3 join codes a day");
+            }
+        }
+        drop_expired(&tx, now)?;
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM codes", [], |r| r.get(0))
+            .map_err(|_| READ)?;
+        if count >= CODES_MAX as i64 {
+            return Err("too many open join codes");
+        }
+        let mut id = [0; 8];
+        getrandom::fill(&mut id).map_err(|_| "the join code could not be made")?;
+        let row = CodeRow {
+            id: data_encoding::HEXLOWER.encode(&id),
+            name: name.map(str::to_owned),
+            created: now,
+            expires_at: now + ttl as f64,
+            uses,
+        };
+        tx.execute("INSERT INTO codes (id, hash, name, created, expires_at, uses) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![row.id, code.hash().as_slice(), row.name, row.created, row.expires_at, row.uses]).map_err(|_| WRITE)?;
+        tx.execute("INSERT INTO code_issues (created) VALUES (?1)", [now])
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok((code, row))
+    }
+
+    pub fn consume_network_code(
+        &mut self,
+        code: &NetworkCode,
+        own: &iroh::EndpointId,
+        now: f64,
+    ) -> Result<CodeRow, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if code.inviter != *own
+            || load_fleet(&tx)?.is_none_or(|record| record.body.id != code.network)
+        {
+            return Err(NOT_LIVE);
+        }
+        let row = consume(&tx, &code.hash(), now)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(row)
+    }
+
+    pub fn add_admitter(
+        &mut self,
+        key: &iroh::SecretKey,
+        computer: &str,
+    ) -> Result<FleetRecord, &'static str> {
+        self.change_admitter(key, computer, true)
+    }
+
+    pub fn remove_admitter(
+        &mut self,
+        key: &iroh::SecretKey,
+        computer: &str,
+    ) -> Result<FleetRecord, &'static str> {
+        self.change_admitter(key, computer, false)
+    }
+
+    fn change_admitter(
+        &mut self,
+        key: &iroh::SecretKey,
+        computer: &str,
+        add: bool,
+    ) -> Result<FleetRecord, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        if key.public().to_string() != current.body.founder {
+            return Err("only the founder changes the network's record");
+        }
+        if fleet::public_key(computer).is_none() || computer == current.body.recovery {
+            return Err("not a computer key");
+        }
+        let mut body = current.body.clone();
+        if add {
+            if computer == body.founder {
+                return Err("the founder already admits");
+            }
+            if body.admitters.iter().any(|value| value == computer) {
+                return Err("already an admitter");
+            }
+            if body.admitters.len() >= 64 {
+                return Err("too many admitters; at most 64");
+            }
+            body.admitters.push(computer.to_owned());
+        } else {
+            let index = body
+                .admitters
+                .iter()
+                .position(|value| value == computer)
+                .ok_or("not an admitter")?;
+            body.admitters.remove(index);
+        }
+        body.version = body.version.checked_add(1).ok_or(WRITE)?;
+        let record = fleet::sign(body, fleet::Signer::Founder, key);
+        fleet::accept(Some(&current), &record)?;
+        let text = serde_json::to_string(&record).map_err(|_| WRITE)?;
+        tx.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(record)
+    }
+
     pub fn create_code(
         &mut self,
         node: &iroh::SecretKey,
@@ -1542,7 +1698,7 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let row = consume(&tx, code, now)?;
+        let row = consume(&tx, &code.hash(), now)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(row)
     }
@@ -1788,8 +1944,7 @@ fn recipients(
         .collect()
 }
 
-fn consume(tx: &Transaction<'_>, code: &JoinCode, now: f64) -> Result<CodeRow, &'static str> {
-    let hash = code.hash();
+fn consume(tx: &Transaction<'_>, hash: &[u8; 32], now: f64) -> Result<CodeRow, &'static str> {
     let mut matched = None;
     {
         let mut stmt = tx
@@ -1800,7 +1955,7 @@ fn consume(tx: &Transaction<'_>, code: &JoinCode, now: f64) -> Result<CodeRow, &
         let mut rows = stmt.query([now]).map_err(|_| READ)?;
         while let Some(row) = rows.next().map_err(|_| READ)? {
             let stored: Vec<u8> = row.get(5).map_err(|_| READ)?;
-            if same(&hash, &stored) {
+            if same(hash, &stored) {
                 matched = Some(code_row(row).map_err(|_| READ)?);
             }
         }
@@ -2130,7 +2285,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=8 => {}
+        3..=9 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -2155,6 +2310,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 9 {
         tx.execute_batch(SCHEMA_9).map_err(|_| WRITE)?;
+    }
+    if version < 10 {
+        tx.execute_batch(SCHEMA_10).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
