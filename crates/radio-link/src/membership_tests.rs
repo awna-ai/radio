@@ -222,3 +222,34 @@ fn consent_signs_the_domain_then_the_ordered_json() {
         data_encoding::HEXLOWER.encode(&key.sign(&bytes).to_bytes())
     );
 }
+
+#[test]
+fn network_join_answers_round_trip_and_refuse_unknown_fields() {
+    let founder = iroh::SecretKey::generate();
+    let (fleet, _) = crate::fleet::found_network(&founder, &"a".repeat(64), "garden").unwrap();
+    let view = JoinAnswer {
+        fleet,
+        computers: vec![],
+        removed: vec![],
+        records: vec![],
+    };
+    for answer in [
+        NetworkJoinAnswer::Waiting,
+        NetworkJoinAnswer::Admitted { view },
+    ] {
+        let value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_value::<NetworkJoinAnswer>(value.clone()).unwrap(),
+            answer
+        );
+        let mut extra = value.clone();
+        extra["extra"] = json!(true);
+        assert!(serde_json::from_value::<NetworkJoinAnswer>(extra).is_err());
+        if value["state"] == "admitted" {
+            let mut extra = value;
+            extra["view"]["extra"] = json!(true);
+            assert!(serde_json::from_value::<NetworkJoinAnswer>(extra).is_err());
+        }
+    }
+    assert!(serde_json::from_value::<NetworkJoinAnswer>(json!({"state": "unknown"})).is_err());
+}

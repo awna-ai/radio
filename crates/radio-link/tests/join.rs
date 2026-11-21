@@ -1196,3 +1196,203 @@ async fn a_pending_computers_record_is_not_served_to_a_member() {
     );
     stop(&[&a, &b, &c]).await;
 }
+
+fn found_scoped(computer: &Computer) {
+    computer
+        .db
+        .lock()
+        .unwrap()
+        .found_network(
+            &computer.key,
+            &"a".repeat(64),
+            "garden",
+            &computer._dir.0.join("network-recovery.key"),
+        )
+        .unwrap();
+}
+fn network_code(computer: &Computer) -> radio_link::code::NetworkCode {
+    computer
+        .db
+        .lock()
+        .unwrap()
+        .create_network_code(&computer.key, None, None, None, now())
+        .unwrap()
+        .0
+}
+async fn network_enter(inviter: &Computer, newcomer: &Computer) -> SignedRecord {
+    let code = network_code(inviter);
+    assert_eq!(
+        bounded(join::join_network(
+            &newcomer.link,
+            &newcomer.key,
+            &newcomer.db,
+            &code,
+            &inviter.link.addrs(),
+            now()
+        ))
+        .await,
+        Ok(join::NetworkJoin::Waiting)
+    );
+    let (_, introduction) = join::admit_accept(
+        &inviter.link,
+        &inviter.key,
+        &inviter.db,
+        newcomer.link.name(),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(
+        bounded(join::join_network(
+            &newcomer.link,
+            &newcomer.key,
+            &newcomer.db,
+            &code,
+            &inviter.link.addrs(),
+            now()
+        ))
+        .await,
+        Ok(join::NetworkJoin::Joined)
+    );
+    introduction
+}
+
+#[tokio::test]
+async fn a_network_newcomer_waits_then_takes_the_view_once_an_admitter_accepts() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    network_enter(&a, &b).await;
+    assert_eq!(
+        b.db.lock().unwrap().fleet().unwrap(),
+        a.db.lock().unwrap().fleet().unwrap()
+    );
+    assert_eq!(row(&b, a.link.id()).unwrap().state, State::Accepted);
+    assert!(b.db.lock().unwrap().networks().unwrap().is_empty());
+    assert!(b.link.topic_neighbors().is_empty());
+    stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn an_ordinary_computers_accept_is_refused() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("maple", Limits::default()).await;
+    let c = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    network_enter(&a, &b).await;
+    let code = network_code(&b);
+    assert_eq!(
+        bounded(join::join_network(
+            &c.link,
+            &c.key,
+            &c.db,
+            &code,
+            &b.link.addrs(),
+            now()
+        ))
+        .await,
+        Ok(join::NetworkJoin::Waiting)
+    );
+    assert_eq!(
+        join::admit_accept(&b.link, &b.key, &b.db, "cedar", now()).err(),
+        Some("only the founder or an admitter lets a computer into a network")
+    );
+    assert_eq!(
+        bounded(join::join_network(
+            &c.link,
+            &c.key,
+            &c.db,
+            &code,
+            &b.link.addrs(),
+            now()
+        ))
+        .await,
+        Ok(join::NetworkJoin::Waiting)
+    );
+    assert!(c.db.lock().unwrap().fleet().unwrap().is_none());
+    stop(&[&a, &b, &c]).await;
+}
+
+#[tokio::test]
+async fn an_admitters_introduction_reaches_the_others_as_accepted() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("maple", Limits::default()).await;
+    let c = computer("cedar", Limits::default()).await;
+    let d = computer("garden", Limits::default()).await;
+    found_scoped(&a);
+    a.db.lock()
+        .unwrap()
+        .add_admitter(&a.key, &b.link.id().to_string())
+        .unwrap();
+    network_enter(&a, &b).await;
+    let introduction = network_enter(&a, &c).await;
+    join::apply(&b.link, &b.db, &introduction, now()).unwrap();
+    let code = network_code(&b);
+    assert_eq!(
+        bounded(join::join_network(
+            &d.link,
+            &d.key,
+            &d.db,
+            &code,
+            &b.link.addrs(),
+            now()
+        ))
+        .await,
+        Ok(join::NetworkJoin::Waiting)
+    );
+    let (_, record) = join::admit_accept(&b.link, &b.key, &b.db, "garden", now()).unwrap();
+    assert_eq!(record.verify(), Ok(()));
+    assert_eq!(
+        bounded(join::deliver(
+            &b.link,
+            &record,
+            &[(c.link.id(), c.link.addrs())]
+        ))
+        .await,
+        1
+    );
+    state(&c, d.link.id(), State::Accepted).await;
+    stop(&[&a, &b, &c, &d]).await;
+}
+
+#[tokio::test]
+async fn a_network_join_request_never_carries_an_address() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    let code = network_code(&a);
+    let before = a.db.lock().unwrap().codes(now()).unwrap();
+    let connection = bounded(b.link.dial_join(a.link.id(), &a.link.addrs()))
+        .await
+        .unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let addrs = b.link.addrs();
+    frame::write(
+        &mut send,
+        &JoinRequest {
+            code: code.encode(),
+            name: "cedar".into(),
+            addrs: addrs.clone(),
+            consent: membership::consent(
+                &b.key,
+                &code.network,
+                &a.link.id().to_string(),
+                "cedar",
+                &addrs,
+            ),
+        },
+        CONTROL_CAP,
+    )
+    .await
+    .unwrap();
+    send.finish().unwrap();
+    assert!(
+        bounded(frame::read::<membership::NetworkJoinAnswer, _>(
+            &mut recv, RECORD_CAP
+        ))
+        .await
+        .is_err()
+    );
+    assert_eq!(a.db.lock().unwrap().codes(now()).unwrap(), before);
+    assert!(row(&a, b.link.id()).is_none());
+    stop(&[&a, &b]).await;
+}

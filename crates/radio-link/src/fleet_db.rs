@@ -5,7 +5,10 @@ use crate::{
     endpoint,
     fleet::{self, FleetRecord},
     key,
-    membership::{self, COMPUTERS_MAX, JoinAnswer, Known, REMOVED_MAX, RecordBody, SignedRecord},
+    membership::{
+        self, COMPUTERS_MAX, JoinAnswer, Known, NetworkJoinAnswer, REMOVED_MAX, RecordBody,
+        SignedRecord,
+    },
     topic::Announcement,
     wire,
 };
@@ -26,10 +29,11 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
+pub const ADMISSIONS_PER_HOUR: i64 = 1_000;
 pub const CODES_PER_DAY: i64 = 3;
 pub const TTL_DEFAULT: u64 = 30 * 60;
 pub const TTL_MIN: u64 = 60;
@@ -158,6 +162,8 @@ CREATE UNIQUE INDEX one_personal ON networks (scope) WHERE scope = 'personal';
 ";
 
 const SCHEMA_10: &str = "CREATE TABLE code_issues (created REAL NOT NULL) STRICT;";
+
+const SCHEMA_11: &str = "CREATE TABLE IF NOT EXISTS join_requests (key TEXT PRIMARY KEY, name TEXT NOT NULL, consent TEXT NOT NULL, asked REAL NOT NULL) STRICT;";
 
 pub const NETWORKS_OTHER_MAX: usize = 8;
 
@@ -1019,6 +1025,165 @@ impl FleetDb {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn admit_network(
+        &mut self,
+        node: &iroh::SecretKey,
+        own_name: &str,
+        code: &NetworkCode,
+        newcomer: &iroh::EndpointId,
+        name: &str,
+        addrs: &[SocketAddr],
+        consent: &str,
+        now: f64,
+    ) -> Result<NetworkJoinAnswer, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if !network_store(&tx)? {
+            return Err("not a network store");
+        }
+        let record = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        let own = node.public().to_string();
+        let key = newcomer.to_string();
+        if code.inviter != node.public() || code.network != record.body.id {
+            return Err(NOT_LIVE);
+        }
+        if !addrs.is_empty() {
+            return Err("a network join carries no address");
+        }
+        if !wire::member_name(name) {
+            return Err("not a computer name");
+        }
+        if !membership::consent_holds(consent, &record.body.id, &own, &key, name, &[]) {
+            return Err("the join request is not signed");
+        }
+        let current = find_computer(&tx, &key)?;
+        if newcomer == &node.public()
+            || tombstoned(&tx, &key)?
+            || current.as_ref().is_some_and(|c| c.state == State::Blocked)
+        {
+            return Err("not let in");
+        }
+        let asked: Option<String> = tx
+            .query_row(
+                "SELECT name FROM join_requests WHERE key = ?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| READ)?;
+        if let Some(asked) = asked {
+            if asked != name {
+                return Err("the name is taken");
+            }
+            return match current.map(|c| c.state) {
+                Some(State::Pending) => Ok(NetworkJoinAnswer::Waiting),
+                Some(State::Accepted) => Ok(NetworkJoinAnswer::Admitted {
+                    view: join_view(&tx, record, &own, own_name, &[], &key)?,
+                }),
+                _ => Err("not let in"),
+            };
+        }
+        if name == own_name || name_taken(&tx, name, &key)? {
+            return Err("the name is taken");
+        }
+        if current.is_some() {
+            return Err("the computer is already known");
+        }
+        consume(&tx, &code.hash(), now)?;
+        insert_computer(
+            &tx,
+            &Known {
+                key: key.clone(),
+                name: name.into(),
+                invited_by: Some(own),
+                addrs: vec![],
+            },
+            State::Pending,
+            now,
+        )?;
+        tx.execute(
+            "INSERT INTO join_requests VALUES (?1, ?2, ?3, ?4)",
+            params![key, name, consent, now],
+        )
+        .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(NetworkJoinAnswer::Waiting)
+    }
+
+    pub fn admit_accept(
+        &mut self,
+        node: &iroh::SecretKey,
+        target: &str,
+        now: f64,
+    ) -> Result<(Computer, SignedRecord), &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if !network_store(&tx)? {
+            return Err("not a network store");
+        }
+        let record = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        let own = node.public().to_string();
+        if own != record.body.founder && !record.body.admitters.contains(&own) {
+            return Err("only the founder or an admitter lets a computer into a network");
+        }
+        let mut computer = resolve(&tx, target)?;
+        let consent: Option<String> = tx
+            .query_row(
+                "SELECT consent FROM join_requests WHERE key = ?1",
+                [&computer.key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| READ)?;
+        if computer.state != State::Pending || consent.is_none() {
+            return Err("that computer is not waiting to join here");
+        }
+        if introductions_since(&tx, &own, now - 3600.0)? >= ADMISSIONS_PER_HOUR {
+            return Err("too many admissions this hour");
+        }
+        if !membership::consent_holds(
+            consent.as_deref().ok_or(READ)?,
+            &record.body.id,
+            &own,
+            &computer.key,
+            computer.name.as_deref().ok_or(READ)?,
+            &[],
+        ) {
+            return Err("the join request is not signed");
+        }
+        tx.execute(
+            "UPDATE computers SET state = 'accepted' WHERE key = ?1",
+            [&computer.key],
+        )
+        .map_err(|_| WRITE)?;
+        let counter = take_counter(&tx)?;
+        seen(&tx, &own, counter, "introduction", now)?;
+        let introduction = membership::sign(
+            RecordBody::Introduction {
+                fleet: record.body.id,
+                inviter: own,
+                counter,
+                newcomer: computer.key.clone(),
+                name: computer.name.clone().ok_or(READ)?,
+                addrs: vec![],
+                consent: consent.ok_or(READ)?,
+            },
+            node,
+        );
+        computer.state = State::Accepted;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok((computer, introduction))
+    }
+
+    pub fn waiting(&self, key: &iroh::EndpointId) -> Result<bool, &'static str> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM join_requests JOIN computers USING (key) WHERE key = ?1 AND state IN ('pending', 'accepted'))", [key.to_string()], |r| r.get(0)).map_err(|_| READ)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn admit(
         &mut self,
         node: &iroh::SecretKey,
@@ -1035,6 +1200,9 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
+        if network_store(&tx)? {
+            return Err("not a personal fleet");
+        }
         let fleet = load_fleet(&tx)?.ok_or("not in a fleet")?;
         let own = node.public().to_string();
         let key = newcomer.to_string();
@@ -1104,62 +1272,94 @@ impl FleetDb {
                 node,
             ))
         };
-        let invited_by = tx
-            .query_row("SELECT invited_by FROM local WHERE one = 1", [], |r| {
-                r.get(0)
-            })
-            .map_err(|_| READ)?;
-        let mut computers = vec![Known {
-            key: own,
-            name: own_name.into(),
-            invited_by,
-            addrs: own_addrs.to_vec(),
-        }];
-        for c in all_computers(&tx)?
-            .into_iter()
-            .filter(|c| c.state == State::Accepted && c.key != key)
-        {
-            computers.push(Known {
-                key: c.key,
-                name: c.name.ok_or(READ)?,
-                invited_by: c.invited_by,
-                addrs: c.addrs,
-            });
-        }
-        let removed = {
-            let mut stmt = tx
-                .prepare("SELECT key FROM tombstones ORDER BY key")
-                .map_err(|_| READ)?;
-            stmt.query_map([], |r| r.get::<_, String>(0))
-                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        let answer = join_view(&tx, fleet, &own, own_name, own_addrs, &key)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok((answer, introduction))
+    }
+
+    pub fn joined_network(
+        &mut self,
+        node: &iroh::EndpointId,
+        code: &NetworkCode,
+        answer: &JoinAnswer,
+        now: f64,
+    ) -> Result<(), &'static str> {
+        const INVALID: &str = "the join answer is not valid";
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if load_fleet(&tx)?.is_some()
+            || tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM networks)", [], |r| {
+                    r.get::<_, bool>(0)
+                })
                 .map_err(|_| READ)?
-        };
-        if computers.len() > COMPUTERS_MAX || removed.len() > REMOVED_MAX {
-            return Err("the fleet is too large to join");
+        {
+            return Err("already in a fleet");
         }
-        let mut others: Vec<_> = computers.iter().skip(1).collect();
-        others.sort_by(|a, b| a.key.cmp(&b.key));
-        let mut records = Vec::new();
-        for computer in computers.first().into_iter().chain(others) {
-            if let Some(record) = load_computer_record(&tx, &computer.key)? {
-                if record.body.name != computer.name {
-                    continue;
-                }
-                let size = serde_json::to_vec(&record).map_err(|_| READ)?.len();
-                records.push((record, size));
+        fleet::accept(None, &answer.fleet).map_err(|_| INVALID)?;
+        if answer.fleet.body.id != code.network
+            || answer.computers.len() > COMPUTERS_MAX
+            || answer.removed.len() > REMOVED_MAX
+        {
+            return Err(INVALID);
+        }
+        let own = node.to_string();
+        let inviter = code.inviter.to_string();
+        let mut keys = HashSet::new();
+        let mut names = HashSet::new();
+        for known in &answer.computers {
+            if !known.addrs.is_empty()
+                || !known.valid()
+                || known.key == own
+                || !keys.insert(known.key.as_str())
+                || !names.insert(known.name.as_str())
+            {
+                return Err(INVALID);
             }
         }
-        let records = select_records(records);
-        tx.commit().map_err(|_| WRITE)?;
-        Ok((
-            JoinAnswer {
-                fleet,
-                computers,
-                removed,
-                records,
-            },
-            introduction,
-        ))
+        if !keys.contains(inviter.as_str()) {
+            return Err(INVALID);
+        }
+        for key in &answer.removed {
+            if !wire::hex64(key) || key == &own || keys.contains(key.as_str()) {
+                return Err(INVALID);
+            }
+        }
+        let mut record_keys = HashSet::new();
+        for record in &answer.records {
+            let body = &record.body;
+            if !record.body.addrs.is_empty()
+                || record.verify().is_err()
+                || body.fleet != answer.fleet.body.id
+                || body.key == own
+                || !record_keys.insert(&body.key)
+                || !answer
+                    .computers
+                    .iter()
+                    .any(|computer| computer.key == body.key && computer.name == body.name)
+            {
+                return Err(INVALID);
+            }
+        }
+        tx.execute(
+            "INSERT INTO fleet VALUES (1, ?1)",
+            [serde_json::to_string(&answer.fleet).map_err(|_| WRITE)?],
+        )
+        .map_err(|_| WRITE)?;
+        for known in &answer.computers {
+            insert_computer(&tx, known, State::Accepted, now)?;
+        }
+        for key in &answer.removed {
+            store_tombstone(&tx, key, None, &inviter, now)?;
+        }
+        for record in &answer.records {
+            store_computer_record(&tx, record)?;
+        }
+        tx.execute("INSERT INTO local VALUES (1, 1, ?1)", [inviter])
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
     }
 
     pub fn joined(
@@ -1289,7 +1489,13 @@ impl FleetDb {
                 addrs,
                 ..
             } => (
-                apply_introduction(&tx, node, own_name, inviter, newcomer, name, addrs, now)?,
+                if network_store(&tx)? {
+                    apply_network_introduction(
+                        &tx, &fleet, node, own_name, inviter, newcomer, name, addrs, now,
+                    )?
+                } else {
+                    apply_introduction(&tx, node, own_name, inviter, newcomer, name, addrs, now)?
+                },
                 "introduction",
             ),
             RecordBody::Removal {
@@ -1981,6 +2187,9 @@ fn apply_introduction(
     addrs: &[SocketAddr],
     now: f64,
 ) -> Result<Applied, &'static str> {
+    if !membership::valid_addrs(addrs, false) {
+        return Err("not a membership record");
+    }
     let inviter_row = find_computer(tx, inviter)?
         .filter(|c| c.state == State::Accepted)
         .ok_or("the inviter is not accepted here")?;
@@ -2019,6 +2228,58 @@ fn apply_introduction(
         now,
     )?;
     Ok(Applied::Added { pending })
+}
+#[allow(clippy::too_many_arguments)]
+fn apply_network_introduction(
+    tx: &Transaction<'_>,
+    fleet: &FleetRecord,
+    node: &iroh::EndpointId,
+    own_name: &str,
+    inviter: &str,
+    newcomer: &str,
+    name: &str,
+    addrs: &[SocketAddr],
+    now: f64,
+) -> Result<Applied, &'static str> {
+    if inviter != fleet.body.founder && !fleet.body.admitters.iter().any(|key| key == inviter) {
+        return Err("only the founder or an admitter introduces a computer to a network");
+    }
+    find_computer(tx, inviter)?
+        .filter(|c| c.state == State::Accepted)
+        .ok_or("the inviter is not accepted here")?;
+    if introductions_since(tx, inviter, now - 3600.0)? >= ADMISSIONS_PER_HOUR {
+        return Err("too many admissions from that computer this hour");
+    }
+    if !addrs.is_empty() {
+        return Err("a network join carries no address");
+    }
+    if newcomer == node.to_string()
+        || tombstoned(tx, newcomer)?
+        || find_computer(tx, newcomer)?.is_some()
+    {
+        return Err("the computer is already known");
+    }
+    let held: Option<String> = tx.query_row("SELECT signer FROM held WHERE subject = ?1 AND (signer = ?2 OR signer = ?1) ORDER BY signer LIMIT 1", params![newcomer, inviter], |r| r.get(0)).optional().map_err(|_| READ)?;
+    if let Some(signer) = held {
+        delete_computer(tx, newcomer)?;
+        store_tombstone(tx, newcomer, Some(name), &signer, now)?;
+        return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
+    }
+    if name == own_name || name_taken(tx, name, newcomer)? {
+        return Err("the name is taken here");
+    }
+    insert_computer(
+        tx,
+        &Known {
+            key: newcomer.into(),
+            name: name.into(),
+            invited_by: Some(inviter.into()),
+            addrs: addrs.to_vec(),
+        },
+        State::Accepted,
+        now,
+    )?;
+    Ok(Applied::Added { pending: false })
 }
 const REMOVE_AUTH: &str = "only its inviter or the founding member removes a computer";
 fn may_remove(fleet: &FleetRecord, own: &str, computer: &Computer) -> Result<(), &'static str> {
@@ -2104,8 +2365,83 @@ fn delete_computer(tx: &Transaction<'_>, key: &str) -> Result<(), &'static str> 
         .map_err(|_| WRITE)?;
     Ok(())
 }
+fn network_store(conn: &Connection) -> Result<bool, &'static str> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet) AND NOT EXISTS(SELECT 1 FROM networks)",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|_| READ)
+}
+fn join_view(
+    tx: &Transaction<'_>,
+    fleet: FleetRecord,
+    own: &str,
+    own_name: &str,
+    own_addrs: &[SocketAddr],
+    key: &str,
+) -> Result<JoinAnswer, &'static str> {
+    let network = network_store(tx)?;
+    let invited_by = tx
+        .query_row("SELECT invited_by FROM local WHERE one = 1", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| READ)?;
+    let mut computers = vec![Known {
+        key: own.into(),
+        name: own_name.into(),
+        invited_by,
+        addrs: own_addrs.to_vec(),
+    }];
+    let mut others = all_computers(tx)?;
+    if network {
+        others.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+    for c in others
+        .into_iter()
+        .filter(|c| c.state == State::Accepted && c.key != key)
+    {
+        computers.push(Known {
+            key: c.key,
+            name: c.name.ok_or(READ)?,
+            invited_by: c.invited_by,
+            addrs: if network { vec![] } else { c.addrs },
+        });
+    }
+    let removed = {
+        let mut stmt = tx
+            .prepare("SELECT key FROM tombstones ORDER BY key")
+            .map_err(|_| READ)?;
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| READ)?
+    };
+    if computers.len() > COMPUTERS_MAX || removed.len() > REMOVED_MAX {
+        return Err("the fleet is too large to join");
+    }
+    let mut others: Vec<_> = computers.iter().skip(1).collect();
+    others.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut records = Vec::new();
+    for computer in computers.first().into_iter().chain(others) {
+        if let Some(record) = load_computer_record(tx, &computer.key)? {
+            if record.body.name != computer.name || (network && !record.body.addrs.is_empty()) {
+                continue;
+            }
+            let size = serde_json::to_vec(&record).map_err(|_| READ)?.len();
+            records.push((record, size));
+        }
+    }
+    let records = select_records(records);
+    Ok(JoinAnswer {
+        fleet,
+        computers,
+        removed,
+        records,
+    })
+}
+
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
-    tx.execute_batch("DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -2149,6 +2485,15 @@ fn introductions(conn: &Connection, signer: &str, now: f64) -> Result<i64, &'sta
     )
     .map_err(|_| READ)
 }
+fn introductions_since(conn: &Connection, signer: &str, since: f64) -> Result<i64, &'static str> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM records WHERE signer = ?1 AND kind = 'introduction' AND at > ?2",
+        params![signer, since],
+        |r| r.get(0),
+    )
+    .map_err(|_| READ)
+}
+
 fn insert_computer(
     conn: &Connection,
     known: &Known,
@@ -2285,7 +2630,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=9 => {}
+        3..=10 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -2313,6 +2658,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 10 {
         tx.execute_batch(SCHEMA_10).map_err(|_| WRITE)?;
+    }
+    if version < 11 {
+        tx.execute_batch(SCHEMA_11).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

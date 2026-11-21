@@ -51,6 +51,37 @@ pub struct JoinAnswer {
     pub records: Vec<ComputerRecord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    from = "NetworkJoinAnswerWire"
+)]
+// Keep the public answer shape the same as JoinAnswer, without an extra allocation.
+#[allow(clippy::large_enum_variant)]
+pub enum NetworkJoinAnswer {
+    Waiting,
+    Admitted { view: JoinAnswer },
+}
+
+// A struct variant also rejects extra fields on a waiting answer.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
+enum NetworkJoinAnswerWire {
+    Waiting {},
+    Admitted { view: JoinAnswer },
+}
+impl From<NetworkJoinAnswerWire> for NetworkJoinAnswer {
+    fn from(answer: NetworkJoinAnswerWire) -> Self {
+        match answer {
+            NetworkJoinAnswerWire::Waiting {} => Self::Waiting,
+            NetworkJoinAnswerWire::Admitted { view } => Self::Admitted { view },
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ConsentBody<'a> {
     fleet: &'a str,
@@ -148,7 +179,7 @@ impl SignedRecord {
                 crate::fleet::public_key(newcomer).is_some()
                     && newcomer != inviter
                     && crate::wire::member_name(name)
-                    && valid_addrs(addrs, false)
+                    && valid_addrs(addrs, true)
                     && consent_holds(consent, fleet, inviter, newcomer, name, addrs)
             }
             RecordBody::Removal { subject, .. } => crate::fleet::public_key(subject).is_some(),

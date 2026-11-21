@@ -4975,7 +4975,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
         db.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        10
+        SCHEMA_VERSION
     );
     assert_eq!(db.fleet().unwrap(), record);
     assert_eq!(db.codes(10.0).unwrap(), vec![row]);
@@ -4986,4 +4986,840 @@ fn migrates_schema_nine_keeping_records_and_codes() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn schema_10_migrates_to_11() {
+    let temp = Temp::new();
+    let (mut db, key) = temp.found();
+    let record = db.fleet().unwrap();
+    let (_, row) = mint(&mut db, &key, 10.0);
+    db.conn
+        .execute_batch("DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .unwrap();
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(
+        db.conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        11
+    );
+    assert_eq!(db.fleet().unwrap(), record);
+    assert_eq!(db.codes(10.0).unwrap(), vec![row]);
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM join_requests", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+fn network_ask(
+    db: &mut FleetDb,
+    inviter: &iroh::SecretKey,
+    code: &NetworkCode,
+    newcomer: &iroh::SecretKey,
+    name: &str,
+) -> Result<membership::NetworkJoinAnswer, &'static str> {
+    let consent = membership::consent(
+        newcomer,
+        &code.network,
+        &inviter.public().to_string(),
+        name,
+        &[],
+    );
+    db.admit_network(
+        inviter,
+        "birch",
+        code,
+        &newcomer.public(),
+        name,
+        &[],
+        &consent,
+        10.0,
+    )
+}
+
+#[test]
+fn network_join_waits_and_takes_one_use() {
+    use membership::NetworkJoinAnswer::Waiting;
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, Some(2), 10.0)
+        .unwrap();
+    assert_eq!(
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
+        Ok(Waiting)
+    );
+    assert_eq!(db.codes(10.0).unwrap()[0].uses, 1);
+    let computer = db.computer(&newcomer.public().to_string()).unwrap();
+    assert_eq!(computer.state, State::Pending);
+    assert_eq!(computer.invited_by, Some(founder.public().to_string()));
+    assert!(computer.addrs.is_empty());
+    assert!(db.waiting(&newcomer.public()).unwrap());
+    assert_eq!(
+        db.conn
+            .query_row(
+                "SELECT name FROM join_requests WHERE key = ?1",
+                [newcomer.public().to_string()],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "cedar"
+    );
+    assert_eq!(
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
+        Ok(Waiting)
+    );
+    assert_eq!(db.codes(10.0).unwrap()[0].uses, 1);
+    let other = iroh::SecretKey::generate();
+    network_ask(&mut db, &founder, &code, &other, "maple").unwrap();
+    assert!(db.codes(10.0).unwrap().is_empty());
+    assert_eq!(
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
+        Ok(Waiting)
+    );
+    let (revoked, row) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    db.revoke_code(&row.id, 10.0).unwrap();
+    assert_eq!(
+        network_ask(&mut db, &founder, &revoked, &newcomer, "cedar"),
+        Ok(Waiting)
+    );
+    db.forget().unwrap();
+    assert!(!db.waiting(&newcomer.public()).unwrap());
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM join_requests", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn network_join_refusals_leave_the_code_whole() {
+    for case in 0..13 {
+        let temp = Temp::new();
+        let (mut db, founder) = network_store(&temp);
+        let mut newcomer = iroh::SecretKey::generate();
+        let (mut code, _) = db
+            .create_network_code(&founder, None, None, Some(3), 10.0)
+            .unwrap();
+        let mut name = "cedar";
+        let mut addrs = vec![];
+        let expected = match case {
+            0 => {
+                code.inviter = iroh::SecretKey::generate().public();
+                NOT_LIVE
+            }
+            1 => {
+                code.network = "b".repeat(64);
+                NOT_LIVE
+            }
+            2 => {
+                addrs.push("127.0.0.1:7000".parse().unwrap());
+                "a network join carries no address"
+            }
+            3 => {
+                name = "Cedar";
+                "not a computer name"
+            }
+            4 => "the join request is not signed",
+            5 => {
+                newcomer = founder.clone();
+                "not let in"
+            }
+            6 => {
+                let tx = db.conn.transaction().unwrap();
+                store_tombstone(
+                    &tx,
+                    &newcomer.public().to_string(),
+                    None,
+                    &founder.public().to_string(),
+                    1.0,
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                "not let in"
+            }
+            7 | 9 => {
+                super::insert_computer(
+                    &db.conn,
+                    &Known {
+                        key: newcomer.public().to_string(),
+                        name: "cedar".into(),
+                        invited_by: Some(founder.public().to_string()),
+                        addrs: vec![],
+                    },
+                    if case == 7 {
+                        State::Blocked
+                    } else {
+                        State::Accepted
+                    },
+                    1.0,
+                )
+                .unwrap();
+                if case == 7 {
+                    "not let in"
+                } else {
+                    "the computer is already known"
+                }
+            }
+            8 => {
+                name = "birch";
+                "the name is taken"
+            }
+            10 => {
+                network_ask(&mut db, &founder, &code, &newcomer, "maple").unwrap();
+                "the name is taken"
+            }
+            11 => {
+                let other = iroh::SecretKey::generate();
+                network_ask(&mut db, &founder, &code, &other, "cedar").unwrap();
+                "the name is taken"
+            }
+            _ => {
+                code.secret[0] ^= 1;
+                NOT_LIVE
+            }
+        };
+        let rows = db.codes(10.0).unwrap();
+        let computers = db.computers().unwrap();
+        let requests: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM join_requests", [], |r| r.get(0))
+            .unwrap();
+        let consent = if case == 4 {
+            String::new()
+        } else {
+            membership::consent(
+                &newcomer,
+                &code.network,
+                &founder.public().to_string(),
+                name,
+                &addrs,
+            )
+        };
+        assert_eq!(
+            db.admit_network(
+                &founder,
+                "birch",
+                &code,
+                &newcomer.public(),
+                name,
+                &addrs,
+                &consent,
+                10.0
+            ),
+            Err(expected),
+            "case {case}"
+        );
+        assert_eq!(db.codes(10.0).unwrap(), rows, "case {case}");
+        assert_eq!(db.computers().unwrap(), computers, "case {case}");
+        assert_eq!(
+            db.conn
+                .query_row("SELECT COUNT(*) FROM join_requests", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            requests
+        );
+    }
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let key = iroh::SecretKey::generate();
+    let code = NetworkCode::new("a".repeat(64), key.public(), NetworkHints::default()).unwrap();
+    assert_eq!(
+        network_ask(&mut db, &key, &code, &iroh::SecretKey::generate(), "cedar"),
+        Err("not a network store")
+    );
+}
+
+fn set_network_record(db: &FleetDb, record: &FleetRecord) {
+    db.conn
+        .execute(
+            "UPDATE fleet SET record = ?1",
+            [serde_json::to_string(record).unwrap()],
+        )
+        .unwrap();
+}
+fn pending_network(db: &mut FleetDb, signer: &iroh::SecretKey) -> iroh::SecretKey {
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(signer, None, None, None, 10.0)
+        .unwrap();
+    network_ask(db, signer, &code, &newcomer, "cedar").unwrap();
+    newcomer
+}
+
+#[test]
+fn only_the_founder_or_an_admitter_accepts() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let ordinary = iroh::SecretKey::generate();
+    let newcomer = pending_network(&mut db, &ordinary);
+    assert_eq!(
+        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        Some("only the founder or an admitter lets a computer into a network")
+    );
+    assert_eq!(
+        db.computer(&newcomer.public().to_string()).unwrap().state,
+        State::Pending
+    );
+    let added = db
+        .add_admitter(&founder, &ordinary.public().to_string())
+        .unwrap();
+    assert_eq!(
+        db.admit_accept(&ordinary, "cedar", 10.0).unwrap().0.state,
+        State::Accepted
+    );
+    assert_eq!(
+        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        Some("that computer is not waiting to join here")
+    );
+    db.forget().unwrap();
+    db.found_network(
+        &founder,
+        &added.body.id,
+        "birch",
+        &temp.link().join("other-recovery.key"),
+    )
+    .unwrap();
+    set_network_record(&db, &added);
+    pending_network(&mut db, &ordinary);
+    let removed = db
+        .remove_admitter(&founder, &ordinary.public().to_string())
+        .unwrap();
+    set_network_record(&db, &removed);
+    assert_eq!(
+        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        Some("only the founder or an admitter lets a computer into a network")
+    );
+    assert_eq!(
+        db.admit_accept(&founder, "cedar", 10.0).err(),
+        Some("the join request is not signed")
+    );
+    db.forget().unwrap();
+    db.found_network(
+        &founder,
+        &added.body.id,
+        "birch",
+        &temp.link().join("third-recovery.key"),
+    )
+    .unwrap();
+    pending_network(&mut db, &founder);
+    assert_eq!(
+        db.admit_accept(&founder, "cedar", 10.0).unwrap().0.state,
+        State::Accepted
+    );
+    let other = iroh::SecretKey::generate();
+    super::insert_computer(
+        &db.conn,
+        &Known {
+            key: other.public().to_string(),
+            name: "maple".into(),
+            invited_by: Some(founder.public().to_string()),
+            addrs: vec![],
+        },
+        State::Pending,
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(
+        db.admit_accept(&founder, "maple", 10.0).err(),
+        Some("that computer is not waiting to join here")
+    );
+}
+
+#[test]
+fn an_accept_signs_an_introduction_with_the_stored_consent() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let newcomer = pending_network(&mut db, &founder);
+    let stored: String = db
+        .conn
+        .query_row("SELECT consent FROM join_requests", [], |r| r.get(0))
+        .unwrap();
+    let (computer, record) = db
+        .admit_accept(&founder, &newcomer.public().to_string(), 10.0)
+        .unwrap();
+    assert_eq!(record.verify(), Ok(()));
+    assert_eq!(computer.state, State::Accepted);
+    assert_eq!(record.signer(), founder.public().to_string());
+    assert_eq!(record.counter(), 1);
+    let RecordBody::Introduction {
+        consent,
+        addrs,
+        newcomer: key,
+        name,
+        ..
+    } = record.body
+    else {
+        panic!("not an introduction")
+    };
+    assert_eq!(consent, stored);
+    assert!(addrs.is_empty());
+    assert_eq!(key, newcomer.public().to_string());
+    assert_eq!(name, "cedar");
+    assert_eq!(
+        db.conn
+            .query_row("SELECT next_counter FROM local", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        introductions(&db.conn, &founder.public().to_string(), 10.0).unwrap(),
+        1
+    );
+}
+
+fn seed_admissions(db: &mut FleetDb, signer: &iroh::SecretKey, now: f64) {
+    let tx = db.conn.transaction().unwrap();
+    for counter in 1..=1_000 {
+        seen(
+            &tx,
+            &signer.public().to_string(),
+            counter,
+            "introduction",
+            now,
+        )
+        .unwrap();
+    }
+    tx.execute("UPDATE local SET next_counter = 1001", [])
+        .unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn accepts_stop_at_the_admitter_rate() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let newcomer = pending_network(&mut db, &founder);
+    seed_admissions(&mut db, &founder, 4000.0);
+    assert_eq!(
+        db.admit_accept(&founder, "cedar", 4000.0).err(),
+        Some("too many admissions this hour")
+    );
+    assert_eq!(
+        db.computer(&newcomer.public().to_string()).unwrap().state,
+        State::Pending
+    );
+    assert_eq!(
+        db.conn
+            .query_row("SELECT next_counter FROM local", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1001
+    );
+    db.conn
+        .execute("UPDATE records SET at = 399 WHERE counter = 1", [])
+        .unwrap();
+    let (_, record) = db.admit_accept(&founder, "cedar", 4000.0).unwrap();
+    assert_eq!(record.counter(), 1001);
+}
+
+fn network_introduction(
+    record: &FleetRecord,
+    signer: &iroh::SecretKey,
+    newcomer: &iroh::SecretKey,
+    counter: u64,
+    addrs: Vec<SocketAddr>,
+) -> SignedRecord {
+    membership::sign(
+        RecordBody::Introduction {
+            fleet: record.body.id.clone(),
+            inviter: signer.public().to_string(),
+            counter,
+            newcomer: newcomer.public().to_string(),
+            name: "cedar".into(),
+            consent: membership::consent(
+                newcomer,
+                &record.body.id,
+                &signer.public().to_string(),
+                "cedar",
+                &addrs,
+            ),
+            addrs,
+        },
+        signer,
+    )
+}
+#[test]
+fn a_network_introduction_needs_an_admitter_signer() {
+    for case in 0..10 {
+        let temp = Temp::new();
+        let (mut db, local) = network_store(&temp);
+        let founder = iroh::SecretKey::generate();
+        let admitter = iroh::SecretKey::generate();
+        let ordinary = iroh::SecretKey::generate();
+        let (mut record, _) = fleet::found_network(&founder, &"a".repeat(64), "garden").unwrap();
+        record.body.admitters.push(admitter.public().to_string());
+        record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+        set_network_record(&db, &record);
+        let signer = match case {
+            0 => &founder,
+            2 => &ordinary,
+            _ => &admitter,
+        };
+        if case != 4 {
+            super::insert_computer(
+                &db.conn,
+                &Known {
+                    key: signer.public().to_string(),
+                    name: "maple".into(),
+                    invited_by: None,
+                    addrs: vec![],
+                },
+                State::Accepted,
+                1.0,
+            )
+            .unwrap();
+        }
+        if case == 3 {
+            seed_admissions(&mut db, signer, 4000.0);
+        }
+        let newcomer = if case == 6 {
+            local.clone()
+        } else {
+            iroh::SecretKey::generate()
+        };
+        if case == 7 {
+            let tx = db.conn.transaction().unwrap();
+            store_tombstone(
+                &tx,
+                &newcomer.public().to_string(),
+                None,
+                &founder.public().to_string(),
+                1.0,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        if case == 8 {
+            super::insert_computer(
+                &db.conn,
+                &Known {
+                    key: newcomer.public().to_string(),
+                    name: "cedar".into(),
+                    invited_by: None,
+                    addrs: vec![],
+                },
+                State::Blocked,
+                1.0,
+            )
+            .unwrap();
+        }
+        if case == 9 {
+            db.conn
+                .execute(
+                    "INSERT INTO held VALUES (?1, ?2, 1)",
+                    params![signer.public().to_string(), newcomer.public().to_string()],
+                )
+                .unwrap();
+        }
+        let intro = network_introduction(
+            &record,
+            signer,
+            &newcomer,
+            1001,
+            if case == 5 {
+                vec!["127.0.0.1:7000".parse().unwrap()]
+            } else {
+                vec![]
+            },
+        );
+        assert_eq!(intro.verify(), Ok(()));
+        let before = db.computers().unwrap();
+        let expected = match case {
+            0 | 1 => Ok(Applied::Added { pending: false }),
+            2 => Err("only the founder or an admitter introduces a computer to a network"),
+            3 => Err("too many admissions from that computer this hour"),
+            4 => Err("the inviter is not accepted here"),
+            5 => Err("a network join carries no address"),
+            6..=8 => Err("the computer is already known"),
+            _ => Ok(Applied::Removed(newcomer.public())),
+        };
+        assert_eq!(
+            db.apply(&local.public(), "birch", &intro, 4000.0),
+            expected,
+            "case {case}"
+        );
+        if expected.is_err() {
+            assert_eq!(db.computers().unwrap(), before);
+            assert_eq!(
+                db.conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM records WHERE counter = 1001",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+        } else if case != 9 {
+            assert_eq!(
+                db.computer(&newcomer.public().to_string()).unwrap().state,
+                State::Accepted
+            );
+        }
+        if case == 3 {
+            db.conn
+                .execute("UPDATE records SET at = 399 WHERE counter = 1", [])
+                .unwrap();
+            assert_eq!(
+                db.apply(&local.public(), "birch", &intro, 4000.0),
+                Ok(Applied::Added { pending: false })
+            );
+        }
+    }
+}
+
+#[test]
+fn an_accepted_newcomer_takes_the_view_whole() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let admitter = iroh::SecretKey::generate();
+    let mut record = db
+        .add_admitter(&founder, &admitter.public().to_string())
+        .unwrap();
+    record.body.moderators.push(admitter.public().to_string());
+    record.body.links.push("b".repeat(64));
+    record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+    set_network_record(&db, &record);
+    let own_card = db
+        .resign(&founder, "birch", &[], "garden", None, None, 10.0)
+        .unwrap();
+    let removed = iroh::SecretKey::generate().public().to_string();
+    {
+        let tx = db.conn.transaction().unwrap();
+        store_tombstone(&tx, &removed, None, &founder.public().to_string(), 1.0).unwrap();
+        tx.commit().unwrap();
+    }
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    let membership::NetworkJoinAnswer::Admitted { view } =
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
+    else {
+        panic!("still waiting")
+    };
+    assert_eq!(view.fleet, record);
+    assert_eq!(view.computers.len(), 1);
+    assert_eq!(view.computers[0].key, founder.public().to_string());
+    assert_eq!(view.computers[0].name, "birch");
+    assert!(view.computers.iter().all(|c| c.addrs.is_empty()));
+    assert_eq!(view.records, vec![own_card.clone()]);
+    assert_eq!(view.removed, vec![removed.clone()]);
+    let joined_temp = Temp::new();
+    let mut joined = joined_temp.open();
+    joined
+        .joined_network(&newcomer.public(), &code, &view, 10.0)
+        .unwrap();
+    assert_eq!(joined.fleet().unwrap(), Some(record));
+    assert_eq!(
+        joined
+            .computer(&founder.public().to_string())
+            .unwrap()
+            .state,
+        State::Accepted
+    );
+    assert!(joined.networks().unwrap().is_empty());
+    assert_eq!(
+        joined.computer_record(&founder.public()).unwrap(),
+        Some(own_card)
+    );
+    assert!(tombstoned(&joined.conn, &removed).unwrap());
+    assert_eq!(
+        joined.joined_network(&newcomer.public(), &code, &view, 10.0),
+        Err("already in a fleet")
+    );
+    for case in 0..5 {
+        let empty_temp = Temp::new();
+        let mut empty = empty_temp.open();
+        let mut invalid = view.clone();
+        let mut wrong_code = code.clone();
+        match case {
+            0 => wrong_code.network = "c".repeat(64),
+            1 => {
+                invalid.computers.clear();
+                invalid.records.clear();
+            }
+            2 => invalid.computers[0]
+                .addrs
+                .push("127.0.0.1:7000".parse().unwrap()),
+            3 => invalid.fleet.signature = "0".repeat(128),
+            _ => {
+                empty
+                    .add_network(&"d".repeat(64), "maple", Scope::Internal)
+                    .unwrap();
+            }
+        }
+        let expected = if case == 4 {
+            "already in a fleet"
+        } else {
+            "the join answer is not valid"
+        };
+        assert_eq!(
+            empty.joined_network(&newcomer.public(), &wrong_code, &invalid, 10.0),
+            Err(expected),
+            "case {case}"
+        );
+        assert!(empty.fleet().unwrap().is_none());
+        assert!(empty.computers().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn personal_store_refuses_network_joins() {
+    let temp = Temp::new();
+    let (mut db, founder) = temp.found();
+    let newcomer = iroh::SecretKey::generate();
+    let record = db.fleet().unwrap().unwrap();
+    let code = NetworkCode::new(
+        record.body.id.clone(),
+        founder.public(),
+        NetworkHints::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
+        Err("not a network store")
+    );
+    assert_eq!(
+        db.admit_accept(&founder, "cedar", 10.0).err(),
+        Some("not a network store")
+    );
+    let view = JoinAnswer {
+        fleet: record,
+        computers: vec![],
+        removed: vec![],
+        records: vec![],
+    };
+    assert_eq!(
+        db.joined_network(&newcomer.public(), &code, &view, 10.0),
+        Err("already in a fleet")
+    );
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM join_requests", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_network_code_cannot_skip_waiting_as_a_personal_code() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    let wrapped = JoinCode {
+        fleet: code.network.clone(),
+        inviter: code.inviter,
+        secret: code.secret,
+        hints: Hints { direct: addr() },
+    };
+    assert_eq!(wrapped.hash(), code.hash());
+    let before = db.codes(10.0).unwrap();
+    assert_eq!(
+        db.admit(
+            &founder,
+            "birch",
+            &addr(),
+            &wrapped,
+            &newcomer.public(),
+            "cedar",
+            &addr(),
+            &membership::consent(
+                &newcomer,
+                &code.network,
+                &founder.public().to_string(),
+                "cedar",
+                &addr()
+            ),
+            10.0
+        )
+        .err(),
+        Some("not a personal fleet")
+    );
+    assert_eq!(db.codes(10.0).unwrap(), before);
+    assert!(db.computers().unwrap().is_empty());
+}
+
+#[test]
+fn an_accept_refuses_consent_bound_to_another_inviter() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let admitter = iroh::SecretKey::generate();
+    db.add_admitter(&founder, &admitter.public().to_string())
+        .unwrap();
+    let newcomer = pending_network(&mut db, &admitter);
+    assert_eq!(
+        db.admit_accept(&founder, "cedar", 10.0).err(),
+        Some("the join request is not signed")
+    );
+    assert_eq!(
+        db.computer(&newcomer.public().to_string()).unwrap().state,
+        State::Pending
+    );
+    assert_eq!(
+        introductions(&db.conn, &founder.public().to_string(), 10.0).unwrap(),
+        0
+    );
+    let (_, record) = db.admit_accept(&admitter, "cedar", 10.0).unwrap();
+    assert_eq!(record.verify(), Ok(()));
+}
+
+#[test]
+fn network_join_views_never_export_an_address() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let peer = iroh::SecretKey::generate();
+    super::insert_computer(
+        &db.conn,
+        &Known {
+            key: peer.public().to_string(),
+            name: "maple".into(),
+            invited_by: Some(founder.public().to_string()),
+            addrs: addr(),
+        },
+        State::Accepted,
+        1.0,
+    )
+    .unwrap();
+    let card = db
+        .resign(&founder, "birch", &addr(), "garden", None, None, 10.0)
+        .unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    let membership::NetworkJoinAnswer::Admitted { mut view } =
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
+    else {
+        panic!("still waiting")
+    };
+    assert!(view.computers.iter().all(|c| c.addrs.is_empty()));
+    assert!(view.records.is_empty());
+    view.records.push(card);
+    let fresh = Temp::new();
+    let mut fresh = fresh.open();
+    assert_eq!(
+        fresh.joined_network(&newcomer.public(), &code, &view, 10.0),
+        Err("the join answer is not valid")
+    );
+    assert!(fresh.fleet().unwrap().is_none());
+    assert!(fresh.computers().unwrap().is_empty());
 }

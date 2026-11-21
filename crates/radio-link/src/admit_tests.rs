@@ -262,3 +262,141 @@ async fn nonmember_audit_is_capped_per_key_and_over_a_rolling_minute() {
     assert!(!gate.audited_member(&crate::SecretKey::generate().public(), Standing::Unknown));
     assert_eq!(*audit.0.lock().unwrap(), 121);
 }
+
+#[tokio::test]
+async fn waiting_requests_pass_the_join_gate_but_unknown_and_blocked_keys_do_not() {
+    let path = std::env::temp_dir().join(format!("radio-waiting-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let founder = crate::SecretKey::generate();
+    let newcomer = crate::SecretKey::generate();
+    let mut db = FleetDb::open(&path.join("network.db")).unwrap();
+    db.found_network(
+        &founder,
+        &"a".repeat(64),
+        "garden",
+        &path.join("recovery.key"),
+    )
+    .unwrap();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    let consent = crate::membership::consent(
+        &newcomer,
+        &code.network,
+        &founder.public().to_string(),
+        "cedar",
+        &[],
+    );
+    db.admit_network(
+        &founder,
+        "birch",
+        &code,
+        &newcomer.public(),
+        "cedar",
+        &[],
+        &consent,
+        10.0,
+    )
+    .unwrap();
+    assert!(!db.join_open(10.0).unwrap());
+    let db = Arc::new(Mutex::new(db));
+    for case in 0..4 {
+        if case == 1 {
+            db.lock()
+                .unwrap()
+                .admit_accept(&founder, "cedar", 10.0)
+                .unwrap();
+        }
+        if case == 3 {
+            db.lock().unwrap().block("cedar").unwrap();
+        }
+        let key = if case == 2 {
+            crate::SecretKey::generate()
+        } else {
+            newcomer.clone()
+        };
+        let server = crate::endpoint::bind(
+            founder.clone(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Gate::new(db.clone(), Limits::default())),
+        )
+        .await
+        .unwrap();
+        let client = crate::endpoint::bind(
+            key,
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Gate::new(
+                Arc::new(Book(Standing::Unknown)),
+                Limits::default(),
+            )),
+        )
+        .await
+        .unwrap();
+        let remote = EndpointAddr::from(founder.public()).with_ip_addr(server.bound_sockets()[0]);
+        let (incoming, _) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async { server.accept().await.unwrap().await },
+                client.connect(remote, JOIN_ALPN)
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(incoming.is_ok(), case < 2, "case {case}");
+        client.close().await;
+        server.close().await;
+    }
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn waiting_requests_pass_the_join_rule_without_open_codes() {
+    let path = std::env::temp_dir().join(format!("radio-waiting-rule-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let founder = crate::SecretKey::generate();
+    let newcomer = crate::SecretKey::generate();
+    let mut db = FleetDb::open(&path.join("network.db")).unwrap();
+    db.found_network(
+        &founder,
+        &"a".repeat(64),
+        "garden",
+        &path.join("recovery.key"),
+    )
+    .unwrap();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    let consent = crate::membership::consent(
+        &newcomer,
+        &code.network,
+        &founder.public().to_string(),
+        "cedar",
+        &[],
+    );
+    db.admit_network(
+        &founder,
+        "birch",
+        &code,
+        &newcomer.public(),
+        "cedar",
+        &[],
+        &consent,
+        10.0,
+    )
+    .unwrap();
+    let db = Arc::new(Mutex::new(db));
+    let gate = Gate::new(db.clone(), Limits::default());
+    assert!(!gate.admission.join_open());
+    assert!(gate.join_allowed(&newcomer.public(), Side::Server));
+    assert!(!gate.join_allowed(&crate::SecretKey::generate().public(), Side::Server));
+    db.lock()
+        .unwrap()
+        .admit_accept(&founder, "cedar", 10.0)
+        .unwrap();
+    assert!(gate.join_allowed(&newcomer.public(), Side::Server));
+    db.lock().unwrap().block("cedar").unwrap();
+    assert!(!gate.join_allowed(&newcomer.public(), Side::Server));
+    drop(gate);
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -5,12 +5,12 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{
     SecretKey,
-    code::JoinCode,
+    code::{JoinCode, NetworkCode},
     computer_record::ComputerRecord,
     fleet_db::{Applied, Computer, FleetDb, Recipient},
     frame::{self, CONTROL_CAP, RECORD_CAP},
     link::{Link, REFUSED},
-    membership::{JoinAnswer, SignedRecord},
+    membership::{JoinAnswer, NetworkJoinAnswer, SignedRecord},
     wire::JoinRequest,
 };
 
@@ -80,6 +80,100 @@ pub async fn join(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkJoin {
+    Waiting,
+    Joined,
+}
+
+pub async fn join_network(
+    link: &Link,
+    key: &SecretKey,
+    db: &Mutex<FleetDb>,
+    code: &NetworkCode,
+    dial: &[std::net::SocketAddr],
+    now: f64,
+) -> Result<NetworkJoin, &'static str> {
+    if key.public() != link.id() {
+        return Err("the key is not this link's");
+    }
+    if db.lock().map_err(|_| READ)?.fleet()?.is_some() {
+        return Err("already in a fleet");
+    }
+    if dial.is_empty() {
+        return Err("the join code has no address to dial");
+    }
+    let connection = link.dial_join(code.inviter, dial).await?;
+    let result = timeout(link.limits().frame, async {
+        let (mut send, mut recv) = connection.open_bi().await.map_err(|_| UNANSWERED)?;
+        frame::write(
+            &mut send,
+            &JoinRequest {
+                code: code.encode(),
+                consent: crate::membership::consent(
+                    key,
+                    &code.network,
+                    &code.inviter.to_string(),
+                    link.name(),
+                    &[],
+                ),
+                name: link.name().into(),
+                addrs: vec![],
+            },
+            CONTROL_CAP,
+        )
+        .await?;
+        send.finish().map_err(|_| UNANSWERED)?;
+        frame::read::<NetworkJoinAnswer, _>(&mut recv, RECORD_CAP).await
+    })
+    .await;
+    let answer = match result {
+        Ok(Ok(answer)) => Ok(answer),
+        _ => match connection.close_reason() {
+            Some(ConnectionError::ApplicationClosed(close))
+                if close.error_code == REFUSED.into() =>
+            {
+                Err("the join was refused")
+            }
+            _ => Err(UNANSWERED),
+        },
+    };
+    connection.close(0u32.into(), &[]);
+    let answer = answer?;
+    match answer {
+        NetworkJoinAnswer::Waiting => Ok(NetworkJoin::Waiting),
+        NetworkJoinAnswer::Admitted { view } => {
+            db.lock()
+                .map_err(|_| READ)?
+                .joined_network(&link.id(), code, &view, now)?;
+            Ok(NetworkJoin::Joined)
+        }
+    }
+}
+
+pub fn admit_accept(
+    link: &Link,
+    key: &SecretKey,
+    db: &Mutex<FleetDb>,
+    target: &str,
+    now: f64,
+) -> Result<(Computer, SignedRecord), &'static str> {
+    if key.public() != link.id() {
+        return Err("the key is not this link's");
+    }
+    let accepted = db
+        .lock()
+        .map_err(|_| READ)?
+        .admit_accept(key, target, now)?;
+    link.refresh_addresses(db);
+    Ok(accepted)
+}
+
+enum Answer {
+    Personal(JoinAnswer),
+    Network(NetworkJoinAnswer),
+}
+
 pub async fn answer(
     link: &Link,
     key: &SecretKey,
@@ -94,6 +188,20 @@ pub async fn answer(
     let result = timeout_at(deadline, async {
         let (send, mut recv) = connection.accept_bi().await.map_err(|_| UNANSWERED)?;
         let request: JoinRequest = frame::read(&mut recv, CONTROL_CAP).await?;
+        if request.code.starts_with("rn1.") {
+            let code = NetworkCode::parse(&request.code)?;
+            let answer = db.lock().map_err(|_| READ)?.admit_network(
+                key,
+                link.name(),
+                &code,
+                &connection.remote_id(),
+                &request.name,
+                &request.addrs,
+                &request.consent,
+                now,
+            )?;
+            return Ok((send, Answer::Network(answer), None));
+        }
         let code = JoinCode::parse(&request.code)?;
         let (answer, introduction) = db.lock().map_err(|_| READ)?.admit(
             key,
@@ -106,7 +214,7 @@ pub async fn answer(
             &request.consent,
             now,
         )?;
-        Ok((send, answer, introduction))
+        Ok((send, Answer::Personal(answer), introduction))
     })
     .await
     .unwrap_or(Err(UNANSWERED));
@@ -118,13 +226,20 @@ pub async fn answer(
         }
     };
     link.refresh_addresses(db);
+    let network = matches!(&answer, Answer::Network(_));
     let _ = timeout_at(deadline, async {
-        frame::write(&mut send, &answer, RECORD_CAP).await?;
+        match &answer {
+            Answer::Personal(answer) => frame::write(&mut send, answer, RECORD_CAP).await?,
+            Answer::Network(answer) => frame::write(&mut send, answer, RECORD_CAP).await?,
+        }
         send.finish().map_err(|_| UNANSWERED)?;
         let _ = send.stopped().await;
         Ok::<(), &'static str>(())
     })
     .await;
+    if network {
+        return Ok(None);
+    }
     let _ = link.sync_topic().await;
     Ok(introduction)
 }

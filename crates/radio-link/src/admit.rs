@@ -33,6 +33,9 @@ pub enum Standing {
 pub trait Admission: Send + Sync + 'static {
     fn standing(&self, key: &EndpointId) -> Standing;
     fn join_open(&self) -> bool;
+    fn waiting(&self, _key: &EndpointId) -> bool {
+        false
+    }
     fn fleet(&self) -> Option<String>;
     fn name(&self, _key: &EndpointId) -> Option<String> {
         None
@@ -58,6 +61,13 @@ pub trait Admission: Send + Sync + 'static {
 }
 
 impl Admission for Mutex<FleetDb> {
+    fn waiting(&self, key: &EndpointId) -> bool {
+        self.lock()
+            .ok()
+            .and_then(|db| db.waiting(key).ok())
+            .unwrap_or(false)
+    }
+
     fn computer_record(
         &self,
         own: &EndpointId,
@@ -329,6 +339,11 @@ impl Gate {
         false
     }
 
+    fn join_allowed(&self, key: &EndpointId, side: Side) -> bool {
+        self.admission.standing(key) != Standing::Refused
+            && (side == Side::Client || self.admission.join_open() || self.admission.waiting(key))
+    }
+
     fn member_protocol(&self, alpn: &[u8], key: &EndpointId, standing: Standing) -> bool {
         (alpn == ALPN || alpn == GOSSIP_ALPN) && self.audited_member(key, standing)
     }
@@ -389,12 +404,7 @@ impl EndpointHooks for Gate {
         let standing = self.admission.standing(&key);
         let join = match conn.alpn() {
             alpn if self.member_protocol(alpn, &key, standing) => false,
-            JOIN_ALPN
-                if standing != Standing::Refused
-                    && (conn.side() == Side::Client || self.admission.join_open()) =>
-            {
-                true
-            }
+            JOIN_ALPN if self.join_allowed(&key, conn.side()) => true,
             _ => return refuse(),
         };
         live.retain(|entry| {
