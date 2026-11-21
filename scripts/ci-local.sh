@@ -146,6 +146,35 @@ if [ "$tier" = touched ]; then
     fi
 fi
 
+# Exit 75 means this host cannot run the gate, so a remote gate moves on to a Mac.
+# --list runs nothing, so it lists as before.
+if [ "$listing" -eq 0 ]; then
+    host=$(uname -s)
+    if [ "$host" != Darwin ]; then
+        reason=''
+        if [ "${RADIO_STRICT:-}" = 1 ]; then
+            for tool in shellcheck gitleaks cargo; do
+                if ! command -v "$tool" > /dev/null 2>&1; then
+                    reason="$tool is missing (RADIO_STRICT=1)"
+                    break
+                fi
+            done
+            if [ -z "$reason" ]; then
+                # This is the path term-check.sh reads.
+                terms=${RADIO_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/radio-dev/terms.txt}
+                if [ ! -f "$terms" ] || [ ! -r "$terms" ]; then
+                    reason="no term list at $terms (RADIO_STRICT=1)"
+                fi
+            fi
+        fi
+        if [ -n "$reason" ]; then
+            printf 'ci-local: this %s host cannot run the gate: %s; exit 75, so a Mac runs it\n' \
+                "$host" "$reason" >&2
+            exit 75
+        fi
+    fi
+fi
+
 if command -v shellcheck > /dev/null 2>&1; then
     echo 'shellcheck scripts/*.sh tests/*.sh'
     if [ "$listing" -eq 0 ]; then

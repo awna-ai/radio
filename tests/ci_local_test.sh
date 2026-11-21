@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u -o pipefail
 
-# Checks which steps ci-local.sh's tiers choose, from --list in a throwaway copy of the workspace.
+# Checks ci-local.sh's tier choices and host limits in a throwaway copy of the workspace.
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
@@ -412,6 +412,144 @@ for args in '--tier' '--tier fast' '--bogus'; do
     status=$?
     [ "$status" -eq 2 ] || fail "args '$args': exit $status, want 2"
 done
+
+# A stand-in uname keeps the host cases the same on every host.
+mkdir -p "$tmp/osbin" "$tmp/run/calls" "$tmp/home"
+cat > "$tmp/osbin/uname" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${STUB_UNAME:-Linux}"
+STUB
+chmod 755 "$tmp/osbin/uname"
+printf 'quuxword\n' > "$tmp/terms.txt"
+only() {
+    local tool
+    rm -rf "$tmp/only"
+    mkdir "$tmp/only"
+    # The touched tier sorts its change list before deciding which checks to run,
+    # and the gate's exit cleanup removes its temporary folders.
+    for tool in bash dirname basename git sort rm; do
+        ln -s "$(command -v "$tool")" "$tmp/only/$tool"
+    done
+    ln -s "$tmp/osbin/uname" "$tmp/only/uname"
+    for tool in shellcheck gitleaks cargo; do
+        [ "$tool" = "${1:-}" ] || ln -s "$tmp/bin/$tool" "$tmp/only/$tool"
+    done
+}
+gate() {
+    : > "$tmp/run/calls/ran"
+    (cd "$repo" && STUB_ROOT="$tmp/run" PATH="$tmp/only" RADIO_CI_BASE=HEAD \
+        "$BASH" scripts/ci-local.sh "$@" > "$tmp/out" 2> "$tmp/err")
+    status=$?
+}
+cannot_run() {
+    [ "$status" -eq 75 ] || fail "$1: exit $status, want 75"
+    [ ! -s "$tmp/out" ] || fail "$1: printed a step"
+    [ "$(wc -l < "$tmp/err")" -eq 1 ] || fail "$1: stderr is not one line"
+    grep -F -q -- "$2" "$tmp/err" || fail "$1: no reason: $2"
+    grep -F -q 'ci-local: this Linux host cannot run the gate: ' "$tmp/err" \
+        || fail "$1: no host diagnostic"
+    grep -F -q '; exit 75, so a Mac runs it' "$tmp/err" || fail "$1: no exit diagnostic"
+    [ ! -s "$tmp/run/calls/ran" ] || fail "$1: ran a check"
+}
+shellcheck_ran() {
+    [ "$status" -eq 1 ] || fail "$1: exit $status, want 1"
+    grep -q '^shellcheck ' "$tmp/run/calls/ran" || fail "$1: shellcheck did not run"
+}
+
+# A host that is not a Mac runs the full tier, release test included.
+reset
+only
+STUB_UNAME=Linux RADIO_STRICT='' gate
+shellcheck_ran 'Linux full'
+
+# A host that is not a Mac runs the strict full tier when every prerequisite is present.
+reset
+only
+STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate
+shellcheck_ran 'strict full'
+
+# The full tier also needs a Mac when a strict prerequisite is missing.
+reset
+only gitleaks
+STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate
+cannot_run 'strict full, gitleaks missing' 'gitleaks is missing (RADIO_STRICT=1)'
+
+# A host that is not a Mac cannot run strict checks without each required tool.
+for tool in shellcheck gitleaks cargo; do
+    reset
+    printf 'x\n' > "$repo/NOTES.md"
+    only "$tool"
+    STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
+    cannot_run "$tool missing" "$tool is missing (RADIO_STRICT=1)"
+done
+
+# A host that is not a Mac cannot run strict checks without the term list.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+(
+    unset XDG_CONFIG_HOME RADIO_TERMS_FILE
+    STUB_UNAME=Linux RADIO_STRICT=1 HOME="$tmp/home" gate --tier touched
+    cannot_run 'terms missing' "no term list at $tmp/home/.config/radio-dev/terms.txt (RADIO_STRICT=1)"
+    exit "$failed"
+) || failed=1
+
+# A host that is not a Mac runs touched checks without strict prerequisites.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+STUB_UNAME=Linux RADIO_STRICT='' gate --tier touched
+shellcheck_ran 'touched'
+
+# A host that is not a Mac skips a missing tool or term list unless the run is strict.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only gitleaks
+(
+    unset XDG_CONFIG_HOME RADIO_TERMS_FILE
+    STUB_UNAME=Linux RADIO_STRICT='' HOME="$tmp/home" gate --tier touched
+    shellcheck_ran 'not strict, missing'
+    exit "$failed"
+) || failed=1
+
+# A host that is not a Mac runs strict touched checks when prerequisites are present.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
+shellcheck_ran 'strict touched'
+
+# A host that is not a Mac does not treat an empty term list as a host limitation.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+: > "$tmp/terms.txt"
+STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
+[ "$status" -ne 75 ] || fail 'empty terms: exit 75'
+
+# A Mac runs the full tier even though it includes the release test.
+reset
+only
+STUB_UNAME=Darwin RADIO_STRICT='' gate
+shellcheck_ran 'Mac full'
+
+# A Mac keeps the existing strict failure when shellcheck is missing.
+reset
+only shellcheck
+STUB_UNAME=Darwin RADIO_STRICT=1 gate
+[ "$status" -eq 1 ] || fail "Mac missing shellcheck: exit $status, want 1"
+grep -F -q 'shellcheck is missing (RADIO_STRICT=1)' "$tmp/err" || fail 'Mac: no missing tool reason'
+if grep -F -q 'exit 75' "$tmp/err"; then
+    fail 'Mac: unexpected exit 75 diagnostic'
+fi
+
+# A host that is not a Mac lists the release test as before.
+reset
+only
+STUB_UNAME=Linux RADIO_STRICT='' gate --list
+[ "$status" -eq 0 ] || fail "Linux list: exit $status, want 0"
+has 'Linux list' 'bash tests/release_test.sh'
+[ ! -s "$tmp/run/calls/ran" ] || fail 'Linux list: ran a check'
 
 if [ -s "$tmp/calls/ran" ]; then
     fail "--list ran a check: $(head -n 3 "$tmp/calls/ran")"

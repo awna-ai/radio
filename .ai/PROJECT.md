@@ -162,6 +162,9 @@ gitleaks, `cargo fmt`, `cargo clippy` and `cargo test`, for the workspace and fo
 stable Rust (edition 2024) and a C++ compiler (the fuzz crate's `libfuzzer-sys` builds libFuzzer);
 shellcheck and gitleaks are skipped when missing. `RADIO_STRICT=1` makes
 every tool and the term list required, and is how the maintainers run it before a land.
+On a host that is not a Mac, a run (not `--list`) exits 75 with one line before any step only when
+`RADIO_STRICT=1` and shellcheck, gitleaks, cargo or the term list is missing. Exit 75 means the host
+cannot run the gate, so a remote gate tries a Mac.
 
 `bash scripts/ci-local.sh --tier touched` checks only what a change can break: the crates it touches
 and every workspace crate that depends on them (`cargo clippy` and `cargo test` with `-p`), the fuzz
