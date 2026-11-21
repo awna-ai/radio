@@ -5127,6 +5127,31 @@ fn room_network_open(op: &str, room: &str, network: &str) -> serde_json::Value {
 }
 
 #[test]
+fn room_network_never_becomes_the_computer_room() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "ab".repeat(32);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    assert!(
+        server
+            .dispatch(room_network_open("create_room", "cedar", &network))
+            .unwrap()
+            .ok
+    );
+    drop(server);
+
+    let result = Server::bind(&fixture.socket(), &fixture.db(), "cedar".into());
+    assert_eq!(
+        result.err().as_deref(),
+        Some("the computer's room is held by a network room")
+    );
+}
+
+#[test]
 fn room_network_opening_requires_membership() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);

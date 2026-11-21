@@ -70,7 +70,8 @@ them against these lines. They are independent of the repo's semver tags.
 - So a fresh daemon's `list_rooms` answers that one room.
 - Every room belongs to exactly one `network`, fixed when it is opened: `local` for this computer
   only, or a network id of 64 lowercase hex characters. Existing rooms and the computer's own room
-  are `local`. `create_room` and `deliberation_convene` default to `local`; any other value must
+  are `local`. Radio refuses to start when the id of the computer's own room is held by a room of
+  another network. `create_room` and `deliberation_convene` default to `local`; any other value must
   name a network in this computer's index whose state is `member`. A malformed value answers
   `not a network`, an unknown id `no such network`, and a left network `that network was left`.
 - Every op taking an existing room, including `status`, and `list_rooms` takes optional `networks`

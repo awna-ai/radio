@@ -174,6 +174,12 @@ impl Server {
         fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).map_err(|_| UNBOUND)?;
         let mut store = RoomStore::open(rooms_db)?;
         store.ensure_room(&host, &host, &format!("Room on {host}"), now()?)?;
+        if store
+            .room(&host)?
+            .is_some_and(|room| room.network != "local")
+        {
+            return Err("the computer's room is held by a network room".into());
+        }
         // SAFETY: geteuid has no arguments or memory preconditions.
         let own_uid = unsafe { libc::geteuid() };
         Ok(Self {
@@ -471,7 +477,7 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
-        let labelled_room = match &request {
+        let label = match &request {
             Request::Post { room, networks, .. }
             | Request::StatusSet { room, networks, .. }
             | Request::StatusClear { room, networks, .. }
@@ -484,13 +490,12 @@ impl Server {
             | Request::DeliberationStep { room, networks, .. }
                 if *networks =>
             {
-                let label = if let Some(row) = self.store.room(room)? {
+                if let Some(row) = self.store.room(room)? {
                     let scope = self.room_scope(&row.network)?;
                     Some((row.network, scope))
                 } else {
                     None
-                };
-                Some((room.clone(), label))
+                }
             }
             _ => None,
         };
@@ -1012,17 +1017,10 @@ impl Server {
                 response.seq = seq;
             }
         }
-        if let Some((room, label)) = labelled_room {
-            // A label lookup must never turn a committed write into a failed answer.
-            let label = label.or_else(|| {
-                let row = self.store.room(&room).ok()??;
-                let scope = self.room_scope(&row.network).ok()?;
-                Some((row.network, scope))
-            });
-            if let Some((network, scope)) = label {
-                response.room_network = Some(network);
-                response.room_scope = Some(scope);
-            }
+        // The label was read before the write, so its lookup cannot fail after it.
+        if let Some((network, scope)) = label {
+            response.room_network = Some(network);
+            response.room_scope = Some(scope);
         }
         Ok(response)
     }
