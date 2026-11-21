@@ -1,0 +1,12 @@
+[package]
+name = "radio-relay"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A relay for Radio's networks"
+
+[dependencies]
+radio-link = { path = "../radio-link", features = ["relay"] }
+tokio = { version = "=1.54.1", features = ["rt", "macros", "signal"] }

@@ -135,3 +135,48 @@ fn only_one_endpoint_builder_and_no_early_data() {
         &hostile,
     );
 }
+
+fn enables_relay(source: &str) -> bool {
+    source
+        .split(['"', '\''])
+        .any(|token| token == "relay" || token == "radio-link/relay")
+}
+
+#[test]
+fn relay_feature_is_recognized() {
+    assert!(enables_relay(
+        r#"radio-link = { path = "../radio-link", features = ["relay"] }"#
+    ));
+    assert!(!enables_relay(r#"radio-link = { path = "../radio-link" }"#));
+}
+
+fn scan_relay_features(dir: &Path, allowed: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .is_some_and(|name| name == "target" || name.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
+        if path.is_dir() {
+            scan_relay_features(&path, allowed);
+        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") && path != allowed {
+            assert!(
+                !enables_relay(&fs::read_to_string(&path).unwrap()),
+                "{} enables the relay",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_relay_binary_enables_the_relay() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    scan_relay_features(root, &root.join("crates/radio-relay/Cargo.toml"));
+}
