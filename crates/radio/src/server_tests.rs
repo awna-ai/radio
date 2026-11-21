@@ -4016,8 +4016,9 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     }
                     continue;
                 }
-                // This row has no key, so the code ops answer the key's phrase, not `no such network`;
-                // `scoped_network_code_ops_refuse_missing_store_or_key` pins that and that no store is made.
+                // This row has no `networks/` folder, so the code ops answer the folder's phrase,
+                // not `no such network`; `scoped_network_code_ops_refuse_missing_store_or_key`
+                // pins that the key is loaded first and no store is made.
                 if initialized && id == "b".repeat(64) && op.starts_with("network_code_") {
                     continue;
                 }
