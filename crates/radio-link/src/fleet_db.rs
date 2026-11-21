@@ -34,6 +34,7 @@ pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
 pub const ADMISSIONS_PER_HOUR: i64 = 1_000;
+pub const WAITING_MAX: i64 = 256;
 pub const CODES_PER_DAY: i64 = 3;
 pub const TTL_DEFAULT: u64 = 30 * 60;
 pub const TTL_MIN: u64 = 60;
@@ -388,6 +389,9 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
+        if network_store(&tx)? {
+            return Err("not a personal fleet");
+        }
         if load_network(&tx, id)?.is_some() {
             return Err("already in that network");
         }
@@ -1091,6 +1095,13 @@ impl FleetDb {
         if current.is_some() {
             return Err("the computer is already known");
         }
+        let waiting: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM join_requests JOIN computers USING (key) WHERE state = 'pending'",
+            [], |r| r.get(0),
+        ).map_err(|_| READ)?;
+        if waiting >= WAITING_MAX {
+            return Err("too many computers waiting to join");
+        }
         consume(&tx, &code.hash(), now)?;
         insert_computer(
             &tx,
@@ -1517,6 +1528,9 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
+        if network_store(&tx)? {
+            return Err("not a personal fleet");
+        }
         load_fleet(&tx)?.ok_or("not in a fleet")?;
         let mut computer = resolve(&tx, target)?;
         tx.execute(
@@ -1550,6 +1564,9 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
+        if network_store(&tx)? {
+            return Err("not a personal fleet");
+        }
         load_fleet(&tx)?.ok_or("not in a fleet")?;
         let mut computer = resolve(&tx, target)?;
         if computer.state != State::Accepted {
@@ -2253,11 +2270,21 @@ fn apply_network_introduction(
     if !addrs.is_empty() {
         return Err("a network join carries no address");
     }
-    if newcomer == node.to_string()
-        || tombstoned(tx, newcomer)?
-        || find_computer(tx, newcomer)?.is_some()
-    {
+    let current = find_computer(tx, newcomer)?;
+    if newcomer == node.to_string() || tombstoned(tx, newcomer)? {
         return Err("the computer is already known");
+    }
+    if let Some(computer) = &current {
+        let asked: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
+                [newcomer],
+                |r| r.get(0),
+            )
+            .map_err(|_| READ)?;
+        if computer.state != State::Pending || !asked || computer.name.as_deref() != Some(name) {
+            return Err("the computer is already known");
+        }
     }
     let held: Option<String> = tx.query_row("SELECT signer FROM held WHERE subject = ?1 AND (signer = ?2 OR signer = ?1) ORDER BY signer LIMIT 1", params![newcomer, inviter], |r| r.get(0)).optional().map_err(|_| READ)?;
     if let Some(signer) = held {
@@ -2265,8 +2292,28 @@ fn apply_network_introduction(
         store_tombstone(tx, newcomer, Some(name), &signer, now)?;
         return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
     }
-    if name == own_name || name_taken(tx, name, newcomer)? {
+    if name == own_name {
         return Err("the name is taken here");
+    }
+    let holder: Option<(String, bool)> = tx.query_row(
+        "SELECT key, state = 'pending' AND EXISTS(SELECT 1 FROM join_requests WHERE join_requests.key = computers.key) FROM computers WHERE name = ?1 AND key != ?2",
+        params![name, newcomer], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(|_| READ)?;
+    if let Some((key, waiting)) = holder {
+        if !waiting {
+            return Err("the name is taken here");
+        }
+        delete_computer(tx, &key)?;
+        tx.execute("DELETE FROM join_requests WHERE key = ?1", [&key])
+            .map_err(|_| WRITE)?;
+    }
+    if current.is_some() {
+        tx.execute(
+            "UPDATE computers SET state = 'accepted' WHERE key = ?1",
+            [newcomer],
+        )
+        .map_err(|_| WRITE)?;
+        return Ok(Applied::Added { pending: false });
     }
     insert_computer(
         tx,

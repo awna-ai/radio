@@ -99,7 +99,6 @@ fn invalid_fields_are_refused() {
         ("newcomer", json!(node.public().to_string())),
         ("counter", json!(0)),
         ("name", json!("Garden")),
-        ("addrs", json!([])),
         (
             "addrs",
             json!(["127.0.0.1:7000", "[::1]:7000", "127.0.0.2:7000"]),
@@ -116,6 +115,9 @@ fn invalid_fields_are_refused() {
             "{field}"
         );
     }
+    let empty = introduction_with(&node, &iroh::SecretKey::generate(), vec![]);
+    // A personal store refuses the empty addresses when applying the introduction.
+    assert_eq!(sign(empty, &node).verify(), Ok(()));
     let removal = RecordBody::Removal {
         fleet: "ab".repeat(32),
         signer: node.public().to_string(),
