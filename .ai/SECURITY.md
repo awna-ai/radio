@@ -573,6 +573,26 @@ address lookup). A relay, when it comes, gets its own rows here; § *Several net
   C++ sources it ships (C++17, so the gate now needs a C++ compiler), and does nothing else unless
   `CUSTOM_LIBFUZZER_PATH` names a library to link instead; nothing in the tree drives a coverage-guided
   fuzzer. The property tests take no new dependency.
+- `radio-relay` turns on `radio-link`'s `relay` feature, which adds `iroh-relay =1.3.0` with its `server`
+  feature and `rustls =0.23.46` (ring only, the provider the transport already uses), both already in the
+  tree; only `radio-relay` turns it on, and the release builds `-p radio`. The lockfile grows from 381 to
+  431 packages: 49 from crates.io and `radio-relay` itself, none of the earlier 381 changed (name, version,
+  source and checksum). The intake (crates.io, read 2026-11-21): every new package is `MIT`, `Apache-2.0`
+  or both. Most are long-lived and widely used, from the projects that maintain them: rust-cli's terminal
+  styling crates and `clap`, the rusticata ASN.1 and X.509 parsers (one owner), rustls's `rcgen` and
+  `yasna`, toml-rs, `hashbrown` (the Rust project), RustCrypto's `sha1`, `parking_lot`'s parts,
+  `crossbeam-utils`, `dashmap` (one owner), `nom`, `num-bigint` and `pem` (one owner), each first
+  published between 2014 and 2025 and downloaded 150 million to 3.2 billion times. Two groups reach
+  much further than they are used: the certificate-loading crates `rustls-cert-file-reader`,
+  `rustls-cert-read`, `rustls-cert-reloadable-resolver`, `reloadable-core` and `reloadable-state` share one
+  owner and about 0.95 million downloads each, most of them in the last 90 days (they arrive through
+  iroh-relay), and the relay loads its certificate through them; and `tokio-rustls-acme 0.9.1`, from the
+  transport's own publishers, is an ACME client the relay never calls, compiled in with `clap`, `toml` and
+  `tracing-subscriber` because iroh-relay's `server` feature builds its own binary's needs. Three build
+  scripts run: `crossbeam-utils` and `parking_lot_core` only set configuration flags, and `oid-registry`
+  generates a table in `OUT_DIR` from a file it ships. Four proc-macro crates come in: `async-trait`,
+  `clap_derive`, and the rusticata parsers' `asn1-rs-derive` and `asn1-rs-impl`. Older majors now sit
+  beside newer ones (`pem` 3 and 4, `hashbrown` 0.14 beside later ones, `nom` 7).
 
 ## Known gaps and accepted risks
 
