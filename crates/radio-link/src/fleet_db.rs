@@ -1902,18 +1902,14 @@ impl FleetDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         drop_expired(&tx, now)?;
-        let rows = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id, name, created, expires_at, uses FROM codes ORDER BY created, id",
-                )
-                .map_err(|_| READ)?;
-            stmt.query_map([], code_row)
-                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-                .map_err(|_| READ)?
-        };
+        let rows = list_codes(&tx, now)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(rows)
+    }
+
+    /// Lists unexpired codes without pruning the retained store.
+    pub fn codes_read_only(&self, now: f64) -> Result<Vec<CodeRow>, &'static str> {
+        list_codes(&self.conn, now)
     }
 
     pub fn revoke_code(&mut self, id: &str, now: f64) -> Result<bool, &'static str> {
@@ -2381,11 +2377,7 @@ fn may_remove(
         if own == computer.key {
             return Ok(());
         }
-        if (own != fleet.body.founder && !fleet.body.admitters.iter().any(|key| key == own))
-            || tombstoned(conn, own)?
-            || (own != fleet.body.founder
-                && !find_computer(conn, own)?.is_some_and(|c| c.state == State::Accepted))
-        {
+        if own != fleet.body.founder && !fleet.body.admitters.iter().any(|key| key == own) {
             return Err(REMOVE_AUTH);
         }
     }
@@ -2679,6 +2671,15 @@ fn seen(
     )
     .map_err(|_| WRITE)?;
     Ok(())
+}
+
+fn list_codes(conn: &Connection, now: f64) -> Result<Vec<CodeRow>, &'static str> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, created, expires_at, uses FROM codes WHERE expires_at > ?1 ORDER BY created, id",
+    ).map_err(|_| READ)?;
+    stmt.query_map([now], code_row)
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|_| READ)
 }
 
 fn code_row(row: &Row<'_>) -> rusqlite::Result<CodeRow> {

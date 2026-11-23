@@ -294,7 +294,8 @@ if the index no longer holds that network. Local answers without the opt-in keep
 shape. Room ids are shared across networks, so opening an id another network's room holds is
 refused even when that room is not shown. Rooms are not yet carried between computers;
 after leaving a network, its rooms stay readable but refuse posts, status changes and deliberation changes
-with `that network was left`. A room whose network is no longer in the index refuses writes with
+with `that network was left`. Each op keeps its own order of checks: a hidden room still
+answers as a missing one, and the left-network check is part of that op's room lookup. A room whose network is no longer in the index refuses writes with
 `no such network`. Reads never save time-box expiry in those rooms (protocol minor 18).
 
 ### This computer and its network
@@ -313,7 +314,7 @@ with `that network was left`. A room whose network is no longer in the index ref
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
 | **`network_join`** | Takes a code another computer made and joins that computer's network: Radio dials the address the code carries and answers with the network. |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
-| **`network_leave`** | Leaves any network. A non-personal network keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
+| **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. `radio network forget <id>` does the same. |
 
 `network_list` lists the networks; `network_scope_set` re-marks any non-personal network in the index
@@ -337,7 +338,7 @@ The `network_computer_*` ops take a computer's name or id.
 > through the socket, never on a command line, and never log it.
 
 **Listening.** Radio listens for its other computers on this computer's link addresses from the
-moment it has one. With none, `network_join`, `network_computer_remove` and `network_leave` answer
+moment it has one. With none, `network_join`, `network_computer_remove` and, for the personal network only, `network_leave` answer
 `this computer has no link address`. Radio's link name is its daemon's name, so a daemon whose name breaks the
 computer-name rule doesn't listen and answers `this computer's name breaks the computer-name rule;
 restart Radio with --name`.
@@ -617,6 +618,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network join` (reads the code on standard input) | `network_join` |
 | `radio network computer remove <network> <computer>` | `network_computer_remove` |
 | `radio network leave <network>` | `network_leave` |
+| `radio network forget <network>` | `network_forget` |
 | `radio resign --app <app> [--section <text>]` (`--section ""` removes it), or `--section-file <path>` (`-` reads stdin; an empty file is refused); `--roles <role>,...` (`--roles ""` clears them) | `resign` |
 | `radio computer records --app <app>` | `computer_records` |
 | `radio link address add <address>` (an IP address, no port) | `link_address_add` |

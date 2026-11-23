@@ -5689,6 +5689,35 @@ fn scoped_leave_retains_store_keys_and_rooms_and_answers_original_row() {
 }
 
 #[test]
+fn scoped_leave_records_a_removal_with_its_network_key() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    let path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    let key = radio_link::key::load_network_key(&fixture.0.join("link"), &network).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let counter: i64 = db
+        .query_row("SELECT next_counter FROM local", [], |r| r.get(0))
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(
+        db.query_row("SELECT next_counter FROM local", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        counter + 1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM records WHERE signer = ?1 AND counter = ?2 AND kind = 'removal'",
+            rusqlite::params![key.public().to_string(), counter],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn scoped_leave_succeeds_without_store_or_key() {
     for missing in ["store", "key"] {
         let (fixture, mut server, network) = scoped_leave_fixture();
@@ -5709,6 +5738,37 @@ fn scoped_leave_succeeds_without_store_or_key() {
         assert!(!path.exists());
         assert!(server.store.room("panel").unwrap().is_some());
     }
+}
+
+#[test]
+fn left_network_code_list_omits_expired_codes_without_writing() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    let expired = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code_id
+        .unwrap();
+    let live = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code_id
+        .unwrap();
+    let path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE codes SET expires_at = 0 WHERE id = ?1", [&expired])
+        .unwrap();
+    leave_index(&fixture, &network);
+    let before = network_tables(&path);
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
+        .unwrap();
+    assert_eq!(answer.network.unwrap().state, "left");
+    let codes = answer.codes.unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0].id, live);
+    assert_eq!(network_tables(&path), before);
 }
 
 #[test]
@@ -6087,7 +6147,7 @@ fn scoped_network_join_refuses_existing_member_and_left_rows_without_writes() {
             server
                 .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
                 .unwrap_err(),
-            "already in that network"
+            "not a join code"
         );
         assert_eq!(network_tables(&fixture.0.join("fleet.db")), index);
         assert_eq!(network_tables(&store), stored);

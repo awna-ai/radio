@@ -1199,18 +1199,7 @@ impl Server {
                 }
                 (None, Request::FleetInit { name })
             }
-            Request::NetworkJoin { code } => {
-                if let Ok(scoped) = radio_link::code::NetworkCode::parse(&code)
-                    && self
-                        .fleet_db()?
-                        .networks()?
-                        .iter()
-                        .any(|row| row.id == scoped.network)
-                {
-                    return Err("already in that network".into());
-                }
-                (None, Request::Join { code })
-            }
+            Request::NetworkJoin { code } => (None, Request::Join { code }),
             Request::NetworkCodeCreate {
                 network,
                 name,
@@ -1239,8 +1228,12 @@ impl Server {
                 let info = self.require_network(&network)?;
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
-                    let codes = db
-                        .codes(now)?
+                    let rows = if info.state == "left" {
+                        db.codes_read_only(now)?
+                    } else {
+                        db.codes(now)?
+                    };
+                    let codes = rows
                         .into_iter()
                         .map(|row| JoinCodeInfo {
                             id: row.id,

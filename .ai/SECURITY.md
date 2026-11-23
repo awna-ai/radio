@@ -162,8 +162,8 @@ cap. The daemon's network join endpoint is a later step.
 The store kind is inferred from the file: a record and no `networks` row identifies a network
 store. `add_network`, `accept` and `trust` refuse a network store with `not a personal fleet` and
 write nothing; `block` remains this computer's own refusal. The caller's choice of path decides
-an empty file's kind. An admitter's introduction accepts a matching request waiting here without
-changing its inviter, and replaces a different key's pending request that holds the introduced
+an empty file's kind. An admitter's introduction accepts a matching request waiting here and records
+the introduction's signer as its inviter, and replaces a different key's pending request that holds the introduced
 name, deleting that key's request in the same transaction. Accepted or blocked name holders remain
 protected.
 
@@ -204,12 +204,13 @@ when applying it.
   `room_network_is_immutable`, `room_network_rejects_invalid_values`,
   `import_never_merges_into_a_network_room`.
   Rooms of a left network are read only; writes also refuse a missing network row.
-  Visibility is checked first, and a refused write changes nothing. Reads keep answering,
+  Each op keeps its own order of checks: a hidden room still answers as a missing one,
+  and the left-network check is part of that op's room lookup. A refused write changes nothing. Reads keep answering,
   without saving time-box expiry in a left or missing network's room. Forgetting deletes the
   network's rooms and cascades to their messages, statuses and deliberations.
   Tests in `crates/radio/src/server_tests.rs`:
   `scoped_leave_retains_store_keys_and_rooms_and_answers_original_row`,
-  `retained_network_rooms_refuse_each_write_before_author_and_input_checks`,
+  `retained_network_rooms_refuse_each_write_after_membership_and_input_checks`,
   `left_network_expired_time_box_reads_return_stored_record_without_writes`,
   `scoped_forget_removes_rooms_messages_index_and_all_network_files`.
   Store tests in `crates/radio-rooms/src/store_tests.rs`:
@@ -431,8 +432,9 @@ when applying it.
 | Per-network status | the computers each membership is connected to | a status file per membership beside today's `status.json` | which networks this computer is in, to any same-user process | while the membership lasts |
 
 Leaving a scoped network now keeps its store, keys and rooms, marks its index row `left` and
-leaves its rooms read only. It signs its own removal with the network key where it can; an
-unreadable store or key does not stop the leave. Forgetting then deletes its rooms and their
+leaves its rooms read only. It signs a leave with its network key in that network's store where it can;
+the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later.
+An unreadable store or key does not stop the leave. Forgetting then deletes its rooms and their
 contents, index row, key, recovery key, store and sidecars, in that order. File cleanup keeps the
 orphan sweep's ownership and path checks; a failure after deleting the row is repaired by the
 next scoped init. Closing a network endpoint, dropping held posts and sending its leave to
@@ -639,7 +641,8 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
-| A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; no scoped endpoint exists to deliver the leave. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |
+| Rooms bound to the personal network stay read only after it is left, and no op deletes them | A personal leave already ends that computer's fleet; the rooms are kept rather than lost. | leave step, 2026-11-23 | When the personal network gets its own forget. |
+| A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |
 | An accepted member can grow memory inside iroh-gossip 0.101 that Radio does not bound: peer data it keeps for its membership views is left behind on most of the paths that drop a peer, the addresses it shares for a key are merged with no cap, and each message it sends is cached for 30 seconds and its id kept for 90; it can also replay or re-encode other members' valid records, each of which takes the fleet store's write transaction before it is refused as already seen | only accepted members reach the topic (the gate on `radio-gossip/1`), announcements are kept at most one per sender key per five minutes, records from a signer that is not an accepted member, and announcements from a computer not on this computer's list, are dropped before the store, and the person can block or remove the member, which closes its connections | gossip security review, 2026-11-20 | when the hostile gossip doubles measure a flood or an eclipse, or iroh-gossip bounds these itself |
 | An introduction that travels only on the fleet topic is lost where the receiver lagged, or where the sender had no topic neighbour when it broadcast | the newcomer stays unknown to that computer until it next hears of it; no trust is granted by the loss | gossip security review, 2026-11-20 | when catch-up digests are built |
 | Two runs that take over one stale lock at the same moment can both run the check | the pushes are leased, so the refs stay consistent: the later one reports covered or refuses | full-check review, 2026-11-18 | if runs are ever started side by side; then a lock the kernel frees (flock) |
@@ -773,4 +776,4 @@ missing objects, and reads ref names.
 - 2026-11-21: protocol minor 17 binds rooms immutably to one network and hides non-local rooms from local clients unless they opt in. N1 is built for room bindings, opening membership checks and labelled opted-in room answers; network room transport and read-only rooms after leaving remain unbuilt.
 - 2026-11-21: the standalone relay admits registered member keys, with a private on-disk registry and optional TLS and QUIC discovery; the relay boundary records relay-wide forwarding, unauthenticated pages, startup-only registry loading and cleartext keys without TLS. Gaps record uncapped lingering connections, fingerprinting, missing audit records and delayed removals. The app remains built without the relay server.
 - 2026-11-21: `fleet.db` version 11 adds `join_requests` for the library network join exchange; N9 holds for its requests, views and introductions.
-- 2026-11-22: protocol minor 18 adds scoped leave and forget, read-only rooms after leaving and deletion of a forgotten network's rooms and files. Network-store removals use the newest record's founder and admitters, record the accepting inviter and clear join requests transactionally; scoped removal transport remains library only, and leaves reach no other member until an endpoint exists.
+- 2026-11-22: protocol minor 18 adds scoped leave and forget, read-only rooms after leaving and deletion of a forgotten network's rooms and files. When signing a network-store removal, this computer reads its own standing only from its store's newest record: the founder may remove anyone, and an admitter only a subject it accepted. Received removals keep their acceptance checks. Accepting records the accepting inviter, and removals clear join requests transactionally; scoped removal transport remains library only, and leaves reach no other member until an endpoint exists.
