@@ -1,6 +1,7 @@
 use radio_link::relay::{Registry, RelayOptions, Tls, serve};
 use std::{
     collections::BTreeMap,
+    future::Future,
     io::{self, Write},
     net::SocketAddr,
     path::PathBuf,
@@ -83,17 +84,32 @@ fn parse() -> Result<Command, ()> {
     Ok(Command::Serve(state, RelayOptions { http, tls }))
 }
 
+async fn until_stopped<T>(
+    stop: impl Future<Output = ()>,
+    ended: impl Future<Output = T>,
+) -> Result<(), String> {
+    tokio::select! {
+        _ = stop => Ok(()),
+        _ = ended => Err("the relay stopped".into()),
+    }
+}
+
 async fn run(command: Command) -> Result<i32, String> {
     match command {
         Command::Status(state) => {
             let registry = Registry::open_existing(&state)?;
             let mut stdout = io::stdout().lock();
+            let mut write_failed = false;
             for (id, members) in registry.networks() {
-                let _ = writeln!(stdout, "{id} {members}");
+                write_failed |= writeln!(stdout, "{id} {members}").is_err();
             }
             let unreadable = registry.unreadable();
             for file in &unreadable {
-                let _ = writeln!(stdout, "unreadable {file}");
+                write_failed |= writeln!(stdout, "unreadable {file}").is_err();
+            }
+            write_failed |= stdout.flush().is_err();
+            if write_failed {
+                return Err("the status could not be written".into());
             }
             return Ok(if unreadable.is_empty() { 0 } else { 3 });
         }
@@ -126,11 +142,13 @@ async fn run(command: Command) -> Result<i32, String> {
                 line.push_str(&format!(", quic {quic}"));
             }
             let _ = writeln!(io::stdout().lock(), "{line}");
-            tokio::select! {
-                _ = interrupt.recv() => {},
-                _ = terminate.recv() => {},
-                _ = server.join() => return Err("the relay stopped".into()),
-            }
+            let stop = async {
+                tokio::select! {
+                    _ = interrupt.recv() => {},
+                    _ = terminate.recv() => {},
+                }
+            };
+            until_stopped(stop, server.join()).await?;
             server
                 .shutdown()
                 .await
@@ -155,5 +173,24 @@ async fn main() {
             eprintln!("radio-relay: {error}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::until_stopped;
+    use std::future::{pending, ready};
+
+    #[tokio::test]
+    async fn a_stop_signal_ends_the_wait_successfully() {
+        assert_eq!(until_stopped(ready(()), pending::<()>()).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_server_ending_without_a_signal_is_an_error() {
+        assert_eq!(
+            until_stopped(pending(), ready(())).await,
+            Err("the relay stopped".into())
+        );
     }
 }

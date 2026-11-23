@@ -417,3 +417,47 @@ async fn a_live_relay_admits_only_registered_members() {
     drop(client);
     server.shutdown().await.unwrap();
 }
+
+#[test]
+fn a_failed_folder_sync_after_rename_updates_memory() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = key().public();
+    let replacement = key().public();
+    registry.admit(&net(1), &[member.to_string()]).unwrap();
+    registry.fail_folder_sync.store(true, Ordering::Relaxed);
+    assert_eq!(
+        registry
+            .admit(&net(1), &[replacement.to_string()])
+            .unwrap_err(),
+        FOLDER
+    );
+    assert!(temp.registry().allows(&replacement));
+    assert!(!registry.allows(&member));
+    assert!(registry.allows(&replacement));
+    assert_eq!(registry.networks(), vec![(net(1), 1)]);
+}
+
+#[test]
+fn a_failed_folder_sync_after_remove_updates_memory() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = key().public();
+    registry.admit(&net(1), &[member.to_string()]).unwrap();
+    registry.fail_folder_sync.store(true, Ordering::Relaxed);
+    assert_eq!(registry.remove(&net(1)).unwrap_err(), FOLDER);
+    assert!(!temp.0.join(format!("{}.json", net(1))).exists());
+    assert!(!temp.registry().allows(&member));
+    assert!(!registry.allows(&member));
+    assert!(registry.networks().is_empty());
+}
+
+#[test]
+fn sweeping_an_already_missing_temp_file_is_skipped() {
+    let temp = Temp::new();
+    let folder = private_folder(&temp.0, false).unwrap();
+    let name = format!(".{}.123-456", net(1));
+    assert_eq!(sweep_temp(&folder, &name), Ok(false));
+    assert_eq!(unlink_at(&folder, &name), Ok(false));
+    assert!(temp.registry().networks().is_empty());
+}

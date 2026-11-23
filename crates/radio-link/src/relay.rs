@@ -23,6 +23,9 @@ use std::{
     },
 };
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("the relay registry supports macOS and Linux only");
+
 const FOLDER: &str = "the relay folder is not usable";
 const MAX_MEMBERS: usize = 250_000;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -67,6 +70,8 @@ pub struct Registry {
     folder: Arc<File>,
     writers: Arc<Mutex<()>>,
     state: Arc<RwLock<State>>,
+    #[cfg(test)]
+    fail_folder_sync: Arc<std::sync::atomic::AtomicBool>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,8 +133,9 @@ impl Drop for Directory {
 }
 
 fn folder_names(folder: &File) -> Result<Vec<String>, String> {
-    // SAFETY: folder is live; dup returns a new descriptor, owned here until fdopendir succeeds.
-    let fd = unsafe { libc::dup(folder.as_raw_fd()) };
+    // SAFETY: folder is live; fcntl returns a new close-on-exec descriptor, owned here
+    // until fdopendir succeeds.
+    let fd = unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if fd < 0 {
         return Err(FOLDER.into());
     }
@@ -195,6 +201,9 @@ fn regular_at(folder: &File, name: &str) -> Result<bool, String> {
         )
     } != 0
     {
+        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+            return Ok(false);
+        }
         return Err(FOLDER.into());
     }
     // SAFETY: fstatat succeeded and initialized metadata.
@@ -205,13 +214,22 @@ fn unlink_at(folder: &File, name: &str) -> Result<bool, String> {
     let name = CString::new(name).map_err(|_| FOLDER)?;
     // SAFETY: name is terminated and folder is a live directory descriptor.
     if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-        folder.sync_all().map_err(|_| FOLDER)?;
         return Ok(true);
     }
     if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
         return Ok(false);
     }
     Err(FOLDER.into())
+}
+
+fn sweep_temp(folder: &File, name: &str) -> Result<bool, String> {
+    if !stale_temp(name) || !regular_at(folder, name)? {
+        return Ok(false);
+    }
+    if unlink_at(folder, name)? {
+        folder.sync_all().map_err(|_| FOLDER)?;
+    }
+    Ok(true)
 }
 
 fn open_at(folder: &File, name: &str, flags: i32) -> Result<File, String> {
@@ -244,8 +262,7 @@ impl Registry {
     fn from_folder(folder: File, sweep: bool) -> Result<Self, String> {
         let mut state = State::default();
         for name in folder_names(&folder)? {
-            if sweep && stale_temp(&name) && regular_at(&folder, &name)? {
-                unlink_at(&folder, &name)?;
+            if sweep && sweep_temp(&folder, &name)? {
                 continue;
             }
             let Some(id) = name
@@ -265,7 +282,17 @@ impl Registry {
             folder: Arc::new(folder),
             writers: Arc::new(Mutex::new(())),
             state: Arc::new(RwLock::new(state)),
+            #[cfg(test)]
+            fail_folder_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+
+    fn sync_folder(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_folder_sync.load(Ordering::Relaxed) {
+            return Err(FOLDER.into());
+        }
+        self.folder.sync_all().map_err(|_| FOLDER.into())
     }
 
     fn load(folder: &File, name: &str) -> Result<HashSet<iroh::EndpointId>, String> {
@@ -334,7 +361,7 @@ impl Registry {
             {
                 return Err(FOLDER);
             }
-            self.folder.sync_all().map_err(|_| FOLDER)
+            Ok(())
         })();
         if let Err(error) = result {
             let _ = unlink_at(&self.folder, &temporary);
@@ -344,7 +371,7 @@ impl Registry {
             .write()
             .map_err(|_| FOLDER)?
             .replace(network, Some(set));
-        Ok(())
+        self.sync_folder()
     }
 
     pub fn remove(&self, network: &str) -> Result<bool, String> {
@@ -356,6 +383,10 @@ impl Registry {
         let mut state = self.state.write().map_err(|_| FOLDER)?;
         let existed = state.networks.contains_key(network);
         state.replace(network, None);
+        drop(state);
+        if removed {
+            self.sync_folder()?;
+        }
         Ok(removed || existed)
     }
 

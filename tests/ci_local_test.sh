@@ -119,11 +119,16 @@ has link "$fuzz_test"
 lacks link 'cargo test --locked -p radio-link --test one_builder'
 has link 'cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings'
 
-# Relay sources select their own feature-enabled tests.
-for path in crates/radio-relay/src/main.rs crates/radio-link/src/relay.rs crates/radio-link/src/relay_tests.rs; do
+# Relay sources, their wire helper and feature manifest select feature-enabled checks.
+for path in crates/radio-relay/src/main.rs crates/radio-link/src/relay.rs crates/radio-link/src/relay_tests.rs \
+    crates/radio-link/src/wire.rs crates/radio-link/Cargo.toml; do
     reset
-    printf '// touched\n' >> "$repo/$path"
+    case "$path" in
+        *.toml) printf '# touched\n' >> "$repo/$path" ;;
+        *) printf '// touched\n' >> "$repo/$path" ;;
+    esac
     list --tier touched --list || fail "$path: exit $?"
+    has "$path" 'cargo clippy --locked -p radio-link --features relay --all-targets -- -D warnings'
     has "$path" 'cargo test --locked -p radio-link --features relay'
 done
 
@@ -240,6 +245,7 @@ has full 'cargo test --locked'
 has full 'cargo test --locked -p radio-client -p radio-rooms'
 has full 'cargo test --locked -p radio'
 has full 'cargo clippy --locked -p radio --all-targets -- -D warnings'
+has full 'cargo clippy --locked -p radio-link --features relay --all-targets -- -D warnings'
 has full 'cargo test --locked -p radio-link --features relay'
 has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'

@@ -1,8 +1,13 @@
 use std::{
     fs,
+    io::{self, BufRead, BufReader, Read},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant},
 };
 struct Temp(std::path::PathBuf);
 impl Temp {
@@ -117,6 +122,85 @@ fn status_does_not_panic_when_stdout_is_closed() {
         .stdout(OwnedFd::from(writer))
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(3));
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.stderr,
+        b"radio-relay: the status could not be written\n"
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
+}
+
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn lines(reader: impl Read + Send + 'static) -> Receiver<io::Result<String>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(reader).lines() {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    receive
+}
+
+fn wait_for_line(lines: &Receiver<io::Result<String>>, matches: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let line = lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("the relay did not print the expected line in time")
+            .expect("the relay output could not be read");
+        if matches(&line) {
+            return;
+        }
+    }
+}
+
+#[test]
+fn serve_without_tls_warns_and_stops_on_terminate() {
+    let temp = Temp::new(0o700);
+    let mut child = Running(
+        Command::new(env!("CARGO_BIN_EXE_radio-relay"))
+            .args([
+                "serve",
+                "--http",
+                "127.0.0.1:0",
+                "--state",
+                temp.0.to_str().unwrap(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = lines(child.0.stderr.take().unwrap());
+    let stdout = lines(child.0.stdout.take().unwrap());
+    wait_for_line(&stderr, |line| {
+        line == "radio-relay: serving without TLS; member keys cross the network in the clear (use this behind a TLS proxy or for tests)"
+    });
+    wait_for_line(&stdout, |line| {
+        line.starts_with("radio-relay: serving 0 networks on 127.0.0.1:")
+    });
+    // SAFETY: this process owns the unreaped child, so its pid remains reserved;
+    // SIGTERM requests that child's normal shutdown.
+    assert_eq!(
+        unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the relay did not stop in time");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

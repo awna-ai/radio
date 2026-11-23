@@ -69,7 +69,7 @@ if [ "$tier" = touched ]; then
         while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
-                crates/radio-relay/* | crates/radio-link/src/relay*.rs) relay=1 ;;
+                crates/radio-relay/* | crates/radio-link/src/relay*.rs | crates/radio-link/src/wire.rs | crates/radio-link/Cargo.toml) relay=1 ;;
             esac
             case "$path" in
                 crates/radio-link/*) app_alone=1 ;;
@@ -228,6 +228,7 @@ if command -v cargo > /dev/null 2>&1; then
         run cargo clippy --locked -p radio --all-targets -- -D warnings
     fi
     if [ "$relay" -eq 1 ]; then
+        run cargo clippy --locked -p radio-link --features relay --all-targets -- -D warnings
         run cargo test --locked -p radio-link --features relay
     fi
     if [ "$fuzz" -eq 1 ]; then

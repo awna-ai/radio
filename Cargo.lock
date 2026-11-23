@@ -2614,6 +2614,7 @@ dependencies = [
 name = "radio-relay"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "radio-link",
  "tokio",
 ]
