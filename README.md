@@ -325,7 +325,8 @@ file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder
 `networks/<id>.db` beside `fleet.db`. The code ops serve that store with the network's own key
 (protocol minor 16); for a non-personal network they never start the link. The computer ops and daemon join still take only
 the personal network's id as `network`; another id answers `no such network`. Leaving a non-personal
-network marks it `left`; forget it before joining again. Code creation, code revocation, admitter
+network marks it `left`; forget it before joining again. Joining a non-personal network from the
+daemon is a later step. Code creation, code revocation, admitter
 changes and scope changes refuse a left network, while listing networks and codes still works.
 Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and `work_together` (`false`, always so for the
 personal network); init and join also include its version and founder, and the two admitter ops
@@ -343,8 +344,9 @@ moment it has one. With none, `network_join`, `network_computer_remove` and, for
 computer-name rule doesn't listen and answers `this computer's name breaks the computer-name rule;
 restart Radio with --name`.
 
-**Waiting on the others.** `network_join`, `network_computer_remove` and `network_leave` wait for the
-other computers, up to 10 seconds for each one that can't be reached:
+**Waiting on the others.** A non-personal leave returns at once. `network_join`,
+`network_computer_remove` and a personal `network_leave` wait for the other computers, up to
+10 seconds for each one that can't be reached:
 
 - `radio-client` waits up to 2 minutes for them.
 - Past 110 seconds, Radio answers `still telling the other computers; check network_computer_list later`
@@ -714,6 +716,7 @@ while any app still uses it.
 | Each computer's signed record (`resign`, `computer_records`) | built |
 | This computer's link addresses (`link_address_*`, carried in every join code it makes) | built |
 | Joining, removing and leaving over them (`network_join`, `network_computer_remove`, `network_leave`) | built |
+| Forgetting a left non-personal network (`network_forget`) | built |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | The rest of the link | being built |
 

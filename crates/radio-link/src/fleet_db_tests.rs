@@ -6166,46 +6166,145 @@ fn scoped_acceptance_records_the_accepting_admitter() {
 }
 
 #[test]
-fn a_joined_admitter_signs_only_removals_of_its_own_invitees() {
-    let temp = Temp::new();
-    let (mut founder_db, founder) = network_store(&temp);
-    let admitter = iroh::SecretKey::generate();
-    founder_db
-        .add_admitter(&founder, &admitter.public().to_string())
-        .unwrap();
-    let (code, _) = founder_db
-        .create_network_code(&founder, None, None, None, 10.0)
-        .unwrap();
-    network_ask(&mut founder_db, &founder, &code, &admitter, "oak").unwrap();
-    founder_db.admit_accept(&founder, "oak", 10.0).unwrap();
-    let membership::NetworkJoinAnswer::Admitted { view } =
-        network_ask(&mut founder_db, &founder, &code, &admitter, "oak").unwrap()
-    else {
-        panic!("still waiting")
-    };
-    let joined_temp = Temp::new();
-    let mut db = joined_temp.open();
-    db.joined_network(&admitter.public(), &code, &view, 10.0)
-        .unwrap();
-    assert!(db.computer(&admitter.public().to_string()).is_err());
-    let subject = pending_network(&mut db, &admitter);
-    db.admit_accept(&admitter, "cedar", 10.0).unwrap();
-    let other = iroh::SecretKey::generate();
-    computer(
-        &db,
-        &other.public(),
-        "elm",
-        State::Accepted,
-        Some(&founder.public()),
-        &[],
-    );
-    assert!(db.removable(&admitter.public(), "cedar").is_ok());
-    assert_eq!(db.removable(&admitter.public(), "elm"), Err(REMOVE_AUTH));
-    assert_eq!(db.remove(&admitter, "elm", 11.0).err(), Some(REMOVE_AUTH));
-    let (record, _) = db.remove(&admitter, "cedar", 11.0).unwrap();
-    assert_eq!(record.verify(), Ok(()));
-    assert_eq!(record.signer(), admitter.public().to_string());
-    assert!(tombstoned(&db.conn, &subject.public().to_string()).unwrap());
+fn scoped_removal_signing_requires_current_authority_and_invitation() {
+    fn join(
+        inviter_db: &mut FleetDb,
+        inviter: &iroh::SecretKey,
+        inviter_name: &str,
+        newcomer: &iroh::SecretKey,
+        name: &str,
+        temp: &Temp,
+    ) -> (FleetDb, SignedRecord) {
+        let (code, _) = inviter_db
+            .create_network_code(inviter, None, None, None, 10.0)
+            .unwrap();
+        let consent = membership::consent(
+            newcomer,
+            &code.network,
+            &inviter.public().to_string(),
+            name,
+            &[],
+        );
+        let ask = |db: &mut FleetDb| {
+            db.admit_network(
+                inviter,
+                inviter_name,
+                &code,
+                &newcomer.public(),
+                name,
+                &[],
+                &consent,
+                10.0,
+            )
+        };
+        assert_eq!(ask(inviter_db), Ok(NetworkJoinAnswer::Waiting));
+        let (_, introduction) = inviter_db.admit_accept(inviter, name, 10.0).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = ask(inviter_db).unwrap() else {
+            panic!("still waiting")
+        };
+        let mut db = temp.open();
+        db.joined_network(&newcomer.public(), &code, &view, 10.0)
+            .unwrap();
+        assert!(db.computer(&newcomer.public().to_string()).is_err());
+        (db, introduction)
+    }
+
+    for case in ["founder", "plain", "own", "other", "demoted"] {
+        let temp = Temp::new();
+        let (mut founder_db, founder) = network_store(&temp);
+        let signer = iroh::SecretKey::generate();
+        let other = iroh::SecretKey::generate();
+        founder_db
+            .add_admitter(&founder, &other.public().to_string())
+            .unwrap();
+        if case != "plain" {
+            founder_db
+                .add_admitter(&founder, &signer.public().to_string())
+                .unwrap();
+        }
+        let other_temp = Temp::new();
+        let (mut other_db, _) = join(
+            &mut founder_db,
+            &founder,
+            "birch",
+            &other,
+            "elm",
+            &other_temp,
+        );
+        let joined_temp = Temp::new();
+        let (mut db, _) = join(
+            &mut founder_db,
+            &founder,
+            "birch",
+            &signer,
+            "oak",
+            &joined_temp,
+        );
+        let subject = iroh::SecretKey::generate();
+        let subject_temp = Temp::new();
+        let own_invitee = matches!(case, "own" | "demoted");
+        let (_, introduction) = if own_invitee {
+            join(&mut db, &signer, "oak", &subject, "cedar", &subject_temp)
+        } else {
+            join(
+                &mut other_db,
+                &other,
+                "elm",
+                &subject,
+                "cedar",
+                &subject_temp,
+            )
+        };
+        if case == "founder" {
+            founder_db
+                .apply(&founder.public(), "birch", &introduction, 10.0)
+                .unwrap();
+        } else if !own_invitee {
+            db.apply(&signer.public(), "oak", &introduction, 10.0)
+                .unwrap();
+        }
+        if case == "demoted" {
+            let record = founder_db
+                .remove_admitter(&founder, &signer.public().to_string())
+                .unwrap();
+            set_network_record(&db, &record);
+            assert!(
+                !db.fleet()
+                    .unwrap()
+                    .unwrap()
+                    .body
+                    .admitters
+                    .contains(&signer.public().to_string())
+            );
+        }
+        let (db, key) = if case == "founder" {
+            (&mut founder_db, &founder)
+        } else {
+            (&mut db, &signer)
+        };
+        assert!(db.computer(&key.public().to_string()).is_err());
+        let before = db.conn.total_changes();
+        if matches!(case, "founder" | "own") {
+            assert!(db.removable(&key.public(), "cedar").is_ok(), "{case}");
+            let (record, removed) = db.remove(key, "cedar", 11.0).unwrap();
+            assert_eq!(record.verify(), Ok(()));
+            assert_eq!(record.signer(), key.public().to_string());
+            assert_eq!(removed, subject.public());
+            assert!(tombstoned(&db.conn, &subject.public().to_string()).unwrap());
+        } else {
+            assert_eq!(
+                db.remove(key, "cedar", 11.0).err(),
+                Some(REMOVE_AUTH),
+                "{case}"
+            );
+            assert_eq!(
+                db.removable(&key.public(), "cedar"),
+                Err(REMOVE_AUTH),
+                "{case}"
+            );
+            assert_eq!(db.conn.total_changes(), before, "{case}");
+        }
+    }
 }
 
 #[test]

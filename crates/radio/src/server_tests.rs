@@ -6127,7 +6127,7 @@ fn scoped_forget_file_failure_keeps_row_deleted_and_init_retries_cleanup() {
 }
 
 #[test]
-fn scoped_network_join_refuses_existing_member_and_left_rows_without_writes() {
+fn scoped_network_join_refuses_network_codes_as_not_a_join_code_without_writes() {
     let (fixture, mut server, network) = scoped_leave_fixture();
     let code = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
