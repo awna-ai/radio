@@ -674,18 +674,6 @@ fn network_fixture_commands() -> Vec<(usize, Vec<&'static str>)> {
             vec!["network", "computer", "remove", "<network>", "birch"],
         ),
         (82, vec!["network", "leave", "<network>"]),
-        (
-            84,
-            vec![
-                "post",
-                "network-room",
-                "--networks",
-                "--as",
-                "human:wren",
-                "--body",
-                "hello",
-            ],
-        ),
         (83, vec!["network", "forget", "<network>"]),
     ]
 }
@@ -724,16 +712,6 @@ fn network_commands_replay_the_contract_against_a_real_daemon() {
             assert!(output.status.success(), "{output:?}");
             let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
             scoped_network = answer["network"]["id"].as_str().unwrap().into();
-            let output = daemon.home.run(&[
-                "room",
-                "create",
-                "network-room",
-                "--title",
-                "Network room",
-                "--network",
-                &scoped_network,
-            ]);
-            assert!(output.status.success(), "{output:?}");
         }
         if number == 75 {
             let output = daemon.home.run(&["network", "list"]);

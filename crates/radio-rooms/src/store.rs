@@ -534,20 +534,15 @@ impl RoomStore {
         now: f64,
         networks: bool,
     ) -> Result<u64, String> {
-        if !is_key(key, KEY_MAX_CHARS) {
-            return Err("not a status key".into());
-        }
-        let author_host = name(author_host)?;
+        let (author_host, status) =
+            prepare_status_set(key, line, author_host, by, expires_at, now)?;
         let StatusLine {
             line,
             set_by: by,
             set_at: now,
             expires_at,
             ..
-        } = clean_status(key, line, by, now, expires_at)?;
-        if expires_at.is_some_and(|at| at <= now) {
-            return Err("the expiry is not in the future".into());
-        }
+        } = status;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -603,12 +598,7 @@ impl RoomStore {
         now: f64,
         networks: bool,
     ) -> Result<Option<u64>, String> {
-        if !is_key(key, KEY_MAX_CHARS) {
-            return Err("not a status key".into());
-        }
-        let author_host = name(author_host)?;
-        let by = clean_author(by)?;
-        let now = finite(now)?;
+        let (author_host, by, now) = prepare_status_clear(key, author_host, by, now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -790,6 +780,59 @@ fn clean_room(
         return Err("the room needs a title".into());
     }
     Ok((home, title, now))
+}
+
+/// Validates a post's input before the caller checks a room's write policy.
+pub fn validate_post(host: &str, author: &Author, body: &str, now: f64) -> Result<(), String> {
+    clean_message(host, author, body, now).map(|_| ())
+}
+
+/// Validates a status change before the caller checks a room's write policy.
+pub fn validate_status_set(
+    key: &str,
+    line: &str,
+    host: &str,
+    by: &Author,
+    expires_at: Option<f64>,
+    now: f64,
+) -> Result<(), String> {
+    prepare_status_set(key, line, host, by, expires_at, now).map(|_| ())
+}
+
+fn prepare_status_set(
+    key: &str,
+    line: &str,
+    host: &str,
+    by: &Author,
+    expires_at: Option<f64>,
+    now: f64,
+) -> Result<(String, StatusLine), String> {
+    if !is_key(key, KEY_MAX_CHARS) {
+        return Err("not a status key".into());
+    }
+    let host = name(host)?;
+    let status = clean_status(key, line, by, now, expires_at)?;
+    if status.expires_at.is_some_and(|at| at <= now) {
+        return Err("the expiry is not in the future".into());
+    }
+    Ok((host, status))
+}
+
+/// Validates a status removal before the caller checks a room's write policy.
+pub fn validate_status_clear(key: &str, host: &str, by: &Author, now: f64) -> Result<(), String> {
+    prepare_status_clear(key, host, by, now).map(|_| ())
+}
+
+fn prepare_status_clear(
+    key: &str,
+    host: &str,
+    by: &Author,
+    now: f64,
+) -> Result<(String, Author, f64), String> {
+    if !is_key(key, KEY_MAX_CHARS) {
+        return Err("not a status key".into());
+    }
+    Ok((name(host)?, clean_author(by)?, finite(now)?))
 }
 
 fn clean_message(

@@ -477,17 +477,6 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
-        match &request {
-            Request::Post { room, networks, .. }
-            | Request::StatusSet { room, networks, .. }
-            | Request::StatusClear { room, networks, .. }
-            | Request::DeliberationTurn { room, networks, .. }
-            | Request::DeliberationTimeBox { room, networks, .. }
-            | Request::DeliberationStep { room, networks, .. } => {
-                self.require_writable_room(room, *networks)?;
-            }
-            _ => {}
-        }
         let label = match &request {
             Request::Post { room, networks, .. }
             | Request::StatusSet { room, networks, .. }
@@ -915,6 +904,8 @@ impl Server {
                 networks,
             } => {
                 let author = self.member(author)?;
+                radio_rooms::validate_post(&self.host, &author, &body, now)?;
+                self.require_writable_room(&room, networks)?;
                 let seq = self
                     .store
                     .post_visible(&room, &self.host, &author, &body, now, networks)?;
@@ -929,6 +920,10 @@ impl Server {
                 networks,
             } => {
                 let author = self.member(author)?;
+                radio_rooms::validate_status_set(
+                    &key, &line, &self.host, &author, expires_at, now,
+                )?;
+                self.require_writable_room(&room, networks)?;
                 let seq = self.store.set_status_visible(
                     &room, &key, &line, &self.host, &author, expires_at, now, networks,
                 )?;
@@ -971,6 +966,7 @@ impl Server {
                 let author = self.seat(author)?;
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
+                self.require_writable_room(&room, networks)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.turn(&author, &body)?;
                 response.seq = Some(self.store.post_turn(
@@ -999,6 +995,7 @@ impl Server {
             } => {
                 self.member(author)?;
                 TimeBox::parse(&time_box).map_err(|_| TIME_BOX)?;
+                self.require_writable_room(&room, networks)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.set_time_box(&time_box, now)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
@@ -1010,6 +1007,7 @@ impl Server {
                 networks,
             } => {
                 let author = self.seat(author)?;
+                self.require_writable_room(&room, networks)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.step(&author)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
@@ -1022,6 +1020,8 @@ impl Server {
                 networks,
             } => {
                 let author = self.member(author)?;
+                radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
+                self.require_writable_room(&room, networks)?;
                 let seq = self
                     .store
                     .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;

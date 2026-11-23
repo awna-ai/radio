@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":17},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":18},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -3999,7 +3999,6 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                 ("network_code_create", serde_json::json!({})),
                 ("network_code_list", serde_json::json!({})),
                 ("network_code_revoke", serde_json::json!({"id":"bad"})),
-                ("network_leave", serde_json::json!({})),
                 ("network_computer_list", serde_json::json!({})),
                 (
                     "network_computer_accept",
@@ -5743,7 +5742,7 @@ fn left_network_refuses_each_index_and_store_write_but_lists_codes() {
 }
 
 #[test]
-fn retained_network_rooms_refuse_each_write_before_author_and_input_checks() {
+fn retained_network_rooms_refuse_each_write_after_membership_and_input_checks() {
     for state in ["left", "missing"] {
         let (fixture, mut server, network) = scoped_leave_fixture();
         server.dispatch(serde_json::json!({"v":1,"op":"status_set","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"key":"busy","line":"working"})).unwrap();
@@ -5800,7 +5799,9 @@ fn retained_network_rooms_refuse_each_write_before_author_and_input_checks() {
                 request["author"] = author;
                 assert_eq!(
                     server.dispatch(request.clone()).unwrap_err(),
-                    if state == "left" {
+                    if request["author"]["kind"] == "helper" {
+                        "not a member"
+                    } else if state == "left" {
                         "that network was left"
                     } else {
                         "no such network"
@@ -5810,7 +5811,14 @@ fn retained_network_rooms_refuse_each_write_before_author_and_input_checks() {
                 assert_eq!(room_contents(&server), before, "{op} wrote while {state}");
                 let mut hidden = request.clone();
                 hidden["networks"] = serde_json::json!(false);
-                assert_eq!(server.dispatch(hidden).unwrap_err(), "no such room");
+                assert_eq!(
+                    server.dispatch(hidden).unwrap_err(),
+                    if request["author"]["kind"] == "helper" {
+                        "not a member"
+                    } else {
+                        "no such room"
+                    }
+                );
                 assert_eq!(room_contents(&server), before);
             }
         }
@@ -5841,6 +5849,82 @@ fn retained_network_rooms_refuse_each_write_before_author_and_input_checks() {
                 .any(|row| row.id == "panel")
         );
         assert_eq!(room_contents(&server), before);
+    }
+}
+
+#[test]
+fn room_write_input_refusals_precede_room_lookup() {
+    for state in ["member", "left", "missing"] {
+        let (fixture, mut server, network) = scoped_leave_fixture();
+        if state == "left" {
+            leave_index(&fixture, &network);
+        } else if state == "missing" {
+            rusqlite::Connection::open(fixture.0.join("fleet.db"))
+                .unwrap()
+                .execute("DELETE FROM networks WHERE id = ?1", [&network])
+                .unwrap();
+        }
+        let before = room_contents(&server);
+        for (op, fields, error) in [
+            (
+                "post",
+                serde_json::json!({"body":""}),
+                radio_rooms::MESSAGE_INVALID,
+            ),
+            (
+                "post",
+                serde_json::json!({"body":"a".repeat(4097)}),
+                radio_rooms::MESSAGE_INVALID,
+            ),
+            (
+                "status_set",
+                serde_json::json!({"key":"bad key","line":"working"}),
+                "not a status key",
+            ),
+            (
+                "status_set",
+                serde_json::json!({"key":"busy","line":""}),
+                "the status line is empty or too long",
+            ),
+            (
+                "status_set",
+                serde_json::json!({"key":"busy","line":"working","expires_at":0}),
+                "the expiry is not in the future",
+            ),
+            (
+                "status_clear",
+                serde_json::json!({"key":"bad key"}),
+                "not a status key",
+            ),
+            (
+                "deliberation_time_box",
+                serde_json::json!({"time_box":"bad"}),
+                TIME_BOX,
+            ),
+        ] {
+            for (room, networks) in [("panel", true), ("panel", false), ("absent", true)] {
+                let mut request = serde_json::json!({
+                    "v":1,"op":op,"room":room,"networks":networks,
+                    "author":{"kind":"human","name":"wren"}
+                });
+                request
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(fields.as_object().unwrap().clone());
+                assert_eq!(
+                    server.dispatch(request.clone()).unwrap_err(),
+                    error,
+                    "{request}"
+                );
+                request["author"] = serde_json::json!({"kind":"helper","name":"outsider"});
+                assert_eq!(
+                    server.dispatch(request.clone()).unwrap_err(),
+                    NOT_MEMBER,
+                    "{request}"
+                );
+                assert_eq!(room_contents(&server), before);
+            }
+        }
     }
 }
 
