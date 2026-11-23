@@ -262,6 +262,54 @@ grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server fe
 (cd "$repo" && STUB_CHECKS=pass RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
     > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
 
+# Run the gate with made-up limits, without changing this shell's real limits.
+limit_run() {
+    : > "$tmp/calls/limits"
+    (cd "$repo" && STUB_CHECKS=pass STUB_SOFT="$1" STUB_HARD="$2" STUB_RAISE="${3:-pass}" \
+        RADIO_CI_BASE=HEAD bash -c '
+        ulimit() {
+            case "$*" in
+                -Sn) printf "%s\n" "$STUB_SOFT" ;;
+                -Hn) printf "%s\n" "$STUB_HARD" ;;
+                "-Sn "*)
+                    printf "%s\n" "$2" >> "$STUB_ROOT/calls/limits"
+                    [ "$STUB_RAISE" != fail ]
+                    ;;
+                *) return 2 ;;
+            esac
+        }
+        export -f ulimit
+        bash scripts/ci-local.sh --tier touched
+    ' > "$tmp/out" 2> "$tmp/err") || fail "open-file limit: exit $?"
+    has 'open-file limit' 'ci-local: all passed'
+}
+reset
+printf 'x\n' > "$repo/NOTES.md"
+for hard in unlimited 8192; do
+    limit_run 256 "$hard"
+    [ "$(cat "$tmp/calls/limits")" = 4096 ] || fail 'open-file limit: not raised to 4096'
+    has 'open-file limit' 'ci-local: open-file limit raised from 256 to 4096'
+    [ ! -s "$tmp/err" ] || fail 'open-file limit: unexpected stderr'
+done
+limit_run 256 1024
+[ "$(cat "$tmp/calls/limits")" = 1024 ] || fail 'open-file limit: not raised to the hard limit'
+has 'open-file limit' 'ci-local: open-file limit raised from 256 to 1024'
+[ ! -s "$tmp/err" ] || fail 'open-file limit: unexpected stderr'
+for soft in 4096 8192; do
+    limit_run "$soft" unlimited
+    [ ! -s "$tmp/calls/limits" ] || fail 'open-file limit: an adequate limit changed'
+    lacks 'open-file limit' 'ci-local: open-file limit'
+    [ ! -s "$tmp/err" ] || fail 'open-file limit: unexpected stderr'
+done
+limit_run 1024 1024
+[ ! -s "$tmp/calls/limits" ] || fail 'open-file limit: the hard limit was already reached'
+lacks 'open-file limit' 'ci-local: open-file limit'
+limit_run 256 unlimited fail
+[ "$(cat "$tmp/calls/limits")" = 4096 ] || fail 'open-file limit: no raise attempted'
+lacks 'open-file limit' 'ci-local: open-file limit raised'
+[ "$(cat "$tmp/err")" = 'ci-local: could not raise the open-file limit (256)' ] \
+    || fail 'open-file limit: no failure on stderr'
+
 # Bad arguments are refused.
 for args in '--tier' '--tier fast' '--bogus'; do
     # shellcheck disable=SC2086

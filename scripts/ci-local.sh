@@ -190,6 +190,23 @@ else
 fi
 
 if command -v cargo > /dev/null 2>&1; then
+    if [ "$listing" -eq 0 ]; then
+        soft=$(ulimit -Sn)
+        if [ "$soft" != unlimited ] && [ "$soft" -lt 4096 ]; then
+            hard=$(ulimit -Hn)
+            limit=4096
+            if [ "$hard" != unlimited ] && [ "$hard" -lt "$limit" ]; then
+                limit=$hard
+            fi
+            if [ "$limit" -gt "$soft" ]; then
+                if ulimit -Sn "$limit" 2> /dev/null; then
+                    printf 'ci-local: open-file limit raised from %s to %s\n' "$soft" "$limit"
+                else
+                    printf 'ci-local: could not raise the open-file limit (%s)\n' "$soft" >&2
+                fi
+            fi
+        fi
+    fi
     echo 'cargo tree --locked -p radio -e features -i iroh-relay'
     if [ "$listing" -eq 0 ]; then
         features=$(cargo tree --locked -p radio -e features -i iroh-relay)
