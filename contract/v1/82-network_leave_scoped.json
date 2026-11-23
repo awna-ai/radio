@@ -1,0 +1,19 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_leave",
+    "network": "<network>"
+  },
+  "response": {
+    "ok": true,
+    "network": {
+      "name": "orchard",
+      "scope": "internal",
+      "state": "member",
+      "id": "<string>",
+      "work_together": false
+    },
+    "delivered": 0
+  },
+  "exact": false
+}

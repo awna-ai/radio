@@ -2962,3 +2962,64 @@ fn import_never_merges_into_a_network_room() {
         Ok(Import::AlreadyImported)
     );
 }
+
+#[test]
+fn delete_network_rooms_deletes_only_selected_network_and_cascades() {
+    let fixture = Store::new("delete-network");
+    let mut store = fixture.open();
+    let network = "ab".repeat(32);
+    let other = "cd".repeat(32);
+    for (room, network) in [
+        ("panel", network.as_str()),
+        ("second", network.as_str()),
+        ("other", other.as_str()),
+        ("local", "local"),
+    ] {
+        store
+            .create_deliberation(room, "node-a", room, "{\"round\":0}", 1.0, network)
+            .unwrap();
+        store
+            .post(room, "node-a", &Author::human("wren"), "kept", 2.0)
+            .unwrap();
+        store
+            .set_status(
+                room,
+                "busy",
+                "working",
+                "node-a",
+                &Author::human("wren"),
+                None,
+                3.0,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.delete_network_rooms(&network).unwrap(), 2);
+    for room in ["panel", "second"] {
+        assert!(store.room(room).unwrap().is_none());
+        assert!(store.since(room, 0, 500).unwrap().is_empty());
+        assert!(store.status(room, 4.0).unwrap().is_empty());
+        assert!(store.deliberation(room).unwrap().is_none());
+    }
+    for room in ["other", "local"] {
+        assert!(store.room(room).unwrap().is_some());
+        assert_eq!(store.since(room, 0, 500).unwrap().len(), 2);
+        assert_eq!(store.status(room, 4.0).unwrap().len(), 1);
+        assert_eq!(
+            store.deliberation(room).unwrap().as_deref(),
+            Some("{\"round\":0}")
+        );
+    }
+    assert_eq!(store.delete_network_rooms(&network).unwrap(), 0);
+}
+
+#[test]
+fn delete_network_rooms_refuses_local_without_writes() {
+    let fixture = Store::new("delete-local-network");
+    let mut store = fixture.room();
+    store
+        .post("room", "node-a", &Author::human("wren"), "kept", 2.0)
+        .unwrap();
+    assert!(store.delete_network_rooms("local").is_err());
+    assert!(store.room("room").unwrap().is_some());
+    assert_eq!(store.since("room", 0, 500).unwrap().len(), 1);
+}

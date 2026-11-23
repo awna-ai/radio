@@ -49,7 +49,9 @@ fn link_replay_major_one_contract() {
                 .to_str()
                 .unwrap()
                 .split_once('-')
-                .is_some_and(|(number, _)| matches!(number, "78" | "79" | "80" | "81"))
+                .is_some_and(|(number, _)| {
+                    matches!(number, "78" | "79" | "80" | "81" | "82" | "83" | "84")
+                })
         });
     let (network, legacy): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(fixture, _)| {
         fixture["request"]["op"]
@@ -59,6 +61,15 @@ fn link_replay_major_one_contract() {
     });
     let (scoped, network): (Vec<_>, Vec<_>) = network.into_iter().partition(|(fixture, _)| {
         fixture["request"]["op"] == "network_init" && fixture["request"]["scope"].is_string()
+    });
+    let mut rooms = rooms;
+    rooms.sort_by_key(|(_, path)| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("83-") {
+            "85".to_owned()
+        } else {
+            name.to_owned()
+        }
     });
     replay_contract(rooms);
     replay_contract(legacy);
@@ -149,6 +160,9 @@ fn room_network_contract_fixtures_in_process() {
         "79-list_rooms_networks.json",
         "80-read_network_room_hidden.json",
         "81-read_network_room_labelled.json",
+        "82-network_leave_scoped.json",
+        "84-post_left_network_room.json",
+        "83-network_forget.json",
     ] {
         let fixture: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
         let mut request = fixture["request"].clone();

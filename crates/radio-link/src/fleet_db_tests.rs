@@ -5939,7 +5939,7 @@ fn an_introduction_accepts_a_request_waiting_here() {
             assert_eq!(result, Ok(Applied::Added { pending: false }));
             let computer = db.computer("cedar").unwrap();
             assert_eq!(computer.state, State::Accepted);
-            assert_eq!(computer.invited_by, Some(local.public().to_string()));
+            assert_eq!(computer.invited_by, Some(admitter.public().to_string()));
             assert!(db.waiting(&newcomer.public()).unwrap());
         } else {
             assert_eq!(result, Err("the computer is already known"));
@@ -6117,4 +6117,190 @@ fn waiting_requests_stop_at_the_cap() {
             .unwrap(),
         257
     );
+}
+
+#[test]
+fn scoped_acceptance_records_the_accepting_admitter() {
+    for received in [false, true] {
+        let temp = Temp::new();
+        let (mut db, founder) = network_store(&temp);
+        let admitter = iroh::SecretKey::generate();
+        db.add_admitter(&founder, &admitter.public().to_string())
+            .unwrap();
+        computer(&db, &admitter.public(), "maple", State::Accepted, None, &[]);
+        let newcomer = pending_network(&mut db, &admitter);
+        db.conn
+            .execute(
+                "UPDATE computers SET invited_by = ?1 WHERE key = ?2",
+                params![founder.public().to_string(), newcomer.public().to_string()],
+            )
+            .unwrap();
+        if received {
+            let introduction = network_introduction(
+                &db.fleet().unwrap().unwrap(),
+                &admitter,
+                &newcomer,
+                42,
+                vec![],
+            );
+            db.apply(&founder.public(), "birch", &introduction, 11.0)
+                .unwrap();
+        } else {
+            let (accepted, _) = db.admit_accept(&admitter, "cedar", 11.0).unwrap();
+            assert_eq!(accepted.invited_by, Some(admitter.public().to_string()));
+        }
+        assert_eq!(
+            db.computer("cedar").unwrap().invited_by,
+            Some(admitter.public().to_string())
+        );
+    }
+}
+
+#[test]
+fn scoped_removal_requires_current_authority_and_invitation() {
+    for case in 0..9 {
+        for applying in [false, true] {
+            let temp = Temp::new();
+            let (mut db, founder) = network_store(&temp);
+            let inviter = iroh::SecretKey::generate();
+            let other = iroh::SecretKey::generate();
+            let plain = iroh::SecretKey::generate();
+            let stranger = iroh::SecretKey::generate();
+            let subject = iroh::SecretKey::generate();
+            for key in [&inviter, &other] {
+                db.add_admitter(&founder, &key.public().to_string())
+                    .unwrap();
+            }
+            for (key, name) in [(&inviter, "oak"), (&other, "elm"), (&plain, "pine")] {
+                computer(&db, &key.public(), name, State::Accepted, None, &[]);
+            }
+            computer(
+                &db,
+                &subject.public(),
+                "cedar",
+                State::Accepted,
+                Some(&inviter.public()),
+                &[],
+            );
+            if case == 6 {
+                db.remove_admitter(&founder, &inviter.public().to_string())
+                    .unwrap();
+            }
+            if case == 7 {
+                tombstone(&db, &inviter.public(), &founder.public());
+            }
+            if case == 8 {
+                db.block("oak").unwrap();
+            }
+            let signer = match case {
+                0 => &founder,
+                1 | 6 | 7 | 8 => &inviter,
+                2 => &other,
+                3 => &plain,
+                4 => &stranger,
+                _ => &subject,
+            };
+            let allowed = matches!(case, 0 | 1 | 5);
+            let before = db.conn.total_changes();
+            if applying {
+                let record = removal(&db, signer, &subject.public(), 42);
+                let result = db.apply(
+                    &iroh::SecretKey::generate().public(),
+                    "birch",
+                    &record,
+                    11.0,
+                );
+                if allowed {
+                    assert!(result.is_ok(), "case {case}: {result:?}");
+                } else {
+                    assert_eq!(result, Err(REMOVE_AUTH), "case {case}");
+                }
+            } else {
+                assert_eq!(
+                    db.removable(&signer.public(), "cedar").is_ok(),
+                    allowed,
+                    "case {case}"
+                );
+                let result = db.remove(signer, "cedar", 11.0);
+                if allowed {
+                    assert_eq!(result.unwrap().0.verify(), Ok(()));
+                } else {
+                    assert_eq!(result.err(), Some(REMOVE_AUTH), "case {case}");
+                }
+            }
+            if !allowed {
+                assert_eq!(db.conn.total_changes(), before);
+            }
+        }
+    }
+}
+
+#[test]
+fn scoped_removal_ends_waiting_and_replay_is_final() {
+    for tombstone_only in [false, true] {
+        let temp = Temp::new();
+        let (mut db, founder) = network_store(&temp);
+        let subject = pending_network(&mut db, &founder);
+        let record = removal(&db, &subject, &subject.public(), 42);
+        if tombstone_only {
+            let tx = db.conn.transaction().unwrap();
+            store_tombstone(
+                &tx,
+                &subject.public().to_string(),
+                None,
+                &founder.public().to_string(),
+                11.0,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        } else {
+            db.apply(&founder.public(), "birch", &record, 11.0).unwrap();
+            assert_eq!(
+                db.apply(&founder.public(), "birch", &record, 12.0),
+                Err("the record was already seen")
+            );
+        }
+        assert_eq!(count(&db, "join_requests"), 0);
+        let later = removal(&db, &subject, &subject.public(), 43);
+        assert_eq!(
+            db.apply(&founder.public(), "birch", &later, 12.0),
+            Err("the computer was already removed")
+        );
+    }
+}
+
+#[test]
+fn scoped_index_leave_and_forget_touch_only_the_selected_row() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let personal = db.personal_network().unwrap().unwrap();
+    let member = db
+        .add_network(&"b".repeat(64), "orchard", Scope::Internal)
+        .unwrap();
+    let other = db
+        .add_network(&"c".repeat(64), "garden", Scope::External)
+        .unwrap();
+    let before = db.conn.total_changes();
+    assert_eq!(
+        db.forget_network(&member.id),
+        Err("leave the network first")
+    );
+    assert_eq!(
+        db.forget_network(&personal.id),
+        Err("the personal network is never forgotten; leave it instead")
+    );
+    assert_eq!(db.forget_network(&"d".repeat(64)), Err("no such network"));
+    assert!(db.leave_network(&personal.id).is_err());
+    assert_eq!(db.leave_network(&"d".repeat(64)), Err("no such network"));
+    assert_eq!(db.conn.total_changes(), before);
+    assert_eq!(db.leave_network(&member.id), Ok(member.clone()));
+    assert_eq!(db.conn.total_changes(), before + 1);
+    let left = db.network(&member.id).unwrap();
+    assert_eq!(left.state, "left");
+    assert_eq!(db.leave_network(&member.id), Err("that network was left"));
+    assert_eq!(db.conn.total_changes(), before + 1);
+    assert_eq!(db.forget_network(&member.id), Ok(left));
+    assert_eq!(db.conn.total_changes(), before + 2);
+    assert_eq!(db.networks().unwrap(), vec![personal, other]);
+    assert!(db.fleet().unwrap().is_some());
 }

@@ -293,7 +293,9 @@ scope is `local`, otherwise `personal`, `internal` or `external` from the index,
 if the index no longer holds that network. Local answers without the opt-in keep their existing
 shape. Room ids are shared across networks, so opening an id another network's room holds is
 refused even when that room is not shown. Rooms are not yet carried between computers;
-making rooms read only after leaving comes in a later minor.
+after leaving a network, its rooms stay readable but refuse posts, status changes and deliberation changes
+with `that network was left`. A room whose network is no longer in the index refuses writes with
+`no such network`. Reads never save time-box expiry in those rooms (protocol minor 18).
 
 ### This computer and its network
 
@@ -311,7 +313,8 @@ making rooms read only after leaving comes in a later minor.
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
 | **`network_join`** | Takes a code another computer made and joins that computer's network: Radio dials the address the code carries and answers with the network. |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
-| **`network_leave`** | Takes this computer out of its network and tells the others. |
+| **`network_leave`** | Leaves any network. A non-personal network keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
+| **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. `radio network forget <id>` does the same. |
 
 `network_list` lists the networks; `network_scope_set` re-marks any non-personal network in the index
 internal or external; an unknown id answers `no such network`. The personal
@@ -319,10 +322,11 @@ network's scope is fixed. `network_init` with optional `scope` (`internal` or `e
 starts another network; `radio network init <name> --scope internal` does the same. Its key and recovery
 file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder, and its store is
 `networks/<id>.db` beside `fleet.db`. The code ops serve that store with the network's own key
-(protocol minor 16); for a non-personal network they never start the link. The computer, join and leave ops still take only
-the personal network's id as `network`; another id answers `no such network`. Leaving or removing a
-scoped network comes in a later minor. Each answer carries a `network`
-object with its id, name, scope, state (`member`) and `work_together` (`false`, always so for the
+(protocol minor 16); for a non-personal network they never start the link. The computer ops and daemon join still take only
+the personal network's id as `network`; another id answers `no such network`. Leaving a non-personal
+network marks it `left`; forget it before joining again. Code creation, code revocation, admitter
+changes and scope changes refuse a left network, while listing networks and codes still works.
+Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and `work_together` (`false`, always so for the
 personal network); init and join also include its version and founder, and the two admitter ops
 include its version and admitters.
 

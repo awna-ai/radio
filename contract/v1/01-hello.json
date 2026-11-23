@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 17
+      "minor": 18
     },
     "majors": [
       1
@@ -61,6 +61,7 @@
       "network_code_revoke",
       "network_join",
       "network_leave",
+      "network_forget",
       "network_computer_list",
       "network_computer_accept",
       "network_computer_block",

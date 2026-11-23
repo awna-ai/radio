@@ -338,6 +338,42 @@ impl FleetDb {
         load_network(&self.conn, id)?.ok_or("no such network")
     }
 
+    pub fn leave_network(&mut self, id: &str) -> Result<Network, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let network = load_network(&tx, id)?.ok_or("no such network")?;
+        if network.scope == Scope::Personal {
+            return Err("the personal network is left through its link");
+        }
+        if network.state == "left" {
+            return Err("that network was left");
+        }
+        tx.execute("UPDATE networks SET state = 'left' WHERE id = ?1", [id])
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(network)
+    }
+
+    pub fn forget_network(&mut self, id: &str) -> Result<Network, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let network = load_network(&tx, id)?.ok_or("no such network")?;
+        if network.scope == Scope::Personal {
+            return Err("the personal network is never forgotten; leave it instead");
+        }
+        if network.state != "left" {
+            return Err("leave the network first");
+        }
+        tx.execute("DELETE FROM networks WHERE id = ?1", [id])
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(network)
+    }
+
     pub fn personal_network(&self) -> Result<Option<Network>, &'static str> {
         self.conn.query_row(
             "SELECT id, name, scope, state, work_together FROM networks WHERE scope = 'personal'",
@@ -1167,8 +1203,8 @@ impl FleetDb {
             return Err("the join request is not signed");
         }
         tx.execute(
-            "UPDATE computers SET state = 'accepted' WHERE key = ?1",
-            [&computer.key],
+            "UPDATE computers SET state = 'accepted', invited_by = ?2 WHERE key = ?1",
+            params![computer.key, own],
         )
         .map_err(|_| WRITE)?;
         let counter = take_counter(&tx)?;
@@ -1186,6 +1222,7 @@ impl FleetDb {
             node,
         );
         computer.state = State::Accepted;
+        computer.invited_by = Some(node.public().to_string());
         tx.commit().map_err(|_| WRITE)?;
         Ok((computer, introduction))
     }
@@ -1512,7 +1549,7 @@ impl FleetDb {
             RecordBody::Removal {
                 signer, subject, ..
             } => (
-                apply_removal(&tx, node, &fleet.body.founder, signer, subject, now)?,
+                apply_removal(&tx, node, &fleet, signer, subject, now)?,
                 "removal",
             ),
         };
@@ -1588,7 +1625,7 @@ impl FleetDb {
     ) -> Result<Computer, &'static str> {
         let fleet = load_fleet(&self.conn)?.ok_or("not in a fleet")?;
         let computer = resolve(&self.conn, target)?;
-        may_remove(&fleet, &node.to_string(), &computer)?;
+        may_remove(&self.conn, &fleet, &node.to_string(), &computer)?;
         Ok(computer)
     }
     pub fn remove(
@@ -1604,7 +1641,7 @@ impl FleetDb {
         let fleet = load_fleet(&tx)?.ok_or("not in a fleet")?;
         let computer = resolve(&tx, target)?;
         let own = node.public().to_string();
-        may_remove(&fleet, &own, &computer)?;
+        may_remove(&tx, &fleet, &own, &computer)?;
         let key = fleet::public_key(&computer.key).ok_or(READ)?;
         delete_computer(&tx, &computer.key)?;
         store_tombstone(&tx, &computer.key, computer.name.as_deref(), &own, now)?;
@@ -1634,6 +1671,11 @@ impl FleetDb {
         let fleet = load_fleet(&tx)?.ok_or("not in a fleet")?;
         let counter = take_counter(&tx)?;
         let own = node.public();
+        tx.execute(
+            "DELETE FROM join_requests WHERE key = ?1",
+            [own.to_string()],
+        )
+        .map_err(|_| WRITE)?;
         seen(&tx, &own.to_string(), counter, "removal", now)?;
         let record = membership::sign(
             RecordBody::Removal {
@@ -2309,8 +2351,8 @@ fn apply_network_introduction(
     }
     if current.is_some() {
         tx.execute(
-            "UPDATE computers SET state = 'accepted' WHERE key = ?1",
-            [newcomer],
+            "UPDATE computers SET state = 'accepted', invited_by = ?2 WHERE key = ?1",
+            params![newcomer, inviter],
         )
         .map_err(|_| WRITE)?;
         return Ok(Applied::Added { pending: false });
@@ -2329,7 +2371,24 @@ fn apply_network_introduction(
     Ok(Applied::Added { pending: false })
 }
 const REMOVE_AUTH: &str = "only its inviter or the founding member removes a computer";
-fn may_remove(fleet: &FleetRecord, own: &str, computer: &Computer) -> Result<(), &'static str> {
+fn may_remove(
+    conn: &Connection,
+    fleet: &FleetRecord,
+    own: &str,
+    computer: &Computer,
+) -> Result<(), &'static str> {
+    if network_store(conn)? {
+        if own == computer.key {
+            return Ok(());
+        }
+        if (own != fleet.body.founder && !fleet.body.admitters.iter().any(|key| key == own))
+            || tombstoned(conn, own)?
+            || (own != fleet.body.founder
+                && !find_computer(conn, own)?.is_some_and(|c| c.state == State::Accepted))
+        {
+            return Err(REMOVE_AUTH);
+        }
+    }
     if fleet.body.founder != own && computer.invited_by.as_deref() != Some(own) {
         return Err(REMOVE_AUTH);
     }
@@ -2338,13 +2397,23 @@ fn may_remove(fleet: &FleetRecord, own: &str, computer: &Computer) -> Result<(),
 fn apply_removal(
     tx: &Transaction<'_>,
     node: &iroh::EndpointId,
-    founder: &str,
+    fleet: &FleetRecord,
     signer: &str,
     subject: &str,
     now: f64,
 ) -> Result<Applied, &'static str> {
     if tombstoned(tx, subject)? {
         return Err("the computer was already removed");
+    }
+    let founder = fleet.body.founder.as_str();
+    if network_store(tx)?
+        && signer != subject
+        && ((signer != founder && !fleet.body.admitters.iter().any(|key| key == signer))
+            || tombstoned(tx, signer)?
+            || (signer != founder
+                && !find_computer(tx, signer)?.is_some_and(|c| c.state == State::Accepted)))
+    {
+        return Err(REMOVE_AUTH);
     }
     let founder_ok = signer == founder
         && !tombstoned(tx, founder)?
@@ -2575,6 +2644,8 @@ fn store_tombstone(
         params![key, name, signer, now],
     )
     .map_err(|_| WRITE)?;
+    tx.execute("DELETE FROM join_requests WHERE key = ?1", [key])
+        .map_err(|_| WRITE)?;
     tx.execute("DELETE FROM held WHERE subject = ?1", [key])
         .map_err(|_| WRITE)?;
     Ok(())

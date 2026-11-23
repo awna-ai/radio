@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 17;
+pub const PROTOCOL_MINOR: u32 = 18;
 
-/// The ops major 1, minor 17 serves, in this order.
+/// The ops major 1, minor 18 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -61,6 +61,7 @@ pub const OPS: &[&str] = &[
     "network_code_revoke",
     "network_join",
     "network_leave",
+    "network_forget",
     "network_computer_list",
     "network_computer_accept",
     "network_computer_block",
@@ -328,8 +329,10 @@ pub enum Request {
     NetworkAdmitterRemove { network: String, computer: String },
     /// Joins a personal network through a one-time code.
     NetworkJoin { code: String },
-    /// Leaves the named personal network.
+    /// Leaves the named network, retaining a non-personal network and its rooms as read only.
     NetworkLeave { network: String },
+    /// Forgets a left non-personal network and deletes its rooms, index row and files.
+    NetworkForget { network: String },
     /// Lists this computer's view of a network's other computers.
     NetworkComputerList { network: String },
     /// Lets a pending or blocked computer connect in the named network.
@@ -657,7 +660,7 @@ pub struct NetworkInfo {
     pub name: String,
     /// `personal`, `internal` or `external`.
     pub scope: String,
-    /// `member` today; clients treat an unknown state as not a member.
+    /// `member` or `left`; clients treat an unknown state as not a member.
     pub state: String,
     /// Whether every member of a private network other than personal turned Work together on.
     /// A later minor will add the switch and use it for that network's send, message, keep and
@@ -742,7 +745,7 @@ mod tests {
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 17);
+        assert_eq!(PROTOCOL_MINOR, 18);
         assert_eq!(
             &OPS[39..],
             &[
@@ -754,6 +757,7 @@ mod tests {
                 "network_code_revoke",
                 "network_join",
                 "network_leave",
+                "network_forget",
                 "network_computer_list",
                 "network_computer_accept",
                 "network_computer_block",
@@ -815,7 +819,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 17);
+        assert_eq!(PROTOCOL_MINOR, 18);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -852,7 +856,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 17);
+        assert_eq!(PROTOCOL_MINOR, 18);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -880,7 +884,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 17);
+        assert_eq!(PROTOCOL_MINOR, 18);
         assert_eq!(
             &OPS[20..23],
             &[

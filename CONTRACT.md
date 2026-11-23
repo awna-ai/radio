@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 17
+Protocol minor: 18
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -78,7 +78,12 @@ them against these lines. They are independent of the repo's semver tags.
   (boolean, `false` by default). Without `networks: true`, a non-local room answers exactly as a
   missing room, at the same point in each op's checks; `list_rooms` leaves it out before paging.
   With it, these ops serve both local and network rooms. This opt-in does not require current
-  network membership; making rooms read only after leaving comes in a later minor.
+  network membership for reads. Writes (`post`, `status_set`, `status_clear`,
+  `deliberation_turn`, `deliberation_time_box` and `deliberation_step`) require its index row
+  to exist in state `member`: a left row answers `that network was left`, and no row answers
+  `no such network`. The visibility check runs first, then this check, then every other check;
+  a refusal writes nothing. Reads keep working and never save an expired time box in a room
+  whose network is left or missing.
 - Only with `networks: true`, each `list_rooms` entry carries `network` and `scope`, and every
   existing-room op's successful answer carries top-level `room_network` and `room_scope`.
   The id is `local` for a local room; its scope is `local`, otherwise the index's `personal`,
@@ -98,21 +103,26 @@ A `network` object is `{id, name, scope, state, work_together}`. `network_init` 
 include the record's `version` and `founder`. The two admitter ops include `version` and
 `admitters` (the list of computer keys), leaving `admitters` out of every other answer. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
-other network; `external` marks a network the person does not trust. `state` is `member` today; a
-client treats an unknown state as not a member, since a later minor may add one. `work_together` says
+other network; `external` marks a network the person does not trust. `state` is `member` or `left`; a
+client treats an unknown state as not a member. `work_together` says
 whether every member of a private network other than personal has turned *Work together* on. A later
 minor will add the switch and use it for that network's `send`, `message`, `keep` and apps' sections.
 It is false until then, and always false for the personal network and an external one. It never
 governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
-non-personal network in the index. Leaving or removing a scoped network comes in a later minor.
+non-personal member network in the index. A left network remains listed until forgotten.
 The code ops also serve non-personal networks through their own stores and keys, without
 starting an endpoint or making network traffic. The five ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add` and `network_admitter_remove`
 load the network key first and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
 `the link key is open to others` or `the link key is damaged`.
-A network whose store is missing or is not a regular file answers `no such network`, without creating a store. The computer, join and leave ops still serve
-only the personal network; any other id answers `no such network`.
+A network whose store is missing or is not a regular file answers `no such network`, without creating a store,
+except that leaving still succeeds when its store or key cannot be opened or its leave cannot be signed.
+`network_scope_set`, `network_code_create`, `network_code_revoke`, `network_admitter_add`,
+`network_admitter_remove` and a second `network_leave` refuse a left row with `that network was left`,
+checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
+`network_join` still answers `already in that network` for a left row; forget it before joining again.
+The computer ops and daemon join still serve only the personal network; any other id answers `no such network`.
 
 An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and at most
 2048 characters. The id and key are 64 lowercase hex characters. The secret is 32 random bytes,
@@ -169,7 +179,7 @@ Other phrases and refusal markings stay the same.
 | `computer_remove` | `computer` | `delivered` | Removes another computer from the fleet for everyone. Radio signs the removal (only the computer's inviter or the founding member may) and sends it to the removed computer (when it is accepted here and has an address) and to every accepted computer it has an address for; `delivered` counts those it reached. One that was off misses it. Past 110 seconds it answers `still telling the other computers; check computer_list later` and finishes in the background, unless the daemon stops or a link address changes first. Needs a link address here. It is also broadcast on the fleet topic. |
 | `leave` | none | `delivered` | Takes this computer out of its fleet: Radio signs the leave, sends it to every accepted computer it has an address for (`delivered` counts those it reached), then forgets the fleet. Past 110 seconds it answers `still telling the other computers; check computer_list later` and finishes in the background, unless the daemon stops or a link address changes first (a leave cut short that way has told some computers and may still hold the fleet here). Needs a link address here. It is also broadcast on the fleet topic. |
 | `network_list` | none | `networks: [network]` | Lists this computer's networks, personal first, then by name and id |
-| `network_scope_set` | `network`, `scope` | `network` | Marks any non-personal network in the index `internal` or `external`; an unknown id answers `no such network`. Leaving or removing a scoped network comes in a later minor. `personal` answers `a network's scope is internal or external`; another word answers `not a scope`. Marking the personal network answers `the personal network's scope is fixed` |
+| `network_scope_set` | `network`, `scope` | `network` | Marks any non-personal member network in the index `internal` or `external`; an unknown id answers `no such network`, and a left row `that network was left`. `personal` answers `a network's scope is internal or external`; another word answers `not a scope`. Marking the personal network answers `the personal network's scope is fixed` |
 | `network_init` | `name`, optional `scope` | `network` (also `version`, `founder`), `recovery_file` | With absent or `personal` scope, starts this computer's personal network, following `fleet_init`'s name and recovery-file rules. `internal` or `external` starts a network with its own key at `networks/<id>.key` and recovery file at `networks/<id>.recovery.key`, relative to the link folder, and its own store at `networks/<id>.db` beside `fleet.db`. The name follows `fleet_init`'s rule. Any other scope answers `not a scope`; a ninth non-personal network answers `too many networks; at most 8 besides the personal one`. Failure removes the files this call made |
 | `network_code_create` | `network`, optional `name`, optional `ttl` (60 to 86400 seconds, 1800 by default), optional `uses` (1 to 1,000, 1 by default) | `network`, `code`, `code_id`, `expires_at` | The personal network keeps `code_create`'s `rj1.` codes and limits; `uses` other than 1 answers `a personal network's codes have one use`. A non-personal network makes an `rn1.` code with its id, the inviter's network key, a random secret and relay hints, never an IP address. More than one use is for the founder and admitters only; any other computer may make at most 3 single-use codes in any 24 hours. Name, TTL and the 64 open-code cap follow `code_create`. An unknown id answers `no such network` |
 | `network_code_list` | `network` | `network`, `codes` | Lists open codes from the named network's own store, with `code_list`'s shape and order; `uses` is the number of uses left. An unknown id answers `no such network` |
@@ -177,7 +187,8 @@ Other phrases and refusal markings stay the same.
 | `network_admitter_add` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key adds a computer's 64-lowercase-hex network public key to its signed admitter list, appending it and advancing the record's version. At most 64 admitters; neither the founder nor recovery key may be added |
 | `network_admitter_remove` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key removes a listed admitter and advances the signed record's version. An empty list is returned as `[]` |
 | `network_join` | `code` | `network` (also `version`, `founder`) | Joins as this computer's personal network, following `join`'s rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
-| `network_leave` | `network` | `network`, `delivered` | Leaves the personal network, following `leave`'s rules. Answers the network object as it was before leaving, including when work continues in the background |
+| `network_leave` | `network` | `network`, `delivered` | Leaves any network. Personal leave follows `leave`'s rules, including when work continues in the background. For a non-personal member network, signs a leave with its network key where it can and sends it to its recipients, then sets only the index row to `left`; keeps the store, keys and rooms, with rooms read only. Failure to open its store or key or sign the leave never stops it. Answers the network object as it was before leaving (`state: "member"`); `delivered` is 0 until that network has an endpoint. A second leave answers `that network was left` |
+| `network_forget` | `network` | `network` | Forgets a left non-personal network, answering its row as it was (`state: "left"`). Refuses malformed ids with `not a network`, missing rows with `no such network`, personal networks with `the personal network is never forgotten; leave it instead`, and member rows with `leave the network first`. Deletes its rooms and their messages, statuses and deliberations in one transaction, then the index row, then the key, recovery key, store and store sidecars with the orphan-file safety checks. A file deletion failure answers its error after the row is gone; the next scoped `network_init` sweeps the remaining files |
 | `network_computer_list` | `network` | `network`, `computers` | Lists computers, with `computer_list`'s shape and order |
 | `network_computer_accept` | `network`, `computer` | `network`, `computer` | Lets a pending or blocked computer connect, as `computer_accept` does |
 | `network_computer_block` | `network`, `computer` | `network`, `computer` | Refuses a computer here only, as `computer_block` does |
@@ -262,7 +273,8 @@ replayed against a real daemon and through `radio-client`'s types, so a minor th
 older client fails its test. Fixtures 62 to 74 replay in order on a fresh daemon, separately from
 the older fixtures, with `<network>` replaced by the personal network's id from `network_init`.
 Fixture 75 replays on another fresh daemon and starts an internal network.
-Fixtures 78 to 81 replay together on a fresh daemon with an internal member network, whose id replaces `<network>`.
+Fixtures 78 to 84 replay together on a fresh daemon with an internal member network, whose id replaces `<network>`.
+Fixture 84 runs before 83 so it tests the left room before forgetting deletes it.
 Ops for seats arrive as minors of major 1 when they are built.
 
 ## Change log
@@ -272,3 +284,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 16 adds `rn1.` network codes with relay hints, optional `uses`, per-store daily code limits and founder-signed admitter changes through `network_admitter_add` and `network_admitter_remove`. Personal codes keep their format and single use.
 
 - Minor 17 binds every room immutably to `local` or a member network at opening. `create_room` and `deliberation_convene` take optional `network`; existing-room ops and `list_rooms` take optional `networks`, defaulting to local-only visibility. Opted-in `list_rooms` entries add `network` and `scope`; every successful existing-room answer adds `room_network` and `room_scope`.
+
+- Minor 18 adds leave and forget for non-personal networks. Leaving keeps their stores, keys and rooms and makes their rooms read only; forgetting deletes their rooms, index rows and files. Reads never expire a left network's time box in storage.

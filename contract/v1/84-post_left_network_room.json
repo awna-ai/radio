@@ -1,0 +1,18 @@
+{
+  "request": {
+    "v": 1,
+    "op": "post",
+    "room": "network-room",
+    "networks": true,
+    "author": {
+      "kind": "human",
+      "name": "wren"
+    },
+    "body": "hello"
+  },
+  "response": {
+    "ok": false,
+    "error": "that network was left"
+  },
+  "exact": true
+}

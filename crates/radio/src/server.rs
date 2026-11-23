@@ -477,6 +477,17 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
+        match &request {
+            Request::Post { room, networks, .. }
+            | Request::StatusSet { room, networks, .. }
+            | Request::StatusClear { room, networks, .. }
+            | Request::DeliberationTurn { room, networks, .. }
+            | Request::DeliberationTimeBox { room, networks, .. }
+            | Request::DeliberationStep { room, networks, .. } => {
+                self.require_writable_room(room, *networks)?;
+            }
+            _ => {}
+        }
         let label = match &request {
             Request::Post { room, networks, .. }
             | Request::StatusSet { room, networks, .. }
@@ -533,6 +544,7 @@ impl Server {
             | Request::NetworkAdmitterRemove { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
+            | Request::NetworkForget { .. }
             | Request::NetworkComputerList { .. }
             | Request::NetworkComputerAccept { .. }
             | Request::NetworkComputerBlock { .. }
@@ -1133,6 +1145,14 @@ impl Server {
         Ok(network_info(self.fleet_db()?.network(id)?))
     }
 
+    fn require_member_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
+        let network = self.require_network(id)?;
+        if network.scope != "personal" && network.state != "member" {
+            return Err("that network was left".into());
+        }
+        Ok(network)
+    }
+
     fn require_personal_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
         let network = self
             .fleet_db()?
@@ -1159,7 +1179,7 @@ impl Server {
                 });
             }
             Request::NetworkScopeSet { network, scope } => {
-                self.require_network(&network)?;
+                self.require_member_network(&network)?;
                 let scope = radio_link::fleet_db::Scope::parse(&scope)?;
                 if scope == radio_link::fleet_db::Scope::Personal {
                     return Err("a network's scope is internal or external".into());
@@ -1179,14 +1199,25 @@ impl Server {
                 }
                 (None, Request::FleetInit { name })
             }
-            Request::NetworkJoin { code } => (None, Request::Join { code }),
+            Request::NetworkJoin { code } => {
+                if let Ok(scoped) = radio_link::code::NetworkCode::parse(&code)
+                    && self
+                        .fleet_db()?
+                        .networks()?
+                        .iter()
+                        .any(|row| row.id == scoped.network)
+                {
+                    return Err("already in that network".into());
+                }
+                (None, Request::Join { code })
+            }
             Request::NetworkCodeCreate {
                 network,
                 name,
                 ttl,
                 uses,
             } => {
-                let info = self.require_network(&network)?;
+                let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
                     let (mut db, key) = self.network_store_and_key(&network)?;
                     let (code, row) =
@@ -1228,7 +1259,7 @@ impl Server {
                 (Some(network), Request::CodeList {})
             }
             Request::NetworkCodeRevoke { network, id } => {
-                let info = self.require_network(&network)?;
+                let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
                     return Ok(Response {
@@ -1245,7 +1276,48 @@ impl Server {
             Request::NetworkAdmitterRemove { network, computer } => {
                 return self.network_admitter_change(&network, &computer, false);
             }
-            Request::NetworkLeave { network } => (Some(network), Request::Leave {}),
+            Request::NetworkLeave { network } => {
+                let info = self.require_member_network(&network)?;
+                if info.scope != "personal" {
+                    // Scoped networks have no endpoint yet. Signing is best effort; the
+                    // retained store and key are not required to leave the local index.
+                    if let Ok((mut db, key)) = self.network_store_and_key(&network) {
+                        let _ = db.leave(&key, now);
+                    }
+                    self.fleet_db()?.leave_network(&network)?;
+                    return Ok(Response {
+                        network: Some(info),
+                        delivered: Some(0),
+                        ..success()
+                    });
+                }
+                (Some(network), Request::Leave {})
+            }
+            Request::NetworkForget { network } => {
+                radio_link::fleet_db::network_store_path(Path::new(""), &network)
+                    .map_err(|_| "not a network")?;
+                let info = self.require_network(&network)?;
+                if info.scope == "personal" {
+                    return Err("the personal network is never forgotten; leave it instead".into());
+                }
+                if info.state != "left" {
+                    return Err("leave the network first".into());
+                }
+                self.store.delete_network_rooms(&network)?;
+                self.fleet_db()?.forget_network(&network)?;
+                let networks = self.fleet_db()?.networks()?;
+                remove_orphan_network_files(
+                    self.link_dir.as_deref().ok_or("the link is not set up")?,
+                    self.fleet_db_path
+                        .as_deref()
+                        .ok_or("the link is not set up")?,
+                    &networks,
+                )?;
+                return Ok(Response {
+                    network: Some(info),
+                    ..success()
+                });
+            }
             Request::NetworkComputerList { network } => (Some(network), Request::ComputerList {}),
             Request::NetworkComputerAccept { network, computer } => {
                 (Some(network), Request::ComputerAccept { computer })
@@ -1305,7 +1377,7 @@ impl Server {
         computer: &str,
         add: bool,
     ) -> Result<Response, String> {
-        let mut network = self.require_network(id)?;
+        let mut network = self.require_member_network(id)?;
         if network.scope == "personal" {
             return Err("the personal network has no admitters yet".into());
         }
@@ -1445,6 +1517,12 @@ impl Server {
             .map(|_| ())
     }
 
+    fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
+        self.require_room(room, networks)?;
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        self.require_room_network(&row.network)
+    }
+
     fn member(&self, member: Member) -> Result<Author, String> {
         let author = author(member);
         if self.store.is_member(&author)? {
@@ -1464,7 +1542,12 @@ impl Server {
         self.require_room(room, networks)?;
         let mut record =
             Record::from_json(&self.store.deliberation(room)?.ok_or(NOT_DELIBERATION)?)?;
-        if record.expire(now) {
+        let writable = match self.require_writable_room(room, networks) {
+            Ok(()) => true,
+            Err(error) if error == "that network was left" || error == "no such network" => false,
+            Err(error) => return Err(error),
+        };
+        if writable && record.expire(now) {
             self.store.replace_deliberation(room, &record.to_json()?)?;
         }
         Ok(record)

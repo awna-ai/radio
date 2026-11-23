@@ -5561,3 +5561,453 @@ fn room_network_listing_local_needs_no_index() {
     assert_eq!(rooms[0].network.as_deref(), Some("local"));
     assert_eq!(rooms[0].scope.as_deref(), Some("local"));
 }
+
+fn scoped_leave_fixture() -> (Fixture, Server, String) {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let row = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap()
+        .network
+        .unwrap();
+    server
+        .dispatch(room_network_open("deliberation_convene", "panel", &row.id))
+        .unwrap();
+    (fixture, server, row.id)
+}
+
+fn leave_index(fixture: &Fixture, network: &str) {
+    rusqlite::Connection::open(fixture.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE networks SET state = 'left' WHERE id = ?1",
+            [network],
+        )
+        .unwrap();
+}
+
+fn network_tables(path: &std::path::Path) -> Vec<(String, Vec<Vec<String>>)> {
+    let db = rusqlite::Connection::open(path).unwrap();
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut stmt = db
+                .prepare(&format!(
+                    "SELECT * FROM \"{}\" ORDER BY rowid",
+                    table.replace('"', "\"\"")
+                ))
+                .unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|i| {
+                            row.get::<_, rusqlite::types::Value>(i)
+                                .map(|value| format!("{value:?}"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (table, rows)
+        })
+        .collect()
+}
+
+fn room_contents(server: &Server) -> serde_json::Value {
+    serde_json::json!({
+        "rooms": format!("{:?}", server.store.rooms(None, 500).unwrap()),
+        "posts": format!("{:?}", server.store.since("panel", 0, 500).unwrap()),
+        "statuses": format!("{:?}", server.store.status("panel", 0.0).unwrap()),
+        "record": server.store.deliberation("panel").unwrap(),
+    })
+}
+
+#[test]
+fn scoped_leave_retains_store_keys_and_rooms_and_answers_original_row() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    let before = server.require_network(&network).unwrap();
+    let store_path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    let original_record = radio_link::fleet_db::FleetDb::open(&store_path)
+        .unwrap()
+        .fleet()
+        .unwrap();
+    let rooms = room_contents(&server);
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(answer.network, Some(before));
+    assert_eq!(answer.delivered, Some(0));
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap()
+        .networks
+        .unwrap();
+    assert_eq!(
+        listed.iter().find(|row| row.id == network).unwrap().state,
+        "left"
+    );
+    assert!(store_path.is_file());
+    assert!(
+        fixture
+            .0
+            .join("link/networks")
+            .join(format!("{network}.key"))
+            .is_file()
+    );
+    assert!(
+        fixture
+            .0
+            .join("link/networks")
+            .join(format!("{network}.recovery.key"))
+            .is_file()
+    );
+    assert_eq!(room_contents(&server), rooms);
+    assert_eq!(
+        radio_link::fleet_db::FleetDb::open(&store_path)
+            .unwrap()
+            .fleet()
+            .unwrap(),
+        original_record
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .unwrap_err(),
+        "that network was left"
+    );
+}
+
+#[test]
+fn scoped_leave_succeeds_without_store_or_key() {
+    for missing in ["store", "key"] {
+        let (fixture, mut server, network) = scoped_leave_fixture();
+        let path = if missing == "store" {
+            radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap()
+        } else {
+            fixture
+                .0
+                .join("link/networks")
+                .join(format!("{network}.key"))
+        };
+        fs::remove_file(&path).unwrap();
+        let answer = server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .unwrap();
+        assert_eq!(answer.delivered, Some(0));
+        assert_eq!(server.require_network(&network).unwrap().state, "left");
+        assert!(!path.exists());
+        assert!(server.store.room("panel").unwrap().is_some());
+    }
+}
+
+#[test]
+fn left_network_refuses_each_index_and_store_write_but_lists_codes() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    leave_index(&fixture, &network);
+    let store_path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    let store_before = network_tables(&store_path);
+    let index_before = network_tables(&fixture.0.join("fleet.db"));
+    for request in [
+        serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
+        serde_json::json!({"v":1,"op":"network_code_create","network":network}),
+        serde_json::json!({"v":1,"op":"network_code_revoke","network":network,"id":"unknown"}),
+        serde_json::json!({"v":1,"op":"network_admitter_add","network":network,"computer":"ab".repeat(32)}),
+        serde_json::json!({"v":1,"op":"network_admitter_remove","network":network,"computer":"ab".repeat(32)}),
+        serde_json::json!({"v":1,"op":"network_leave","network":network}),
+    ] {
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            "that network was left",
+            "{request}"
+        );
+        assert_eq!(network_tables(&store_path), store_before);
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), index_before);
+    }
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
+        .unwrap();
+    assert_eq!(answer.network.unwrap().state, "left");
+}
+
+#[test]
+fn retained_network_rooms_refuse_each_write_before_author_and_input_checks() {
+    for state in ["left", "missing"] {
+        let (fixture, mut server, network) = scoped_leave_fixture();
+        server.dispatch(serde_json::json!({"v":1,"op":"status_set","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"key":"busy","line":"working"})).unwrap();
+        server.dispatch(serde_json::json!({
+            "v":1,"op":"deliberation_turn","room":"panel","networks":true,
+            "author":{"kind":"human","name":"wren"},
+            "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"
+        })).unwrap();
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"deliberation_step","room":"panel","networks":true,
+                "author":{"kind":"human","name":"wren"}
+            }))
+            .unwrap();
+        let completed = server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"deliberation_result","room":"panel","networks":true
+            }))
+            .unwrap();
+        assert!(completed.result.is_some());
+        assert!(completed.markdown.is_some());
+        if state == "left" {
+            leave_index(&fixture, &network);
+        } else {
+            rusqlite::Connection::open(fixture.0.join("fleet.db"))
+                .unwrap()
+                .execute("DELETE FROM networks WHERE id = ?1", [&network])
+                .unwrap();
+        }
+        let before = room_contents(&server);
+        for op in [
+            "post",
+            "status_set",
+            "status_clear",
+            "deliberation_turn",
+            "deliberation_time_box",
+            "deliberation_step",
+        ] {
+            let mut request = serde_json::json!({"v":1,"op":op,"room":"panel","author":{"kind":"human","name":"wren"},"networks":true});
+            match op {
+                "post" | "deliberation_turn" => request["body"] = serde_json::json!("hello"),
+                "status_set" => {
+                    request["key"] = serde_json::json!("busy");
+                    request["line"] = serde_json::json!("changed");
+                }
+                "status_clear" => request["key"] = serde_json::json!("busy"),
+                "deliberation_time_box" => request["time_box"] = serde_json::json!("15m"),
+                _ => {}
+            }
+            for author in [
+                serde_json::json!({"kind":"human","name":"wren"}),
+                serde_json::json!({"kind":"helper","name":"outsider"}),
+            ] {
+                request["author"] = author;
+                assert_eq!(
+                    server.dispatch(request.clone()).unwrap_err(),
+                    if state == "left" {
+                        "that network was left"
+                    } else {
+                        "no such network"
+                    },
+                    "{request}"
+                );
+                assert_eq!(room_contents(&server), before, "{op} wrote while {state}");
+                let mut hidden = request.clone();
+                hidden["networks"] = serde_json::json!(false);
+                assert_eq!(server.dispatch(hidden).unwrap_err(), "no such room");
+                assert_eq!(room_contents(&server), before);
+            }
+        }
+        for op in [
+            "read",
+            "status",
+            "deliberation_state",
+            "deliberation_result",
+        ] {
+            let answer = server
+                .dispatch(serde_json::json!({
+                    "v":1,"op":op,"room":"panel","networks":true
+                }))
+                .unwrap();
+            assert!(answer.ok);
+            if op == "deliberation_result" {
+                assert_eq!(answer.result, completed.result);
+                assert_eq!(answer.markdown, completed.markdown);
+            }
+        }
+        assert!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true}))
+                .unwrap()
+                .rooms
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "panel")
+        );
+        assert_eq!(room_contents(&server), before);
+    }
+}
+
+#[test]
+fn left_network_expired_time_box_reads_return_stored_record_without_writes() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    server.dispatch(serde_json::json!({"v":1,"op":"deliberation_time_box","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"time_box":"15m"})).unwrap();
+    let mut record: serde_json::Value =
+        serde_json::from_str(&server.store.deliberation("panel").unwrap().unwrap()).unwrap();
+    record["time_box"]["convened_at"] = serde_json::json!(0.0);
+    server
+        .store
+        .replace_deliberation("panel", &record.to_string())
+        .unwrap();
+    leave_index(&fixture, &network);
+    let before = room_contents(&server);
+    let answer = serde_json::to_value(
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"deliberation_state","room":"panel","networks":true}),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["deliberation"]["outcome"], "open");
+    assert_eq!(room_contents(&server), before);
+    assert_eq!(
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"deliberation_result","room":"panel","networks":true})
+            )
+            .unwrap_err(),
+        "no round has finished yet"
+    );
+    assert_eq!(room_contents(&server), before);
+}
+
+#[test]
+fn scoped_forget_removes_rooms_messages_index_and_all_network_files() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    server.dispatch(serde_json::json!({"v":1,"op":"post","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"body":"retained"})).unwrap();
+    server
+        .store
+        .create_room("other", "test-host", "Other", 1.0, "local")
+        .unwrap();
+    leave_index(&fixture, &network);
+    let before = server.require_network(&network).unwrap();
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+        .unwrap();
+    assert_eq!(answer.network, Some(before));
+    assert!(server.store.room("panel").unwrap().is_none());
+    assert!(server.store.since("panel", 0, 500).unwrap().is_empty());
+    assert!(server.store.deliberation("panel").unwrap().is_none());
+    assert!(server.store.room("other").unwrap().is_some());
+    assert_eq!(
+        server.require_network(&network).unwrap_err(),
+        "no such network"
+    );
+    for (folder, suffix) in [
+        ("link/networks", ".key"),
+        ("link/networks", ".recovery.key"),
+        ("networks", ".db"),
+        ("networks", ".db-wal"),
+        ("networks", ".db-shm"),
+    ] {
+        assert!(
+            !fixture
+                .0
+                .join(folder)
+                .join(format!("{network}{suffix}"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn scoped_forget_refuses_member_personal_missing_and_malformed_ids() {
+    let (_fixture, mut server, network) = scoped_leave_fixture();
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let before = room_contents(&server);
+    for (network, error) in [
+        (&network, "leave the network first"),
+        (
+            &personal,
+            "the personal network is never forgotten; leave it instead",
+        ),
+        (&"ab".repeat(32), "no such network"),
+        (&"bad".to_owned(), "not a network"),
+    ] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+                .unwrap_err(),
+            error
+        );
+        assert_eq!(room_contents(&server), before);
+    }
+}
+
+#[test]
+fn scoped_forget_file_failure_keeps_row_deleted_and_init_retries_cleanup() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    leave_index(&fixture, &network);
+    let folder = fixture.0.join("link/networks");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let answer =
+        server.dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(answer.unwrap_err(), "the network folder is not usable");
+    assert_eq!(
+        server.require_network(&network).unwrap_err(),
+        "no such network"
+    );
+    assert!(server.store.room("panel").unwrap().is_none());
+    assert!(folder.join(format!("{network}.key")).exists());
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"meadow","scope":"internal"}))
+        .unwrap();
+    for (folder, suffix) in [
+        ("link/networks", ".key"),
+        ("link/networks", ".recovery.key"),
+        ("networks", ".db"),
+        ("networks", ".db-wal"),
+        ("networks", ".db-shm"),
+    ] {
+        assert!(
+            !fixture
+                .0
+                .join(folder)
+                .join(format!("{network}{suffix}"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn scoped_network_join_refuses_existing_member_and_left_rows_without_writes() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    let code = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code
+        .unwrap();
+    for state in ["member", "left"] {
+        if state == "left" {
+            leave_index(&fixture, &network);
+        }
+        let before = room_contents(&server);
+        let index = network_tables(&fixture.0.join("fleet.db"));
+        let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network)
+            .unwrap();
+        let stored = network_tables(&store);
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+                .unwrap_err(),
+            "already in that network"
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), index);
+        assert_eq!(network_tables(&store), stored);
+        assert_eq!(server.require_network(&network).unwrap().state, state);
+        assert_eq!(room_contents(&server), before);
+    }
+}

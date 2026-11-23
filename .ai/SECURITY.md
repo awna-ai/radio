@@ -117,13 +117,14 @@ folder, and store (`networks/<id>.db`) beside `fleet.db`. N2 is built for keys a
 step. `network_scope_set` re-marks any non-personal network in the index; the personal network's
 scope stays fixed. `network_list` lists every network in the index. The code ops now serve each network's own store,
 using `rn1.` codes for non-personal networks without starting an endpoint or making network traffic.
-These codes carry only HTTPS relay names whose last label starts with a lowercase letter, never an IP address: N9 is built for codes, while
-daemon endpoints and network computer-record exchange remain unbuilt. The library join exchange is built below. Tests are in `code_tests.rs`,
+These codes carry only HTTPS relay names whose last label starts with a lowercase letter, never an IP address: N9 is built for codes and the library join exchange, while
+daemon endpoints and network computer-record exchange remain unbuilt. The library join exchange is described below. Tests are in `code_tests.rs`,
 `tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
 Relay hints are empty today until a record can name relays, in a later step.
-The computer, join and leave ops still serve only the personal network. N1 is built for room
-bindings and local-client visibility (below); its network transport remains unbuilt. No other
-control N3 to N15 is built except N9 for codes. Each row marked **not built**
+The computer ops and daemon join still serve only the personal network. Scoped leave and forget
+are built; scoped removals remain library only. N1 is built for room bindings, local-client
+visibility and read-only rooms after leaving (below); its network transport remains unbuilt.
+No other control N3 to N15 is built except N9 for codes and the library join exchange. Each row marked **not built**
 remains the design that the step building it is held to: that step replaces **not built** with its
 tests and names the control it proves. The fleet rows below (§ *Trust boundaries* and the gaps) keep
 holding for the personal network.
@@ -202,8 +203,20 @@ when applying it.
   `network_migration_keeps_existing_rooms_local`, `rooms_keep_the_network_they_are_opened_with`,
   `room_network_is_immutable`, `room_network_rejects_invalid_values`,
   `import_never_merges_into_a_network_room`.
+  Rooms of a left network are read only; writes also refuse a missing network row.
+  Visibility is checked first, and a refused write changes nothing. Reads keep answering,
+  without saving time-box expiry in a left or missing network's room. Forgetting deletes the
+  network's rooms and cascades to their messages, statuses and deliberations.
+  Tests in `crates/radio/src/server_tests.rs`:
+  `scoped_leave_retains_store_keys_and_rooms_and_answers_original_row`,
+  `retained_network_rooms_refuse_each_write_before_author_and_input_checks`,
+  `left_network_expired_time_box_reads_return_stored_record_without_writes`,
+  `scoped_forget_removes_rooms_messages_index_and_all_network_files`.
+  Store tests in `crates/radio-rooms/src/store_tests.rs`:
+  `delete_network_rooms_deletes_only_selected_network_and_cascades`,
+  `delete_network_rooms_refuses_local_without_writes`.
   **Not built:** carrying rooms between computers per network, including refusing a
-  message on the wrong network connection; making rooms read only after leaving.
+  message on the wrong network connection.
   Transport test still owed: a member of one network posting into another network's room on this
   computer is refused.
 - **N2. A key and an endpoint per membership.** `node.key` is only an ordinary computer's personal
@@ -408,8 +421,8 @@ when applying it.
 | Relay admit tokens | what a network's record gives its relays to admit its members | `fleet.db`, per network, 0600 like the store | a holder may reach that network's relays, and make a member's endpoint do a handshake before admission refuses it | until the founder's next record replaces them; removing a member replaces them |
 | What relays hold | each network's member set (or admit tokens) that this computer's networks send their relays | on each relay, outside this computer | the relay's operator learns each network's members' keys | until the network's next record replaces it |
 | Network join codes | each open code's hash, expiry and uses left; relay hints in the issued code; issue times without secrets in `code_issues` | each network's own `networks/<id>.db`, tables `codes` and `code_issues` | a leaked multi-use code lets strangers ask to join until it expires, runs out or is revoked; an admitter still lets each one in | until used up, expired or revoked |
-| Network join requests | The newcomer's key, name, signed consent and request time. | Each network's own store, table `join_requests` (schema 11). | These identify who asked to join; consent carries no secret. | They remain after acceptance, until forgetting clears the store; no time limit exists yet. |
-| Network records | each network's signed record (id, name, founder, the recovery key's public half, relays, admitters, moderators, founder-signed links), its member list, vouches, moderation records, and this computer's own display name there | `fleet.db` for personal, `networks/<id>.db` beside it for each other network | who is in each network, and where its relays are; one network's record never names another membership of this computer | until the computer leaves the network |
+| Network join requests | The newcomer's key, name, signed consent and request time. | Each network's own store, table `join_requests` (schema 11). | These identify who asked to join; consent carries no secret. | They remain after acceptance until a removal or leave clears the subject's requests in the same transaction, or forgetting removes the store; no time limit exists yet. |
+| Network records | each network's signed record (id, name, founder, the recovery key's public half, relays, admitters, moderators, founder-signed links), its member list, vouches, moderation records, and this computer's own display name there | `fleet.db` for personal, `networks/<id>.db` beside it for each other network | who is in each network, and where its relays are; one network's record never names another membership of this computer | until the person forgets the network after leaving |
 | The person's marks and blocks | each network's scope, whether it may connect directly, which relays are the person's own (with their keys), working-together choices, blocked participants | `fleet.db`, this computer's own rows, never sent | which networks the person trusts, and whom they blocked | until the person changes them |
 | Other networks' rooms | messages, names, status lines and deliberations of a network other than personal | `rooms.db`, each room tagged with its network | other people's words, untrusted; and, if read elsewhere, that this computer is in that network | read only after leaving, until the person forgets the network |
 | Quotes | messages the person brought into a private room | `rooms.db`, in that private room | another network's words, and that the person picked them | as the room's other messages |
@@ -417,11 +430,15 @@ when applying it.
 | A project's outside conversations | which private project an external room was opened from | this computer only (the app's store or `rooms.db`), never sent | that the person works on that project with that network | until the person removes it |
 | Per-network status | the computers each membership is connected to | a status file per membership beside today's `status.json` | which networks this computer is in, to any same-user process | while the membership lasts |
 
-Leaving a network, or being removed from it by a moderator, closes its endpoint, drops its held
-posts unsent and leaves its rooms read only; re-marking an external network internal leaves its held
-posts held until the person approves or declines each;
-forgetting it deletes its key, record, marks and rooms from this computer. Neither recalls what other
-members already hold.
+Leaving a scoped network now keeps its store, keys and rooms, marks its index row `left` and
+leaves its rooms read only. It signs its own removal with the network key where it can; an
+unreadable store or key does not stop the leave. Forgetting then deletes its rooms and their
+contents, index row, key, recovery key, store and sidecars, in that order. File cleanup keeps the
+orphan sweep's ownership and path checks; a failure after deleting the row is repaired by the
+next scoped init. Closing a network endpoint, dropping held posts and sending its leave to
+other members wait for network endpoints. Moderator removal and re-marking an external network
+internal with held posts remain designed: those posts stay held until the person approves or
+declines each. Neither leaving nor forgetting recalls what other members already hold.
 
 ### Gaps the design accepts
 
@@ -430,9 +447,9 @@ members already hold.
 | A removed admitter can keep making multi-use codes against its own stale record, and the founder cannot revoke codes in that computer's store; a stale record still lets it accept there until it learns the new record; any same-user client can drive admitter ops (N15) | The accepter and every receiver check the signer against their own newest record, but no network-store record refresh exists yet. | Network join review, 2026-11-21. | Revisit when network records are refreshed; when N15 is built, confirm the person's steps outside the socket. |
 | An ordinary computer's codes let a newcomer ask but never get in. | Its pending request is not forwarded to an admitter. | Network join model, 2026-11-21. | Revisit when requests reach admitters. |
 | The admitter rate is fixed at 1,000 an hour, rather than a record field. | Both accepter and receiver enforce the same fixed budget. | Network join model, 2026-11-21. | Revisit when the record carries `admitter_rate`. |
-| (c) A waiting newcomer keeps no state, and the inviter keeps its `join_requests` row with no time limit. A key with a waiting request (pending or accepted, in that store's `join_requests`) also passes, for the join only, with no time limit. | The caller holds the code and asks again; forgetting clears the requests. A first ask is refused at 256 pending requests per store, before spending a code use. | Network join model, 2026-11-21. | Revisit with the next removals step, and if requests pile up. |
+| (c) A waiting newcomer keeps no state, and the inviter keeps its `join_requests` row with no time limit. A key with a waiting request (pending or accepted, in that store's `join_requests`) also passes, for the join only, with no time limit. | The caller holds the code and asks again; removal or leave clears the subject's requests, and forgetting removes the store. A first ask is refused at 256 pending requests per store, before spending a code use. | Network join model, 2026-11-21. | Revisit if requests pile up or request expiry is built. |
 | (d) An accept's signed introduction reaches only the computers its caller delivers it to, and a lost one is never re-sent. | Network joins do not start gossip. `recipients` is empty in a network store because it has no addresses, so the introduction is the caller's to deliver. | Network join model, 2026-11-21. | Revisit when the daemon's network endpoint is built. |
-| A squatter with a live code can hold a name at the inviter it asked until the next removals step. | An admitter's introduction still wins elsewhere over a pending stranger's request; accepted and blocked name holders remain protected. | Network join review, 2026-11-21. | Revisit with the next removals step. |
+| A squatter with a live code can hold a name at the inviter it asked until an authorized removal. | An admitter's introduction still wins elsewhere over a pending stranger's request; accepted and blocked name holders remain protected. | Network join review, 2026-11-21. | Revisit when request expiry is built. |
 | A stranger can hold one task, one descriptor, TLS state and up to 1 MiB of partial frame per connection without a time limit after completing the WebSocket upgrade and sending nothing; iroh-relay 1.3.0 drops its 30-second establish timeout at upgrade, and `accept_conn_limit` is not implemented | the relay serves no one yet | relay step, 2026-11-21 | the caps step: a connection cap and a per-IP cap, before any relay is reachable from the internet |
 | The plain HTTP listener has no header timeout when TLS is on (where it serves only `/generate_204`), and no connection cap | the relay serves no one yet | relay step, 2026-11-21 | the caps step |
 | Unauthenticated pages fingerprint the host as an iroh relay at a known version | the relay serves no one yet | relay step, 2026-11-21 | when the relay is public |
@@ -521,7 +538,8 @@ only the personal key's public half. Recovery secrets are written once to `recov
 personal network or `networks/<id>.recovery.key` for a scoped network, in the link folder, as 0600
 files for the person to move into a password manager and delete. An interrupted scoped init leaves
 files that the next scoped init removes when their network has no index row and this user owns
-them. These can include
+them. Forget also removes a left network's key, recovery key, store and sidecars through that
+same checked cleanup. These can include
 a scoped network's recovery file that the person was never shown, since that init never answered.
 The standalone relay reads member public keys from its registry; relay admit tokens remain designed
 (§ *Several networks*). Its TLS private key stays in the operator-supplied file. The resolver
@@ -620,7 +638,8 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
-| Until scoped leave and forget arrive, a local client of this user can fill the cap of 8 with scoped inits that no op removes | the socket is restricted to this user | network init review, 2026-11-21 | when leave and forget for scoped networks land |
+| A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
+| A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; no scoped endpoint exists to deliver the leave. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |
 | An accepted member can grow memory inside iroh-gossip 0.101 that Radio does not bound: peer data it keeps for its membership views is left behind on most of the paths that drop a peer, the addresses it shares for a key are merged with no cap, and each message it sends is cached for 30 seconds and its id kept for 90; it can also replay or re-encode other members' valid records, each of which takes the fleet store's write transaction before it is refused as already seen | only accepted members reach the topic (the gate on `radio-gossip/1`), announcements are kept at most one per sender key per five minutes, records from a signer that is not an accepted member, and announcements from a computer not on this computer's list, are dropped before the store, and the person can block or remove the member, which closes its connections | gossip security review, 2026-11-20 | when the hostile gossip doubles measure a flood or an eclipse, or iroh-gossip bounds these itself |
 | An introduction that travels only on the fleet topic is lost where the receiver lagged, or where the sender had no topic neighbour when it broadcast | the newcomer stays unknown to that computer until it next hears of it; no trust is granted by the loss | gossip security review, 2026-11-20 | when catch-up digests are built |
 | Two runs that take over one stale lock at the same moment can both run the check | the pushes are leased, so the refs stay consistent: the later one reports covered or refuses | full-check review, 2026-11-18 | if runs are ever started side by side; then a lock the kernel frees (flock) |
@@ -753,3 +772,5 @@ missing objects, and reads ref names.
 - 2026-11-21: protocol minor 16 adds `rn1.` network codes with HTTPS relay hints (N9 for codes), multi-use codes for the founder and admitters, and founder-only admitter changes. `fleet.db` version 10 adds `code_issues` for the single-use daily code budget; personal codes and record bytes are unchanged.
 - 2026-11-21: protocol minor 17 binds rooms immutably to one network and hides non-local rooms from local clients unless they opt in. N1 is built for room bindings, opening membership checks and labelled opted-in room answers; network room transport and read-only rooms after leaving remain unbuilt.
 - 2026-11-21: the standalone relay admits registered member keys, with a private on-disk registry and optional TLS and QUIC discovery; the relay boundary records relay-wide forwarding, unauthenticated pages, startup-only registry loading and cleartext keys without TLS. Gaps record uncapped lingering connections, fingerprinting, missing audit records and delayed removals. The app remains built without the relay server.
+- 2026-11-21: `fleet.db` version 11 adds `join_requests` for the library network join exchange; N9 holds for its requests, views and introductions.
+- 2026-11-22: protocol minor 18 adds scoped leave and forget, read-only rooms after leaving and deletion of a forgotten network's rooms and files. Network-store removals use the newest record's founder and admitters, record the accepting inviter and clear join requests transactionally; scoped removal transport remains library only, and leaves reach no other member until an endpoint exists.

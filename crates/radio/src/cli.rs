@@ -75,6 +75,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
         ["network", "join", rest @ ..] => ("network_join", 0, rest, &[]),
         ["network", "leave", rest @ ..] => ("network_leave", 1, rest, &[]),
+        ["network", "forget", rest @ ..] => ("network_forget", 1, rest, &[]),
         ["network", "code", "create", rest @ ..] => (
             "network_code_create",
             1,
@@ -277,6 +278,9 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 code: String::new(),
             }
         }
+        "network_forget" => Request::NetworkForget {
+            network: positionals[0].into(),
+        },
         "network_leave" => Request::NetworkLeave {
             network: positionals[0].into(),
         },

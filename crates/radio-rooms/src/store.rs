@@ -295,6 +295,22 @@ impl RoomStore {
         Ok(Self { conn, path })
     }
 
+    /// Deletes a network's rooms and all records owned by those rooms atomically.
+    pub fn delete_network_rooms(&mut self, network: &str) -> Result<usize, String> {
+        if network == "local" {
+            return Err("local rooms cannot be forgotten".into());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let removed = tx
+            .execute("DELETE FROM rooms WHERE network = ?1", [network])
+            .map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(removed)
+    }
+
     /// Creates a room; an existing identifier is an error.
     pub fn create_room(
         &mut self,

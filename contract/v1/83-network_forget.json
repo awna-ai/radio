@@ -1,0 +1,18 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_forget",
+    "network": "<network>"
+  },
+  "response": {
+    "ok": true,
+    "network": {
+      "name": "orchard",
+      "scope": "internal",
+      "state": "left",
+      "id": "<string>",
+      "work_together": false
+    }
+  },
+  "exact": false
+}

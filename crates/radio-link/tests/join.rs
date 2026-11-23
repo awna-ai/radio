@@ -1396,3 +1396,35 @@ async fn a_network_join_request_never_carries_an_address() {
     assert!(row(&a, b.link.id()).is_none());
     stop(&[&a, &b]).await;
 }
+
+#[tokio::test]
+async fn a_scoped_members_signed_leave_reaches_its_founder_and_cannot_replay() {
+    let founder = computer("birch", Limits::default()).await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let leave = member
+        .db
+        .lock()
+        .unwrap()
+        .leave(&member.key, now())
+        .unwrap()
+        .0;
+    let peer = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    bounded(peer.send_record(&leave)).await.unwrap();
+    state(&founder, member.link.id(), State::Left).await;
+    {
+        let mut db = founder.db.lock().unwrap();
+        assert_eq!(
+            db.computer(&member.link.id().to_string()).err(),
+            Some("the computer was removed")
+        );
+        assert_eq!(
+            db.apply(&founder.key.public(), "birch", &leave, now()),
+            Err("the record was already seen")
+        );
+    }
+    stop(&[&founder, &member]).await;
+}

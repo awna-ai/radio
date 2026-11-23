@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 17);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 18);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1579,6 +1579,10 @@ fn network_words_parse_to_their_requests() {
         (
             vec!["network", "leave", "garden"],
             serde_json::json!({"op":"network_leave","network":"garden"}),
+        ),
+        (
+            vec!["network", "forget", "garden"],
+            serde_json::json!({"op":"network_forget","network":"garden"}),
         ),
         (
             vec!["network", "computer", "list", "garden"],
