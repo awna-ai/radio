@@ -435,10 +435,12 @@ Leaving a scoped network now keeps its store, keys and rooms, marks its index ro
 leaves its rooms read only. It signs a leave with its network key in that network's store where it can;
 the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later.
 An unreadable store or key does not stop the leave. Forgetting then deletes its rooms and their
-contents from the store (their bytes may stay in free pages until SQLite reuses them), index row,
-key, recovery key, store and sidecars, in that order. File cleanup keeps the orphan sweep's
+contents from the store (their bytes may stay in free pages until SQLite reuses them), and then its
+index row; then the orphan sweep deletes the files of every network with no index row, this one's
+key, recovery key, store and sidecars included, in the order the folders list them. File cleanup keeps the orphan sweep's
 ownership and path checks and never deletes outside its own folders. Forget answers success but
-leaves the files when a networks folder is a link or another user's, or a file is another user's.
+leaves the files when a networks folder or the link folder is a link, another user's or not a folder,
+when a file is another user's, or when a matching entry is a folder.
 A failure after deleting the row is repaired by the next scoped init. Closing a network endpoint,
 dropping held posts and sending its leave to
 other members wait for network endpoints. Moderator removal and re-marking an external network
@@ -449,9 +451,9 @@ declines each. Neither leaving nor forgetting recalls what other members already
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
-| In the newcomer's own store, `local.invited_by` is the code's issuer, while every other store records the accepter. The accepter's removal applies everywhere but in the newcomer's own store, where only the founder's or the issuer's does. | The accepted view carries no introduction. | leave step, 2026-11-23 | when the view or the removal transport changes |
+| In the newcomer's own store, `local.invited_by` is the code's issuer, while every other store records the accepter. The accepter's removal applies everywhere but in the newcomer's own store, where only the founder's, or the issuer's while it is an admitter, does. | The accepted view carries no introduction. | leave step, 2026-11-23 | when the view or the removal transport changes |
 | A left network keeps its key, unexpired codes and accepted list; leaving revokes no code. | Leaving retains the store for read-only access until the person forgets the network; network endpoints are not built yet. | leave step, 2026-11-23 | the endpoint step, which must refuse every op of a left network |
-| A self-signed leave from an unknown key can fill the held-removal cap (1,024) once network stores receive records. | Self-signed leaves can arrive before their subject is known; network endpoints are not built yet. | leave step, 2026-11-23 | the endpoint step |
+| Self-signed leaves from unknown keys (64 a signer) can fill the held-removal cap (1,024) once network stores receive records. | Self-signed leaves can arrive before their subject is known; network endpoints are not built yet. | leave step, 2026-11-23 | the endpoint step |
 | A removed admitter can keep making multi-use codes against its own stale record, and the founder cannot revoke codes in that computer's store; a stale record still lets it accept there until it learns the new record; any same-user client can drive admitter ops (N15) | The accepter and every receiver check the signer against their own newest record, but no network-store record refresh exists yet. | Network join review, 2026-11-21. | Revisit when network records are refreshed; when N15 is built, confirm the person's steps outside the socket. |
 | An ordinary computer's codes let a newcomer ask but never get in. | Its pending request is not forwarded to an admitter. | Network join model, 2026-11-21. | Revisit when requests reach admitters. |
 | The admitter rate is fixed at 1,000 an hour, rather than a record field. | Both accepter and receiver enforce the same fixed budget. | Network join model, 2026-11-21. | Revisit when the record carries `admitter_rate`. |
