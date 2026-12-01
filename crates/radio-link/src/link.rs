@@ -24,7 +24,7 @@ pub const REFUSED: u32 = 1;
 pub const IDLE: u32 = 2;
 pub const BAD_FRAME: u32 = 3;
 const BAD_BODY: &str = "the file body is not valid";
-const UNANSWERED: &str = "the computer did not answer";
+pub(crate) const UNANSWERED: &str = "the computer did not answer";
 
 #[derive(Clone)]
 pub struct Local {
@@ -346,11 +346,13 @@ impl Link {
         self.gate.close_key(key);
     }
 
+    /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_all_after(&self, keep: &Connection) {
         self.topic.clear();
         self.gate.close_all_except(keep);
     }
 
+    /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_key_after(&self, key: &EndpointId, keep: &Connection) {
         self.topic.lookup.remove_endpoint_info(*key);
         self.gate.close_key_except(key, keep);
@@ -453,11 +455,15 @@ async fn serve_connection(
             stream = connection.accept_bi() => {
                 let Ok((mut send, mut recv)) = stream else { break };
                 let started = Instant::now();
-                if gate.admission.standing(&connection.remote_id()) != Standing::Accepted {
+                if !gate.serving(&connection) {
                     let from = connection.remote_id();
                     let name = gate.admission.name(&from);
                     messages.audit(&from, name.as_deref(), "", "not_member");
-                    connection.close(REFUSED.into(), &[]);
+                    if gate.refuse(&connection).is_err() {
+                        let _ = recv.stop(REFUSED.into());
+                        let _ = send.reset(REFUSED.into());
+                        continue;
+                    }
                     break;
                 }
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
@@ -553,13 +559,8 @@ async fn serve_stream(
         match request {
             Request::File { .. } => unreachable!(),
             Request::Heartbeat {} => {
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
-                    if connection.close_reason().is_none() {
-                        connection.close(REFUSED.into(), &[]);
-                    }
-                    return Ok(());
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
                 }
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
@@ -586,14 +587,9 @@ async fn serve_stream(
                     },
                 };
                 let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
-                    if connection.close_reason().is_none() {
-                        connection.close(REFUSED.into(), &[]);
-                    }
+                if !gate.serving(&connection) {
                     drop(permit);
-                    return Ok(());
+                    return gate.refuse(&connection);
                 }
                 permit.send(Event::Hello { from, hello });
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
@@ -614,12 +610,9 @@ async fn serve_stream(
                     id: &message_id,
                     body: &body,
                 };
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
+                if !gate.serving(&connection) {
                     messages.refused(&envelope, "not_member");
-                    connection.close(REFUSED.into(), &[]);
-                    return Ok(());
+                    return gate.refuse(&connection);
                 }
                 if !wire::hex64(&to) || to != id.to_string() {
                     messages.refused(&envelope, "not_for_us");
@@ -642,18 +635,16 @@ async fn serve_stream(
                     Err(reason) => messages.refused(&envelope, reason),
                     Ok(()) => run_handler(&messages, &envelope, gate.limits.handler).await,
                 };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::Fetch { key } => {
                 let key = key.parse::<EndpointId>().map_err(|_| UNANSWERED)?;
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
-                    if connection.close_reason().is_none() {
-                        connection.close(REFUSED.into(), &[]);
-                    }
-                    return Ok(());
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
                 }
                 let answer = match gate.admission.computer_record(&id, &key) {
                     Some(record) => Answer::Computer { record },
@@ -669,14 +660,9 @@ async fn serve_stream(
                     return Err(UNANSWERED);
                 }
                 let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
-                    if connection.close_reason().is_none() {
-                        connection.close(REFUSED.into(), &[]);
-                    }
+                if !gate.serving(&connection) {
                     drop(permit);
-                    return Ok(());
+                    return gate.refuse(&connection);
                 }
                 permit.send(Event::Record {
                     from,
@@ -691,14 +677,9 @@ async fn serve_stream(
                     return Err(UNANSWERED);
                 }
                 let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
-                if gate.admission.standing(&from) != Standing::Accepted
-                    || connection.close_reason().is_some()
-                {
-                    if connection.close_reason().is_none() {
-                        connection.close(REFUSED.into(), &[]);
-                    }
+                if !gate.serving(&connection) {
                     drop(permit);
-                    return Ok(());
+                    return gate.refuse(&connection);
                 }
                 permit.send(Event::Computer { from, record });
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
@@ -809,9 +790,8 @@ async fn receive_file(
     let (send, recv) = stream;
     let (app, name, size) = head;
     let from = connection.remote_id();
-    if gate.admission.standing(&from) != Standing::Accepted || connection.close_reason().is_some() {
-        connection.close(REFUSED.into(), &[]);
-        return Ok(());
+    if !gate.serving(connection) {
+        return gate.refuse(connection);
     }
     let reservation = timeout_at(deadline, {
         let gate = gate.clone();
@@ -843,9 +823,8 @@ async fn receive_file(
         .await
         .map_err(|_| BAD_BODY)?
         .map_err(|_| UNANSWERED)?;
-    if gate.admission.standing(&from) != Standing::Accepted || connection.close_reason().is_some() {
-        connection.close(REFUSED.into(), &[]);
-        return Ok(());
+    if !gate.serving(connection) {
+        return gate.refuse(connection);
     }
     let (sender, mut chunks) = mpsc::channel::<Vec<u8>>(2);
     let arrival = Event::Arrived {
@@ -854,6 +833,8 @@ async fn receive_file(
         name: name.clone(),
         size,
     };
+    let serving_gate = gate.clone();
+    let connection = connection.clone();
     let worker = tokio::task::spawn_blocking(move || {
         let _reservation = reservation;
         let written = crate::delivery::write_open(&dir, &name, |file| {
@@ -861,7 +842,11 @@ async fn receive_file(
             loop {
                 let bytes = chunks.blocking_recv().ok_or(BAD_BODY)?;
                 if bytes.is_empty() {
-                    return Ok(());
+                    return if serving_gate.serving(&connection) {
+                        Ok(())
+                    } else {
+                        Err(BAD_BODY)
+                    };
                 }
                 file.write_all(&bytes).map_err(|_| wire::WRITE)?;
             }

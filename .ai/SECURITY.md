@@ -44,9 +44,12 @@ joining, accepting, leaving, removing and blocking; direct addresses; app delive
   removal or a block closes that key's open connections in the same step, membership is checked
   again on each stream Radio accepts, and Radio never dials a removed or blocked key.
   The one exception is the connection a leave or removal arrived on, when the record removes
-  its sender (a computer's own leave) or this computer. That connection serves no new request
-  and closes when its peer closes it, or after the frame limit (5 seconds), so the answer reaches
-  the sender first: only the side that reads last can close without losing data.
+  the computer that sent it on that connection, or removes this computer. That connection still
+  counts toward the connection limits, is served nothing more (each new stream on it is reset,
+  and a file or app reply already in flight is dropped before it is kept or sent), and is closed
+  when its peer closes it, after the frame limit (5 seconds by default), or at once by a later
+  block or removal. This lets the answer to the record reach its sender: only the side that
+  reads last can close without losing data.
 - **Nothing is replayable.** The transport's packets are bound to the connection's keys. Radio never
   sends 0-RTT (its dials keep no TLS session tickets) and never takes a connection before its
   handshake completes, so any early bytes a resuming peer sends are read only after admission; the

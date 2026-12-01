@@ -570,6 +570,60 @@ fn a_stalled_body_is_reset_and_removed() {
 }
 
 #[test]
+fn a_file_in_flight_is_dropped_when_its_sender_leaves() {
+    let (founder, member) = joined();
+    let inbox = folder(&founder);
+    runtime().block_on(bounded(async {
+        let peer = member
+            .node
+            .link()
+            .dial(founder.node.id(), &founder.node.addrs())
+            .await
+            .unwrap();
+        let (mut send, mut recv) = peer.connection().open_bi().await.unwrap();
+        radio_link::frame::write(
+            &mut send,
+            &radio_link::wire::Request::File {
+                to: founder.node.id().to_string(),
+                app: "notes".into(),
+                name: "report.txt".into(),
+                size: 3,
+            },
+            radio_link::frame::CONTROL_CAP,
+        )
+        .await
+        .unwrap();
+        send.write_all(b"a").await.unwrap();
+        while fs::read_dir(&inbox).unwrap().count() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let leave = member
+            .db
+            .lock()
+            .unwrap()
+            .leave(&member.key, now())
+            .unwrap()
+            .0;
+        peer.send_record(&leave).await.unwrap();
+        while founder.state(&member) != Some(State::Left) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        send.write_all(b"bc").await.unwrap();
+        send.finish().unwrap();
+        assert!(
+            radio_link::frame::read::<radio_link::wire::Answer, _>(
+                &mut recv,
+                radio_link::frame::CONTROL_CAP,
+            )
+            .await
+            .is_err()
+        );
+    }));
+    wait(|| fs::read_dir(&inbox).unwrap().count() == 0);
+    no_arrivals(&founder);
+}
+
+#[test]
 fn a_body_finishing_near_its_deadline_is_answered() {
     let a = Computer::with_limits(
         "garden",

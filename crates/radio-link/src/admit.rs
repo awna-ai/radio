@@ -184,6 +184,7 @@ struct Live {
     key: EndpointId,
     join: bool,
     dialed: bool,
+    closing: bool,
     connection: WeakConnectionHandle,
     admitted_at: Instant,
 }
@@ -237,11 +238,40 @@ impl Gate {
     pub(crate) fn connected_to(&self, key: &EndpointId) -> bool {
         self.live.lock().unwrap().iter().any(|entry| {
             entry.key == *key
+                && !entry.closing
                 && entry
                     .connection
                     .upgrade()
                     .is_some_and(|c| c.close_reason().is_none())
         })
+    }
+
+    pub(crate) fn serving(&self, connection: &Connection) -> bool {
+        self.admission.standing(&connection.remote_id()) == Standing::Accepted
+            && connection.close_reason().is_none()
+            && self.live.lock().unwrap().iter().any(|entry| {
+                !entry.closing
+                    && entry
+                        .connection
+                        .upgrade()
+                        .is_some_and(|live| live.stable_id() == connection.stable_id())
+            })
+    }
+
+    pub fn refuse(&self, connection: &Connection) -> Result<(), &'static str> {
+        if self.live.lock().unwrap().iter().any(|entry| {
+            entry.closing
+                && entry
+                    .connection
+                    .upgrade()
+                    .is_some_and(|live| live.stable_id() == connection.stable_id())
+        }) {
+            return Err(crate::link::UNANSWERED);
+        }
+        if connection.close_reason().is_none() {
+            connection.close(REFUSED.into(), &[]);
+        }
+        Ok(())
     }
 
     pub(crate) fn live_connections(&self) -> usize {
@@ -358,14 +388,18 @@ impl Gate {
     }
 
     /// Release the admission lock before calling this, as for `close_key`.
+    /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_all_except(&self, keep: &Connection) {
-        for entry in self.live.lock().unwrap().drain(..) {
-            if let Some(connection) = entry.connection.upgrade()
-                && connection.stable_id() != keep.stable_id()
-            {
+        self.live.lock().unwrap().retain_mut(|entry| {
+            if let Some(connection) = entry.connection.upgrade() {
+                if connection.stable_id() == keep.stable_id() {
+                    entry.closing = true;
+                    return true;
+                }
                 connection.close(REFUSED.into(), &[]);
             }
-        }
+            false
+        });
         self.close_after(keep);
     }
 
@@ -389,13 +423,16 @@ impl Gate {
     }
 
     /// Never call while holding a lock used by your `standing` or `join_open`; apply the change, release the lock, then close the key.
+    /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_key_except(&self, key: &EndpointId, keep: &Connection) {
         let mut live = self.live.lock().unwrap();
-        live.retain(|entry| {
+        live.retain_mut(|entry| {
             if entry.key == *key {
-                if let Some(connection) = entry.connection.upgrade()
-                    && connection.stable_id() != keep.stable_id()
-                {
+                if let Some(connection) = entry.connection.upgrade() {
+                    if connection.stable_id() == keep.stable_id() {
+                        entry.closing = true;
+                        return true;
+                    }
                     connection.close(REFUSED.into(), &[]);
                 }
                 false
@@ -478,6 +515,7 @@ impl EndpointHooks for Gate {
             key,
             join,
             dialed,
+            closing: false,
             connection: conn.weak_handle(),
             admitted_at: Instant::now(),
         });

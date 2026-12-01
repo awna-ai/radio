@@ -265,6 +265,7 @@ pub fn apply(
     apply_from(link, db, record, now, None)
 }
 
+/// Must run inside a Tokio runtime because it can spawn the deferred close.
 pub fn apply_arrived(
     link: &Link,
     db: &Mutex<FleetDb>,
