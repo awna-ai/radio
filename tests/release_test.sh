@@ -9,11 +9,23 @@ mkdir -p "$tmp/bin" "$tmp/calls"
 export STUB_ROOT="$tmp"
 STUB_GIT=$(command -v git)
 export STUB_GIT
+STUB_ID=$(command -v id)
+export STUB_ID
+host=$(uname -s)
 export PATH="$tmp/bin:$PATH"
 term_title=Bramble'wick'
 printf '# invented terms\n\n  # comment\n%s  \r\n' "$term_title" > "$tmp/terms.txt"
 failed=0
 cases=0
+
+cat > "$tmp/bin/id" <<'STUB'
+#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = -un ]; then
+    printf '%s\n' "${STUB_ACCOUNT:-quillwright}"
+else
+    exec "$STUB_ID" "$@"
+fi
+STUB
 
 # Refuse any accidental remote lookup, including while testing the old script.
 cat > "$tmp/bin/git" <<'STUB'
@@ -146,7 +158,10 @@ else
     if [ -n "${STUB_BINARY_TAIL:-}" ]; then
         printf '%s' "$STUB_BINARY_TAIL" >> "$dest/$target/release/radio"
     fi
-    xattr -w com.example.test 1 "$dest/$target/release/radio"
+    # The attribute proves the macOS archive leaves extended attributes out.
+    if command -v xattr > /dev/null 2>&1; then
+        xattr -w com.example.test 1 "$dest/$target/release/radio"
+    fi
     chmod 755 "$dest/$target/release/radio"
     while IFS= read -r variable; do
         case "$variable" in
@@ -532,6 +547,7 @@ no_edit() {
     fi
 }
 
+macos_cases() {
 new_case 1
 refused 2 usage:
 refused 2 usage: v1.2
@@ -1228,6 +1244,14 @@ printf '%s\n' "$output" | grep -F -q 'the draft is still there: gh release delet
 grep -q '^release create ' "$tmp/calls/gh" || fail 'draft was not created'
 no_edit
 
+}
+
+if [ "$host" = Darwin ]; then
+    macos_cases
+else
+    printf 'release_test: the macOS cases run only on macOS (this host is %s)\n' "$host"
+fi
+
 # Linux uses ELF fixtures and the real archive and checksum tools.
 new_case linux-build
 export STUB_UNAME=Linux
@@ -1329,11 +1353,16 @@ refused 1 'could not strip the x86_64-unknown-linux-gnu binary' v0.1.0
 new_case linux-missing-strip
 export STUB_UNAME=Linux
 mv "$tmp/bin/aarch64-linux-gnu-strip" "$tmp/strip-saved"
-refused 1 'aarch64-linux-gnu-strip is missing' v0.1.0
-no_build
+if command -v aarch64-linux-gnu-strip > /dev/null 2>&1; then
+    printf 'release_test: linux-missing-strip skipped: this host has its own aarch64-linux-gnu-strip\n'
+    cases=$((cases - 1))
+else
+    refused 1 'aarch64-linux-gnu-strip is missing' v0.1.0
+    no_build
+fi
 mv "$tmp/strip-saved" "$tmp/bin/aarch64-linux-gnu-strip"
 
-if [ "$failed" -ne 0 ]; then
+if [ "$failed" -ne 0 ] || [ "$cases" -eq 0 ]; then
     exit 1
 fi
 printf 'release_test: all passed (%s cases)\n' "$cases"
