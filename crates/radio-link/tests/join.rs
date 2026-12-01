@@ -9,6 +9,7 @@ use radio_link::{
     endpoint::{ALPN, JOIN_ALPN},
     fleet_db::{Computer as Row, FleetDb, State},
     frame::{self, CONTROL_CAP, RECORD_CAP},
+    handler::{Envelope, Handlers, Ran},
     join,
     link::{BAD_FRAME, Event, Link, Local, REFUSED},
     membership::{self, JoinAnswer, RecordBody, SignedRecord},
@@ -66,6 +67,14 @@ async fn computer(name: &str, limits: Limits) -> Computer {
     computer_key(name, limits, SecretKey::generate()).await
 }
 async fn computer_key(name: &str, limits: Limits, key: SecretKey) -> Computer {
+    with_handlers(name, limits, key, Arc::new(radio_link::handler::NoHandlers)).await
+}
+async fn with_handlers(
+    name: &str,
+    limits: Limits,
+    key: SecretKey,
+    handlers: Arc<dyn Handlers>,
+) -> Computer {
     let dir = Temp::new();
     let db = Arc::new(Mutex::new(FleetDb::open(&dir.0.join("fleet.db")).unwrap()));
     let link = Arc::new(
@@ -79,7 +88,7 @@ async fn computer_key(name: &str, limits: Limits, key: SecretKey) -> Computer {
                 sha: SHA.into(),
                 clients: None,
             },
-            std::sync::Arc::new(radio_link::handler::NoHandlers),
+            handlers,
         ))
         .await
         .unwrap(),
@@ -1395,6 +1404,48 @@ async fn a_network_join_request_never_carries_an_address() {
     assert_eq!(a.db.lock().unwrap().codes(now()).unwrap(), before);
     assert!(row(&a, b.link.id()).is_none());
     stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn an_app_reply_in_flight_is_dropped_when_its_sender_leaves() {
+    struct Held(tokio::sync::Notify, Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Handlers for Held {
+        fn has_handler(&self, app: &str) -> bool {
+            app == "notes"
+        }
+        fn run(&self, _: &Envelope<'_>) -> Ran {
+            self.0.notify_one();
+            self.1.lock().unwrap().recv_timeout(common::WAIT).unwrap();
+            Ran::Reply {
+                reply: "opaque".into(),
+                exit: 0,
+            }
+        }
+        fn refused(&self, _: &EndpointId, _: Option<&str>, _: &str, _: &str) {}
+    }
+    let (release, held) = std::sync::mpsc::channel();
+    let handler = Arc::new(Held(tokio::sync::Notify::new(), Mutex::new(held)));
+    let key = SecretKey::generate();
+    let founder = with_handlers("birch", Limits::default(), key, handler.clone()).await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let peer = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    let message = peer.send_app("notes", "opaque");
+    tokio::pin!(message);
+    tokio::select! {
+        _ = bounded(handler.0.notified()) => {},
+        result = &mut message => panic!("the held handler answered: {result:?}"),
+    }
+    let db = &member.db;
+    let leave = db.lock().unwrap().leave(&member.key, now()).unwrap().0;
+    bounded(peer.send_record(&leave)).await.unwrap();
+    state(&founder, member.link.id(), State::Left).await;
+    release.send(()).unwrap();
+    assert!(bounded(message).await.is_err());
+    stop(&[&founder, &member]).await;
 }
 
 #[tokio::test]

@@ -258,7 +258,7 @@ impl Gate {
             })
     }
 
-    pub fn refuse(&self, connection: &Connection) -> Result<(), &'static str> {
+    pub(crate) fn refuse(&self, connection: &Connection) -> Result<(), &'static str> {
         if self.live.lock().unwrap().iter().any(|entry| {
             entry.closing
                 && entry
