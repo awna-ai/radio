@@ -428,7 +428,7 @@ pub fn systemd_unit(binary: &Path, log: &Path) -> Result<String, String> {
     let binary = binary.to_str().ok_or(refuse)?;
     let log = log.to_str().ok_or(refuse)?;
     Ok(format!(
-        "[Unit]\nDescription=Radio\n\n[Service]\nType=simple\nExecStart={binary} serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Radio\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStart={binary} serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -910,6 +910,11 @@ impl Installer<'_> {
         let handler = validate(args, &self.paths, self.uid)?;
         let version = parse_version(&self.version)
             .ok_or_else(|| Failure::new(1, "this build has no valid version"))?;
+        if self.paths.platform == Platform::Systemd {
+            systemd_unit(&self.paths.binary(&self.version), &self.paths.log).map_err(|_| {
+                Failure::new(2, "the install path cannot be written into a systemd unit")
+            })?;
+        }
         let domain = self.domain();
         let (command_failed, no_session) = match self.paths.platform {
             Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),

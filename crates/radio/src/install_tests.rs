@@ -1923,7 +1923,7 @@ fn systemd_unit_renders_binary_and_log() {
             Path::new("/home/wren/.local/state/radio/radio.log"),
         )
         .unwrap(),
-        "[Unit]\nDescription=Radio\n\n[Service]\nType=simple\nExecStart=/home/wren/.local/libexec/radio/1.2.3/radio serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:/home/wren/.local/state/radio/radio.log\nStandardError=append:/home/wren/.local/state/radio/radio.log\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Radio\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStart=/home/wren/.local/libexec/radio/1.2.3/radio serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:/home/wren/.local/state/radio/radio.log\nStandardError=append:/home/wren/.local/state/radio/radio.log\n\n[Install]\nWantedBy=default.target\n"
     );
 }
 
@@ -1931,21 +1931,20 @@ fn systemd_unit_renders_binary_and_log() {
 fn systemd_unit_refuses_paths_it_cannot_hold() {
     let plain = Path::new("/home/wren/radio");
     let non_utf8 = PathBuf::from(OsString::from_vec(b"/home/wren/\xff".to_vec()));
-    for bad in [
-        Path::new("/home/wren/a b"),
-        Path::new("/home/wren/a%b"),
-        Path::new("/home/wren/a\nb"),
-        Path::new("/home/wren/a\"b"),
-        Path::new("/home/wren/é"),
-        Path::new("/home/wren/a\\b"),
-        non_utf8.as_path(),
-    ] {
-        for (binary, log) in [(bad, plain), (plain, bad)] {
-            assert_eq!(
-                systemd_unit(binary, log),
-                Err("the install path cannot be written into a systemd unit".into())
-            );
+    let refusal = "the install path cannot be written into a systemd unit";
+    for byte in 0..=255u8 {
+        let path = PathBuf::from(OsString::from_vec(
+            [b"/home/wren/a".as_slice(), &[byte], b"b"].concat(),
+        ));
+        let allowed = byte.is_ascii_alphanumeric() || b"/._-+".contains(&byte);
+        for (binary, log) in [(path.as_path(), plain), (plain, path.as_path())] {
+            let result = systemd_unit(binary, log);
+            assert_eq!(result.is_ok(), allowed, "byte {byte}");
+            assert_eq!(result.err().as_deref(), (!allowed).then_some(refusal));
         }
+    }
+    for (binary, log) in [(non_utf8.as_path(), plain), (plain, non_utf8.as_path())] {
+        assert_eq!(systemd_unit(binary, log).unwrap_err(), refusal);
     }
     assert!(systemd_unit(Path::new("/A-Z_a.z+0/1"), plain).is_ok());
 }
@@ -2146,6 +2145,16 @@ fn systemd_install_makes_a_missing_config_folder_private() {
 }
 
 #[test]
+fn systemd_install_refuses_a_config_file() {
+    let f = systemd_fixture();
+    fs::write(f.home.join(".config"), b"file").unwrap();
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    error(installer.install(&f.args("kiteapp"), 1), 1, FILES);
+    assert!(!installer.paths.agent.exists());
+}
+
+#[test]
 fn systemd_install_without_a_session_names_the_service_manager() {
     let f = systemd_fixture();
     f.fake.state.lock().unwrap().no_gui = true;
@@ -2157,4 +2166,35 @@ fn systemd_install_without_a_session_names_the_service_manager() {
         "no user service manager for this user",
     );
     assert!(!installer.paths.state.exists());
+}
+
+#[test]
+fn systemd_install_when_the_service_manager_cannot_run() {
+    let f = systemd_fixture();
+    let missing =
+        Systemctl::resolve(&f.home, Some(f.home.join("missing").into_os_string())).unwrap();
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    installer.launchd = &missing;
+    error(
+        installer.install(&f.args("kiteapp"), 1),
+        1,
+        "systemctl could not be run",
+    );
+}
+
+#[test]
+fn systemd_install_refuses_a_space_before_copying() {
+    let mut f = systemd_fixture();
+    let home = f.home.with_extension("wren home");
+    fs::rename(&f.home, &home).unwrap();
+    f.home = home;
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    error(
+        installer.install(&f.args("kiteapp"), 1),
+        2,
+        "the install path cannot be written into a systemd unit",
+    );
+    assert!(!installer.paths.binaries.exists());
 }
