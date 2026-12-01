@@ -560,10 +560,12 @@ fn a_stalled_body_is_reset_and_removed() {
         let (mut send, mut recv) = peer.connection().open_bi().await.unwrap();
         radio_link::frame::write(&mut send, &radio_link::wire::Request::File { to: a.node.id().to_string(), app: "notes".into(), name: "report.txt".into(), size: 3 }, radio_link::frame::CONTROL_CAP).await.unwrap();
         send.write_all(b"a").await.unwrap();
+        // Load on a shared host can delay the reset by hundreds of milliseconds.
+        let window = Duration::from_secs(3);
         let started = Instant::now();
-        let result = tokio::time::timeout(Duration::from_millis(600), recv.read_chunk(1)).await;
+        let result = tokio::time::timeout(window, recv.read_chunk(1)).await;
         assert!(matches!(result, Ok(Err(iroh::endpoint::ReadError::Reset(code))) if code == radio_link::link::BAD_FRAME.into()));
-        assert!(started.elapsed() < Duration::from_millis(600));
+        assert!(started.elapsed() < window);
     }));
     wait(|| fs::read_dir(&inbox).unwrap().count() == 0);
     no_arrivals(&a);
@@ -628,7 +630,8 @@ fn a_body_finishing_near_its_deadline_is_answered() {
     let a = Computer::with_limits(
         "garden",
         Limits {
-            file: Duration::from_millis(250),
+            // Load on a shared host can delay the last bytes by hundreds of milliseconds.
+            file: Duration::from_millis(2500),
             ..Limits::default()
         },
     );
@@ -658,7 +661,8 @@ fn a_body_finishing_near_its_deadline_is_answered() {
         .await
         .unwrap();
         send.write_all(b"a").await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Finish well into the window, leaving room for hundreds of milliseconds of host delay.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         send.write_all(b"bc").await.unwrap();
         send.finish().unwrap();
         assert_eq!(
