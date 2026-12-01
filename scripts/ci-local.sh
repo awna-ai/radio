@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 cleanup() {
     rm -rf "${tmp:-}" "${cargo_tmp:-}"
 }
+tmp=
+cargo_tmp=
 trap cleanup EXIT
 
 usage() {

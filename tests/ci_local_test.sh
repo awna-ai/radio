@@ -384,6 +384,24 @@ if [ "$(uname -s)" = Darwin ]; then
     lacks 'inherited temp listing' 'export TMPDIR='
 fi
 
+# Cleanup never removes folders inherited from the caller's environment.
+for mode in listing usage; do
+    mkdir -p "$tmp/keep-tmp" "$tmp/keep-cargo-tmp"
+    if [ "$mode" = listing ]; then
+        expected=0
+        (cd "$repo" && env tmp="$tmp/keep-tmp" cargo_tmp="$tmp/keep-cargo-tmp" RADIO_CI_BASE=HEAD \
+            bash scripts/ci-local.sh --tier touched --list > "$tmp/out" 2> "$tmp/err")
+    else
+        expected=2
+        (cd "$repo" && env tmp="$tmp/keep-tmp" cargo_tmp="$tmp/keep-cargo-tmp" \
+            bash scripts/ci-local.sh --bogus > "$tmp/out" 2> "$tmp/err")
+    fi
+    result=$?
+    [ "$result" -eq "$expected" ] || fail "inherited cleanup $mode: exit $result, want $expected"
+    [ -d "$tmp/keep-tmp" ] || fail "inherited cleanup $mode: tmp folder removed"
+    [ -d "$tmp/keep-cargo-tmp" ] || fail "inherited cleanup $mode: cargo_tmp folder removed"
+done
+
 # Bad arguments are refused.
 for args in '--tier' '--tier fast' '--bogus'; do
     # shellcheck disable=SC2086
