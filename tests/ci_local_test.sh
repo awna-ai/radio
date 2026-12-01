@@ -36,6 +36,7 @@ STUB
 for tool in shellcheck gitleaks; do
     cat > "$tmp/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
+[ "${1:-}" != stdin ] || cat > /dev/null
 [ "${STUB_CHECKS:-}" != pass ] || exit 0
 printf '%s %s\n' "$(basename "$0")" "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
@@ -264,8 +265,13 @@ grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server fe
 
 # Run the gate with made-up limits, without changing this shell's real limits.
 limit_run() {
+    local soft=$1 hard=$2 raise=${3:-pass}
+    shift 2
+    if [ "$#" -gt 0 ]; then
+        shift
+    fi
     : > "$tmp/calls/limits"
-    (cd "$repo" && STUB_CHECKS=pass STUB_SOFT="$1" STUB_HARD="$2" STUB_RAISE="${3:-pass}" \
+    (cd "$repo" && STUB_CHECKS=pass STUB_SOFT="$soft" STUB_HARD="$hard" STUB_RAISE="$raise" \
         RADIO_CI_BASE=HEAD bash -c '
         ulimit() {
             case "$*" in
@@ -279,12 +285,18 @@ limit_run() {
             esac
         }
         export -f ulimit
-        bash scripts/ci-local.sh --tier touched
-    ' > "$tmp/out" 2> "$tmp/err") || fail "open-file limit: exit $?"
-    has 'open-file limit' 'ci-local: all passed'
+        bash scripts/ci-local.sh --tier touched "$@"
+    ' _ "$@" > "$tmp/out" 2> "$tmp/err") || fail "open-file limit: exit $?"
+    if [ "$#" -eq 0 ]; then
+        has 'open-file limit' 'ci-local: all passed'
+    fi
 }
 reset
 printf 'x\n' > "$repo/NOTES.md"
+limit_run 256 unlimited pass --list
+[ ! -s "$tmp/calls/limits" ] || fail 'open-file limit: listing changed the limit'
+lacks 'open-file limit' 'ci-local: open-file limit'
+[ ! -s "$tmp/err" ] || fail 'open-file limit: unexpected stderr'
 for hard in unlimited 8192; do
     limit_run 256 "$hard"
     [ "$(cat "$tmp/calls/limits")" = 4096 ] || fail 'open-file limit: not raised to 4096'
@@ -295,7 +307,7 @@ limit_run 256 1024
 [ "$(cat "$tmp/calls/limits")" = 1024 ] || fail 'open-file limit: not raised to the hard limit'
 has 'open-file limit' 'ci-local: open-file limit raised from 256 to 1024'
 [ ! -s "$tmp/err" ] || fail 'open-file limit: unexpected stderr'
-for soft in 4096 8192; do
+for soft in 4096 8192 unlimited; do
     limit_run "$soft" unlimited
     [ ! -s "$tmp/calls/limits" ] || fail 'open-file limit: an adequate limit changed'
     lacks 'open-file limit' 'ci-local: open-file limit'
