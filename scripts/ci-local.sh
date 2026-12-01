@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+cleanup() {
+    rm -rf "${tmp:-}" "${cargo_tmp:-}"
+}
+trap cleanup EXIT
+
 usage() {
     echo 'usage: scripts/ci-local.sh [--tier full|touched] [--list]' >&2
     exit 2
@@ -175,7 +180,6 @@ if command -v gitleaks > /dev/null 2>&1; then
     echo 'gitleaks dir --redact --no-banner <tmp>'
     if [ "$listing" -eq 0 ]; then
         tmp=$(mktemp -d)
-        trap 'rm -rf "$tmp"' EXIT
         mkdir "$tmp/tree"
         git ls-files -z --cached --others --exclude-standard > "$tmp/paths"
         while IFS= read -r -d '' path; do
@@ -190,6 +194,15 @@ else
 fi
 
 if command -v cargo > /dev/null 2>&1; then
+    if [ "$(uname -s)" = Linux ]; then
+        if [ "$listing" -eq 1 ]; then
+            echo 'export TMPDIR=<private folder under target/>'
+        else
+            mkdir -p target
+            cargo_tmp=$(mktemp -d "$PWD/target/ci-tmp.XXXXXX")
+            export TMPDIR="$cargo_tmp"
+        fi
+    fi
     if [ "$listing" -eq 0 ]; then
         soft=$(ulimit -Sn)
         if [ "$soft" != unlimited ] && [ "$soft" -lt 4096 ]; then

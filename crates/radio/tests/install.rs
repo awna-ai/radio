@@ -227,14 +227,10 @@ fn output(mut command: Command) -> Output {
 }
 
 fn sql(path: &Path, text: &str) {
-    assert!(
-        Command::new("/usr/bin/sqlite3")
-            .arg(path)
-            .arg(text)
-            .status()
-            .unwrap()
-            .success()
-    );
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(text)
+        .unwrap();
 }
 
 fn assert_output(output: &Output, code: i32, stdout: &str, stderr: &str) {

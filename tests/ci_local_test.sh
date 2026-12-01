@@ -16,6 +16,13 @@ failed=0
 # --list runs nothing: every tool but cargo's dependency queries records its call and fails.
 cat > "$tmp/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
+if [ "${STUB_TMP_RECORD:-}" = 1 ]; then
+    mode=$(stat -f '%Lp' "$TMPDIR" 2> /dev/null) || mode=$(stat -c '%a' "$TMPDIR")
+    printf '%s\t%s\n' "$TMPDIR" "$mode" >> "$STUB_ROOT/calls/tmpdir"
+fi
+if [ "${STUB_CARGO_FAIL:-}" = 1 ] && [ "$1" = fmt ]; then
+    exit 101
+fi
 if [ "$1" = tree ] && [ "$*" = 'tree --locked -p radio -e features -i iroh-relay' ]; then
     [ "${STUB_SERVER:-}" != 1 ] || printf 'iroh-relay feature "server"\n'
     exit 0
@@ -321,6 +328,61 @@ limit_run 256 unlimited fail
 lacks 'open-file limit' 'ci-local: open-file limit raised'
 [ "$(cat "$tmp/err")" = 'ci-local: could not raise the open-file limit (256)' ] \
     || fail 'open-file limit: no failure on stderr'
+
+# Linux cargo checks share a private folder, removed on success and failure.
+mkdir "$tmp/linuxbin"
+STUB_UNAME=$(command -v uname)
+export STUB_UNAME
+cat > "$tmp/linuxbin/uname" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = -s ]; then
+    echo Linux
+else
+    exec "$STUB_UNAME" "$@"
+fi
+STUB
+chmod 755 "$tmp/linuxbin/uname"
+reset
+printf 'x\n' > "$repo/NOTES.md"
+for outcome in pass fail; do
+    : > "$tmp/calls/tmpdir"
+    cargo_fail=0
+    [ "$outcome" != fail ] || cargo_fail=1
+    (cd "$repo" && PATH="$tmp/linuxbin:$PATH" STUB_CHECKS=pass STUB_TMP_RECORD=1 \
+        STUB_CARGO_FAIL="$cargo_fail" RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
+        > "$tmp/out" 2> "$tmp/err")
+    result=$?
+    expected=0
+    [ "$outcome" != fail ] || expected=101
+    [ "$result" -eq "$expected" ] || fail "Linux temp $outcome: exit $result, want $expected"
+    [ -s "$tmp/calls/tmpdir" ] || fail "Linux temp $outcome: no cargo calls"
+    [ "$(sort -u "$tmp/calls/tmpdir" | wc -l | tr -d ' ')" = 1 ] \
+        || fail "Linux temp $outcome: cargo folders differ"
+    IFS=$'\t' read -r cargo_tmp mode < "$tmp/calls/tmpdir"
+    case "$cargo_tmp" in
+        "$repo"/target/ci-tmp.*) ;;
+        *) fail "Linux temp $outcome: folder is not under target" ;;
+    esac
+    [ "$mode" = 700 ] || fail "Linux temp $outcome: mode is not 700"
+    [ ! -e "$cargo_tmp" ] || fail "Linux temp $outcome: folder remains"
+done
+(cd "$repo" && PATH="$tmp/linuxbin:$PATH" RADIO_CI_BASE=HEAD \
+    bash scripts/ci-local.sh --tier touched --list > "$tmp/out" 2> "$tmp/err") \
+    || fail "Linux temp listing: exit $?"
+has 'Linux temp listing' 'export TMPDIR=<private folder under target/>'
+
+# The native macOS gate keeps the inherited temporary folder.
+if [ "$(uname -s)" = Darwin ]; then
+    : > "$tmp/calls/tmpdir"
+    (cd "$repo" && TMPDIR="$tmp" STUB_CHECKS=pass STUB_TMP_RECORD=1 RADIO_CI_BASE=HEAD \
+        bash scripts/ci-local.sh --tier touched > "$tmp/out" 2> "$tmp/err") \
+        || fail "inherited temp: exit $?"
+    [ -s "$tmp/calls/tmpdir" ] || fail 'inherited temp: no cargo calls'
+    [ "$(cut -f1 "$tmp/calls/tmpdir" | sort -u)" = "$tmp" ] || fail 'inherited temp: folder changed'
+    [ -d "$tmp" ] || fail 'inherited temp: folder removed'
+    list --tier touched --list || fail "inherited temp listing: exit $?"
+    lacks 'inherited temp listing' 'export TMPDIR='
+fi
 
 # Bad arguments are refused.
 for args in '--tier' '--tier fast' '--bogus'; do

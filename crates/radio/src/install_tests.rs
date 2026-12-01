@@ -777,14 +777,10 @@ fn rooms_import_once_and_failure_keeps_the_install() {
         CREATE TABLE messages (room TEXT, seq INTEGER, author_host TEXT, author_kind TEXT, author TEXT, body TEXT, sent_at REAL, delivered_at REAL, kind TEXT);
         INSERT INTO messages VALUES ('porch',1,'node-a','human','Wren','hello',2,NULL,'post');
         CREATE TABLE room_status (room TEXT, key TEXT, line TEXT, set_by_kind TEXT, set_by TEXT, set_at REAL, expires_at REAL);";
-    assert!(
-        std::process::Command::new("/usr/bin/sqlite3")
-            .arg(&source)
-            .arg(sql)
-            .status()
-            .unwrap()
-            .success()
-    );
+    rusqlite::Connection::open(&source)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
     let mut args = f.args("kiteapp");
     args.rooms = Some(source.clone());
     let i = f.installer("1.0.0");
@@ -803,7 +799,12 @@ fn rooms_import_once_and_failure_keeps_the_install() {
         Some(RoomsOutcome::AlreadyImported)
     );
     let invalid = f.home.join("new.db");
-    assert!(std::process::Command::new("/usr/bin/sqlite3").arg(&invalid).arg("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (3);").status().unwrap().success());
+    rusqlite::Connection::open(&invalid)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (3);",
+        )
+        .unwrap();
     args.rooms = Some(invalid);
     assert_eq!(
         i.install(&args, 5).unwrap().rooms,

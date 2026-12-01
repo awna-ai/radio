@@ -276,7 +276,11 @@ fn term_drops_queued_requests_without_answering() {
     let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(answer["ok"], true);
     let mut unanswered = Vec::new();
-    queued.read_to_end(&mut unanswered).unwrap();
+    match queued.read_to_end(&mut unanswered) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(error) => panic!("{error}"),
+    }
     assert!(unanswered.is_empty(), "queued request was answered");
     daemon.wait_for_stop(started);
 }

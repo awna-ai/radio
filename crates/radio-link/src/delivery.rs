@@ -135,7 +135,10 @@ impl Drop for Temporary<'_> {
 pub fn open_folder(folder: &crate::fleet_db::DeliveryFolder) -> Result<OwnedFd, &'static str> {
     let dir = open_path(&folder.path)?;
     let stat = folder_stat(&dir)?;
-    if stat.st_dev as u64 != folder.dev || stat.st_ino != folder.ino {
+    // dev_t is i32 on macOS and u64 on Linux.
+    #[allow(clippy::unnecessary_cast)]
+    let dev = stat.st_dev as u64;
+    if dev != folder.dev || stat.st_ino != folder.ino {
         return Err("the folder could not be opened");
     }
     Ok(dir)
@@ -370,7 +373,10 @@ pub fn available(dir: &OwnedFd) -> Result<u64, &'static str> {
     }
     // SAFETY: fstatvfs initialized stat on success.
     let stat = unsafe { stat.assume_init() };
-    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize))
+    // fsblkcnt_t is u32 on macOS and u64 on Linux.
+    #[allow(clippy::unnecessary_cast)]
+    let blocks = stat.f_bavail as u64;
+    Ok(blocks.saturating_mul(stat.f_frsize))
 }
 
 pub fn fits(
