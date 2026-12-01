@@ -13,9 +13,10 @@ use std::{
 const USAGE: &str = "usage: radio serve [--name <name>]\n       radio install --app <name> --app-version <version> --handler <path> [--rooms <path>]\n       radio uninstall --app <name>\n       radio status\n       radio hello\n       radio id\n       radio network list\n       radio network scope <network> <internal|external>\n       radio network init <name> [--scope internal|external]\n       radio network code create <network> [--name <name>] [--ttl <seconds>|<n>m|<n>h] [--uses <count>]\n       radio network code list <network>\n       radio network code revoke <network> <id>\n       radio network admitter add <network> <computer>\n       radio network admitter remove <network> <computer>\n       radio network computer list <network>\n       radio network computer accept <network> <computer>\n       radio network computer block <network> <computer>\n       radio network computer trust <network> <computer>\n       radio network join (reads the code on standard input)\n       radio network computer remove <network> <computer>\n       radio network leave <network>\n       radio network forget <network>\n       radio message <computer> --app <app> (reads the body on standard input)\n       radio keep [<computer>]... --app <app>\n       radio kept --app <app>\n       radio send <computer> <file> --app <app> [--name <name>]\n       radio delivery folder set <folder> --app <app>\n       radio delivery folder clear --app <app>\n       radio deliveries --app <app> [--after <id>] [--limit <n>]\n       radio resign --app <app> [--section <text> | --section-file <path|->] [--roles <role>,...]\n       radio computer records --app <app>\n       radio link address add <address>\n       radio link address list\n       radio link address remove <address>\n       radio register --app <app> --app-version <version> [--member <kind>:<name>]...\n       radio room create <room> --title <title>\n       radio rooms [--after <room>] [--limit <n>]\n       radio post <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio read <room> [--since <seq>] [--limit <n>]\n       radio line list <room>\n       radio line set <room> <key> <line> --as <kind>:<name> [--expires-at <seconds>]\n       radio line clear <room> <key> --as <kind>:<name>\n       radio deliberation convene <room> --title <title> --as <kind>:<name> --kind list|text [--n <n>] --seat <kind>:<name>... [--time-box 15m|1h|deadlock]\n       radio deliberation turn <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio deliberation state <room>\n       radio deliberation time-box <room> --as <kind>:<name> --time-box 15m|1h|deadlock\n       radio deliberation step <room> --as <kind>:<name>\n       radio deliberation result <room>\n";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(target_os = "macos")]
 const LAUNCHCTL: &str = r##"#!/bin/sh
 set -eu
-printf '%s\n' "$*" >> "$HOME/launchctl.log"
+printf '%s\n' "$*" >> "$HOME/service.log"
 pidfile="$HOME/radio.pid"
 live() {
     [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null
@@ -78,6 +79,66 @@ case "$1" in
 esac
 "##;
 
+#[cfg(target_os = "linux")]
+const SYSTEMCTL: &str = r##"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$HOME/service.log"
+pidfile="$HOME/radio.pid"
+live() {
+    [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null
+}
+stop() {
+    if live; then
+        kill "$(cat "$pidfile")"
+        n=0
+        while live && [ "$n" -lt 5 ]; do
+            sleep 1
+            n=$((n + 1))
+        done
+    fi
+    rm -f "$pidfile"
+}
+start() {
+    [ "${FAKE_BOOTSTRAP_FAILS:-0}" != 1 ] || exit 5
+    unit="$HOME/.config/systemd/user/ai.awna.radio.service"
+    bin=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$unit")
+    log=$(sed -n 's/^StandardError=append://p' "$unit")
+    "$bin" serve --name test-host >> "$log" 2>&1 < /dev/null &
+    printf '%s\n' "$!" > "$pidfile"
+}
+case "$*" in
+    '--user show-environment'|'--user daemon-reload') exit 0 ;;
+    '--user is-active --quiet ai.awna.radio.service') live ;;
+    '--user enable --now ai.awna.radio.service') start ;;
+    '--user restart ai.awna.radio.service') stop; start ;;
+    '--user disable --now ai.awna.radio.service') stop ;;
+    *) exit 64 ;;
+esac
+"##;
+
+#[cfg(target_os = "macos")]
+const SERVICE_MANAGER: (&str, &str, &str, &str) = (
+    "launchctl",
+    "RADIO_LAUNCHCTL",
+    "RADIO_SYSTEMCTL",
+    "radio: HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in\n",
+);
+#[cfg(target_os = "linux")]
+const SERVICE_MANAGER: (&str, &str, &str, &str) = (
+    "systemctl",
+    "RADIO_SYSTEMCTL",
+    "RADIO_LAUNCHCTL",
+    "radio: HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in\n",
+);
+
+fn changes_service(line: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let verbs = ["bootout ", "bootstrap "];
+    #[cfg(target_os = "linux")]
+    let verbs = ["--user disable ", "--user enable "];
+    verbs.iter().any(|verb| line.starts_with(verb))
+}
+
 struct Fixture {
     home: PathBuf,
     old: RefCell<Option<PathBuf>>,
@@ -96,7 +157,10 @@ impl Fixture {
             home,
             old: RefCell::new(None),
         };
-        fixture.script("launchctl", LAUNCHCTL);
+        #[cfg(target_os = "macos")]
+        fixture.script(SERVICE_MANAGER.0, LAUNCHCTL);
+        #[cfg(target_os = "linux")]
+        fixture.script(SERVICE_MANAGER.0, SYSTEMCTL);
         fixture.script("handler", "#!/bin/sh\nexit 0\n");
         fixture
     }
@@ -111,7 +175,8 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_radio"));
         command
             .env("HOME", &self.home)
-            .env("RADIO_LAUNCHCTL", self.home.join("launchctl"))
+            .env(SERVICE_MANAGER.1, self.home.join(SERVICE_MANAGER.0))
+            .env_remove(SERVICE_MANAGER.2)
             .env_remove("FAKE_BOOTSTRAP_FAILS");
         command
     }
@@ -146,7 +211,15 @@ impl Fixture {
     }
 
     fn agent(&self) -> PathBuf {
-        self.home.join("Library/LaunchAgents/ai.awna.radio.plist")
+        #[cfg(target_os = "macos")]
+        let path = "Library/LaunchAgents/ai.awna.radio.plist";
+        #[cfg(target_os = "linux")]
+        let path = ".config/systemd/user/ai.awna.radio.service";
+        self.home.join(path)
+    }
+
+    fn service_log(&self) -> PathBuf {
+        self.home.join("service.log")
     }
 
     fn hello(&self) {
@@ -254,6 +327,7 @@ fn install_status_and_uninstall_by_two_apps() {
         &format!("radio {VERSION} installed for gardenapp\n"),
         "",
     );
+    #[cfg(target_os = "macos")]
     assert!(
         Command::new("/usr/bin/plutil")
             .arg("-lint")
@@ -262,6 +336,15 @@ fn install_status_and_uninstall_by_two_apps() {
             .unwrap()
             .success()
     );
+    #[cfg(target_os = "linux")]
+    assert!(fs::read_to_string(f.agent()).unwrap().lines().any(|line| {
+        line == format!(
+            "ExecStart={} serve",
+            f.home
+                .join(format!(".local/libexec/radio/{VERSION}/radio"))
+                .display()
+        )
+    }));
     assert_eq!(
         fs::read(f.home.join(format!(".local/libexec/radio/{VERSION}/radio"))).unwrap(),
         fs::read(env!("CARGO_BIN_EXE_radio")).unwrap()
@@ -276,12 +359,8 @@ fn install_status_and_uninstall_by_two_apps() {
     assert_eq!(lines[1], "clients: gardenapp 2.1.0");
     assert_eq!(lines[2], format!("socket: answers, radio {VERSION}"));
     f.hello();
-    let calls = fs::read_to_string(f.home.join("launchctl.log")).unwrap();
-    let restarts = |text: &str| {
-        text.lines()
-            .filter(|line| line.starts_with("bootout ") || line.starts_with("bootstrap "))
-            .count()
-    };
+    let calls = fs::read_to_string(f.service_log()).unwrap();
+    let restarts = |text: &str| text.lines().filter(|line| changes_service(line)).count();
     assert_output(
         &f.install("kiteapp"),
         0,
@@ -290,7 +369,7 @@ fn install_status_and_uninstall_by_two_apps() {
     );
     assert_eq!(
         restarts(&calls),
-        restarts(&fs::read_to_string(f.home.join("launchctl.log")).unwrap())
+        restarts(&fs::read_to_string(f.service_log()).unwrap())
     );
     assert_output(
         &f.run(&["uninstall", "--app", "gardenapp"]),
@@ -539,15 +618,10 @@ fn argument_refusals_exit_2() {
 fn a_temp_home_without_a_stand_in_never_reaches_launchctl() {
     let f = Fixture::new();
     let mut command = f.install_command("gardenapp");
-    command.env_remove("RADIO_LAUNCHCTL");
-    assert_output(
-        &output(command),
-        1,
-        "",
-        "radio: HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in\n",
-    );
+    command.env_remove(SERVICE_MANAGER.1);
+    assert_output(&output(command), 1, "", SERVICE_MANAGER.3);
     assert!(!f.state().exists());
-    assert!(!f.home.join("launchctl.log").exists());
+    assert!(!f.service_log().exists());
 }
 
 #[test]
@@ -557,9 +631,9 @@ fn status_never_resolves_or_runs_launchctl() {
         let mut command = f.command();
         command.arg("status");
         if fake {
-            command.env("RADIO_LAUNCHCTL", f.home.join("missing-launchctl"));
+            command.env(SERVICE_MANAGER.1, f.home.join("missing-service-manager"));
         } else {
-            command.env_remove("RADIO_LAUNCHCTL");
+            command.env_remove(SERVICE_MANAGER.1);
         }
         assert_output(
             &output(command),
@@ -569,5 +643,5 @@ fn status_never_resolves_or_runs_launchctl() {
         );
     }
     assert!(!f.state().exists());
-    assert!(!f.home.join("launchctl.log").exists());
+    assert!(!f.service_log().exists());
 }

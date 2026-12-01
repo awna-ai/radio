@@ -1546,7 +1546,7 @@ fn handlers_in_folders_other_users_can_write_are_refused() {
 fn handler_folder_permissions() {
     for (owner, group, mode, allowed) in [
         (501, 20, 0o755, true),
-        (0, 80, 0o775, true),
+        (0, 80, 0o775, cfg!(target_vendor = "apple")),
         (0, 20, 0o775, false),
         (502, 20, 0o755, false),
         (0, 0, 0o1777, true),
@@ -1554,6 +1554,15 @@ fn handler_folder_permissions() {
     ] {
         assert_eq!(handler_folder_safe(owner, group, mode, 501), allowed);
     }
+}
+
+#[test]
+fn handler_folder_privileged_groups_are_platform_specific() {
+    assert_eq!(
+        handler_folder_safe(501, 80, 0o775, 501),
+        cfg!(target_vendor = "apple")
+    );
+    assert!(handler_folder_safe(501, 0, 0o775, 501));
 }
 
 #[test]
@@ -2153,6 +2162,70 @@ fn systemd_install_refuses_a_config_file() {
     installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
     error(installer.install(&f.args("kiteapp"), 1), 1, FILES);
     assert!(!installer.paths.agent.exists());
+}
+
+fn systemd_install_with_folder_link(name: &str, target_mode: Option<u32>, allowed: bool) {
+    let f = systemd_fixture();
+    let target = f.home.join("target");
+    match target_mode {
+        Some(0) => fs::write(&target, b"file").unwrap(),
+        Some(mode) => {
+            fs::create_dir(&target).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        None => {}
+    }
+    let link = f.home.join(name);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    symlink(&target, &link).unwrap();
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    let result = installer.install(&f.args("kiteapp"), 1);
+    if allowed {
+        assert!(matches!(result.unwrap().installed, Installed::Fresh { .. }));
+        let suffix = if name == ".config" {
+            "systemd/user"
+        } else {
+            "user"
+        };
+        assert_eq!(
+            fs::read_to_string(target.join(suffix).join(UNIT)).unwrap(),
+            systemd_unit(&installer.paths.binary("1.2.3"), &installer.paths.log).unwrap()
+        );
+    } else {
+        error(result, 1, FILES);
+        assert!(!installer.paths.agent.exists());
+    }
+}
+
+#[test]
+fn systemd_install_follows_a_private_config_link() {
+    systemd_install_with_folder_link(".config", Some(0o700), true);
+}
+
+#[test]
+fn systemd_install_refuses_a_writable_config_link() {
+    systemd_install_with_folder_link(".config", Some(0o777), false);
+}
+
+#[test]
+fn systemd_install_refuses_a_config_link_to_a_file() {
+    systemd_install_with_folder_link(".config", Some(0), false);
+}
+
+#[test]
+fn systemd_install_refuses_a_dangling_config_link() {
+    systemd_install_with_folder_link(".config", None, false);
+}
+
+#[test]
+fn systemd_install_refuses_a_writable_systemd_link() {
+    systemd_install_with_folder_link(".config/systemd", Some(0o775), false);
+}
+
+#[test]
+fn systemd_install_follows_a_private_systemd_link() {
+    systemd_install_with_folder_link(".config/systemd", Some(0o700), true);
 }
 
 #[test]

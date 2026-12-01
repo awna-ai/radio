@@ -350,9 +350,14 @@ fn source_status(r: &Row<'_>) -> rusqlite::Result<StatusLine> {
     })
 }
 
+// Group 80 is admin only on Apple systems; group 0 is privileged everywhere.
+fn privileged_group(group: u32) -> bool {
+    group == 0 || (cfg!(target_vendor = "apple") && group == 80)
+}
+
 fn folder_safe(owner: u32, group: u32, mode: u32, uid: u32) -> bool {
     (owner == uid || owner == 0)
-        && (mode & 0o020 == 0 || matches!(group, 0 | 80))
+        && (mode & 0o020 == 0 || privileged_group(group))
         && mode & 0o002 == 0
 }
 
@@ -389,12 +394,21 @@ mod tests {
             (0, 0, 0o777, false),
             (0, 0, 0o1777, false),
             (501, 20, 0o775, false),
-            (0, 80, 0o775, true),
+            (0, 80, 0o775, cfg!(target_vendor = "apple")),
             (0, 0, 0o775, true),
             (502, 20, 0o755, false),
         ] {
             assert_eq!(folder_safe(owner, group, mode, 501), allowed);
         }
+    }
+
+    #[test]
+    fn source_folder_privileged_groups_are_platform_specific() {
+        assert_eq!(
+            folder_safe(501, 80, 0o775, 501),
+            cfg!(target_vendor = "apple")
+        );
+        assert!(folder_safe(501, 0, 0o775, 501));
     }
 
     #[test]

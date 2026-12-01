@@ -671,6 +671,22 @@ fn public_dir(path: &Path) -> Result<(), String> {
     }
 }
 
+fn systemd_parent(path: &Path, uid: u32) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = fs::metadata(path).map_err(|_| FILES)?;
+            if target.is_dir() && target.uid() == uid && target.mode() & 0o022 == 0 {
+                Ok(())
+            } else {
+                Err(FILES.into())
+            }
+        }
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(FILES.into()),
+    }
+}
+
 // An absent directory is safe to create later; a link is never a directory here.
 fn real_directory(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -772,9 +788,14 @@ fn store_location(path: &Path) -> Option<PathBuf> {
     Some(canonical_missing(path.parent()?)?.join(path.file_name()?))
 }
 
+// Group 80 is admin only on Apple systems; group 0 is privileged everywhere.
+fn privileged_group(group: u32) -> bool {
+    group == 0 || (cfg!(target_vendor = "apple") && group == 80)
+}
+
 fn handler_folder_safe(owner: u32, group: u32, mode: u32, uid: u32) -> bool {
     (owner == uid || owner == 0)
-        && (mode & 0o020 == 0 || matches!(group, 0 | 80))
+        && (mode & 0o020 == 0 || privileged_group(group))
         && (mode & 0o002 == 0 || mode & 0o1000 != 0)
 }
 
@@ -932,6 +953,7 @@ impl Installer<'_> {
         }
         let _lock = lock(&self.paths, self.timing)?;
         self.binary_directories()?;
+        self.agent_parents()?;
         self.clean_temps()?;
         let read = read_install(&self.paths);
         if read.binary_changed
@@ -1212,11 +1234,21 @@ impl Installer<'_> {
         Ok(hash(&bytes))
     }
 
+    fn agent_parents(&self) -> Result<(), String> {
+        if self.paths.platform == Platform::Systemd {
+            for name in [".config", ".config/systemd"] {
+                systemd_parent(&self.paths.home.join(name), self.uid)?;
+            }
+        }
+        Ok(())
+    }
+
     fn write_agent(&self, version: &str) -> Result<(), String> {
+        self.agent_parents()?;
         if self.paths.platform == Platform::Systemd {
             let config = self.paths.home.join(".config");
             match fs::symlink_metadata(&config) {
-                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::DirBuilder::new()
                     .mode(0o700)
                     .create(&config)
