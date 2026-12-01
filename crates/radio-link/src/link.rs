@@ -48,6 +48,7 @@ pub enum Event {
     Record {
         from: EndpointId,
         record: SignedRecord,
+        connection: Connection,
     },
     Hello {
         from: EndpointId,
@@ -343,6 +344,16 @@ impl Link {
     pub fn close_key(&self, key: &EndpointId) {
         self.topic.lookup.remove_endpoint_info(*key);
         self.gate.close_key(key);
+    }
+
+    pub fn close_all_after(&self, keep: &Connection) {
+        self.topic.clear();
+        self.gate.close_all_except(keep);
+    }
+
+    pub fn close_key_after(&self, key: &EndpointId, keep: &Connection) {
+        self.topic.lookup.remove_endpoint_info(*key);
+        self.gate.close_key_except(key, keep);
     }
 
     pub async fn close(&self) {
@@ -667,7 +678,11 @@ async fn serve_stream(
                     drop(permit);
                     return Ok(());
                 }
-                permit.send(Event::Record { from, record });
+                permit.send(Event::Record {
+                    from,
+                    record,
+                    connection: connection.clone(),
+                });
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }

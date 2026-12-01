@@ -262,18 +262,48 @@ pub fn apply(
     record: &SignedRecord,
     now: f64,
 ) -> Result<Applied, &'static str> {
+    apply_from(link, db, record, now, None)
+}
+
+pub fn apply_arrived(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    record: &SignedRecord,
+    now: f64,
+    arrival: &Connection,
+) -> Result<Applied, &'static str> {
+    apply_from(link, db, record, now, Some(arrival))
+}
+
+fn apply_from(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    record: &SignedRecord,
+    now: f64,
+    arrival: Option<&Connection>,
+) -> Result<Applied, &'static str> {
     let applied = db
         .lock()
         .map_err(|_| READ)?
         .apply(&link.id(), link.name(), record, now)?;
-    effects(link, db, &applied);
+    effects_from(link, db, &applied, arrival);
     Ok(applied)
 }
 
 pub(crate) fn effects(link: &Link, db: &Mutex<FleetDb>, applied: &Applied) {
+    effects_from(link, db, applied, None);
+}
+
+fn effects_from(link: &Link, db: &Mutex<FleetDb>, applied: &Applied, arrival: Option<&Connection>) {
     match applied {
-        Applied::Removed(key) => link.close_key(key),
-        Applied::LeftFleet => link.close_all(),
+        Applied::Removed(key) => match arrival {
+            Some(arrival) if arrival.remote_id() == *key => link.close_key_after(key, arrival),
+            _ => link.close_key(key),
+        },
+        Applied::LeftFleet => match arrival {
+            Some(arrival) => link.close_all_after(arrival),
+            None => link.close_all(),
+        },
         _ => {}
     }
     if *applied != Applied::LeftFleet {

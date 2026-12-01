@@ -357,6 +357,28 @@ impl Gate {
         }
     }
 
+    /// Release the admission lock before calling this, as for `close_key`.
+    pub fn close_all_except(&self, keep: &Connection) {
+        for entry in self.live.lock().unwrap().drain(..) {
+            if let Some(connection) = entry.connection.upgrade()
+                && connection.stable_id() != keep.stable_id()
+            {
+                connection.close(REFUSED.into(), &[]);
+            }
+        }
+        self.close_after(keep);
+    }
+
+    fn close_after(&self, keep: &Connection) {
+        let keep = keep.clone();
+        let frame = self.limits.frame;
+        tokio::spawn(async move {
+            if tokio::time::timeout(frame, keep.closed()).await.is_err() {
+                keep.close(REFUSED.into(), &[]);
+            }
+        });
+    }
+
     pub(crate) fn join_deadline(&self, connection: &Connection) -> Option<Instant> {
         self.live.lock().unwrap().iter().find_map(|entry| {
             entry.connection.upgrade().and_then(|live| {
@@ -364,6 +386,25 @@ impl Gate {
                     .then_some(entry.admitted_at + self.limits.frame)
             })
         })
+    }
+
+    /// Never call while holding a lock used by your `standing` or `join_open`; apply the change, release the lock, then close the key.
+    pub fn close_key_except(&self, key: &EndpointId, keep: &Connection) {
+        let mut live = self.live.lock().unwrap();
+        live.retain(|entry| {
+            if entry.key == *key {
+                if let Some(connection) = entry.connection.upgrade()
+                    && connection.stable_id() != keep.stable_id()
+                {
+                    connection.close(REFUSED.into(), &[]);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        drop(live);
+        self.close_after(keep);
     }
 
     /// Never call while holding a lock used by your `standing` or `join_open`; apply the change, release the lock, then close the key.

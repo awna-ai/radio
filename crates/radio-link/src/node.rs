@@ -483,8 +483,8 @@ async fn drive(
                         }
                     });
                 }
-                Some(Event::Record { record, .. }) => {
-                    let _ = join::apply(&link, &db, &record, now());
+                Some(Event::Record { record, connection, .. }) => {
+                    let _ = join::apply_arrived(&link, &db, &record, now(), &connection);
                 }
                 Some(Event::Computer { record, .. }) => {
                     let _ = join::apply_computer(&link, &db, &record);

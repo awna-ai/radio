@@ -103,8 +103,8 @@ async fn computer_key(name: &str, limits: Limits, key: SecretKey) -> Computer {
                             }
                         });
                     }
-                    Some(Event::Record { record, .. }) => {
-                        let _ = join::apply(&receiver_link, &receiver_db, &record, now());
+                    Some(Event::Record { record, connection, .. }) => {
+                        let _ = join::apply_arrived(&receiver_link, &receiver_db, &record, now(), &connection);
                         applied_events.fetch_add(1, Ordering::SeqCst);
                     }
                     Some(Event::Computer { record, .. }) => {
@@ -1395,6 +1395,119 @@ async fn a_network_join_request_never_carries_an_address() {
     assert_eq!(a.db.lock().unwrap().codes(now()).unwrap(), before);
     assert!(row(&a, b.link.id()).is_none());
     stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn a_leave_leaves_its_own_connection_open_until_the_leaver_closes_it() {
+    let founder = computer("birch", Limits::default()).await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let leave = member
+        .db
+        .lock()
+        .unwrap()
+        .leave(&member.key, now())
+        .unwrap()
+        .0;
+    let peer = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    bounded(peer.send_record(&leave)).await.unwrap();
+    state(&founder, member.link.id(), State::Left).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(peer.connection().close_reason().is_none());
+    assert!(bounded(peer.send_record(&leave)).await.is_err());
+    closed(peer.connection(), REFUSED).await;
+    stop(&[&founder, &member]).await;
+}
+
+#[tokio::test]
+async fn a_leavers_silent_connection_closes_after_the_frame_limit() {
+    let founder = computer(
+        "birch",
+        Limits {
+            frame: Duration::from_millis(500),
+            ..Limits::default()
+        },
+    )
+    .await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let leave = member
+        .db
+        .lock()
+        .unwrap()
+        .leave(&member.key, now())
+        .unwrap()
+        .0;
+    let peer = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    bounded(peer.send_record(&leave)).await.unwrap();
+    state(&founder, member.link.id(), State::Left).await;
+    timeout(Duration::from_secs(3), closed(peer.connection(), REFUSED))
+        .await
+        .expect("the silent connection stayed open");
+    stop(&[&founder, &member]).await;
+}
+
+#[tokio::test]
+async fn a_leave_closes_the_leavers_other_connections_at_once() {
+    let founder = computer("birch", Limits::default()).await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let leave = member
+        .db
+        .lock()
+        .unwrap()
+        .leave(&member.key, now())
+        .unwrap()
+        .0;
+    let first = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    let second = bounded(member.link.dial(founder.link.id(), &founder.link.addrs()))
+        .await
+        .unwrap();
+    bounded(first.send_record(&leave)).await.unwrap();
+    state(&founder, member.link.id(), State::Left).await;
+    timeout(Duration::from_secs(1), closed(second.connection(), REFUSED))
+        .await
+        .expect("the other connection stayed open");
+    assert!(first.connection().close_reason().is_none());
+    stop(&[&founder, &member]).await;
+}
+
+#[tokio::test]
+async fn a_removal_leaves_its_own_connection_open_on_the_removed_computer() {
+    let founder = computer("birch", Limits::default()).await;
+    let member = computer("cedar", Limits::default()).await;
+    found_scoped(&founder);
+    network_enter(&founder, &member).await;
+    let peer = bounded(founder.link.dial(member.link.id(), &member.link.addrs()))
+        .await
+        .unwrap();
+    let subject = row(&founder, member.link.id()).unwrap().key;
+    let removal = founder
+        .db
+        .lock()
+        .unwrap()
+        .remove(&founder.key, &subject, now())
+        .unwrap()
+        .0;
+    bounded(peer.send_record(&removal)).await.unwrap();
+    bounded(async {
+        while member.db.lock().unwrap().fleet().unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(peer.connection().close_reason().is_none());
+    stop(&[&founder, &member]).await;
 }
 
 #[tokio::test]
