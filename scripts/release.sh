@@ -26,6 +26,23 @@ fail() {
     printf 'release: %s\n' "$1" >&2
     exit 1
 }
+os=$(uname -s 2> /dev/null) || fail 'releases are built on macOS or Linux'
+case "$os" in
+    Darwin)
+        targets=(aarch64-apple-darwin x86_64-apple-darwin)
+        arches=(arm64 x86_64)
+        tools=(cargo rustup lipo strip codesign shasum tar otool perl)
+        prefix=macos
+        ;;
+    Linux)
+        [ "$publish" -eq 0 ] || fail '--publish runs on macOS; on Linux, build without it and keep the archives'
+        targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu)
+        arches=(x86_64 arm64)
+        tools=(cargo rustup x86_64-linux-gnu-strip aarch64-linux-gnu-strip shasum tar perl)
+        prefix=linux
+        ;;
+    *) fail 'releases are built on macOS or Linux' ;;
+esac
 commit=$(git -C "$root" rev-parse --verify -q "refs/tags/$tag^{commit}") || fail "no tag $tag"
 bash "$root/scripts/release-check.sh" --remote origin "$commit" || exit 1
 terms=${RADIO_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/radio-dev/terms.txt}
@@ -55,15 +72,12 @@ sed -e 's/\r$//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' -e '/^[[:space:]]
 awk 'length($0) >= 5' "$list" > "$long" || fail 'could not split the term list'
 awk 'length($0) < 5' "$list" > "$short" || fail 'could not split the term list'
 
-tools=(cargo rustup lipo strip codesign shasum tar otool perl)
 if [ "$publish" -eq 1 ]; then
     tools+=(gh)
 fi
 for tool in "${tools[@]}"; do
     command -v "$tool" > /dev/null 2>&1 || fail "$tool is missing"
 done
-targets=(aarch64-apple-darwin x86_64-apple-darwin)
-arches=(arm64 x86_64)
 installed=$(rustup target list --installed 2> /dev/null) || fail 'could not list targets'
 missing=0
 for target in "${targets[@]}"; do
@@ -304,6 +318,60 @@ partition() {
     [ "$(wc -c < "$2" | tr -d '[:space:]')" = "$size" ] || fail "$layout_failure"
 }
 
+# READ every byte except SHF_EXECINSTR sections with file bytes; those form the code file,
+# where tab, CR and LF break runs. Headers, non-code sections, the section table and gaps stay read.
+# Nothing is skipped. Adding a SKIP region is the owner's call.
+# Executable sections must be SHT_PROGBITS; compressed sections with file bytes refuse.
+partition_elf() {
+    local size status layout_failure="could not read the $target section headers"
+    size=$(wc -c < "$1") || fail "$layout_failure"
+    size=${size//[[:space:]]/}
+    if perl -e '
+        use strict;
+        use warnings;
+        my ($bin, $copy, $code) = @ARGV;
+        open(my $in, "<:raw", $bin) or die;
+        my $data = do { local $/; <$in> };
+        close($in) or die;
+        my $size = length($data);
+        die unless $size >= 64 && substr($data, 0, 7) eq "\x7fELF\x02\x01\x01";
+        my $off = unpack("Q<", substr($data, 40, 8));
+        my ($width, $count, $names) = unpack("v3", substr($data, 58, 6));
+        die unless $width == 64 && $count >= 1 && $names != 0xffff && $names < $count;
+        # Subtraction bounds every range before adding, so unsigned offsets cannot wrap.
+        die unless $off <= $size && $count <= int(($size - $off) / 64);
+        my ($text, $machine) = ($data, "");
+        for my $i (0 .. $count - 1) {
+            my $section = substr($data, $off + $i * 64, 64);
+            my $type = unpack("V", substr($section, 4, 4));
+            next if $type == 8; # SHT_NOBITS has no file bytes.
+            my $flags = unpack("Q<", substr($section, 8, 8));
+            my ($start, $length) = unpack("Q< Q<", substr($section, 24, 16));
+            next unless $length;
+            die unless $start <= $size && $length <= $size - $start;
+            die if $flags & 0x800; # SHF_COMPRESSED bytes cannot be scanned as text.
+            if ($flags & 4) {
+                die unless $type == 1; # Executable sections must be SHT_PROGBITS.
+                $machine .= substr($data, $start, $length) . "\n";
+                substr($text, $start, $length, "\0" x $length);
+            }
+        }
+        exit 2 unless length($machine);
+        for ([$copy, $text], [$code, $machine]) {
+            open(my $out, ">:raw", $_->[0]) or die;
+            print {$out} $_->[1] or die;
+            close($out) or die;
+        }
+    ' "$1" "$2" "$3" 2> /dev/null; then
+        :
+    else
+        status=$?
+        [ "$status" -ne 2 ] || fail "could not read the $target machine code"
+        fail "$layout_failure"
+    fi
+    [ "$(wc -c < "$2" | tr -d '[:space:]')" = "$size" ] || fail "$layout_failure"
+}
+
 normalize() {
     sed -E 's/_/ /g; s/([a-z0-9])([A-Z])/\1 \2/g; s/([A-Z])([A-Z][a-z])/\1 \2/g; s/([A-Za-z])([0-9])/\1 \2/g; s/([0-9])([A-Za-z])/\1 \2/g' "$@"
 }
@@ -336,9 +404,24 @@ for i in 0 1; do
     arch=${arches[$i]}
     cargo build --release --locked -p radio --target "$target" --target-dir "$work/target" >&2 || fail "the $target build failed"
     bin="$work/target/$target/release/radio"
-    strip -S "$bin" > /dev/null 2>&1 || fail "could not strip the $target binary"
-    actual=$(lipo -archs "$bin" 2> /dev/null) || fail "could not read the $target architecture"
-    [ "$actual" = "$arch" ] || fail "the $target binary is not $arch"
+    if [ "$os" = Darwin ]; then
+        strip -S "$bin" > /dev/null 2>&1 || fail "could not strip the $target binary"
+        actual=$(lipo -archs "$bin" 2> /dev/null) || fail "could not read the $target architecture"
+        [ "$actual" = "$arch" ] || fail "the $target binary is not $arch"
+    else
+        "${target%%-*}-linux-gnu-strip" --strip-debug "$bin" > /dev/null 2>&1 || fail "could not strip the $target binary"
+        actual=$(perl -e '
+            open(my $in, "<:raw", $ARGV[0]) or die;
+            read($in, my $header, 64) == 64 or die;
+            close($in) or die;
+            die unless substr($header, 0, 4) eq "\x7fELF" && substr($header, 5, 2) eq "\x01\x01";
+            print unpack("v", substr($header, 18, 2)) or die;
+        ' "$bin" 2> /dev/null) || fail "could not read the $target architecture"
+        case "$arch:$actual" in
+            x86_64:62|arm64:183) ;;
+            *) fail "the $target binary is not $arch" ;;
+        esac
+    fi
     for path in "$HOME" "$work" "$root"; do
         if grep -a -F -q -- "$path" "$bin" > /dev/null 2>&1; then
             fail "the $target binary holds a build path"
@@ -355,7 +438,11 @@ for i in 0 1; do
     fi
     # The copy's printable runs, tab, CR and LF counted as text; not strings -a, which skips Mach-O load commands and
     # __LINKEDIT. No runs fails closed.
-    partition "$bin" "$work/text-source" "$work/code"
+    if [ "$os" = Darwin ]; then
+        partition "$bin" "$work/text-source" "$work/code"
+    else
+        partition_elf "$bin" "$work/text-source" "$work/code"
+    fi
     tr '\t\r\n' '   ' < "$work/text-source" | grep -a -o -E '[[:print:]]{4,}' > "$work/strings" 2> /dev/null || fail "could not scan the $target binary"
     # Then the machine code's own runs, where tab, CR and LF break them; real code always has some, so none fails closed.
     grep -a -o -E '[[:print:]]{4,}' "$work/code" >> "$work/strings" 2> /dev/null || fail "could not read the $target machine code"
@@ -365,27 +452,33 @@ for i in 0 1; do
     # perl, since a real build's crate list is longer than macOS sed takes in one command.
     CRATE_NAMES=$crate_names perl -pe 's/Cs[0-9A-Za-z]{1,11}_(u?)($ENV{CRATE_NAMES})/ $1$2/g' < "$work/strings" 2> /dev/null | normalize > "$work/strings-normalized" 2> /dev/null || fail "could not scan the $target binary"
     check_terms "$work/normalized" "$work/strings-normalized"
-    codesign --force --sign - --identifier ai.awna.radio "$bin" > /dev/null 2>&1 || fail "could not sign the $target binary"
-    codesign --verify --strict "$bin" > /dev/null 2>&1 || fail "could not verify the $target signature"
+    if [ "$os" = Darwin ]; then
+        codesign --force --sign - --identifier ai.awna.radio "$bin" > /dev/null 2>&1 || fail "could not sign the $target binary"
+        codesign --verify --strict "$bin" > /dev/null 2>&1 || fail "could not verify the $target signature"
+    fi
 done
 
-# Both binaries have passed the scans and signature checks before packing.
+# Both binaries have passed the scans and any signature checks before packing.
 for i in 0 1; do
     target=${targets[$i]}
     arch=${arches[$i]}
     bin="$work/target/$target/release/radio"
-    folder="radio-$tag-macos-$arch"
+    folder="radio-$tag-$prefix-$arch"
     mkdir "$work/stage/$folder"
     chmod 755 "$work/stage/$folder"
     cp "$bin" "$work/stage/$folder/radio"
     chmod 755 "$work/stage/$folder/radio"
     cp "$work/src/LICENSE" "$work/stage/$folder/LICENSE"
     chmod 644 "$work/stage/$folder/LICENSE"
-    COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel --no-mac-metadata --no-xattrs \
-        -czf "$work/dist/$folder.tar.gz" -C "$work/stage" "$folder" > /dev/null 2>&1 || fail "could not pack the $target binary"
+    if [ "$os" = Darwin ]; then
+        tar_flags=(--uid 0 --gid 0 --uname root --gname wheel --no-mac-metadata --no-xattrs)
+    else
+        tar_flags=(--owner=0 --group=0 --numeric-owner --no-xattrs --no-acls)
+    fi
+    COPYFILE_DISABLE=1 tar "${tar_flags[@]}" -czf "$work/dist/$folder.tar.gz" -C "$work/stage" "$folder" > /dev/null 2>&1 || fail "could not pack the $target binary"
 done
 cd "$work/dist"
-shasum -a 256 "radio-$tag-macos-arm64.tar.gz" "radio-$tag-macos-x86_64.tar.gz" > SHA256SUMS 2> /dev/null || fail 'could not checksum the archives'
+shasum -a 256 "radio-$tag-$prefix-${arches[0]}.tar.gz" "radio-$tag-$prefix-${arches[1]}.tar.gz" > SHA256SUMS 2> /dev/null || fail 'could not checksum the archives'
 shasum -a 256 -c SHA256SUMS > /dev/null 2>&1 || fail 'archive checksums differ'
 out="$root/target/release-dist/$tag"
 mkdir -p "$(dirname "$out")"
@@ -394,8 +487,12 @@ mkdir -p "$out"
 cp -p "$work/dist/"* "$out/"
 cd "$root"
 if [ "$publish" -eq 0 ]; then
-    printf 'release: built %s in %s\n  radio-%s-macos-arm64.tar.gz\n  radio-%s-macos-x86_64.tar.gz\n  SHA256SUMS\n' "$tag" "$out" "$tag" "$tag"
-    printf 'release: to publish it, run: bash scripts/release.sh %s --publish\n' "$tag"
+    printf 'release: built %s in %s\n  radio-%s-%s-%s.tar.gz\n  radio-%s-%s-%s.tar.gz\n  SHA256SUMS\n' "$tag" "$out" "$tag" "$prefix" "${arches[0]}" "$tag" "$prefix" "${arches[1]}"
+    if [ "$os" = Darwin ]; then
+        printf 'release: to publish it, run: bash scripts/release.sh %s --publish\n' "$tag"
+    else
+        printf 'release: the Linux archives stay on this computer; publishing them is not built yet\n'
+    fi
     exit 0
 fi
 cat > "$work/notes.md" <<NOTES

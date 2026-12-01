@@ -13,6 +13,7 @@ export PATH="$tmp/bin:$PATH"
 term_title=Bramble'wick'
 printf '# invented terms\n\n  # comment\n%s  \r\n' "$term_title" > "$tmp/terms.txt"
 failed=0
+cases=0
 
 # Refuse any accidental remote lookup, including while testing the old script.
 cat > "$tmp/bin/git" <<'STUB'
@@ -39,6 +40,11 @@ for arg in "$@"; do
     fi
 done
 exec "$STUB_GIT" "$@"
+STUB
+cat > "$tmp/bin/uname" <<'STUB'
+#!/usr/bin/env bash
+[ "${STUB_UNAME:-Darwin}" != fail ] || exit 1
+printf '%s\n' "${STUB_UNAME:-Darwin}"
 STUB
 cat > "$tmp/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
@@ -77,19 +83,62 @@ else
     case "$target" in
         aarch64-apple-darwin) arch=arm64 ;;
         x86_64-apple-darwin) arch=x86_64 ;;
+        x86_64-unknown-linux-gnu) arch=x86_64 ;;
+        aarch64-unknown-linux-gnu) arch=arm64 ;;
         *) exit 1 ;;
     esac
     mkdir -p "$dest/$target/release"
-    # The dots stand for the Mach-O header and load commands, so no other region starts inside them.
-    printf 'arch=%s\n%s\n%s\n' "$arch" ............................... "${STUB_BINARY_TEXT:-}" > "$dest/$target/release/radio"
-    if [ -n "${STUB_BINARY_TRIE:-}" ]; then
-        printf '\001%s\002\n' "$STUB_BINARY_TRIE" >> "$dest/$target/release/radio"
+    if [[ "$target" == *-unknown-linux-gnu ]]; then
+        perl -e '
+            use strict;
+            use warnings;
+            my $mode = $ENV{STUB_ELF} // "";
+            my $machine = $ENV{STUB_ELF_MACHINE} // ($ARGV[0] eq "x86_64" ? 62 : 183);
+            my $code = $ENV{STUB_BINARY_CODE} // "stub code";
+            my $text = $ENV{STUB_BINARY_TEXT} // "";
+            my $names = "\0.text\0.rodata\0.shstrtab\0";
+            my $data = "\0" x 64;
+            my @sections = ([0, 0, 0, 0, 0]);
+            push @sections, [1, 1, ($mode eq "noexec" ? 0 : 4), length($data), length($code)];
+            $data .= $code;
+            my $flags = $mode eq "execnote" ? 4 : $mode eq "compressed" ? 0x800 : 0;
+            push @sections, [7, ($mode eq "execnote" ? 7 : 1), $flags, length($data), length($text)];
+            $data .= $text;
+            push @sections, [15, 3, 0, length($data), length($names)];
+            $data .= $names;
+            if ($mode eq "twocode") {
+                my $next = "letters";
+                push @sections, [1, 1, 4, length($data), length($next)];
+                $data .= $next;
+            }
+            if ($mode eq "outside" || $mode eq "nobits") {
+                push @sections, [0, ($mode eq "nobits" ? 8 : 1), 0, 1048576, 1048576];
+            }
+            my $table = length($data);
+            for my $s (@sections) {
+                $data .= pack("V V Q< Q< Q< Q< V V Q< Q<", $s->[0], $s->[1], $s->[2], 0,
+                    $s->[3], $s->[4], 0, 0, 1, 0);
+            }
+            substr($data, 0, 64, pack("a16 v v V Q< Q< Q< V v v v v v v",
+                "\x7fELF" . pack("C3", ($mode eq "badclass" ? 1 : 2), 1, 1),
+                2, $machine, 1, 0, 0, $table, 0, 64, 0, 0, 64,
+                ($mode eq "shnum0" ? 0 : scalar @sections), 3));
+            $data = "not an ELF file" if $mode eq "notelf";
+            binmode STDOUT or die;
+            print $data or die;
+        ' "$arch" > "$dest/$target/release/radio"
+    else
+        # The dots stand for the Mach-O header and load commands, so no other region starts inside them.
+        printf 'arch=%s\n%s\n%s\n' "$arch" ............................... "${STUB_BINARY_TEXT:-}" > "$dest/$target/release/radio"
+        if [ -n "${STUB_BINARY_TRIE:-}" ]; then
+            printf '\001%s\002\n' "$STUB_BINARY_TRIE" >> "$dest/$target/release/radio"
+        fi
+        if [ -n "${STUB_REGION:-}" ]; then
+            printf '\001%s%s\002\n' "${STUB_REGION##*|}" "${STUB_REGION_AFTER:-}" >> "$dest/$target/release/radio"
+        fi
+        # Real machine code always holds some printable runs.
+        printf '\001%s\002\n' "${STUB_BINARY_CODE:-stub code}" >> "$dest/$target/release/radio"
     fi
-    if [ -n "${STUB_REGION:-}" ]; then
-        printf '\001%s%s\002\n' "${STUB_REGION##*|}" "${STUB_REGION_AFTER:-}" >> "$dest/$target/release/radio"
-    fi
-    # Real machine code always holds some printable runs.
-    printf '\001%s\002\n' "${STUB_BINARY_CODE:-stub code}" >> "$dest/$target/release/radio"
     printf '%s\n' "$dest" >> "$STUB_ROOT/calls/cargo-dirs"
     if [ "${STUB_EMBED_WORK:-0}" = 1 ]; then
         dirname "$dest" >> "$dest/$target/release/radio"
@@ -113,7 +162,11 @@ cat > "$tmp/bin/rustup" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$STUB_ROOT/calls/rustup"
-printf '%s\n' "${STUB_TARGETS-aarch64-apple-darwin x86_64-apple-darwin}" | tr ' ' '\n'
+targets='aarch64-apple-darwin x86_64-apple-darwin'
+if [ "${STUB_UNAME:-}" = Linux ]; then
+    targets='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu'
+fi
+printf '%s\n' "${STUB_TARGETS-$targets}" | tr ' ' '\n'
 STUB
 cat > "$tmp/bin/lipo" <<'STUB'
 #!/usr/bin/env bash
@@ -140,6 +193,15 @@ sed '/^debugmap=/d' "$2" > "$STUB_ROOT/stripped"
 cat "$STUB_ROOT/stripped" > "$2"
 chmod 755 "$2"
 STUB
+for arch in x86_64 aarch64; do
+    cat > "$tmp/bin/$arch-linux-gnu-strip" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\n' "${0##*/}" "$*" >> "$STUB_ROOT/calls/linux-strip"
+[ "$#" -eq 2 ] && [ "$1" = --strip-debug ] || exit 1
+[ "${STUB_STRIP_FAIL:-0}" != 1 ] || exit 1
+STUB
+done
 cat > "$tmp/bin/grep" <<'STUB'
 #!/usr/bin/env bash
 for arg in "$@"; do
@@ -374,6 +436,8 @@ fail() {
 
 new_case() {
     case_number=$1
+    cases=$((cases + 1))
+    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE
     repo="$tmp/case-$case_number"
     mkdir -p "$repo/scripts"
     rm -rf "$tmp/calls" "$tmp/server"
@@ -1164,7 +1228,112 @@ printf '%s\n' "$output" | grep -F -q 'the draft is still there: gh release delet
 grep -q '^release create ' "$tmp/calls/gh" || fail 'draft was not created'
 no_edit
 
+# Linux uses ELF fixtures and the real archive and checksum tools.
+new_case linux-build
+export STUB_UNAME=Linux
+expect 0 'release: the Linux archives stay on this computer; publishing them is not built yet' v0.1.0
+if [ -d "$out" ]; then
+    printf '%s\n' radio-v0.1.0-linux-x86_64.tar.gz radio-v0.1.0-linux-arm64.tar.gz SHA256SUMS | sort > "$tmp/expected"
+    (cd "$out" && find . -type f | sed 's|^./||' | sort) > "$tmp/actual"
+    cmp -s "$tmp/expected" "$tmp/actual" || fail 'Linux dist file names differ'
+    (cd "$out" && shasum -a 256 -c SHA256SUMS) > /dev/null 2>&1 || fail 'Linux checksums differ'
+    for arch in x86_64 arm64; do
+        folder="radio-v0.1.0-linux-$arch"
+        archive="$out/$folder.tar.gz"
+        printf '%s\n' "$output" | grep -F -q "$folder.tar.gz" || fail 'Linux archive absent from output'
+        printf '%s\n' "$folder/" "$folder/LICENSE" "$folder/radio" | sort > "$tmp/expected"
+        tar -tzf "$archive" | sort > "$tmp/actual"
+        cmp -s "$tmp/expected" "$tmp/actual" || fail 'Linux archive entries differ'
+        tar --numeric-owner -tvzf "$archive" > "$tmp/listing"
+        [ "$(grep -E -c '^[^[:space:]]+[[:space:]]+(0[[:space:]]+)?0[[:space:]/]+0[[:space:]]' "$tmp/listing")" -eq 3 ] || fail 'Linux archive owner differs'
+        grep -q "^drwxr-xr-x.*$folder/$" "$tmp/listing" || fail 'Linux folder mode differs'
+        grep -q "^-rwxr-xr-x.*$folder/radio$" "$tmp/listing" || fail 'Linux binary mode differs'
+        grep -q "^-rw-r--r--.*$folder/LICENSE$" "$tmp/listing" || fail 'Linux licence mode differs'
+    done
+else
+    fail 'Linux dist absent'
+fi
+for tool in codesign lipo otool; do
+    [ ! -f "$tmp/calls/$tool" ] || fail 'Linux called a macOS tool'
+done
+for arch in x86_64 aarch64; do
+    if [ ! -f "$tmp/calls/linux-strip" ] || [ "$(grep -c "^$arch-linux-gnu-strip --strip-debug " "$tmp/calls/linux-strip")" -ne 1 ]; then
+        fail 'Linux strip arguments differ'
+    fi
+    grep -q "^build --release --locked -p radio --target $arch-unknown-linux-gnu --target-dir " "$tmp/calls/cargo" || fail 'Linux build flags differ'
+done
+if printf '%s\n' "$output" | grep -F -q -- --publish; then fail 'Linux suggested publishing'; fi
+
+new_case linux-publish
+export STUB_UNAME=Linux
+refused 1 '--publish runs on macOS; on Linux, build without it and keep the archives' v0.1.0 --publish
+no_build
+[ ! -f "$tmp/calls/green" ] || fail 'Linux publishing ran the release check'
+[ ! -f "$tmp/calls/gh" ] || fail 'Linux publishing called gh'
+
+for host in Plan9 fail; do
+    new_case "host-$host"
+    export STUB_UNAME=$host
+    refused 1 'releases are built on macOS or Linux' v0.1.0
+    no_build
+done
+
+new_case linux-private-text
+export STUB_UNAME=Linux STUB_BINARY_TEXT="value${term_title}disable"
+refused 1 'names a private term' v0.1.0
+
+new_case linux-code-tabs
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export STUB_UNAME=Linux RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE=$'abcd\tzqv\tefgh'
+expect 0 'release: built v0.1.0' v0.1.0
+
+new_case linux-code-run
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export STUB_UNAME=Linux RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE='call zqv now'
+refused 1 'names a private term' v0.1.0
+printf '%s\n' "$output" | grep -F -q zqv && fail 'output exposed a short private term'
+
+new_case linux-code-edges
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export STUB_UNAME=Linux STUB_ELF=twocode RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE='call zqv'
+refused 1 'names a private term' v0.1.0
+printf '%s\n' "$output" | grep -F -q zqv && fail 'output exposed a short private term'
+
+new_case linux-execnote
+export STUB_UNAME=Linux STUB_ELF=execnote STUB_BINARY_TEXT='plain note'
+refused 1 'could not read the x86_64-unknown-linux-gnu section headers' v0.1.0
+
+new_case linux-compressed
+export STUB_UNAME=Linux STUB_ELF=compressed STUB_BINARY_TEXT='plain bytes'
+refused 1 'could not read the x86_64-unknown-linux-gnu section headers' v0.1.0
+
+new_case linux-machine
+export STUB_UNAME=Linux STUB_ELF_MACHINE=183
+refused 1 'the x86_64-unknown-linux-gnu binary is not x86_64' v0.1.0
+
+for mode in notelf noexec outside shnum0 badclass nobits; do
+    new_case "linux-$mode"
+    export STUB_UNAME=Linux STUB_ELF=$mode
+    case "$mode" in
+        notelf) refused 1 'could not read the x86_64-unknown-linux-gnu architecture' v0.1.0 ;;
+        noexec) refused 1 'could not read the x86_64-unknown-linux-gnu machine code' v0.1.0 ;;
+        nobits) expect 0 'release: built v0.1.0' v0.1.0 ;;
+        *) refused 1 'could not read the x86_64-unknown-linux-gnu section headers' v0.1.0 ;;
+    esac
+done
+
+new_case linux-strip-failure
+export STUB_UNAME=Linux STUB_STRIP_FAIL=1
+refused 1 'could not strip the x86_64-unknown-linux-gnu binary' v0.1.0
+
+new_case linux-missing-strip
+export STUB_UNAME=Linux
+mv "$tmp/bin/aarch64-linux-gnu-strip" "$tmp/strip-saved"
+refused 1 'aarch64-linux-gnu-strip is missing' v0.1.0
+no_build
+mv "$tmp/strip-saved" "$tmp/bin/aarch64-linux-gnu-strip"
+
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
-printf 'release_test: all passed\n'
+printf 'release_test: all passed (%s cases)\n' "$cases"
