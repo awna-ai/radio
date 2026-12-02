@@ -894,7 +894,7 @@ fn independent_registries_spend_a_shared_token_only_once() {
 }
 
 #[test]
-fn removing_one_membership_keeps_a_member_of_another_network() {
+fn removing_one_membership_disconnects_but_still_allows_another_networks_member() {
     let f = Fixture::new();
     let member = iroh::SecretKey::generate();
     f.register(&[f.intro(&f.founder, &member, 1)]).unwrap();
@@ -908,7 +908,7 @@ fn removing_one_membership_keeps_a_member_of_another_network() {
         .registry
         .apply_records(&f.record.body.id, &[f.removal(&f.founder, &member, 2)], 100)
         .unwrap();
-    assert!(gone.is_empty());
+    assert_eq!(gone, vec![member.public()]);
     assert!(f.registry.allows(&member.public()));
 }
 

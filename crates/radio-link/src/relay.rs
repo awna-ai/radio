@@ -54,6 +54,12 @@ impl Limits {
         rate: NETWORK_RATE_DEFAULT,
     };
 
+    /// A network registered before caps keeps the old member ceiling.
+    pub const LEGACY: Self = Self {
+        members: MAX_MEMBERS as u32,
+        rate: NETWORK_RATE_DEFAULT,
+    };
+
     pub fn valid(self) -> bool {
         (1..=MAX_MEMBERS as u32).contains(&self.members)
             && (NETWORK_RATE_MIN..=NETWORK_RATE_MAX).contains(&self.rate)
@@ -144,6 +150,12 @@ struct Network {
     admissions: Vec<(String, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     inviters: BTreeMap<String, String>,
+}
+
+impl Network {
+    fn limits(&self) -> Limits {
+        self.limits.unwrap_or(Limits::LEGACY)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -516,7 +528,7 @@ impl Registry {
             };
             match Self::load(&folder, &name) {
                 Ok(data) => {
-                    state.budget(id, data.limits.unwrap_or(Limits::DEFAULT))?;
+                    state.budget(id, data.limits())?;
                     state.replace(id, Some(endpoint_set(data.members.iter())?));
                     state.data.insert(id.to_owned(), data);
                 }
@@ -577,7 +589,7 @@ impl Registry {
         let _folder_lock = FolderLock::acquire(&self.folder)?;
         self.write_file(network, &bytes)?;
         let mut state = self.state.write().map_err(|_| FOLDER)?;
-        state.budget(network, data.limits.unwrap_or(Limits::DEFAULT))?;
+        state.budget(network, data.limits())?;
         state.replace(network, Some(set));
         state.data.insert(network.to_owned(), data);
         drop(state);
@@ -673,8 +685,8 @@ impl Registry {
                     state
                         .data
                         .get(id)
-                        .and_then(|data| data.limits)
-                        .unwrap_or(Limits::DEFAULT),
+                        .map(Network::limits)
+                        .unwrap_or(Limits::LEGACY),
                 )
             })
             .collect()

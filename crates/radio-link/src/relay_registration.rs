@@ -9,7 +9,7 @@ use crate::{
 impl Network {
     pub(super) fn validate(&self) -> Result<(), String> {
         endpoint_set(self.members.iter()).map_err(|_| FOLDER)?;
-        let limits = self.limits.unwrap_or(Limits::DEFAULT);
+        let limits = self.limits();
         if !limits.valid() || self.members.len() > limits.members as usize {
             return Err(FOLDER.into());
         }
@@ -315,10 +315,7 @@ impl Registry {
                 },
                 true,
             ) {
-                Ok(Verdict::Add { .. })
-                    if data.members.len()
-                        >= data.limits.unwrap_or(Limits::DEFAULT).members as usize =>
-                {
+                Ok(Verdict::Add { .. }) if data.members.len() >= data.limits().members as usize => {
                     outcomes.push(RecordOutcome::Refused("the network is full"));
                 }
                 Ok(verdict) => {
@@ -365,7 +362,7 @@ impl Registry {
                 return Err(Refusal::BadRequest("the record names a removed computer"));
             }
             if !data.members.contains(&record.body.founder) {
-                if data.members.len() >= data.limits.unwrap_or(Limits::DEFAULT).members as usize {
+                if data.members.len() >= data.limits().members as usize {
                     return Err(Refusal::Forbidden("the network is full"));
                 }
                 data.members.insert(record.body.founder.clone());
@@ -410,7 +407,7 @@ impl Registry {
         let before = state.networks.get(id).cloned().unwrap_or_default();
         if let Some(data) = &data {
             state
-                .budget(id, data.limits.unwrap_or(Limits::DEFAULT))
+                .budget(id, data.limits())
                 .map_err(|_| Refusal::Folder)?;
         }
         state.replace(id, members);
@@ -419,7 +416,12 @@ impl Registry {
         }
         let mut gone: Vec<_> = before
             .into_iter()
-            .filter(|key| !state.counts.contains_key(key))
+            .filter(|key| {
+                state
+                    .networks
+                    .get(id)
+                    .is_none_or(|members| !members.contains(key))
+            })
             .collect();
         gone.sort();
         Ok(gone)

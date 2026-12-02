@@ -228,6 +228,74 @@ async fn http_removal_disconnects_an_active_member_and_denies_reconnect() {
     server.shutdown().await.unwrap();
 }
 #[tokio::test]
+async fn http_removal_disconnects_a_member_still_in_another_network() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let founder = iroh::SecretKey::generate();
+    let other_founder = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    let record = network(&founder);
+    let other_record = network(&other_founder);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let server = server(registry.clone(), Some(URL.into())).await;
+    let addr = server.http_addr().unwrap();
+    for (record, founder) in [(&record, &founder), (&other_record, &other_founder)] {
+        let token = registry
+            .mint_token(600, now, relay::Limits::DEFAULT)
+            .unwrap();
+        let body = serde_json::json!({
+            "token": token,
+            "proof": crate::network_rule::registration_proof(founder, URL, &record.body.id, &token),
+            "record": record,
+            "records": [record],
+            "history": [{"under": 0, "record": introduction(record, founder, &member, 1)}]
+        });
+        assert_eq!(
+            request(addr, "POST", "/radio/v1/networks", &body.to_string())
+                .await
+                .0,
+            201
+        );
+    }
+    let mut other_client = connect(addr, other_founder.clone()).await.unwrap();
+    let mut member_client = connect(addr, member.clone()).await.unwrap();
+    relayed_datagram(
+        &mut other_client,
+        &mut member_client,
+        other_founder.public(),
+        member.public(),
+    )
+    .await;
+    let body = serde_json::json!({"records": [removal(&record, &founder, &member, 2)]});
+    let result = request(
+        addr,
+        "POST",
+        &format!("/radio/v1/networks/{}/records", record.body.id),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (200, "{\"results\":[\"applied\"]}")
+    );
+    assert!(registry.allows(&member.public()));
+    assert_closed(&mut member_client).await;
+    let mut reconnected = connect(addr, member.clone()).await.unwrap();
+    relayed_datagram(
+        &mut reconnected,
+        &mut other_client,
+        member.public(),
+        other_founder.public(),
+    )
+    .await;
+    drop((other_client, member_client, reconnected));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn dropping_the_relay_disconnects_every_network_member() {
     let temp = Temp::new();
     let registry = temp.registry();

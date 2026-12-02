@@ -83,7 +83,7 @@ fn networks_stay_apart() {
     registry.admit(&net(2), &[b.public().to_string()]).unwrap();
     assert_eq!(
         registry.networks(),
-        vec![(net(1), 2, Limits::DEFAULT), (net(2), 1, Limits::DEFAULT)]
+        vec![(net(1), 2, Limits::LEGACY), (net(2), 1, Limits::LEGACY)]
     );
     assert!(registry.remove(&net(1)).unwrap());
     assert!(!registry.allows(&a.public()));
@@ -91,7 +91,7 @@ fn networks_stay_apart() {
     registry.admit(&net(2), &[]).unwrap();
     assert!(!registry.allows(&b.public()));
     assert!(!registry.remove(&net(1)).unwrap());
-    assert_eq!(registry.networks(), vec![(net(2), 0, Limits::DEFAULT)]);
+    assert_eq!(registry.networks(), vec![(net(2), 0, Limits::LEGACY)]);
 }
 #[test]
 fn the_registry_survives_a_reopen() {
@@ -107,7 +107,7 @@ fn the_registry_survives_a_reopen() {
     assert!(reopened.allows(&member.public()));
     assert_eq!(
         reopened.networks(),
-        vec![(net(1), 1, Limits::DEFAULT), (net(2), 1, Limits::DEFAULT)]
+        vec![(net(1), 1, Limits::LEGACY), (net(2), 1, Limits::LEGACY)]
     );
     for (path, mode) in [
         (temp.0.clone(), 0o700),
@@ -262,7 +262,7 @@ fn a_failed_write_preserves_admitted_members() {
     assert!(result.is_err());
     assert!(registry.allows(&member));
     assert!(!registry.allows(&replacement));
-    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::DEFAULT)]);
+    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::LEGACY)]);
     assert!(temp.registry().allows(&member));
 }
 
@@ -447,7 +447,7 @@ fn a_failed_folder_sync_after_rename_updates_memory() {
     assert!(temp.registry().allows(&replacement));
     assert!(!registry.allows(&member));
     assert!(registry.allows(&replacement));
-    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::DEFAULT)]);
+    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::LEGACY)]);
 }
 
 #[test]
@@ -1287,7 +1287,35 @@ async fn per_ip_cap_survives_upgrade_and_releases_closed_sockets() {
 }
 
 #[test]
-fn old_files_use_default_limits_and_invalid_limits_are_unreadable() {
+fn an_old_network_above_the_default_member_cap_still_loads() {
+    let temp = Temp::new();
+    let members: Vec<_> = (0..1001).map(|_| key().public().to_string()).collect();
+    temp.write(
+        &format!("{}.json", net(1)),
+        &serde_json::to_vec(&serde_json::json!({"members": members})).unwrap(),
+        0o600,
+    );
+    let registry = temp.registry();
+    assert!(
+        registry.unreadable().is_empty(),
+        "the old network must load"
+    );
+    assert!(registry.allows(&members[0].parse().unwrap()));
+    assert_eq!(
+        registry.networks(),
+        vec![(
+            net(1),
+            1001,
+            Limits {
+                members: 250_000,
+                rate: NETWORK_RATE_DEFAULT
+            }
+        )]
+    );
+}
+
+#[test]
+fn old_files_use_legacy_limits_and_invalid_limits_are_unreadable() {
     let temp = Temp::new();
     temp.write(&format!("{}.json", net(1)), b"{\"members\":[]}", 0o600);
     temp.write(
@@ -1300,7 +1328,7 @@ fn old_files_use_default_limits_and_invalid_limits_are_unreadable() {
         0o600,
     );
     let registry = temp.registry();
-    assert_eq!(registry.networks(), vec![(net(1), 0, Limits::DEFAULT)]);
+    assert_eq!(registry.networks(), vec![(net(1), 0, Limits::LEGACY)]);
     assert_eq!(registry.live_tokens(100), Ok(1));
     for limits in [
         "{\"members\":0,\"rate\":65536}",
