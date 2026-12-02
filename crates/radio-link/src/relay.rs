@@ -54,7 +54,8 @@ impl Limits {
         rate: NETWORK_RATE_DEFAULT,
     };
 
-    /// A network registered before caps keeps the old member ceiling.
+    /// A network without stored limits (one registered before caps, or written by
+    /// `Registry::admit`) keeps the old member ceiling.
     pub const LEGACY: Self = Self {
         members: MAX_MEMBERS as u32,
         rate: NETWORK_RATE_DEFAULT,
