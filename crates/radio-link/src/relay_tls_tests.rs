@@ -214,13 +214,21 @@ async fn a_slow_reader_bounds_pending_output() {
     deadline(async {
         let (mut server, _client) = pair().await;
         let data = payload(16 * 1024);
+        let mut completed = 0;
+        let limit = 64 * 1024 * 1024 / data.len();
         let result = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
+            for _ in 0..limit {
                 server.write_all(&data).await.unwrap();
+                completed += 1;
+                tokio::task::yield_now().await;
             }
         })
         .await;
-        assert!(result.is_err());
+        assert!(
+            result.is_err(),
+            "all writes completed without back pressure"
+        );
+        assert!(completed < limit);
         let bound = MAX_PENDING_WRITE + 16 * 1024 + 1024;
         assert!(server.held() <= bound, "held {} bytes", server.held());
     })
@@ -612,4 +620,100 @@ fn engine_filled_buffers_do_not_skip_pending_control_records() {
         assert_eq!(step, Step::Done);
     }
     assert_eq!(buf.filled(), b"beforeafter");
+}
+
+#[test]
+fn engine_kept_tail_has_no_spare_capacity() {
+    let (mut server, mut client) = engine_pair();
+    let data = payload(1000);
+    client.writer().write_all(&data).unwrap();
+    let record = client_output(&mut client);
+    let half = record.len() / 2;
+    server.append(&record[..half]).unwrap();
+    server
+        .process_incoming(&mut ReadBuf::new(&mut [0; 1000]), Operation::Read)
+        .unwrap();
+    let mut delivery = record[half..].to_vec();
+    for _ in 0..4 {
+        client.writer().write_all(&data).unwrap();
+        delivery.extend(client_output(&mut client));
+    }
+    let end = delivery.len() - (record.len() - half);
+    server.append(&delivery[..end]).unwrap();
+    assert_eq!(engine_read(&mut server, 1000, 4000), data.repeat(4));
+    assert_eq!(server.incoming.len(), half);
+    assert!(server.incoming.len() < record.len());
+    assert_eq!(server.incoming.capacity(), server.incoming.len());
+    server.append(&delivery[end..]).unwrap();
+    assert_eq!(engine_read(&mut server, 1000, 1000), data);
+    assert_eq!(
+        server.incoming.capacity() + server.plain.capacity() + server.outgoing.capacity(),
+        0
+    );
+}
+
+#[test]
+fn engine_many_tiny_records_fill_one_read_in_order() {
+    let (mut server, mut client) = engine_pair();
+    let data = payload(500);
+    let mut delivery = Vec::new();
+    for byte in &data {
+        client.writer().write_all(&[*byte]).unwrap();
+        delivery.extend(client_output(&mut client));
+    }
+    server.append(&delivery).unwrap();
+    let mut storage = [0; 16 * 1024];
+    let mut buf = ReadBuf::new(&mut storage);
+    server.process_incoming(&mut buf, Operation::Read).unwrap();
+    assert_eq!(buf.filled(), data);
+    assert_eq!(server.incoming.capacity(), 0);
+    assert_eq!(server.plain.capacity(), 0);
+}
+
+#[tokio::test]
+async fn split_reads_do_not_take_the_writers_waker() {
+    let (server, client) = deadline(pair()).await;
+    let (mut server_read, mut server_write) = tokio::io::split(server);
+    let (mut client_read, mut client_write) = tokio::io::split(client);
+    let mut writer = tokio::spawn(async move {
+        let data = payload(2 * 1024 * 1024);
+        for chunk in data.chunks(64 * 1024) {
+            server_write.write_all(chunk).await.unwrap();
+        }
+        server_write.flush().await.unwrap();
+    });
+    let reader = tokio::spawn(async move {
+        loop {
+            server_read.read_exact(&mut [0; 64]).await.unwrap();
+        }
+    });
+    let sender = tokio::spawn(async move {
+        loop {
+            client_write.write_all(&[17; 64]).await.unwrap();
+            client_write.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let mut receiver = tokio::spawn(async move {
+        let expected = payload(2 * 1024 * 1024);
+        let mut received = Vec::new();
+        while received.len() < expected.len() {
+            let mut storage = [0; 16 * 1024];
+            let n = client_read.read(&mut storage).await.unwrap();
+            assert_ne!(n, 0);
+            received.extend_from_slice(&storage[..n]);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(received, expected);
+    });
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        (&mut writer).await.unwrap();
+        (&mut receiver).await.unwrap();
+    })
+    .await;
+    writer.abort();
+    receiver.abort();
+    reader.abort();
+    sender.abort();
+    result.expect("the split writer stalled");
 }

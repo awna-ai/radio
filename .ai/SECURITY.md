@@ -470,7 +470,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | A squatter with a live code can hold a name at the inviter it asked until an authorized removal. | An admitter's introduction still wins elsewhere over a pending stranger's request; accepted and blocked name holders remain protected. | Network join review, 2026-11-21. | Revisit when request expiry is built. |
 | There is no connection or per-IP cap; established members have no time limit. One connection that has not authenticated can hold up to about 1 MiB of partial frame plus 1 MiB of message for up to 30 s of TLS and HTTP plus 30 s of handshake. | The relay serves no one yet; TLS and HTTP serving, and upgraded authentication, each have a 30-second limit. Idle members hold no WebSocket read buffer. | Relay framing change, 2026-12-01. | Add a connection cap and a per-IP cap before the relay is public. |
 | A rate-limited client is not told that it is rate limited; its reads only slow down. | iroh-relay 1.3.0 keeps the client status field crate-private, so the custom stream cannot set it. | Relay framing change, 2026-12-01. | When the upstream status field has a public setter. |
-| The relay cannot check iroh's keying-material authentication. | Rustls's unbuffered connection has no exporter, so every member authenticates through the signed challenge: the same key proof, with one more round trip when connecting. | Unbuffered TLS change, 2026-12-01. | When the unbuffered connection offers an exporter. |
+| The relay cannot check iroh's keying-material authentication. | Rustls's unbuffered connection has no exporter, so every member authenticates through the signed challenge, with one more round trip when connecting. Unlike the exporter signature, the challenge signature is not bound to the TLS session. This adds no choice an attacker did not already have: iroh-relay always fell back to the challenge when the header was absent or its verification failed. | Unbuffered TLS change, 2026-12-01. | When the unbuffered connection offers an exporter. |
 | Unauthenticated pages identify the host as a Radio relay | the relay serves no one yet | relay step, 2026-11-21 | when the relay is public |
 | A denied connection or handshake failure leaves no record: the relay has no audit log, unlike the daemon | the relay serves no one yet | relay step, 2026-11-21 | the caps step |
 | A member removed from the registry stays admitted until the relay restarts or live disconnection is built | the registry is read once at startup, and the relay serves no one yet | relay step, 2026-11-21 | the next step disconnects removed members |
@@ -553,8 +553,11 @@ TLS uses rustls's unbuffered server connection, driven by the relay's own code. 
 untrusted-input surface: unconsumed TLS input stays below `MAX_INCOMING` (64 KiB plus a record of
 16 KiB + 256 + 5 bytes); reaching that bound fails the connection. At 64 KiB of pending encrypted
 output, writes wait before encrypting more, with at most one more record held. A connection that
-ends without `close_notify` is an error. Early data is refused. TLS uses a separate thread-shared
-read scratch buffer, and an idle member holds no TLS read buffer. Tests: `relay_ws_tests.rs`,
+ends without `close_notify` is an error. A write decrypts waiting records into `plain`, a held
+plaintext buffer of at most one socket read plus a partial record (below `2 * MAX_RECORD`, or
+33,290 bytes), released when read. Early data is refused by rustls's default of no early data
+(the relay never enables it) and by the stream's refusal of early data records. TLS uses a separate
+thread-shared read scratch buffer, and an idle member holds no TLS read buffer. Tests: `relay_ws_tests.rs`,
 `relay_http_tests.rs` and `relay_tls_tests.rs`.
 The operator supplies the TLS certificate and key files; the key must be a regular file owned by
 this user with no group or other permissions when the relay starts. The relay reloads both files by
@@ -816,5 +819,4 @@ missing objects, and reads ref names.
 - 2026-12-01: Radio's tests run on Debian 13 (x86_64), and the README describes building it there and running it as a systemd user service. The install boundary says the Linux path is built and tested against a stand-in `systemctl`, with a run under a real user manager still owed. The Linux gaps whose revisit was "when Radio is built on Linux" are kept until a ready-built Linux download, and a gap records that linger runs Radio with no one logged in.
 - 2026-12-01: the release scan reads machine code only with its whole-word check, not split into words, after a chance match in an instruction's address offset refused a real build; the scan's gap says so.
 - 2026-12-01: the relay parses HTTP upgrades and WebSocket frames over the public stream seam, releases idle read buffers, bounds establishment time and applies the receive limit at the frame layer. The rate-limit status gap is recorded.
-
 - 2026-12-01: the relay drives unbuffered TLS with pooled reads, bounded pending input and output, truncation errors and no early data; member authentication uses the signed challenge because the unbuffered connection has no exporter.

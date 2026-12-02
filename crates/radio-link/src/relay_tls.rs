@@ -237,11 +237,15 @@ impl Session {
         loop {
             let (discard, step) = self.process(&mut input[consumed..], buf, operation)?;
             consumed += discard;
+            let delivered = matches!(operation, Operation::Read) && buf.filled().len() > filled;
+            if step == Step::Read && delivered {
+                return Ok((consumed, Step::Done));
+            }
             if step != Step::Continue {
                 return Ok((consumed, step));
             }
-            // A read should not wait for another record after delivering data.
-            if matches!(operation, Operation::Read) && buf.filled().len() > filled {
+            // Consume complete records until the caller is full or rustls needs more input.
+            if delivered && buf.remaining() == 0 {
                 return Ok((consumed, Step::Done));
             }
         }
@@ -253,7 +257,11 @@ impl Session {
         if let Ok((discard, _)) = &result {
             input.drain(..*discard);
         }
-        self.incoming = if input.is_empty() { Vec::new() } else { input };
+        self.incoming = if input.is_empty() {
+            Vec::new()
+        } else {
+            input.into_boxed_slice().into_vec()
+        };
         if result.is_err() {
             self.failed = true;
         }
@@ -275,10 +283,22 @@ impl TlsStream {
     }
 
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.drain_with(|socket, bytes| Pin::new(socket).poll_write(cx, bytes))
+    }
+
+    fn try_drain(&mut self) -> Poll<io::Result<()>> {
+        self.drain_with(|socket, bytes| match socket.try_write(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
+            result => Poll::Ready(result),
+        })
+    }
+
+    fn drain_with(
+        &mut self,
+        mut write: impl FnMut(&mut TcpStream, &[u8]) -> Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<()>> {
         while self.state.written < self.state.outgoing.len() {
-            let n = match Pin::new(&mut self.socket)
-                .poll_write(cx, &self.state.outgoing[self.state.written..])
-            {
+            let n = match write(&mut self.socket, &self.state.outgoing[self.state.written..]) {
                 Poll::Pending => {
                     if self.state.written > 0 {
                         self.state.outgoing.drain(..self.state.written);
@@ -348,7 +368,11 @@ impl TlsStream {
             match step {
                 Step::Done => return Poll::Ready(Ok(())),
                 Step::Continue => return Poll::Ready(Err(invalid())),
-                Step::Transmit => match self.drain(cx) {
+                Step::Transmit => match if matches!(op, Operation::Read) {
+                    self.try_drain()
+                } else {
+                    self.drain(cx)
+                } {
                     Poll::Ready(Ok(())) => step = self.state.process_incoming(buf, op)?,
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                     Poll::Pending if matches!(op, Operation::Read) => {
@@ -395,7 +419,7 @@ impl AsyncRead for TlsStream {
         if buf.filled().len() > filled {
             return Poll::Ready(Ok(()));
         }
-        if let Poll::Ready(Err(error)) = this.drain(cx) {
+        if let Poll::Ready(Err(error)) = this.try_drain() {
             return this.fail(error);
         }
         if this.state.peer_closed {
