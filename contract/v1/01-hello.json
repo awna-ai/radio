@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 20
+      "minor": 21
     },
     "majors": [
       1
@@ -72,7 +72,8 @@
       "network_relay_add",
       "network_relay_remove",
       "network_relay_list",
-      "network_relay_weight"
+      "network_relay_weight",
+      "network_relay_known"
     ]
   },
   "exact": false
