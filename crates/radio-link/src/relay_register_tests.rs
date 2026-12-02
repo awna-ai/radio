@@ -634,6 +634,43 @@ fn stranger_batches_do_not_take_the_writer_lock() {
 }
 
 #[test]
+fn seen_records_do_not_get_stranger_batches_under_the_writer_lock() {
+    let f = Fixture::new();
+    let member = iroh::SecretKey::generate();
+    let old = f.intro(&f.founder, &member, 1);
+    f.register(std::slice::from_ref(&old)).unwrap();
+    let mut records = vec![old];
+    records.extend((0..255).map(|_| {
+        let stranger = iroh::SecretKey::generate();
+        f.removal(&stranger, &stranger, 1)
+    }));
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.writers.lock().unwrap();
+        panic!("poison the writer lock");
+    })
+    .join();
+    let refused = RecordOutcome::Refused("the signer is not accepted here");
+    let mut expected = vec![refused; 256];
+    expected[0] = RecordOutcome::Already;
+    assert_eq!(
+        f.registry.apply_records(&f.record.body.id, &records, 100),
+        Ok((expected, vec![]))
+    );
+}
+
+#[test]
+fn seen_leave_still_answers_already() {
+    let f = Fixture::new();
+    let leave = f.removal(&f.founder, &f.founder, 1);
+    assert_eq!(f.register(std::slice::from_ref(&leave)), Ok(0));
+    assert_eq!(
+        f.registry.apply_records(&f.record.body.id, &[leave], 100),
+        Ok((vec![RecordOutcome::Already], vec![]))
+    );
+}
+
+#[test]
 fn stranger_removals_do_not_reveal_tombstones() {
     let f = Fixture::new();
     let removed = iroh::SecretKey::generate();

@@ -263,18 +263,30 @@ impl Registry {
             // Every state-changing verdict needs a member signer when it applies.
             // The first record that could apply must therefore have a member signer
             // before the batch; batches with one still allow introduction chains.
-            if !records
-                .iter()
-                .zip(&prechecked)
-                .any(|(entry, result)| result.is_ok() && data.members.contains(entry.signer()))
-            {
+            // Seen records never change state: check_verified answers seen first,
+            // and seen only grows.
+            if !records.iter().zip(&prechecked).any(|(entry, result)| {
+                result.is_ok()
+                    && data.members.contains(entry.signer())
+                    && !data
+                        .seen
+                        .contains(&(entry.signer().to_owned(), entry.counter()))
+            }) {
                 return Ok((
                     prechecked
                         .into_iter()
-                        .map(|result| {
-                            RecordOutcome::Refused(
-                                result.err().unwrap_or("the signer is not accepted here"),
-                            )
+                        .zip(records)
+                        .map(|(result, entry)| {
+                            let seen = data
+                                .seen
+                                .contains(&(entry.signer().to_owned(), entry.counter()));
+                            match (result, seen) {
+                                (Err(phrase), _) => RecordOutcome::Refused(phrase),
+                                (Ok(()), true) => RecordOutcome::Already,
+                                (Ok(()), false) => {
+                                    RecordOutcome::Refused("the signer is not accepted here")
+                                }
+                            }
                         })
                         .collect(),
                     vec![],
