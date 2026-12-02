@@ -22,7 +22,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
@@ -1630,11 +1630,16 @@ async fn a_removal_kept_connection_refuses_and_then_closes() {
         }
     })
     .await;
+    let removed = Instant::now();
     assert!(bounded(peer.send_record(&removal)).await.is_err());
     assert!(peer.connection().close_reason().is_none());
-    timeout(Duration::from_secs(6), closed(peer.connection(), REFUSED))
+    timeout(Duration::from_secs(4), closed(peer.connection(), REFUSED))
         .await
         .expect("the refused connection stayed open");
+    assert!(
+        removed.elapsed() < Duration::from_secs(4),
+        "the refused connection closed late"
+    );
     stop(&[&founder, &member]).await;
 }
 
