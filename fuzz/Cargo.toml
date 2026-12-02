@@ -43,3 +43,8 @@ path = "fuzz_targets/network_code.rs"
 test = false
 doc = false
 bench = false
+
+# noq-proto 1.3.0 plus the fix that keeps a received close reason when a stateless
+# reset arrives while draining; dropped once a noq-proto release carries the fix.
+[patch.crates-io]
+noq-proto = { git = "https://github.com/awna-ai/noq", rev = "29acfe80c030770b83ce693df0f8572a918c8d63" }

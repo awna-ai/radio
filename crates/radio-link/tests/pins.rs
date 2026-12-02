@@ -1,3 +1,6 @@
+/// noq-proto comes from the fork that carries the draining-reset fix (`.ai/SECURITY.md`, supply chain).
+const NOQ_PROTO_SOURCE: &str = "git+https://github.com/awna-ai/noq?rev=29acfe80c030770b83ce693df0f8572a918c8d63#29acfe80c030770b83ce693df0f8572a918c8d63";
+
 fn packages(lock: &str) -> Vec<(&str, &str, Option<&str>, Option<&str>)> {
     lock.split("[[package]]")
         .skip(1)
@@ -38,6 +41,37 @@ fn transport_versions_and_features_are_pinned() {
             .map(|(_, version, _, _)| *version)
             .collect();
         assert_eq!(versions, ["1.3.0"], "{name}");
+    }
+    let sources: Vec<_> = packages
+        .iter()
+        .filter(|(name, _, _, _)| *name == "noq-proto")
+        .map(|(_, _, source, _)| *source)
+        .collect();
+    assert_eq!(
+        sources,
+        [Some(NOQ_PROTO_SOURCE)],
+        "noq-proto comes from the fork"
+    );
+    for name in [
+        "iroh",
+        "iroh-base",
+        "iroh-dns",
+        "iroh-relay",
+        "noq",
+        "noq-udp",
+    ] {
+        let sources: Vec<_> = packages
+            .iter()
+            .filter(|(package, _, _, _)| *package == name)
+            .map(|(_, _, source, _)| *source)
+            .collect();
+        assert_eq!(
+            sources,
+            [Some(
+                "registry+https://github.com/rust-lang/crates.io-index"
+            )],
+            "{name} comes from crates.io"
+        );
     }
     let versions: Vec<_> = packages
         .iter()

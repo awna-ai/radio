@@ -670,6 +670,16 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   generates a table in `OUT_DIR` from a file it ships. Four proc-macro crates come in: `async-trait`,
   `clap_derive`, and the rusticata parsers' `asn1-rs-derive` and `asn1-rs-impl`. Older majors now sit
   beside newer ones (`pem` 3 and 4, `hashbrown` 0.14 beside later ones, `nom` 7).
+- `noq-proto` 1.3.0 comes from `awna-ai/noq` at `29acfe80c030770b83ce693df0f8572a918c8d63`
+  (our public fork), tag `noq-v1.3.0` plus one commit with two hunks: `is_draining()` in
+  `connection/state.rs`; in `handle_packet`'s reset arm in `connection/mod.rs`, a stateless reset
+  while draining keeps the received close reason instead of replacing it with `Reset`. It is carried
+  for that bug, which made a refused join read as an unanswered one under load. Both lockfiles pin
+  it by commit through `[patch.crates-io]` in the root and `fuzz/` manifests, and `tests/pins.rs`
+  checks the source and that no other transport crate moved. It has no build script change and no
+  dependency change, and its license is unchanged (`MIT OR Apache-2.0`). The patch is dropped, and
+  the pin moved, once a `noq-proto` release has the fix (upstream issue
+  https://github.com/n0-computer/noq/issues/919).
 
 ## Known gaps and accepted risks
 
@@ -820,3 +830,4 @@ missing objects, and reads ref names.
 - 2026-12-01: the release scan reads machine code only with its whole-word check, not split into words, after a chance match in an instruction's address offset refused a real build; the scan's gap says so.
 - 2026-12-01: the relay parses HTTP upgrades and WebSocket frames over the public stream seam, releases idle read buffers, bounds establishment time and applies the receive limit at the frame layer. The rate-limit status gap is recorded.
 - 2026-12-01: the relay drives unbuffered TLS with pooled reads, bounded pending input and output, truncation errors and no early data; member authentication uses the signed challenge because the unbuffered connection has no exporter.
+- 2026-12-02: noq-proto 1.3.0 comes from a pinned public fork that carries a fix for a stateless reset replacing a received close reason; the supply-chain list and `tests/pins.rs` say so.

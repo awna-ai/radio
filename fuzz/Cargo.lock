@@ -1871,8 +1871,7 @@ dependencies = [
 [[package]]
 name = "noq-proto"
 version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c1e5b6fe668491eca022f745a0a9402585626c73a7b839b3424ace15d6a9c8f"
+source = "git+https://github.com/awna-ai/noq?rev=29acfe80c030770b83ce693df0f8572a918c8d63#29acfe80c030770b83ce693df0f8572a918c8d63"
 dependencies = [
  "aes-gcm",
  "bytes",
