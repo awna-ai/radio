@@ -1,3 +1,4 @@
+mod relay_ops;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
@@ -6,7 +7,9 @@ use radio_client::{
 };
 use radio_panels::TimeBox;
 use radio_rooms::{Author, OWNED, READ_MAX, RoomStore};
+use relay_ops::WaitingRelay;
 use std::{
+    collections::HashSet,
     fs,
     io::{Read, Write},
     net::IpAddr,
@@ -77,6 +80,9 @@ pub struct Server {
     pending_send: Option<Waiting>,
     waiting_sends: Arc<AtomicUsize>,
     pending_message: Option<WaitingMessage>,
+    pending_relay: Option<WaitingRelay>,
+    relay_changes: Arc<Mutex<HashSet<String>>>,
+    relay_transport: Arc<dyn radio_link::relay_client::RelayTransport>,
     waiting_messages: Arc<AtomicUsize>,
     handlers: Arc<dyn radio_link::handler::Handlers>,
     send_cap: usize,
@@ -110,6 +116,15 @@ impl Server {
     /// Sets the event log used by this server.
     pub fn with_log(mut self, log: Log) -> Self {
         self.log = log;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_relay_transport(
+        mut self,
+        transport: Arc<dyn radio_link::relay_client::RelayTransport>,
+    ) -> Self {
+        self.relay_transport = transport;
         self
     }
 
@@ -192,6 +207,9 @@ impl Server {
             pending_send: None,
             waiting_sends: Arc::new(AtomicUsize::new(0)),
             pending_message: None,
+            pending_relay: None,
+            relay_changes: Arc::new(Mutex::new(HashSet::new())),
+            relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
             waiting_messages: Arc::new(AtomicUsize::new(0)),
             handlers: Arc::new(radio_link::handler::NoHandlers),
             send_cap: 4,
@@ -445,6 +463,32 @@ impl Server {
             }
             response = failure("the message could not be started".into());
         }
+        let pending = self.pending_relay.take();
+        if let Some(waiting) = pending.filter(|_| response.ok) {
+            let log = self.log.clone();
+            let deadline = self.answer_deadline;
+            let worker_op = op.clone();
+            let spawned = stream.try_clone().and_then(|mut stream| {
+                std::thread::Builder::new().spawn(move || {
+                    let response = waiting
+                        .run()
+                        .unwrap_or_else(|error| failure(network_phrase(&error).to_owned()));
+                    answer(
+                        &mut stream,
+                        &response,
+                        &worker_op,
+                        wrong_uid,
+                        uid,
+                        &log,
+                        deadline,
+                    );
+                })
+            });
+            if spawned.is_ok() {
+                return;
+            }
+            response = failure("the relay change could not be started".into());
+        }
         answer(
             &mut stream,
             &response,
@@ -531,6 +575,9 @@ impl Server {
             | Request::NetworkCodeRevoke { .. }
             | Request::NetworkAdmitterAdd { .. }
             | Request::NetworkAdmitterRemove { .. }
+            | Request::NetworkRelayAdd { .. }
+            | Request::NetworkRelayRemove { .. }
+            | Request::NetworkRelayList { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
             | Request::NetworkForget { .. }
@@ -1269,6 +1316,19 @@ impl Server {
             Request::NetworkAdmitterRemove { network, computer } => {
                 return self.network_admitter_change(&network, &computer, false);
             }
+            Request::NetworkRelayAdd {
+                network,
+                url,
+                token,
+            } => {
+                return self.network_relay_add(&network, url, token);
+            }
+            Request::NetworkRelayRemove { network, url } => {
+                return self.network_relay_remove(&network, url);
+            }
+            Request::NetworkRelayList { network } => {
+                return self.network_relay_list(&network);
+            }
             Request::NetworkLeave { network } => {
                 let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
@@ -1351,6 +1411,10 @@ impl Server {
             self.link_dir.as_deref().ok_or("the link is not set up")?,
             id,
         )?;
+        Ok((self.network_store(id)?, key))
+    }
+
+    fn network_store(&self, id: &str) -> Result<radio_link::fleet_db::FleetDb, String> {
         let path = radio_link::fleet_db::network_store_path(
             self.fleet_db_path
                 .as_deref()
@@ -1360,8 +1424,7 @@ impl Server {
         if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return Err("no such network".into());
         }
-        let db = radio_link::fleet_db::FleetDb::open(&path)?;
-        Ok((db, key))
+        radio_link::fleet_db::FleetDb::open(&path).map_err(String::from)
     }
 
     fn network_admitter_change(
@@ -1374,6 +1437,7 @@ impl Server {
         if network.scope == "personal" {
             return Err("the personal network has no admitters yet".into());
         }
+        self.check_relay_change(id)?;
         let (mut db, key) = self.network_store_and_key(id)?;
         let record = if add {
             db.add_admitter(&key, computer)?
@@ -1780,6 +1844,7 @@ fn network_info(row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo
         version: None,
         founder: None,
         admitters: None,
+        relays: None,
     }
 }
 
@@ -1816,6 +1881,7 @@ fn twin_answer(
                         version: None,
                         founder: None,
                         admitters: None,
+                        relays: None,
                     })
             })
             .ok_or("no such network")?

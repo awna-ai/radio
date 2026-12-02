@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 18;
+pub const PROTOCOL_MINOR: u32 = 19;
 
-/// The ops major 1, minor 18 serves, in this order.
+/// The ops major 1, minor 19 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -69,11 +69,38 @@ pub const OPS: &[&str] = &[
     "network_computer_remove",
     "network_admitter_add",
     "network_admitter_remove",
+    "network_relay_add",
+    "network_relay_remove",
+    "network_relay_list",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
 /// The maximum answer line size is 8 MiB in bytes; 500 JSON-escaped messages of 4 KiB fit.
 pub const RESPONSE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// A relay registration secret, held only until its request finishes.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RelayToken(String);
+
+impl std::fmt::Debug for RelayToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RelayToken(..)")
+    }
+}
+
+impl From<String> for RelayToken {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl RelayToken {
+    /// Borrows the secret for the one registration request.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// An operation sent to the daemon; unknown request fields are refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -327,6 +354,16 @@ pub enum Request {
     NetworkAdmitterAdd { network: String, computer: String },
     /// Removes a computer's network key from a non-personal network's admitter list.
     NetworkAdmitterRemove { network: String, computer: String },
+    /// Registers the network on one relay using a token read from standard input by the CLI.
+    NetworkRelayAdd {
+        network: String,
+        url: String,
+        token: RelayToken,
+    },
+    /// Removes the relay from the network record and attempts to tell it.
+    NetworkRelayRemove { network: String, url: String },
+    /// Reads the network's relay list.
+    NetworkRelayList { network: String },
     /// Joins a personal network through a one-time code.
     NetworkJoin { code: String },
     /// Leaves the named network, retaining a non-personal network and its rooms as read only.
@@ -414,6 +451,9 @@ pub struct Response {
     /// The network named by the operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkInfo>,
+    /// Whether the removed relay confirmed the network is no longer registered there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_told: Option<bool>,
     /// The room's immutable network id, present only with network opt-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_network: Option<String>,
@@ -667,7 +707,7 @@ pub struct NetworkInfo {
     /// apps' sections. False until then; always false for personal and external networks.
     /// It never governs the personal network.
     pub work_together: bool,
-    /// The signed record's version, present for init, join and admitter changes.
+    /// The signed record's version, present for init, join, admitter changes and relay changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
     /// The founding computer's public link id, present only for init and join.
@@ -676,6 +716,9 @@ pub struct NetworkInfo {
     /// The current admitters' network keys, present only after an admitter add or remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitters: Option<Vec<String>>,
+    /// The current relays, present after a relay add, remove or list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<String>>,
 }
 
 /// An open join code returned without its secret.
@@ -745,7 +788,7 @@ mod tests {
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 18);
+        assert_eq!(PROTOCOL_MINOR, 19);
         assert_eq!(
             &OPS[39..],
             &[
@@ -764,7 +807,10 @@ mod tests {
                 "network_computer_trust",
                 "network_computer_remove",
                 "network_admitter_add",
-                "network_admitter_remove"
+                "network_admitter_remove",
+                "network_relay_add",
+                "network_relay_remove",
+                "network_relay_list"
             ]
         );
     }
@@ -819,7 +865,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 18);
+        assert_eq!(PROTOCOL_MINOR, 19);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -856,7 +902,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 18);
+        assert_eq!(PROTOCOL_MINOR, 19);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -884,7 +930,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 18);
+        assert_eq!(PROTOCOL_MINOR, 19);
         assert_eq!(
             &OPS[20..23],
             &[

@@ -15,6 +15,7 @@ pub mod membership;
 pub mod network_rule;
 pub mod node;
 mod peers;
+pub mod relay_client;
 pub use peers::{KeptPeer, KeptState};
 pub mod sim;
 pub mod status;

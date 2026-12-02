@@ -3,6 +3,7 @@ use crate::{
     fleet::{self, FleetRecord},
     membership::SignedRecord,
     network_rule::{self, NetworkView, Verdict},
+    relay_client::RELAY_HISTORY_MAX,
 };
 
 impl Network {
@@ -181,7 +182,7 @@ impl Registry {
         {
             return Err(Refusal::Conflict);
         }
-        if history.len() > 4096 {
+        if history.len() > RELAY_HISTORY_MAX {
             return Err(Refusal::BadRequest("the history is too long"));
         }
         let replayed = network_rule::replay(record, history).map_err(|phrase| {

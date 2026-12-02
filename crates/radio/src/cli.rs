@@ -86,6 +86,9 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "code", "revoke", rest @ ..] => ("network_code_revoke", 2, rest, &[]),
         ["network", "admitter", "add", rest @ ..] => ("network_admitter_add", 2, rest, &[]),
         ["network", "admitter", "remove", rest @ ..] => ("network_admitter_remove", 2, rest, &[]),
+        ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &[]),
+        ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
+        ["network", "relay", "list", rest @ ..] => ("network_relay_list", 1, rest, &[]),
         ["network", "computer", "list", rest @ ..] => ("network_computer_list", 1, rest, &[]),
         ["network", "computer", "accept", rest @ ..] => ("network_computer_accept", 2, rest, &[]),
         ["network", "computer", "block", rest @ ..] => ("network_computer_block", 2, rest, &[]),
@@ -271,6 +274,21 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_admitter_remove" => Request::NetworkAdmitterRemove {
             network: positionals[0].into(),
             computer: positionals[1].into(),
+        },
+        "network_relay_add" => {
+            body = Some(BodySource::File("-".into()));
+            Request::NetworkRelayAdd {
+                network: positionals[0].into(),
+                url: positionals[1].into(),
+                token: String::new().into(),
+            }
+        }
+        "network_relay_remove" => Request::NetworkRelayRemove {
+            network: positionals[0].into(),
+            url: positionals[1].into(),
+        },
+        "network_relay_list" => Request::NetworkRelayList {
+            network: positionals[0].into(),
         },
         "network_join" => {
             body = Some(BodySource::File("-".into()));
@@ -500,6 +518,16 @@ impl Command {
                     body: destination, ..
                 } => *destination = body,
                 Request::Resign { section, .. } => *section = Some(body),
+                Request::NetworkRelayAdd { token, .. } => {
+                    let value = body.trim();
+                    if value.is_empty() || value.contains(['\r', '\n']) {
+                        return Err((
+                            2,
+                            "radio: read one relay token line on standard input".into(),
+                        ));
+                    }
+                    *token = value.to_owned().into();
+                }
                 Request::Join { code } | Request::NetworkJoin { code } => {
                     let body = body
                         .strip_suffix("\r\n")

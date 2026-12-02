@@ -1,0 +1,489 @@
+use super::*;
+use crate::{fleet, membership};
+use std::sync::Mutex;
+const URL: &str = "https://relay.example/base/";
+struct Answer {
+    status: u16,
+    body: Vec<u8>,
+    calls: Mutex<Vec<(RelayMethod, String, Vec<u8>)>>,
+}
+impl Answer {
+    fn new(status: u16, body: &[u8]) -> Self {
+        Self {
+            status,
+            body: body.to_vec(),
+            calls: Mutex::new(vec![]),
+        }
+    }
+}
+impl RelayTransport for Answer {
+    fn send(
+        &self,
+        method: RelayMethod,
+        url: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), &'static str> {
+        self.calls.lock().unwrap().push((method, url.into(), body));
+        Ok((self.status, self.body.clone()))
+    }
+}
+struct NoSend;
+impl RelayTransport for NoSend {
+    fn send(&self, _: RelayMethod, _: &str, _: Vec<u8>) -> Result<(u16, Vec<u8>), &'static str> {
+        panic!("must refuse before sending")
+    }
+}
+fn record() -> fleet::FleetRecord {
+    fleet::found_network(
+        &iroh::SecretKey::generate(),
+        &fleet::new_network_id().unwrap(),
+        "garden",
+    )
+    .unwrap()
+    .0
+}
+#[test]
+fn register_maps_fixed_phrases_and_keeps_the_given_url() {
+    let record = record();
+    for (status, body, expected) in [
+        (
+            201,
+            br#"{"network":"registered","members":1}"#.as_slice(),
+            Ok(()),
+        ),
+        (
+            403,
+            b"not a live token".as_slice(),
+            Err("the relay did not take the token"),
+        ),
+        (
+            403,
+            b"not a live token\n".as_slice(),
+            Err("the relay refused the network"),
+        ),
+        (
+            409,
+            b"private relay words".as_slice(),
+            Err("the network is already on that relay"),
+        ),
+        (
+            500,
+            b"private relay words".as_slice(),
+            Err("the relay refused the network"),
+        ),
+        (
+            201,
+            b"not json".as_slice(),
+            Err("the relay's answer is not understood"),
+        ),
+    ] {
+        let transport = Answer::new(status, body);
+        assert_eq!(
+            register(&transport, URL, "test-token", &record, &[], "proof"),
+            expected
+        );
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, "https://relay.example/base/radio/v1/networks");
+        assert!(matches!(calls[0].0, RelayMethod::Post));
+        let body: serde_json::Value = serde_json::from_slice(&calls[0].2).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"token":"test-token", "proof":"proof", "record":record,"history":[]})
+        );
+    }
+}
+#[test]
+fn update_maps_registration_state_without_relay_text() {
+    let record = record();
+    for (status, body, expected) in [
+        (200, br#"{"registered":false}"#.as_slice(), Ok(false)),
+        (200, br#"{"registered":true}"#.as_slice(), Ok(true)),
+        (404, b"private relay words".as_slice(), Ok(false)),
+        (
+            500,
+            b"private relay words".as_slice(),
+            Err("the relay refused the record"),
+        ),
+        (
+            200,
+            b"not json".as_slice(),
+            Err("the relay's answer is not understood"),
+        ),
+        (
+            201,
+            br#"{"registered":false}"#.as_slice(),
+            Err("the relay refused the record"),
+        ),
+    ] {
+        let transport = Answer::new(status, body);
+        assert_eq!(update(&transport, URL, &record), expected);
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(
+            calls[0].1,
+            format!(
+                "https://relay.example/base/radio/v1/networks/{}",
+                record.body.id
+            )
+        );
+        assert!(matches!(calls[0].0, RelayMethod::Put));
+        assert_eq!(
+            serde_json::from_slice::<fleet::FleetRecord>(&calls[0].2).unwrap(),
+            record
+        );
+    }
+}
+#[test]
+fn registration_caps_refuse_before_transport() {
+    let mut record = record();
+    let key = iroh::SecretKey::generate();
+    let entry = membership::sign(
+        membership::RecordBody::Removal {
+            fleet: record.body.id.clone(),
+            signer: key.public().to_string(),
+            counter: 1,
+            subject: key.public().to_string(),
+        },
+        &key,
+    );
+    assert_eq!(
+        register(
+            &NoSend,
+            URL,
+            "test-token",
+            &record,
+            &vec![entry; RELAY_HISTORY_MAX + 1],
+            "proof"
+        ),
+        Err("the network's history is too large for a relay")
+    );
+    record.body.name = "x".repeat(REQUEST_BYTES_MAX);
+    assert_eq!(
+        register(&NoSend, URL, "test-token", &record, &[], "proof"),
+        Err("the network's history is too large for a relay")
+    );
+}
+#[test]
+fn real_transport_refuses_plain_http_before_connecting() {
+    assert_eq!(
+        HttpsTransport.send(RelayMethod::Post, "http://127.0.0.1:1", vec![]),
+        Err("not a relay address")
+    );
+}
+
+struct LoopbackTransport {
+    addr: std::net::SocketAddr,
+}
+impl RelayTransport for LoopbackTransport {
+    fn send(
+        &self,
+        method: RelayMethod,
+        url: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), &'static str> {
+        let url = url.replacen("https://relay.example", &format!("http://{}", self.addr), 1);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(send_http(method, &url, body))
+    }
+}
+fn local_answer(oversized: bool) {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        time::{Duration, Instant},
+    };
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let transport = LoopbackTransport {
+            addr: listener.local_addr().unwrap(),
+        };
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("no request arrived: {error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut content_type = false;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                content_type |= line.eq_ignore_ascii_case("content-type: application/json\r\n");
+            }
+            assert!(content_type);
+            if oversized {
+                let _ = socket.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        RELAY_ANSWER_MAX + 1
+                    )
+                    .as_bytes(),
+                );
+                let _ = socket.write_all(&vec![b'x'; RELAY_ANSWER_MAX + 1]);
+            } else {
+                socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://redirect.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let result = transport.send(RelayMethod::Post, "https://relay.example/", vec![]);
+        server.join().unwrap();
+        if oversized {
+            assert_eq!(result, Err("the relay's answer is too large"));
+        } else {
+            assert_eq!(result, Ok((302, vec![])));
+        }
+    }
+}
+
+#[test]
+fn transport_caps_answers() {
+    local_answer(true);
+}
+#[test]
+fn transport_never_follows_redirects() {
+    local_answer(false);
+}
+
+#[cfg(feature = "relay")]
+mod live {
+    use super::*;
+    use crate::{fleet_db::FleetDb, network_rule::registration_proof, relay};
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+    const ADDRESS: &str = "https://relay.example";
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    struct Fixture {
+        _temp: Temp,
+        registry: relay::Registry,
+        founder: iroh::SecretKey,
+        record: FleetRecord,
+        history: Vec<SignedRecord>,
+        store: FleetDb,
+        server: relay::RelayServer,
+    }
+    impl Fixture {
+        async fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "radio-relay-client-{}",
+                fleet::new_network_id().unwrap()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            let temp = Temp(path.clone());
+            let registry = relay::Registry::open(&path.join("relay")).unwrap();
+            let founder = iroh::SecretKey::generate();
+            let mut store = FleetDb::open(&path.join("store.db")).unwrap();
+            let id = fleet::new_network_id().unwrap();
+            let mut record = store
+                .found_network(&founder, &id, "garden", &path.join("recovery.key"))
+                .unwrap();
+            let member = iroh::SecretKey::generate();
+            let (code, _) = store
+                .create_network_code(&founder, None, None, None, 10.0)
+                .unwrap();
+            let consent =
+                membership::consent(&member, &id, &founder.public().to_string(), "maple", &[]);
+            store
+                .admit_network(
+                    &founder,
+                    "garden",
+                    &code,
+                    &member.public(),
+                    "maple",
+                    &[],
+                    &consent,
+                    10.0,
+                )
+                .unwrap();
+            store
+                .admit_accept(&founder, &member.public().to_string(), 11.0)
+                .unwrap();
+            record.body.relays = vec![ADDRESS.into()];
+            record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+            let history = store.relay_history().unwrap();
+            let server = relay::serve(
+                relay::RelayOptions {
+                    url: Some(ADDRESS.into()),
+                    http: "127.0.0.1:0".parse().unwrap(),
+                    tls: None,
+                },
+                registry.clone(),
+            )
+            .await
+            .unwrap();
+            Self {
+                _temp: temp,
+                registry,
+                founder,
+                record,
+                history,
+                store,
+                server,
+            }
+        }
+        fn token(&self) -> String {
+            self.registry.mint_token(600, now()).unwrap()
+        }
+        fn seed(&self, token: &str) {
+            self.registry
+                .register(
+                    ADDRESS,
+                    token,
+                    &self.record,
+                    &self.history,
+                    &registration_proof(&self.founder, ADDRESS, &self.record.body.id, token),
+                    now(),
+                )
+                .unwrap();
+        }
+        async fn register(&self, token: String) -> Result<(), &'static str> {
+            let addr = self.server.http_addr().unwrap();
+            let key = self.founder.clone();
+            let record = self.record.clone();
+            let history = self.history.clone();
+            tokio::task::spawn_blocking(move || {
+                register(
+                    &LoopbackTransport { addr },
+                    ADDRESS,
+                    &token,
+                    &record,
+                    &history,
+                    &registration_proof(&key, ADDRESS, &record.body.id, &token),
+                )
+            })
+            .await
+            .unwrap()
+        }
+    }
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+    #[tokio::test]
+    async fn founder_registers_store_history_with_exact_member_set() {
+        let fixture = Fixture::new().await;
+        assert_eq!(fixture.register(fixture.token()).await, Ok(()));
+        let expected: std::collections::BTreeSet<_> = fixture
+            .store
+            .computers()
+            .unwrap()
+            .into_iter()
+            .filter(|computer| computer.state == crate::fleet_db::State::Accepted)
+            .map(|computer| computer.key)
+            .chain([fixture.founder.public().to_string()])
+            .collect();
+        assert_eq!(
+            fixture.registry.networks(),
+            vec![(fixture.record.body.id.clone(), expected.len())]
+        );
+        for key in expected {
+            assert!(fixture.registry.allows(&key.parse().unwrap()));
+        }
+        fixture.server.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn spent_registration_token_gets_fixed_phrase() {
+        let fixture = Fixture::new().await;
+        let token = fixture.token();
+        fixture.seed(&token);
+        assert_eq!(
+            fixture.register(token).await,
+            Err("the relay did not take the token")
+        );
+        fixture.server.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn second_registration_gets_conflict_phrase() {
+        let fixture = Fixture::new().await;
+        fixture.seed(&fixture.token());
+        assert_eq!(
+            fixture.register(fixture.token()).await,
+            Err("the network is already on that relay")
+        );
+        fixture.server.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn relay_refusal_never_returns_the_relay_body() {
+        let mut fixture = Fixture::new().await;
+        fixture.record.body.relays.clear();
+        fixture.record = fleet::sign(
+            fixture.record.body.clone(),
+            fleet::Signer::Founder,
+            &fixture.founder,
+        );
+        assert_eq!(
+            fixture.register(fixture.token()).await,
+            Err("the relay refused the network")
+        );
+        fixture.server.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn update_unregisters_and_later_records_get_not_found() {
+        let fixture = Fixture::new().await;
+        fixture.seed(&fixture.token());
+        let mut record = fixture.record.clone();
+        record.body.relays.clear();
+        record.body.version += 1;
+        record = fleet::sign(record.body, fleet::Signer::Founder, &fixture.founder);
+        let addr = fixture.server.http_addr().unwrap();
+        assert_eq!(
+            tokio::task::spawn_blocking(move || update(
+                &LoopbackTransport { addr },
+                ADDRESS,
+                &record
+            ))
+            .await
+            .unwrap(),
+            Ok(false)
+        );
+        assert!(fixture.registry.networks().is_empty());
+        let id = fixture.record.body.id.clone();
+        let records = serde_json::to_vec(&serde_json::json!({"records": fixture.history})).unwrap();
+        let result = tokio::task::spawn_blocking(move || {
+            LoopbackTransport { addr }.send(
+                RelayMethod::Post,
+                &format!("{ADDRESS}/radio/v1/networks/{id}/records"),
+                records,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.0, 404);
+        fixture.server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn answer_reader_caps_bodies_at_exact_limit() {
+    for length in [RELAY_ANSWER_MAX - 1, RELAY_ANSWER_MAX, RELAY_ANSWER_MAX + 1] {
+        let answer = reqwest::Response::from(http::Response::new(vec![b'x'; length]));
+        let result = read_capped(answer).await;
+        if length > RELAY_ANSWER_MAX {
+            assert_eq!(result, Err("the relay's answer is too large"));
+        } else {
+            assert_eq!(result.unwrap().len(), length);
+        }
+    }
+}

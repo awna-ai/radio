@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn network_codes_minor_and_ops_are_available() {
-    assert_eq!(PROTOCOL_MINOR, 18);
+    assert_eq!(PROTOCOL_MINOR, 19);
     for op in ["network_admitter_add", "network_admitter_remove"] {
         assert!(OPS.contains(&op), "{op}");
     }
@@ -53,5 +53,49 @@ fn network_admitters_answer_round_trips_and_preserves_absence() {
         }
         let response: Response = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(response).unwrap(), value);
+    }
+}
+
+#[test]
+fn network_relay_requests_round_trip_without_debugging_the_token() {
+    let secret = "temporary-relay-secret";
+    for value in [
+        json!({"op":"network_relay_add","network":"garden","url":"https://relay.example","token":secret}),
+        json!({"op":"network_relay_remove","network":"garden","url":"https://relay.example"}),
+        json!({"op":"network_relay_list","network":"garden"}),
+    ] {
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert!(!format!("{request:?}").contains(secret));
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+        let mut extra = value;
+        extra["extra"] = true.into();
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+    for op in [
+        "network_relay_add",
+        "network_relay_remove",
+        "network_relay_list",
+    ] {
+        assert!(OPS.contains(&op));
+    }
+}
+
+#[test]
+fn network_relay_answers_preserve_lists_and_removal_outcomes() {
+    for relays in [None, Some(vec![]), Some(vec!["https://relay.example"])] {
+        for told in [None, Some(false), Some(true)] {
+            let mut value = json!({"ok":true,"network":{
+                "id":"garden","name":"garden","scope":"internal","state":"member",
+                "work_together":false,"version":2
+            }});
+            if let Some(ref relays) = relays {
+                value["network"]["relays"] = json!(relays);
+            }
+            if let Some(told) = told {
+                value["relay_told"] = json!(told);
+            }
+            let response: Response = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(response).unwrap(), value);
+        }
     }
 }

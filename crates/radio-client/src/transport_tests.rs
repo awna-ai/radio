@@ -164,3 +164,17 @@ fn scoped_network_ops_wait_for_deliveries() {
         assert_eq!(answer_wait(&request), Duration::from_secs(5));
     }
 }
+
+#[test]
+fn relay_changes_wait_a_minute_but_listing_does_not() {
+    for value in [
+        json!({"op":"network_relay_add","network":"garden","url":"https://relay.example","token":"temporary"}),
+        json!({"op":"network_relay_remove","network":"garden","url":"https://relay.example"}),
+    ] {
+        let request: Request = serde_json::from_value(value).unwrap();
+        assert_eq!(answer_wait(&request), Duration::from_secs(60));
+    }
+    let list: Request =
+        serde_json::from_value(json!({"op":"network_relay_list","network":"garden"})).unwrap();
+    assert_eq!(answer_wait(&list), Duration::from_secs(5));
+}

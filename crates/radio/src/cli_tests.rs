@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 18);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 19);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1683,6 +1683,82 @@ fn network_code_uses_and_admitter_commands_parse() {
             parse(&args(&[
                 "network", "code", "create", "garden", "--uses", uses
             ]))
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn network_relay_commands_read_the_token_only_from_standard_input() {
+    let secret = "temporary-relay-secret";
+    for input in [secret.to_owned(), format!("  {secret} \n")] {
+        let command = parse(&args(&[
+            "network",
+            "relay",
+            "add",
+            "garden",
+            "https://relay.example",
+        ]))
+        .unwrap();
+        assert_eq!(command.body, Some(BodySource::File("-".into())));
+        assert_eq!(
+            serde_json::to_value(command.resolve(input.as_bytes()).unwrap()).unwrap(),
+            serde_json::json!({"op":"network_relay_add","network":"garden","url":"https://relay.example","token":secret})
+        );
+    }
+    for (words, value) in [
+        (
+            vec![
+                "network",
+                "relay",
+                "remove",
+                "garden",
+                "https://relay.example",
+            ],
+            serde_json::json!({"op":"network_relay_remove","network":"garden","url":"https://relay.example"}),
+        ),
+        (
+            vec!["network", "relay", "list", "garden"],
+            serde_json::json!({"op":"network_relay_list","network":"garden"}),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
+            value
+        );
+    }
+    for words in [
+        vec![
+            "network",
+            "relay",
+            "add",
+            "garden",
+            "https://relay.example",
+            secret,
+        ],
+        vec![
+            "network",
+            "relay",
+            "add",
+            "garden",
+            "https://relay.example",
+            "--token",
+            secret,
+        ],
+    ] {
+        assert!(parse(&args(&words)).is_err());
+    }
+    for input in ["", "\n", "first\nsecond\n"] {
+        assert!(
+            parse(&args(&[
+                "network",
+                "relay",
+                "add",
+                "garden",
+                "https://relay.example"
+            ]))
+            .unwrap()
+            .resolve(input.as_bytes())
             .is_err()
         );
     }

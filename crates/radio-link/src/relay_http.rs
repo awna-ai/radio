@@ -1,4 +1,5 @@
 //! HTTP entry points for the relay's pooled WebSocket stream.
+use crate::relay_client::REQUEST_BYTES_MAX;
 use crate::relay_ws::WsStream;
 use http::{HeaderMap, Method, Response, StatusCode, header};
 use hyper::{body::Incoming, server::conn::http1::Builder as HttpBuilder, service::service_fn};
@@ -285,8 +286,6 @@ impl Ctx {
         }
     }
 }
-
-const REQUEST_BYTES_MAX: usize = 1_048_576;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

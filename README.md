@@ -329,9 +329,12 @@ answers as a missing one, and the left-network check is part of that op's room l
 | --- | --- |
 | **`id`** | This computer's link id: the public half of its key, 64 lowercase hex characters. The first call makes the key. |
 | **`network_init`** | Starts the person's network of computers by default. With `scope: internal` or `scope: external`, starts another network with its own key, store and recovery file. The recovery key is written once to a file: the person moves it into a password manager and deletes the file. |
-| **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints carry the network record's relays, which stay empty until the founder can set relays, in a later step. |
+| **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints carry the network record's relays, which the founder sets with the relay ops. |
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
+| **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use token, sent once and never stored. The answer includes the new `version` and `relays` (protocol minor 19). |
+| **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
+| **`network_relay_list`** | Any member reads the network's stored `relays`; these record changes reach other members once networks have endpoints (protocol minor 19). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
 | **`network_computer_accept`** | Lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. |
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
@@ -638,6 +641,9 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network code revoke <network> <id>` | `network_code_revoke` |
 | `radio network admitter add <network> <computer>` | `network_admitter_add` |
 | `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
+| `radio network relay add <network> <url>` (reads one token line on standard input) | `network_relay_add` (protocol minor 19) |
+| `radio network relay remove <network> <url>` | `network_relay_remove` (protocol minor 19) |
+| `radio network relay list <network>` | `network_relay_list` (protocol minor 19) |
 | `radio network computer list <network>` | `network_computer_list` |
 | `radio network computer accept <network> <computer>` | `network_computer_accept` |
 | `radio network computer block <network> <computer>` | `network_computer_block` |

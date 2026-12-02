@@ -1,0 +1,203 @@
+use super::*;
+use radio_client::{NetworkInfo, RelayToken};
+use radio_link::{
+    fleet::FleetRecord,
+    fleet_db::{FleetDb, network_store_path},
+    membership::SignedRecord,
+    relay_client::RelayTransport,
+};
+
+const STILL_RUNNING: &str = "a relay change for this network is still running";
+
+impl Server {
+    pub(super) fn check_relay_change(&self, id: &str) -> Result<(), String> {
+        if self
+            .relay_changes
+            .lock()
+            .map_err(|_| STILL_RUNNING)?
+            .contains(id)
+        {
+            return Err(STILL_RUNNING.into());
+        }
+        Ok(())
+    }
+
+    fn relay_network(&mut self, id: &str) -> Result<NetworkInfo, String> {
+        let network = self.require_member_network(id)?;
+        if network.scope == "personal" {
+            return Err("the personal network has no relays".into());
+        }
+        Ok(network)
+    }
+
+    fn relay_guard(&self, id: &str) -> Result<RelayGuard, String> {
+        let mut changes = self.relay_changes.lock().map_err(|_| STILL_RUNNING)?;
+        if !changes.insert(id.to_owned()) {
+            return Err(STILL_RUNNING.into());
+        }
+        Ok(RelayGuard {
+            id: id.to_owned(),
+            changes: self.relay_changes.clone(),
+        })
+    }
+
+    pub(super) fn network_relay_list(&mut self, id: &str) -> Result<Response, String> {
+        let mut network = self.relay_network(id)?;
+        let db = self.network_store(id)?;
+        let record = db.fleet()?.ok_or("no such network")?;
+        network.relays = Some(record.body.relays);
+        Ok(Response {
+            network: Some(network),
+            ..success()
+        })
+    }
+
+    pub(super) fn network_relay_add(
+        &mut self,
+        id: &str,
+        url: String,
+        token: RelayToken,
+    ) -> Result<Response, String> {
+        let network = self.relay_network(id)?;
+        self.check_relay_change(id)?;
+        let (db, key) = self.network_store_and_key(id)?;
+        let current = db.fleet()?.ok_or("no such network")?;
+        if key.public().to_string() != current.body.founder {
+            return Err("only the founder changes the network's record".into());
+        }
+        if !radio_link::code::relay_name(&url) {
+            return Err("not a relay address".into());
+        }
+        let mut relays = current.body.relays;
+        if relays.contains(&url) {
+            return Err("that relay is already in the network's record".into());
+        }
+        if relays.len() >= 8 {
+            return Err("a network names at most 8 relays".into());
+        }
+        relays.push(url.clone());
+        let record = db.relay_record(&key, relays)?;
+        let history = db.relay_history()?;
+        let proof = radio_link::network_rule::registration_proof(&key, &url, id, token.as_str());
+        radio_link::relay_client::check_registration(token.as_str(), &record, &history, &proof)?;
+        let path = network_store_path(
+            self.fleet_db_path
+                .as_deref()
+                .ok_or("the link is not set up")?,
+            id,
+        )?;
+        self.pending_relay = Some(WaitingRelay {
+            url,
+            record,
+            network,
+            transport: self.relay_transport.clone(),
+            _guard: self.relay_guard(id)?,
+            change: RelayChange::Add {
+                token,
+                history,
+                proof,
+                path,
+            },
+        });
+        Ok(success())
+    }
+
+    pub(super) fn network_relay_remove(
+        &mut self,
+        id: &str,
+        url: String,
+    ) -> Result<Response, String> {
+        let network = self.relay_network(id)?;
+        self.check_relay_change(id)?;
+        let (mut db, key) = self.network_store_and_key(id)?;
+        let current = db.fleet()?.ok_or("no such network")?;
+        if key.public().to_string() != current.body.founder {
+            return Err("only the founder changes the network's record".into());
+        }
+        let mut relays = current.body.relays;
+        let index = relays
+            .iter()
+            .position(|value| value == &url)
+            .ok_or("that relay is not in the network's record")?;
+        relays.remove(index);
+        let record = db.relay_record(&key, relays)?;
+        let guard = self.relay_guard(id)?;
+        db.store_record(&record)?;
+        self.pending_relay = Some(WaitingRelay {
+            url,
+            record,
+            network,
+            transport: self.relay_transport.clone(),
+            _guard: guard,
+            change: RelayChange::Remove,
+        });
+        Ok(success())
+    }
+}
+
+enum RelayChange {
+    Add {
+        token: RelayToken,
+        history: Vec<SignedRecord>,
+        proof: String,
+        path: PathBuf,
+    },
+    Remove,
+}
+
+pub(super) struct WaitingRelay {
+    url: String,
+    record: FleetRecord,
+    network: NetworkInfo,
+    transport: Arc<dyn RelayTransport>,
+    change: RelayChange,
+    _guard: RelayGuard,
+}
+
+impl WaitingRelay {
+    pub(super) fn run(mut self) -> Result<Response, String> {
+        let relay_told = match &self.change {
+            RelayChange::Add {
+                token,
+                history,
+                proof,
+                path,
+            } => {
+                radio_link::relay_client::register(
+                    self.transport.as_ref(),
+                    &self.url,
+                    token.as_str(),
+                    &self.record,
+                    history,
+                    proof,
+                )?;
+                let mut db = FleetDb::open(path)?;
+                db.store_record(&self.record)?;
+                None
+            }
+            RelayChange::Remove => Some(matches!(
+                radio_link::relay_client::update(self.transport.as_ref(), &self.url, &self.record),
+                Ok(false)
+            )),
+        };
+        self.network.version = Some(self.record.body.version);
+        self.network.relays = Some(self.record.body.relays.clone());
+        Ok(Response {
+            network: Some(self.network),
+            relay_told,
+            ..success()
+        })
+    }
+}
+
+struct RelayGuard {
+    id: String,
+    changes: Arc<Mutex<HashSet<String>>>,
+}
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        if let Ok(mut changes) = self.changes.lock() {
+            changes.remove(&self.id);
+        }
+    }
+}

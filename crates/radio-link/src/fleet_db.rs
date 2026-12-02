@@ -1964,6 +1964,37 @@ impl FleetDb {
         self.change_admitter(key, computer, false)
     }
 
+    /// Signs the next relay list without storing the record.
+    pub fn relay_record(
+        &self,
+        key: &iroh::SecretKey,
+        relays: Vec<String>,
+    ) -> Result<FleetRecord, &'static str> {
+        next_founder_record(&self.conn, key, |body| {
+            body.relays = relays;
+            Ok(())
+        })
+    }
+
+    /// Stores a newer record after checking it against the current record atomically.
+    pub fn store_record(&mut self, record: &FleetRecord) -> Result<(), &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        fleet::accept(Some(&current), record).map_err(|error| {
+            if error == "the fleet record is not newer" {
+                "the network's record changed meanwhile; try again"
+            } else {
+                error
+            }
+        })?;
+        check_record_relays(&tx, record, false)?;
+        write_fleet_record(&tx, record)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
     fn change_admitter(
         &mut self,
         key: &iroh::SecretKey,
@@ -1974,40 +2005,32 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
-        if key.public().to_string() != current.body.founder {
-            return Err("only the founder changes the network's record");
-        }
-        if fleet::public_key(computer).is_none() || computer == current.body.recovery {
-            return Err("not a computer key");
-        }
-        let mut body = current.body.clone();
-        if add {
-            if computer == body.founder {
-                return Err("the founder already admits");
+        let record = next_founder_record(&tx, key, |body| {
+            if fleet::public_key(computer).is_none() || computer == body.recovery {
+                return Err("not a computer key");
             }
-            if body.admitters.iter().any(|value| value == computer) {
-                return Err("already an admitter");
+            if add {
+                if computer == body.founder {
+                    return Err("the founder already admits");
+                }
+                if body.admitters.iter().any(|value| value == computer) {
+                    return Err("already an admitter");
+                }
+                if body.admitters.len() >= 64 {
+                    return Err("too many admitters; at most 64");
+                }
+                body.admitters.push(computer.to_owned());
+            } else {
+                let index = body
+                    .admitters
+                    .iter()
+                    .position(|value| value == computer)
+                    .ok_or("not an admitter")?;
+                body.admitters.remove(index);
             }
-            if body.admitters.len() >= 64 {
-                return Err("too many admitters; at most 64");
-            }
-            body.admitters.push(computer.to_owned());
-        } else {
-            let index = body
-                .admitters
-                .iter()
-                .position(|value| value == computer)
-                .ok_or("not an admitter")?;
-            body.admitters.remove(index);
-        }
-        body.version = body.version.checked_add(1).ok_or(WRITE)?;
-        let record = fleet::sign(body, fleet::Signer::Founder, key);
-        fleet::accept(Some(&current), &record)?;
-        check_record_relays(&tx, &record, false)?;
-        let text = serde_json::to_string(&record).map_err(|_| WRITE)?;
-        tx.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
-            .map_err(|_| WRITE)?;
+            Ok(())
+        })?;
+        write_fleet_record(&tx, &record)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(record)
     }
@@ -2729,6 +2752,31 @@ fn delete_computer(tx: &Transaction<'_>, key: &str) -> Result<(), &'static str> 
         .map_err(|_| WRITE)?;
     Ok(())
 }
+fn next_founder_record(
+    conn: &Connection,
+    key: &iroh::SecretKey,
+    change: impl FnOnce(&mut fleet::FleetBody) -> Result<(), &'static str>,
+) -> Result<FleetRecord, &'static str> {
+    let current = load_fleet(conn)?.ok_or("not in a fleet")?;
+    if key.public().to_string() != current.body.founder {
+        return Err("only the founder changes the network's record");
+    }
+    let mut body = current.body.clone();
+    change(&mut body)?;
+    body.version = body.version.checked_add(1).ok_or(WRITE)?;
+    let record = fleet::sign(body, fleet::Signer::Founder, key);
+    fleet::accept(Some(&current), &record)?;
+    check_record_relays(conn, &record, false)?;
+    Ok(record)
+}
+
+fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
+    let text = serde_json::to_string(record).map_err(|_| WRITE)?;
+    conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
+        .map_err(|_| WRITE)?;
+    Ok(())
+}
+
 fn check_record_relays(
     conn: &Connection,
     record: &FleetRecord,

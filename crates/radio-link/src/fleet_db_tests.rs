@@ -4814,6 +4814,85 @@ fn network_codes_validate_counts_and_daily_limit() {
 }
 
 #[test]
+fn relay_record_is_signed_next_record_without_storing_it() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let admitter = iroh::SecretKey::generate().public().to_string();
+    let before = db.add_admitter(&founder, &admitter).unwrap();
+    let relays = vec!["https://relay.example/path/".to_owned()];
+    let next = db.relay_record(&founder, relays.clone()).unwrap();
+    assert_eq!(db.fleet().unwrap(), Some(before.clone()));
+    assert_eq!(next.body.version, before.body.version + 1);
+    assert_eq!(next.body.relays, relays);
+    assert_eq!(next.body.admitters, vec![admitter]);
+    fleet::accept(Some(&before), &next).unwrap();
+    db.store_record(&next).unwrap();
+    assert_eq!(temp.open().fleet().unwrap(), Some(next));
+}
+
+#[test]
+fn relay_record_refuses_non_founders_and_invalid_relays_without_writes() {
+    let temp = Temp::new();
+    let (db, founder) = network_store(&temp);
+    let before = db.fleet().unwrap();
+    let other = iroh::SecretKey::generate();
+    assert_eq!(
+        db.relay_record(&other, vec!["https://relay.example".into()])
+            .err(),
+        Some("only the founder changes the network's record")
+    );
+    for relays in [
+        vec!["http://relay.example".into()],
+        vec!["https://relay.example".into(); 9],
+    ] {
+        assert_eq!(
+            db.relay_record(&founder, relays).err(),
+            Some("not a fleet record")
+        );
+    }
+    assert_eq!(db.fleet().unwrap(), before);
+}
+
+#[test]
+fn store_record_refuses_a_record_made_stale_by_another_writer() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let next = db
+        .relay_record(&founder, vec!["https://relay.example".into()])
+        .unwrap();
+    let current = temp
+        .open()
+        .add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        .unwrap();
+    assert_eq!(
+        db.store_record(&next),
+        Err("the network's record changed meanwhile; try again")
+    );
+    assert_eq!(db.fleet().unwrap(), Some(current));
+}
+
+#[test]
+fn relay_record_and_store_record_keep_personal_networks_without_relays() {
+    let temp = Temp::new();
+    let (mut db, founder) = temp.found();
+    let before = db.fleet().unwrap().unwrap();
+    assert_eq!(
+        db.relay_record(&founder, vec!["https://relay.example".into()])
+            .err(),
+        Some("the personal network has no relays")
+    );
+    let mut body = before.body.clone();
+    body.version += 1;
+    body.relays.push("https://relay.example".into());
+    let record = fleet::sign(body, fleet::Signer::Founder, &founder);
+    assert_eq!(
+        db.store_record(&record),
+        Err("the personal network has no relays")
+    );
+    assert_eq!(db.fleet().unwrap(), Some(before));
+}
+
+#[test]
 fn network_code_consumption_and_admitter_authority() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
