@@ -151,8 +151,9 @@ impl Registry {
         if !crate::relay_client::relay_token(token) {
             return Err(Refusal::Forbidden("not a live token"));
         }
-        if history.records.last() != Some(record)
-            || network_rule::check_chain(&history.records).is_err()
+        if history.records.is_empty()
+            || history.records.len() > network_rule::FLEET_RECORDS_MAX
+            || history.records.last() != Some(record)
         {
             return Err(Refusal::BadRequest("the history does not replay"));
         }

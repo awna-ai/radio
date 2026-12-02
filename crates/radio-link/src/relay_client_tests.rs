@@ -171,6 +171,23 @@ fn registration_caps_refuse_before_transport() {
         ),
         Err("the network's history is too large for a relay")
     );
+    let records = (1..=crate::network_rule::FLEET_RECORDS_MAX)
+        .map(|version| {
+            let mut body = record.body.clone();
+            body.version = version as u64;
+            crate::fleet::sign(body, crate::fleet::Signer::Founder, &key)
+        })
+        .collect();
+    let history = RelayHistory {
+        records,
+        history: vec![],
+    };
+    record.body.version = crate::network_rule::FLEET_RECORDS_MAX as u64 + 1;
+    record = crate::fleet::sign(record.body, crate::fleet::Signer::Founder, &key);
+    assert_eq!(
+        register(&NoSend, URL, "test-token", &record, &history, "proof"),
+        Err("the network's history is too large for a relay")
+    );
     record.body.name = "x".repeat(REQUEST_BYTES_MAX);
     assert_eq!(
         register(

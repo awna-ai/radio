@@ -3082,6 +3082,12 @@ fn next_founder_record(
 
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let old = load_fleet(conn)?.ok_or(READ)?;
+    let text = serde_json::to_string(record).map_err(|_| WRITE)?;
+    conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
+        .map_err(|_| WRITE)?;
+    if network_store(conn)? {
+        keep_fleet_record(conn, record)?;
+    }
     if is_founder_store(conn)? {
         for relay in &old.body.relays {
             if !record.body.relays.contains(relay) {
@@ -3098,12 +3104,6 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
                 conn.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
         }
-    }
-    let text = serde_json::to_string(record).map_err(|_| WRITE)?;
-    conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
-        .map_err(|_| WRITE)?;
-    if network_store(conn)? {
-        keep_fleet_record(conn, record)?;
     }
     Ok(())
 }

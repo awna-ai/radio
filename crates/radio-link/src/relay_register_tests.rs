@@ -539,6 +539,19 @@ fn token_checks_precede_record_history_and_conflict() {
         ),
         Err(Refusal::Forbidden("not a live token"))
     );
+    let mut invalid_chain = crate::relay_test_support::single_history(&f.record, &[]);
+    invalid_chain.records.insert(0, f.record.clone());
+    assert_eq!(
+        f.registry.register(
+            URL,
+            &bad,
+            &f.record,
+            &invalid_chain,
+            &registration_proof(&f.founder, URL, &f.record.body.id, &bad),
+            100,
+        ),
+        Err(Refusal::Forbidden("not a live token"))
+    );
     f.register(&[]).unwrap();
     assert_eq!(
         f.registry.register(
@@ -1267,7 +1280,20 @@ fn rejects_chain_case(case: usize) {
         2 => {
             records.pop();
         }
-        3 => records = vec![fixture.record.clone(); 1025],
+        3 => {
+            records = (1..=1025)
+                .map(|version| {
+                    let mut body = fixture.record.body.clone();
+                    body.version = version;
+                    fleet::sign(body, Signer::Founder, &fixture.founder)
+                })
+                .collect();
+            fixture.record = records.last().unwrap().clone();
+            assert_eq!(
+                network_rule::replay(&records, &[]).unwrap_err(),
+                "the history does not replay"
+            );
+        }
         4 => history.push((
             3,
             fixture.intro(&fixture.founder, &iroh::SecretKey::generate(), 1),
@@ -1339,4 +1365,41 @@ fn recovery_replays_old_founder_and_inserts_new_founder() {
     );
     assert!(f.registry.allows(&f.founder.public()));
     assert!(f.registry.allows(&member.public()));
+}
+
+#[test]
+fn proof_check_precedes_invalid_chain() {
+    let f = Fixture::new();
+    let token = f.registry.mint_token(60, 100).unwrap();
+    let mut history = crate::relay_test_support::single_history(&f.record, &[]);
+    history.records.insert(0, f.record.clone());
+    assert_eq!(
+        f.registry
+            .register(URL, &token, &f.record, &history, "", 100),
+        Err(Refusal::Forbidden("the registration is not the founder's"))
+    );
+    assert!(f.registry.networks().is_empty());
+    assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+}
+
+#[test]
+fn recovery_refuses_an_already_removed_founder() {
+    let mut f = Fixture::new();
+    let next_founder = iroh::SecretKey::generate();
+    let history = vec![
+        (0, f.intro(&f.founder, &next_founder, 1)),
+        (0, f.removal(&f.founder, &next_founder, 2)),
+    ];
+    let earlier = f.record.clone();
+    f.record.body.epoch += 1;
+    f.record.body.founder = next_founder.public().to_string();
+    f.record = fleet::sign(f.record.body.clone(), Signer::Recovery, &f.recovery);
+    f.founder = next_founder;
+    assert_eq!(
+        register_chain(&f, &[earlier, f.record.clone()], &history),
+        Err(Refusal::BadRequest("the history does not replay"))
+    );
+    assert!(f.registry.networks().is_empty());
+    assert!(!f.path.join(format!("{}.json", f.record.body.id)).exists());
+    assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
 }

@@ -512,3 +512,47 @@ fn open_existing_never_creates_a_missing_store() {
     assert!(FleetDb::open_existing(&path).is_err());
     assert!(!path.exists());
 }
+
+fn recovery_for_push(db: &FleetDb, founder: &iroh::SecretKey, next: &iroh::SecretKey) -> FleetRecord {
+    let recovery = iroh::SecretKey::generate();
+    let mut record = db.fleet().unwrap().unwrap();
+    record.body.recovery = recovery.public().to_string();
+    record = fleet::sign(record.body, fleet::Signer::Founder, founder);
+    set_network_record(db, &record);
+    record.body.epoch += 1;
+    record.body.founder = next.public().to_string();
+    fleet::sign(record.body, fleet::Signer::Recovery, &recovery)
+}
+
+#[test]
+fn recovery_new_founder_queues_the_record_for_every_relay() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    assert_eq!(count(&db, "relay_push"), 0);
+    let record = recovery_for_push(&db, &founder, &member);
+    db.store_record(&record).unwrap();
+    assert_eq!(count(&db, "relay_push"), 2);
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 2);
+    for relay in [RELAY, OTHER] {
+        assert_eq!(schedule(&db, relay), (true, 0, 0.0));
+        assert_eq!(
+            due.iter().find(|push| push.relay == relay).unwrap().record,
+            Some(record.clone())
+        );
+    }
+}
+
+#[test]
+fn recovery_old_founder_does_not_queue_the_record() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    let record = recovery_for_push(&db, &founder, &iroh::SecretKey::generate());
+    db.store_record(&record).unwrap();
+    for relay in [RELAY, OTHER] {
+        assert!(!schedule(&db, relay).0);
+    }
+    assert!(db.relay_push_due(20.0).unwrap().is_empty());
+}
