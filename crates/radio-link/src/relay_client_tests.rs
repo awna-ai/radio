@@ -321,6 +321,7 @@ mod live {
                 .admit_accept(&founder, &member.public().to_string(), 11.0)
                 .unwrap();
             record.body.relays = vec![ADDRESS.into()];
+            record.body.version += 1;
             record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
             let history = store.relay_history().unwrap();
             let server = relay::serve(
@@ -347,12 +348,14 @@ mod live {
             self.registry.mint_token(600, now()).unwrap()
         }
         fn seed(&self, token: &str) {
+            let history =
+                crate::relay_test_support::registration_history(&self.history, &self.record);
             self.registry
                 .register(
                     ADDRESS,
                     token,
                     &self.record,
-                    &self.history,
+                    &history,
                     &registration_proof(&self.founder, ADDRESS, &self.record.body.id, token),
                     now(),
                 )

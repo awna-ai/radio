@@ -423,6 +423,7 @@ async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses(
     let other = network(&founder);
     fs::write(temp.0.join(format!("{}.json", other.body.id)), b"broken").unwrap();
     body["record"] = serde_json::to_value(&other).unwrap();
+    body["records"] = serde_json::json!([other]);
     body["proof"] =
         crate::network_rule::registration_proof(&founder, URL, &other.body.id, &token).into();
     let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;

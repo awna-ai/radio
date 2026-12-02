@@ -145,6 +145,18 @@ pub(crate) mod network {
     }
 }
 
+#[cfg(feature = "relay")]
+pub(crate) fn registration_history(
+    history: &crate::network_rule::RelayHistory,
+    record: &crate::fleet::FleetRecord,
+) -> crate::network_rule::RelayHistory {
+    let mut history = history.clone();
+    if history.records.last() != Some(record) {
+        history.records.push(record.clone());
+    }
+    history
+}
+
 pub(crate) fn single_history(
     record: &crate::fleet::FleetRecord,
     history: &[crate::membership::SignedRecord],
