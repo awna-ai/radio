@@ -133,7 +133,7 @@ never an empty label or a leading or trailing hyphen; the last label starts with
 is never an IP address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
 spaces, `?`, `#` or `@`. Userinfo and IP literals are refused. `rj1.` and `rn1.` are distinct
 formats; joining a non-personal network comes in a later minor.
-Hints are empty today until a record can name relays, in a later step.
+Hints carry the network record's relays, which stay empty until the founder can set relays, in a later step.
 
 Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`
 and `the join code could not be made`.

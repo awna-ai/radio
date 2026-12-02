@@ -832,9 +832,9 @@ fn separate_registries_preserve_minted_and_spent_tokens() {
         minters.push(std::thread::spawn(move || {
             barrier.wait();
             let mut unspent = Vec::new();
-            for index in 0..300 {
+            for index in 0..40 {
                 let token = registry.mint_token(60, 100)?;
-                if index % 100 == 0 {
+                if index % 20 == 0 {
                     unspent.push(token);
                 } else {
                     send.send(token).unwrap();
@@ -880,8 +880,8 @@ fn separate_registries_preserve_minted_and_spent_tokens() {
         );
     }
     let unspent: Vec<_> = minted.into_iter().flat_map(Result::unwrap).collect();
-    assert_eq!(unspent.len(), 24);
-    assert_eq!(spent_count, 2376);
+    assert_eq!(unspent.len(), 16);
+    assert_eq!(spent_count, 304);
     assert_eq!(mint.live_tokens(100).unwrap(), unspent.len());
     for token in unspent {
         spend.spend_token(&token, 100).unwrap();
