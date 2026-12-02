@@ -35,11 +35,13 @@ impl RelayTransport for HttpsTransport {
         if !url.starts_with("https://") {
             return Err("not a relay address");
         }
-        tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| UNREACHABLE)?
-            .block_on(send_http(method, url, body))
+            .map_err(|_| UNREACHABLE)?;
+        let result = runtime.block_on(send_http(method, url, body));
+        runtime.shutdown_timeout(Duration::from_secs(1));
+        result
     }
 }
 
@@ -54,6 +56,7 @@ fn http_client() -> Result<reqwest::Client, &'static str> {
         ))
         .with_no_client_auth();
     reqwest::Client::builder()
+        .no_proxy()
         .tls_backend_preconfigured(tls)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -144,11 +147,8 @@ pub fn register(
     let body = serialized_registration(token, record, history, proof)?;
     let endpoint = format!("{}/radio/v1/networks", url.strip_suffix('/').unwrap_or(url));
     let (status, body) = transport.send(RelayMethod::Post, &endpoint, body)?;
-    if (200..300).contains(&status) {
-        serde_json::from_slice::<serde_json::Value>(&body).map_err(|_| NOT_UNDERSTOOD)?;
-        if status == 201 {
-            return Ok(());
-        }
+    if status == 201 {
+        return Ok(());
     }
     Err(match status {
         403 if body == b"not a live token" => "the relay did not take the token",

@@ -32,9 +32,13 @@ impl Server {
 
     fn relay_guard(&self, id: &str) -> Result<RelayGuard, String> {
         let mut changes = self.relay_changes.lock().map_err(|_| STILL_RUNNING)?;
-        if !changes.insert(id.to_owned()) {
+        if changes.contains(id) {
             return Err(STILL_RUNNING.into());
         }
+        if changes.len() >= 4 {
+            return Err("too many relay changes at once; try again".into());
+        }
+        changes.insert(id.to_owned());
         Ok(RelayGuard {
             id: id.to_owned(),
             changes: self.relay_changes.clone(),
@@ -58,6 +62,14 @@ impl Server {
         url: String,
         token: RelayToken,
     ) -> Result<Response, String> {
+        if !token.as_str().strip_prefix("rt1.").is_some_and(|secret| {
+            secret.len() == 64
+                && secret
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            return Err("not a relay token".into());
+        }
         let network = self.relay_network(id)?;
         self.check_relay_change(id)?;
         let (db, key) = self.network_store_and_key(id)?;
@@ -114,15 +126,20 @@ impl Server {
         if key.public().to_string() != current.body.founder {
             return Err("only the founder changes the network's record".into());
         }
-        let mut relays = current.body.relays;
-        let index = relays
-            .iter()
-            .position(|value| value == &url)
-            .ok_or("that relay is not in the network's record")?;
-        relays.remove(index);
-        let record = db.relay_record(&key, relays)?;
+        if !radio_link::code::relay_name(&url) {
+            return Err("not a relay address".into());
+        }
         let guard = self.relay_guard(id)?;
-        db.store_record(&record)?;
+        let record = if let Some(index) = current.body.relays.iter().position(|value| value == &url)
+        {
+            let mut relays = current.body.relays;
+            relays.remove(index);
+            let record = db.relay_record(&key, relays)?;
+            db.store_record(&record)?;
+            record
+        } else {
+            current
+        };
         self.pending_relay = Some(WaitingRelay {
             url,
             record,
@@ -171,6 +188,9 @@ impl WaitingRelay {
                     history,
                     proof,
                 )?;
+                if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+                    return Err("no such network".into());
+                }
                 let mut db = FleetDb::open(path)?;
                 db.store_record(&self.record)?;
                 None

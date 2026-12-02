@@ -1332,6 +1332,7 @@ impl Server {
             Request::NetworkLeave { network } => {
                 let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
+                    self.check_relay_change(&network)?;
                     // Scoped networks have no endpoint yet. Signing is best effort; the
                     // retained store and key are not required to leave the local index.
                     if let Ok((mut db, key)) = self.network_store_and_key(&network) {
@@ -1356,6 +1357,7 @@ impl Server {
                 if info.state != "left" {
                     return Err("leave the network first".into());
                 }
+                self.check_relay_change(&network)?;
                 self.store.delete_network_rooms(&network)?;
                 self.fleet_db()?.forget_network(&network)?;
                 let networks = self.fleet_db()?.networks()?;

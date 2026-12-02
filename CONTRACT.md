@@ -114,7 +114,7 @@ The code ops also serve non-personal networks through their own stores and keys,
 starting an endpoint or making network traffic. The ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add`, `network_admitter_remove`,
 `network_relay_add` and `network_relay_remove`
-load the network key first and may answer `the link folder is not usable`, `the link key could not be read`,
+load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
 `the link key is open to others` or `the link key is damaged`.
 `network_relay_list` reads the stored record without loading the network key.
@@ -136,7 +136,7 @@ never an empty label or a leading or trailing hyphen; the last label starts with
 is never an IP address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
 spaces, `?`, `#` or `@`. Userinfo and IP literals are refused. `rj1.` and `rn1.` are distinct
 formats; joining a non-personal network comes in a later minor.
-Hints carry the network record's relays, which stay empty until the founder can set relays, in a later step.
+Hints carry the network record's relays, which the founder sets with `network_relay_add` and `network_relay_remove`.
 
 Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`
 and `the join code could not be made`.
@@ -190,7 +190,7 @@ Other phrases and refusal markings stay the same.
 | `network_admitter_add` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key adds a computer's 64-lowercase-hex network public key to its signed admitter list, appending it and advancing the record's version. At most 64 admitters; neither the founder nor recovery key may be added |
 | `network_admitter_remove` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key removes a listed admitter and advances the signed record's version. An empty list is returned as `[]` |
 | `network_relay_add` | `network`, `url`, `token` | `network` (also `version`, `relays`) | The founder adds an HTTPS relay to a non-personal network, appending its URL and advancing the signed record's version only once registration succeeds. The token is sent once to the relay and never stored. Read it from standard input with the CLI, never argv. A URL already listed answers `that relay is already in the network's record`; a ninth relay answers `a network names at most 8 relays`. The record reaches other members once networks have endpoints. |
-| `network_relay_remove` | `network`, `url` | `network` (also `version`, `relays`), `relay_told` | The founder removes a listed URL and stores the next signed record before telling the relay. A URL not listed answers `that relay is not in the network's record`. `relay_told` is true when the relay confirms it is unregistered or answers 404, false when it cannot be reached or refuses; the stored change is kept either way. The record reaches other members once networks have endpoints. |
+| `network_relay_remove` | `network`, `url` | `network` (also `version`, `relays`), `relay_told` | The founder removes a listed URL and stores the next signed record before telling the relay. For a valid URL not listed, it sends the current stored record without changing it; that record unregisters the network there. `relay_told` is true when the relay confirms it is unregistered or answers 404, false when it cannot be reached or refuses; the stored change is kept either way. The record reaches other members once networks have endpoints. |
 | `network_relay_list` | `network` | `network` (also `relays`) | Any member reads the stored relay list; an empty list is `[]`. |
 | `network_join` | `code` | `network` (also `version`, `founder`) | Joins as this computer's personal network, following `join`'s rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
 | `network_leave` | `network` | `network`, `delivered` | Leaves any network. Personal leave follows `leave`'s rules, including when work continues in the background. For a non-personal member network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Then sets only the index row to `left`; keeps the store, keys and rooms, with rooms read only. Failure to open its store or key or sign the leave never stops it. Answers the network object as it was before leaving (`state: "member"`); `delivered` is 0 until that network has an endpoint. A second leave answers `that network was left` |
@@ -214,12 +214,17 @@ Other phrases and refusal markings stay the same.
 | `deliberation_time_box` | `room`, `author: member`, `time_box`, optional `networks` | `deliberation` | Sets the time box once on an open deliberation convened without one, counted from now. Checks in order: `author` must be a member (`not a member`); `time_box` must be `15m`, `1h` or `deadlock` (`a time box is 15m, 1h or deadlock`); the room lookup must find a visible room (`no such room` otherwise) whose network is writable (`that network was left` for a left row, `no such network` for a missing row), and the room must be a deliberation (`not a deliberation`); it must have no outcome and not be expired (`the deliberation is closed`); it must have no box yet (`the deliberation already has a time box`), including one asked as `deadlock`. Answers the same view as `deliberation_state`, with the new box. Posts no room message |
 | `deliberation_step` | `room`, `author: member`, optional `networks` | `deliberation` | Steps the open round with the seats that have posted. Checks in order: `author` must be a member (`not a member`); the room lookup must find a visible room (`no such room` otherwise) whose network is writable (`that network was left` for a left row, `no such network` for a missing row), and the room must be a deliberation (`not a deliberation`); `author` must be one of its seats (`not a seat`); it must have no outcome and not be expired (`the deliberation is closed`); it must be under 50 rounds (`the deliberation has had its 50 rounds`); at least one seat must have posted in the open round (`no seat has posted in this round`). Answers the same view as `deliberation_state`, after the step; it stays open unless the step gives an outcome. A silent seat carries its earlier block, if any, for distance but never fresh agreement; a seat that never posted has no block and maximum distance. Posts no room message |
 
-All three relay ops first require a member network: a left network answers `that network was left`,
+After add's token-shape check, all three relay ops require a member network: a left network answers `that network was left`,
 a personal one `the personal network has no relays`, and an unknown id `no such network`.
 Add and remove require the founder's key (`only the founder changes the network's record`).
-Add rejects URLs outside the relay-name rule with `not a relay address`. While a relay change is
-running, another relay change or admitter change for that network answers
-`a relay change for this network is still running`; another network can proceed.
+Add checks the token before any store read: it must be `rt1.` followed by 64 lowercase hex
+characters, otherwise it answers `not a relay token` without sending it.
+Add and remove reject URLs outside the relay-name rule with `not a relay address`.
+While a relay change is running, another relay change, admitter change, non-personal leave or
+forget for that network answers `a relay change for this network is still running`, after the
+op's existing network-row checks. At most 4 relay workers run across all networks; a fifth add or
+remove answers `too many relay changes at once; try again` before any store change.
+Leaving or forgetting a network tells no relay; remove its relays first.
 Registration sends the signed next record, replayable membership history, token and founder's proof.
 A history over 4,096 records or a request body over 1 MiB answers
 `the network's history is too large for a relay`; the store's history refusals pass through.
@@ -227,11 +232,15 @@ A spent or rejected live token answers `the relay did not take the token`, an ex
 `the network is already on that relay`, and another refusal `the relay refused the network`.
 An update refusal answers `the relay refused the record` inside the removal worker and makes
 `relay_told` false. A failed connection or timeout answers `the relay could not be reached`, an
-answer over 65,536 bytes `the relay's answer is too large`, and an unreadable successful answer
-`the relay's answer is not understood`. These are fixed phrases; no relay answer body is returned.
+answer over 65,536 bytes `the relay's answer is too large`, and an unreadable successful update answer
+`the relay's answer is not understood`. A registration status of 201 succeeds regardless of its
+body; any other 2xx answers `the relay refused the network`. These are fixed phrases; no relay answer body is returned.
 If the local record advanced during registration, storing the next record answers
 `the network's record changed meanwhile; try again`. Add failures leave the stored record unchanged.
-HTTPS checks certificates with the platform verifier, follows no redirects, and has a 10-second
+A relay may still have taken the registration when its answer was lost; `network_relay_remove`
+with that URL tells it the current record, which unregisters the network there.
+HTTPS sends the token straight to the relay without a proxy, checks certificates with the
+platform verifier, follows no redirects, and has a 10-second
 connect timeout and 30-second total timeout. The client waits 60 seconds for add and remove.
 
 Files: a file goes to one app on one computer of the fleet, up to 64 MiB, only when

@@ -6199,7 +6199,8 @@ fn relay_operations_check_membership_and_personal_scope_first() {
                 request["url"] = "https://relay.example".into();
             }
             if op == "network_relay_add" {
-                request["token"] = "sample-token".into();
+                request["token"] =
+                    "rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
             }
             assert_eq!(server.dispatch(request).unwrap_err(), error);
             assert_eq!(relay_stored(&server, &network), before);
@@ -6243,7 +6244,7 @@ fn relay_add_refuses_bad_addresses_and_non_founders_without_changing_record() {
         "https://127.0.0.1".to_owned(),
         format!("https://relay.example/{}", "a".repeat(256)),
     ] {
-        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"sample-token"})).unwrap_err(), "not a relay address");
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})).unwrap_err(), "not a relay address");
         assert_eq!(relay_stored(&server, &network), before);
     }
     let key = fixture
@@ -6252,7 +6253,7 @@ fn relay_add_refuses_bad_addresses_and_non_founders_without_changing_record() {
         .join(format!("{network}.key"));
     fs::write(key, radio_link::SecretKey::generate().to_bytes()).unwrap();
     for url in ["https://relay.example", "http://relay.example"] {
-        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"sample-token"})).unwrap_err(), "only the founder changes the network's record");
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})).unwrap_err(), "only the founder changes the network's record");
     }
     assert_eq!(relay_stored(&server, &network), before);
     assert!(fake.calls.lock().unwrap().is_empty());
@@ -6284,7 +6285,7 @@ impl radio_link::relay_client::RelayTransport for RelayFake {
 }
 
 fn relay_add_request(network: &str) -> serde_json::Value {
-    serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":"https://relay.example/","token":"sample-relay-secret"})
+    serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":"https://relay.example/","token":"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 }
 
 fn finish_relay(server: &mut Server, value: serde_json::Value) -> Result<Response, String> {
@@ -6358,7 +6359,10 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
     ));
     assert_eq!(calls[2].1, "https://relay.example/radio/v1/networks");
     let body: serde_json::Value = serde_json::from_slice(&calls[2].2).unwrap();
-    assert_eq!(body["token"], "sample-relay-secret");
+    assert_eq!(
+        body["token"],
+        "rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
     assert_eq!(body["record"], serde_json::to_value(&stored).unwrap());
     let (db, _) = server.network_store_and_key(&network).unwrap();
     assert_eq!(
@@ -6381,8 +6385,8 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
                 assert!(
                     !fs::read(path)
                         .unwrap()
-                        .windows(b"sample-relay-secret".len())
-                        .any(|value| value == b"sample-relay-secret")
+                        .windows(b"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".len())
+                        .any(|value| value == b"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
                 );
             }
         }
@@ -6409,7 +6413,7 @@ fn relay_add_checks_duplicate_and_limit_without_transport() {
         ),
         ("https://relay.example", "a network names at most 8 relays"),
     ] {
-        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"sample-relay-secret"})).unwrap_err(), error);
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})).unwrap_err(), error);
         assert_eq!(relay_stored(&server, &network), before);
         assert!(server.pending_relay.is_none());
     }
@@ -6626,5 +6630,201 @@ fn relay_worker_guards_only_its_network_and_never_logs_the_token() {
     assert!(!serde_json::from_str::<Response>(&line).unwrap().ok);
     let log = fs::read_to_string(log_path).unwrap();
     assert!(log.contains("network_relay_add"));
-    assert!(!log.contains("sample-relay-secret"));
+    assert!(!log.contains("rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+}
+
+fn blocked_relay(
+    server: &mut Server,
+    request: serde_json::Value,
+) -> (
+    std::sync::mpsc::SyncSender<()>,
+    std::thread::JoinHandle<Result<Response, String>>,
+) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    server.relay_transport = Arc::new(BlockingRelay {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+    });
+    server.dispatch(request).unwrap();
+    let worker = server.pending_relay.take().unwrap();
+    let handle = std::thread::spawn(move || worker.run());
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    (release_tx, handle)
+}
+
+#[test]
+fn relay_worker_blocks_leave_and_forget() {
+    for remove in [false, true] {
+        let (fixture, mut server, network) = relay_fixture();
+        let request = if remove {
+            let (mut db, key) = server.network_store_and_key(&network).unwrap();
+            let record = db
+                .relay_record(&key, vec!["https://relay.example/".into()])
+                .unwrap();
+            db.store_record(&record).unwrap();
+            serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})
+        } else {
+            relay_add_request(&network)
+        };
+        let (release, worker) = blocked_relay(&mut server, request);
+        let leave =
+            server.dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}));
+        leave_index(&fixture, &network);
+        let forget =
+            server.dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}));
+        release.send(()).unwrap();
+        let _ = worker.join().unwrap();
+        assert_eq!(
+            leave.unwrap_err(),
+            "a relay change for this network is still running"
+        );
+        assert_eq!(
+            forget.unwrap_err(),
+            "a relay change for this network is still running"
+        );
+    }
+}
+
+#[test]
+fn relay_worker_never_recreates_a_removed_store() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let (release, worker) = blocked_relay(&mut server, relay_add_request(&network));
+    let path = radio_link::fleet_db::network_store_path(
+        server.fleet_db_path.as_deref().unwrap(),
+        &network,
+    )
+    .unwrap();
+    fs::remove_file(&path).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap_err(), "no such network");
+    assert!(!path.exists());
+}
+
+#[test]
+fn relay_remove_unlisted_url_sends_current_record_without_writing() {
+    for (answer, told) in [
+        (Ok((200, br#"{"registered":false}"#.to_vec())), true),
+        (Ok((404, vec![])), true),
+        (Ok((200, br#"{"registered":true}"#.to_vec())), false),
+        (Err("the relay could not be reached"), false),
+    ] {
+        let (_fixture, server, network) = relay_fixture();
+        let fake = Arc::new(RelayFake::default());
+        fake.answers.lock().unwrap().push_back(answer);
+        let mut server = server.with_relay_transport(fake.clone());
+        let before = relay_stored(&server, &network);
+        let path = radio_link::fleet_db::network_store_path(
+            server.fleet_db_path.as_deref().unwrap(),
+            &network,
+        )
+        .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let response = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap();
+        assert_eq!(response.relay_told, Some(told));
+        let record: radio_link::fleet::FleetRecord = serde_json::from_slice(&before).unwrap();
+        let info = response.network.unwrap();
+        assert_eq!(info.version, Some(record.body.version));
+        assert_eq!(info.relays, Some(record.body.relays));
+        assert_eq!(relay_stored(&server, &network), before);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(
+            calls[0].0,
+            radio_link::relay_client::RelayMethod::Put
+        ));
+        assert_eq!(
+            calls[0].1,
+            format!("https://relay.example/radio/v1/networks/{network}")
+        );
+        assert_eq!(calls[0].2, before);
+    }
+}
+
+#[test]
+fn relay_remove_refuses_invalid_address_without_transport() {
+    let (_fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    let mut server = server.with_relay_transport(fake.clone());
+    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"http://relay.example"})).unwrap_err(), "not a relay address");
+    assert!(fake.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn relay_workers_have_a_global_cap_before_any_store_change() {
+    let (_fixture, mut server, first) = relay_fixture();
+    let mut networks = vec![first];
+    for _ in 0..4 {
+        networks.push(server.dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":"internal"})).unwrap().network.unwrap().id);
+    }
+    let fifth = &networks[4];
+    let (mut db, key) = server.network_store_and_key(fifth).unwrap();
+    let record = db
+        .relay_record(&key, vec!["https://relay.example/".into()])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    drop(db);
+    let path =
+        radio_link::fleet_db::network_store_path(server.fleet_db_path.as_deref().unwrap(), fifth)
+            .unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut workers = vec![];
+    for network in &networks[..4] {
+        workers.push(blocked_relay(&mut server, relay_add_request(network)));
+    }
+    let mut add = relay_add_request(fifth);
+    add["url"] = "https://other.example/".into();
+    let added = server.dispatch(add);
+    // Drop any erroneously queued fifth worker before probing removal independently.
+    drop(server.pending_relay.take());
+    let removed = server.dispatch(serde_json::json!({"v":1,"op":"network_relay_remove","network":fifth,"url":"https://relay.example/"}));
+    drop(server.pending_relay.take());
+    let after = fs::read(&path).unwrap();
+    for (release, worker) in workers {
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+    assert_eq!(
+        added.unwrap_err(),
+        "too many relay changes at once; try again"
+    );
+    assert_eq!(
+        removed.unwrap_err(),
+        "too many relay changes at once; try again"
+    );
+    assert_eq!(after, before);
+    // Completing workers releases the global slots as well as the network guards.
+    server.dispatch(relay_add_request(fifth)).unwrap_err(); // The listed URL still has its duplicate refusal.
+    let mut retry = relay_add_request(fifth);
+    retry["url"] = "https://other.example/".into();
+    assert!(server.dispatch(retry).unwrap().ok);
+}
+
+#[test]
+fn relay_add_checks_token_shape_before_opening_any_store() {
+    let (_fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    let mut server = server.with_relay_transport(fake.clone());
+    // A valid token would reach this missing store; malformed ones must fail first.
+    let path = radio_link::fleet_db::network_store_path(
+        server.fleet_db_path.as_deref().unwrap(),
+        &network,
+    )
+    .unwrap();
+    fs::remove_file(&path).unwrap();
+    for token in [
+        String::new(),
+        format!("rt1.{}", "a".repeat(63)),
+        format!("rt1.{}", "A".repeat(64)),
+        format!("rt1.{}", "g".repeat(64)),
+        "a".repeat(64),
+        format!("rt1.{}", "a".repeat(65)),
+    ] {
+        let mut request = relay_add_request(&network);
+        request["token"] = token.into();
+        assert_eq!(server.dispatch(request).unwrap_err(), "not a relay token");
+        assert!(server.pending_relay.is_none());
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
 }

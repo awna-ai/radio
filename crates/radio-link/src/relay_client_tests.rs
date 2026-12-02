@@ -71,11 +71,14 @@ fn register_maps_fixed_phrases_and_keeps_the_given_url() {
             b"private relay words".as_slice(),
             Err("the relay refused the network"),
         ),
+        (201, b"not json".as_slice(), Ok(())),
+        (201, b"".as_slice(), Ok(())),
         (
-            201,
+            200,
             b"not json".as_slice(),
-            Err("the relay's answer is not understood"),
+            Err("the relay refused the network"),
         ),
+        (202, b"{}".as_slice(), Err("the relay refused the network")),
     ] {
         let transport = Answer::new(status, body);
         assert_eq!(

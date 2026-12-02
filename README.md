@@ -332,8 +332,8 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints carry the network record's relays, which the founder sets with the relay ops. |
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
-| **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use token, sent once and never stored. The answer includes the new `version` and `relays` (protocol minor 19). |
-| **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
+| **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body. The answer includes the new `version` and `relays` (protocol minor 19). |
+| **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives the unchanged current record to recover a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays`; these record changes reach other members once networks have endpoints (protocol minor 19). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
 | **`network_computer_accept`** | Lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. |
@@ -345,6 +345,12 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. `radio network forget <id>` does the same. |
 
+Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
+once across all networks (`too many relay changes at once; try again`). A relay change blocks
+another change, an admitter change, leave and forget for that network with
+`a relay change for this network is still running`, after their network-row checks.
+Leaving or forgetting tells no relay; remove its relays first.
+
 `network_list` lists the networks; `network_scope_set` re-marks any non-personal network in the index
 internal or external; an unknown id answers `no such network`. The personal
 network's scope is fixed. `network_init` with optional `scope` (`internal` or `external`, protocol minor 15)
@@ -355,7 +361,7 @@ file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder
 the personal network's id as `network`; another id answers `no such network`. Leaving a non-personal
 network marks it `left`; forget it before joining again. Joining a non-personal network from the
 daemon is a later step. Code creation, code revocation, admitter
-changes and scope changes refuse a left network, while listing networks and codes still works.
+changes, all three relay ops and scope changes refuse a left network, while listing networks and codes still works.
 Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and `work_together` (`false`, always so for the
 personal network); init and join also include its version and founder, and the two admitter ops
 include its version and admitters.
