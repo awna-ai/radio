@@ -8,9 +8,15 @@ use tokio::{
 use tokio_rustls::{TlsConnector, client::TlsStream as ClientStream};
 
 pub(crate) fn configs() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
+    configs_with_provider(rustls::crypto::ring::default_provider())
+}
+
+fn configs_with_provider(
+    provider: rustls::crypto::CryptoProvider,
+) -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider);
     let server = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -360,7 +366,12 @@ fn deliver_output(server: &mut Session, client: &mut rustls::ClientConnection) {
 }
 
 fn engine_pair() -> (Session, rustls::ClientConnection) {
-    let (server, client) = configs();
+    engine_pair_with_configs(configs())
+}
+
+fn engine_pair_with_configs(
+    (server, client): (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>),
+) -> (Session, rustls::ClientConnection) {
     let mut server = Session::new(server).unwrap();
     let mut client = rustls::ClientConnection::new(
         client,
@@ -716,4 +727,130 @@ async fn split_reads_do_not_take_the_writers_waker() {
     reader.abort();
     sender.abort();
     result.expect("the split writer stalled");
+}
+
+fn renegotiation_configs() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.cipher_suites =
+        vec![rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256];
+    let (server, client) = configs_with_provider(provider);
+    let mut client = (*client).clone();
+    client.enable_secret_extraction = true;
+    (server, Arc::new(client))
+}
+
+fn data_then_renegotiation(client: rustls::ClientConnection) -> Vec<u8> {
+    use rustls::crypto::cipher::{OutboundChunks, OutboundPlainMessage};
+
+    assert_eq!(
+        client.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_2)
+    );
+    let (mut sequence, secrets) = client.dangerous_extract_secrets().unwrap().tx;
+    let (key, iv) = match secrets {
+        rustls::ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv } => (key, iv),
+        _ => panic!("unexpected cipher suite"),
+    };
+    let suite =
+        match rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 {
+            rustls::SupportedCipherSuite::Tls12(suite) => suite,
+            _ => unreachable!(),
+        };
+    let mut encrypter = suite.aead_alg.encrypter(key, iv.as_ref(), &[]);
+    let mut record = |typ, body: &[u8]| {
+        let message = OutboundPlainMessage {
+            typ,
+            version: rustls::ProtocolVersion::TLSv1_2,
+            payload: OutboundChunks::Single(body),
+        };
+        let output = encrypter.encrypt(message, sequence).unwrap().encode();
+        sequence += 1;
+        output
+    };
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[7; 32]);
+    body.push(0); // Empty session id.
+    body.extend_from_slice(&[0x00, 0x02, 0xcc, 0xa9]); // One cipher suite.
+    body.extend_from_slice(&[0x01, 0x00]); // Null compression.
+    let mut hello = vec![1, 0, 0, body.len() as u8];
+    hello.extend_from_slice(&body);
+    let mut flight = record(rustls::ContentType::ApplicationData, b"hello");
+    flight.extend(record(rustls::ContentType::Handshake, &hello));
+    flight
+}
+
+#[test]
+fn engine_a_read_that_delivered_bytes_finishes_before_transmitting() {
+    let (mut server, client) = engine_pair_with_configs(renegotiation_configs());
+    server.append(&data_then_renegotiation(client)).unwrap();
+    let mut storage = [0; 100];
+    let mut buf = ReadBuf::new(&mut storage);
+    let step = server.process_incoming(&mut buf, Operation::Read).unwrap();
+    assert_eq!(buf.filled(), b"hello");
+    assert_eq!(step, Step::Done);
+    assert!(!server.outgoing.is_empty());
+    assert_eq!(
+        server
+            .process_incoming(&mut ReadBuf::new(&mut []), Operation::Read)
+            .unwrap(),
+        Step::Transmit
+    );
+}
+
+#[tokio::test]
+async fn a_read_that_delivered_bytes_never_returns_pending() {
+    deadline(async {
+        let (server_config, client_config) = renegotiation_configs();
+        let (server, mut client) = sockets().await;
+        let handshake = async {
+            let mut connection = rustls::ClientConnection::new(
+                client_config,
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            )
+            .unwrap();
+            loop {
+                client
+                    .write_all(&client_output(&mut connection))
+                    .await
+                    .unwrap();
+                if !connection.is_handshaking() {
+                    return connection;
+                }
+                let mut incoming = [0; MAX_RECORD];
+                let n = client.read(&mut incoming).await.unwrap();
+                assert_ne!(n, 0);
+                connection.read_tls(&mut &incoming[..n]).unwrap();
+                connection.process_new_packets().unwrap();
+            }
+        };
+        let (server, connection) = tokio::join!(accept(server, server_config), handshake);
+        let mut server = server.unwrap();
+        let data = payload(16 * 1024);
+        for writes in 0..100_000 {
+            let result =
+                poll_fn(|cx| Poll::Ready(Pin::new(&mut server).poll_write(cx, &data))).await;
+            match result {
+                Poll::Pending => break,
+                Poll::Ready(result) => {
+                    result.unwrap();
+                    assert!(writes < 99_999, "the send buffer did not fill");
+                }
+            }
+        }
+        client
+            .write_all(&data_then_renegotiation(connection))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut storage = [0; 100];
+        let mut buf = ReadBuf::new(&mut storage);
+        let result = poll_fn(|cx| Poll::Ready(Pin::new(&mut server).poll_read(cx, &mut buf))).await;
+        assert_eq!(buf.filled(), b"hello");
+        assert!(
+            matches!(result, Poll::Ready(Ok(()))),
+            "unexpected read result: {result:?}"
+        );
+    })
+    .await;
 }

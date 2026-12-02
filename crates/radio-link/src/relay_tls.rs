@@ -238,11 +238,8 @@ impl Session {
             let (discard, step) = self.process(&mut input[consumed..], buf, operation)?;
             consumed += discard;
             let delivered = matches!(operation, Operation::Read) && buf.filled().len() > filled;
-            if step == Step::Read && delivered {
-                return Ok((consumed, Step::Done));
-            }
             if step != Step::Continue {
-                return Ok((consumed, step));
+                return Ok((consumed, if delivered { Step::Done } else { step }));
             }
             // Consume complete records until the caller is full or rustls needs more input.
             if delivered && buf.remaining() == 0 {
@@ -376,12 +373,15 @@ impl TlsStream {
                     Poll::Ready(Ok(())) => step = self.state.process_incoming(buf, op)?,
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                     Poll::Pending if matches!(op, Operation::Read) => {
+                        if buf.filled().len() > filled {
+                            return Poll::Ready(Ok(()));
+                        }
                         step = ready!(self.read_more(cx, buf, op))?;
                     }
                     Poll::Pending => return Poll::Pending,
                 },
                 Step::Read => {
-                    if buf.filled().len() > filled {
+                    if matches!(op, Operation::Read) && buf.filled().len() > filled {
                         return Poll::Ready(Ok(()));
                     }
                     step = ready!(self.read_more(cx, buf, op))?;
