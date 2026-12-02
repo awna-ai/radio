@@ -41,7 +41,7 @@ const TLS_HEADERS: [(&str, &str); 2] = [
 
 pub(crate) enum Conn {
     Plain(TcpStream),
-    Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
+    Tls(Box<crate::relay_tls::TlsStream>),
 }
 
 impl AsyncRead for Conn {
@@ -105,11 +105,7 @@ impl ExportKeyingMaterial for Conn {
     ) -> Option<T> {
         match self {
             Self::Plain(_) => None,
-            Self::Tls(io) => io
-                .get_ref()
-                .1
-                .export_keying_material(output, label, context)
-                .ok(),
+            Self::Tls(io) => io.export_keying_material(output, label, context),
         }
     }
 }
@@ -356,7 +352,7 @@ pub(crate) async fn serve_connection(conn: Conn, ctx: Arc<Ctx>, relay_listener: 
 
 pub(crate) async fn accept_loop(
     listener: TcpListener,
-    tls: Option<tokio_rustls::TlsAcceptor>,
+    tls: Option<Arc<rustls::ServerConfig>>,
     ctx: Arc<Ctx>,
     relay_listener: bool,
 ) {
@@ -373,7 +369,7 @@ pub(crate) async fn accept_loop(
                 tasks.spawn(async move {
                     let _ = tokio::time::timeout(ctx.establish, async move {
                         let conn = match tls {
-                            Some(tls) => match tls.accept(socket).await {
+                            Some(config) => match crate::relay_tls::accept(socket, config).await {
                                 Ok(conn) => Conn::Tls(Box::new(conn)),
                                 Err(_) => return,
                             },

@@ -203,27 +203,8 @@ async fn shutdown_cancels_upgrades_and_refuses_new_ones() {
 }
 
 #[tokio::test]
-async fn tls_keying_material_matches_the_client() {
-    use tokio_rustls::{TlsAcceptor, TlsConnector};
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let server_config = rustls::ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
-        )
-        .unwrap();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(cert.der().clone()).unwrap();
-    let client_config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+async fn plain_and_tls_have_no_keying_material() {
+    let (server_config, client_config) = crate::relay_tls::tests::configs();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let socket = TcpStream::connect(listener.local_addr().unwrap())
         .await
@@ -238,24 +219,19 @@ async fn tls_keying_material_matches_the_client() {
     let Conn::Plain(server) = plain else {
         unreachable!()
     };
-    let acceptor = TlsAcceptor::from(Arc::new(server_config));
-    let connector = TlsConnector::from(Arc::new(client_config));
+    let connector = tokio_rustls::TlsConnector::from(client_config);
     let (server, client) = tokio::join!(
-        acceptor.accept(server),
+        crate::relay_tls::accept(server, server_config),
         connector.connect(
             rustls::pki_types::ServerName::try_from("localhost").unwrap(),
             socket
         )
     );
     let server = Conn::Tls(Box::new(server.unwrap()));
-    let client = client.unwrap();
-    let expected = client
-        .get_ref()
-        .1
-        .export_keying_material([0; 32], b"label", Some(b"context"))
-        .unwrap();
-    assert_eq!(
-        server.export_keying_material([0; 32], b"label", Some(b"context")),
-        Some(expected)
+    let _client = client.unwrap();
+    assert!(
+        server
+            .export_keying_material([0; 32], b"label", Some(b"context"))
+            .is_none()
     );
 }

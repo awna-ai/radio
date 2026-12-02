@@ -541,6 +541,105 @@ async fn two_members_relay_a_datagram() {
 }
 
 #[tokio::test]
+async fn two_members_relay_a_datagram_over_tls() {
+    use futures_lite::StreamExt;
+    use futures_sink::Sink;
+    use iroh_relay::protos::relay::{ClientToRelayMsg, Datagrams, RelayToClientMsg};
+    use std::{future::poll_fn, pin::Pin};
+
+    let temp = Temp::new();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    temp.write("cert.pem", cert.pem().as_bytes(), 0o644);
+    temp.write("key.pem", signing_key.serialize_pem().as_bytes(), 0o600);
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.der().clone()).unwrap();
+    let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let registry = temp.registry();
+    let a = key();
+    let b = key();
+    registry
+        .admit(&net(1), &[a.public().to_string(), b.public().to_string()])
+        .unwrap();
+    let server = serve_with(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: Some(Tls {
+                cert: temp.0.join("cert.pem"),
+                key: temp.0.join("key.pem"),
+                https: "127.0.0.1:0".parse().unwrap(),
+                quic: None,
+            }),
+        },
+        registry,
+        Duration::from_millis(300),
+    )
+    .await
+    .unwrap();
+    let url: iroh::RelayUrl = format!("https://localhost:{}", server.https_addr().unwrap().port())
+        .parse()
+        .unwrap();
+    let connect = |secret| {
+        ClientBuilder::new(url.clone(), secret, iroh::dns::DnsResolver::new())
+            .tls_client_config(client_config.clone())
+    };
+    let mut sender = tokio::time::timeout(Duration::from_secs(5), connect(a.clone()).connect())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut receiver = tokio::time::timeout(Duration::from_secs(5), connect(b.clone()).connect())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), connect(key()).connect())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let payload = Datagrams::from("a relayed datagram");
+    let mut received = None;
+    // Authentication can finish just before the receiving member is registered.
+    for _ in 0..10 {
+        poll_fn(|cx| Pin::new(&mut sender).poll_ready(cx))
+            .await
+            .unwrap();
+        Pin::new(&mut sender)
+            .start_send(ClientToRelayMsg::Datagrams {
+                dst_endpoint_id: b.public(),
+                datagrams: payload.clone(),
+            })
+            .unwrap();
+        poll_fn(|cx| Pin::new(&mut sender).poll_flush(cx))
+            .await
+            .unwrap();
+        if let Ok(message) = tokio::time::timeout(Duration::from_millis(500), receiver.next()).await
+        {
+            received = Some(message.unwrap().unwrap());
+            break;
+        }
+    }
+    let RelayToClientMsg::Datagrams {
+        remote_endpoint_id,
+        datagrams,
+    } = received.expect("the datagram must arrive")
+    else {
+        panic!("the receiver got a different message");
+    };
+    assert_eq!(remote_endpoint_id, a.public());
+    assert_eq!(datagrams, payload);
+    drop((sender, receiver));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_tls_relay_admits_only_registered_members() {
     let temp = Temp::new();
     let rcgen::CertifiedKey { cert, signing_key } =

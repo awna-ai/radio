@@ -605,7 +605,7 @@ async fn serve_with(
     if let (Some(listener), Some(config)) = (https, tls_config) {
         tasks.spawn(crate::relay_http::accept_loop(
             listener,
-            Some(tokio_rustls::TlsAcceptor::from(Arc::new(config))),
+            Some(Arc::new(config)),
             ctx.clone(),
             true,
         ));
