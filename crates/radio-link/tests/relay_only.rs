@@ -77,19 +77,16 @@ async fn network_links_use_only_their_relays_and_publish_no_ip() {
     let a_book = Book::new();
     let b_book = Book::new();
     let (a, mut a_events) = network(std::slice::from_ref(&relay), a_book.clone()).await;
-    let (b, _b_events) = network(std::slice::from_ref(&relay), b_book.clone()).await;
+    let (b, mut b_events) = network(std::slice::from_ref(&relay), b_book.clone()).await;
     a_book.set(b.id(), Standing::Accepted);
     b_book.set(a.id(), Standing::Accepted);
     for link in [&a, &b] {
         assert!(link.addrs().is_empty());
-        assert_eq!(link.endpoint().bound_sockets().len(), 1);
-        assert!(
-            link.endpoint()
-                .bound_sockets()
-                .iter()
-                .all(|addr| addr.ip() == std::net::Ipv4Addr::LOCALHOST)
-        );
-        bounded(link.endpoint().online()).await;
+        assert!(link.endpoint().bound_sockets().is_empty());
+        assert_eq!(link.sync_topic().await, Err(radio_link::link::NO_TOPIC));
+        timeout(Duration::from_secs(10), link.endpoint().online())
+            .await
+            .unwrap();
     }
     // An unusable supplied IP must be ignored when direct is off.
     let peer = bounded(b.dial(a.id(), &["0.0.0.0:7341".parse().unwrap()]))
@@ -119,32 +116,63 @@ async fn network_links_use_only_their_relays_and_publish_no_ip() {
     })
     .await;
     let incoming = watch(received);
+    let reverse_outgoing = watch(reverse.connection().clone());
     bounded(reverse.hello(&hello())).await.unwrap();
+    bounded(reverse.send_record(&record)).await.unwrap();
+    let reverse_received = bounded(async {
+        loop {
+            if let Some(radio_link::link::Event::Record { connection, .. }) = b_events.recv().await
+            {
+                break connection;
+            }
+        }
+    })
+    .await;
+    let reverse_incoming = watch(reverse_received);
     for (link, remote) in [(&a, b.id()), (&b, a.id())] {
         let info = bounded(link.endpoint().remote_info(remote)).await.unwrap();
         for addr in info.addrs() {
-            if let TransportAddr::Ip(addr) = addr.addr() {
-                assert!(addr.ip().is_loopback());
-            }
+            assert!(!matches!(addr.addr(), TransportAddr::Ip(_)));
         }
     }
     a_book.set_join(true);
     let join = bounded(b.dial_join(a.id(), &[])).await.unwrap();
     assert_eq!(join.alpn(), radio_link::endpoint::NET_JOIN_ALPN);
-    relay_paths(&join);
+    let join_outgoing = watch(join.clone());
+    let join_received = bounded(async {
+        loop {
+            if let Some(radio_link::link::Event::Join { connection, .. }) = a_events.recv().await {
+                break connection;
+            }
+        }
+    })
+    .await;
+    let join_incoming = watch(join_received);
+    for (link, remote) in [(&a, b.id()), (&b, a.id())] {
+        let info = bounded(link.endpoint().remote_info(remote)).await.unwrap();
+        assert!(
+            info.addrs()
+                .all(|addr| !matches!(addr.addr(), TransportAddr::Ip(_)))
+        );
+    }
     join.close(0u32.into(), &[]);
     relay_paths(peer.connection());
     relay_paths(reverse.connection());
     bounded(a.close()).await;
     bounded(b.close()).await;
-    timeout(Duration::from_secs(10), outgoing)
-        .await
-        .unwrap()
-        .unwrap();
-    timeout(Duration::from_secs(10), incoming)
-        .await
-        .unwrap()
-        .unwrap();
+    for watcher in [
+        outgoing,
+        incoming,
+        reverse_outgoing,
+        reverse_incoming,
+        join_outgoing,
+        join_incoming,
+    ] {
+        timeout(Duration::from_secs(10), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+    }
     bounded(server.shutdown()).await.unwrap();
 }
 

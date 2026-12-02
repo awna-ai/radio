@@ -28,14 +28,14 @@ fn thread_builder_is_not_a_transport_builder() {
     assert!(contains_forbidden("thread::Builder::new(", forbidden));
 }
 
-fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path) {
+fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path, raw: &Path) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.file_name().unwrap() == "target" {
             continue;
         }
         if path.is_dir() {
-            scan(&path, builder, own, manifest, hostile);
+            scan(&path, builder, own, manifest, hostile, raw);
         } else if path.file_name().unwrap() == "Cargo.toml" && path != manifest {
             let source = fs::read_to_string(&path).unwrap();
             assert!(
@@ -43,7 +43,10 @@ fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path)
                 "{}: transport dependency outside its crate",
                 path.display()
             );
-        } else if path.extension().is_some_and(|ext| ext == "rs") && path != own && path != hostile
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            && path != own
+            && path != hostile
+            && path != raw
         {
             let source = fs::read_to_string(&path).unwrap();
             assert!(
@@ -77,7 +80,9 @@ fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path)
                     concat!("RelayMode::", "Custom"),
                     "NET_ALPN",
                     "NET_JOIN_ALPN",
-                    "NET_GOSSIP_ALPN",
+                    "captive_portal_check = false",
+                    "https_probes = true",
+                    "iroh::RelayConfig::new(url, None)",
                     concat!("PortmapperConfig::", "Disabled"),
                     concat!(".clear_ip_", "transports()"),
                     ".hooks(",
@@ -139,6 +144,8 @@ fn only_one_endpoint_builder_and_no_early_data() {
         manifest.display()
     );
     let hostile = crates.join("radio-link/tests/hostile.rs");
+    let raw = crates.join("radio-link/tests/common/hostile.rs");
+    assert!(raw.is_file());
     assert!(hostile.is_file());
     assert_eq!(
         hostile.parent(),
@@ -150,6 +157,7 @@ fn only_one_endpoint_builder_and_no_early_data() {
         &crates.join("radio-link/tests/one_builder.rs"),
         &crates.join("radio-link/Cargo.toml"),
         &hostile,
+        &raw,
     );
 }
 

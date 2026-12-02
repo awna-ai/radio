@@ -378,7 +378,8 @@ impl Gate {
     }
 
     fn member_protocol(&self, alpn: &[u8], key: &EndpointId, standing: Standing) -> bool {
-        (alpn == self.alpns.main || alpn == self.alpns.gossip) && self.audited_member(key, standing)
+        (alpn == self.alpns.main || Some(alpn) == self.alpns.gossip)
+            && self.audited_member(key, standing)
     }
 
     /// Release the admission lock before calling this, as for `close_key`.
@@ -466,7 +467,7 @@ impl Gate {
 impl EndpointHooks for Gate {
     async fn before_connect(&self, remote: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
         let standing = self.admission.standing(&remote.id);
-        if ((alpn == self.alpns.main || alpn == self.alpns.gossip)
+        if ((alpn == self.alpns.main || Some(alpn) == self.alpns.gossip)
             && standing == Standing::Accepted)
             || (alpn == self.alpns.join && standing != Standing::Refused)
         {

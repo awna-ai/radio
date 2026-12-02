@@ -131,9 +131,9 @@ daemon endpoints and network computer-record exchange remain unbuilt. The librar
 A network record now names at most 8 relays, each an `https://` relay name by the join code’s
 rule, with no duplicates. Only the founder may change them; a recovery-signed record keeps them
 unchanged, and the personal network has none. A network's join codes carry its record's relays as hints;
-the link library now builds a separate network endpoint with only loopback UDP sockets when direct
-connections are off. It uses only that network's relays and its three network protocols, and reports
-no IP address through the link's address list. The personal endpoint keeps its separate protocols
+the link library now builds a separate network endpoint with no UDP socket when direct
+connections are off. It speaks only `radio-net/1` and `radio-net-join/1`, runs no gossip yet,
+reaches only its network's relays, and reports no address. The personal endpoint keeps its separate protocols
 and direct transport. The daemon does not start network endpoints yet; that is a later step.
 The relay gate is built, with marks per computer in the index store's `known_relays` table.
 It refuses a network code naming any unmarked relay before the personal-code parser runs.
@@ -366,20 +366,26 @@ when applying it.
   room-side person-only step is refused; once N15 is built, a mark changes only through the prompt
   at its command line.
 - **N9. Relay only, except the personal network.** Every endpoint but an ordinary computer's personal
-  one (and a shared computer's first personal one) binds loopback UDP only, with the transport's
-  default sockets cleared first so none stays beside it, and reaches its peers only through the
+  one (and a shared computer's first personal one) binds no UDP socket, with the transport's
+  default sockets cleared, and reaches its peers only through the
   relays its network's record names, so its peers never learn this computer's addresses. Its join
   codes (built in `code_tests.rs`, `tests/properties.rs` and `fuzz/fuzz_targets/network_code.rs`),
   its join exchange and its computer records carry no IP address, and the address it
-  publishes holds only its key and relays, never the loopback address the transport would add. It
+  publishes holds only its key and relays, never an IP address. It
   reaches relays over HTTPS only, with the transport's network report at its minimal settings (no
   captive-portal check, whose request goes out in plain HTTP) and the relays' QUIC address discovery
   off, so an on-path observer never sees its key beside its address. The person may allow direct connections, on their own computer, for a private membership (an internal
   network, or a shared computer's later personal one); that endpoint then takes its own fixed port
   (D31). An external membership is never direct. Test: over a test relay, a relay-only connection
-  never takes a direct path, and the peer never learns a non-loopback address of this computer, from
+  never takes a direct path, and the peer never learns any IP address of this computer, from
   the connection, a join code, the join or a computer record; an `http://` relay URL is refused; no
   captive-portal request or address-discovery packet leaves.
+  Built in the library: network endpoints disable the captive-portal check and QUIC address
+  discovery. HTTPS latency probes stay on: with address discovery off, they are the only way to
+  find a home relay, over TLS to the network's own relays. The minimal settings above did not
+  foresee this need. The record and code parsers enforce `https://`; the endpoint itself takes
+  the relays it is given, so the daemon step must pass only the verified record's relays.
+  The library test uses a plain-HTTP relay on loopback; a routable HTTPS relay run is still owed.
 - **N10. A stranger's relay waits for the outside review.** The person marks a relay as theirs or
   their household's, on their own computer; the mark pins the key of the relay's TLS certificate
   (relays have no other identity), checked by Radio's own certificate check on each endpoint, not
@@ -550,7 +556,8 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | Two unlinked networks of one kind exchange nothing, but Radio can't see that an agent's text came from the other; the hold into a lower private network rests on the app's mark; and an agent that reads the shared rooms of two links of its network (A with B, B with C) can post what it read in one into the other unheld, a link passing through in practice | Radio never reads a turn's brief; a bound member (N5) is the part Radio sees | several-networks design, 2026-11-20 | when apps are told apart on the socket |
 | `read` names the member reading, so serving a quote only with the tick (N6), and serving N4's chosen poster only the approved text and that room, trust the reader's own claim | the same-user boundary: a process that can read as `human` can already read every room | several-networks design, 2026-11-20 | when apps are told apart on the socket |
 | A relay sees each member's IP address and which keys of the networks it serves talk, when and how much; one relay serving two of this computer's networks can link those memberships by address and timing; a relay's operator, who may be the founder or a member, sees every member's address and online times; and a household relay named in a network's record shows its host name or address to every member | the transport encrypts content; hiding the traffic's shape is out of scope, as between two computers; the person sees a network's relays at the gate (N10) before joining | several-networks design, 2026-11-20 | never, by design |
-| Relay only rests on the transport keeping a relay connection on the relay, since NAT traversal can't be switched off (the gap below) | a probe across two real hosts on one network (2026-11-20, iroh 1.3.0, both directions) found a loopback-bound second endpoint stayed on the relay for every message while a direct path was open to it, though with the relay on loopback through a forward, over plain HTTP, with address discovery off; the endpoint step's relay-only test proves it again with a relay on a routable address and the production settings, and keeps proving it; the transport may still send the endpoint's loopback address to a peer, which can't reach it; if that test ever fails, the person is shown the evidence before any relay-only endpoint is used, and external networks stay closed until they decide, never a silent switch to direct | several-networks design, 2026-11-20 | on every transport upgrade, and when traversal can be switched off |
+| Relay only rests on an endpoint with no IP transport and no network gossip | The library test checks relay paths only, from start to end in both directions and for joining, on one host with a plain-HTTP loopback relay, no IP socket and no IP address learned. A run with a relay on a routable address over HTTPS is still owed. If the relay-only test fails, the person sees the evidence before any relay-only endpoint is used, and external networks stay closed until they decide, never a silent switch to direct | several-networks design, 2026-11-20 | on every transport upgrade, and before network endpoints are used |
+| Network gossip is not built; gossip's address lookup accepts relay URLs from peers | Network links spawn no gossip, so this lookup cannot add a peer-chosen relay there. Network gossip needs a relay filter before any network link runs it | Network endpoint review, 2026-12-02 | before network gossip is built |
 | A direct membership listens on the personal endpoint's addresses, and the transport presents its key to anyone who dials its port, so a peer that reaches those addresses can link the keys that share them | direct is allowed only for private memberships the person chose, and an external membership is never direct | several-networks design, 2026-11-20 | when the transport can refuse before presenting its key, or each direct endpoint has an address of its own |
 | An app's member names, a display name reused across networks, apps' sections and roles in the computer records of two networks that both work together, and when the computer is online can still link its memberships | names are the person's choice, and the computer's own name and key never leave (N2, N12) | several-networks design, 2026-11-20 | if linking is seen in practice |
 | Every member of a network holds every message posted there, and a hidden message stays on a dishonest member's disk | a post can't be recalled from someone else's computer; honest Radios never serve a hidden message | several-networks design, 2026-11-20 | never, by design |
@@ -760,7 +767,6 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
-| The transport's path probing may tell a peer through a relay the network endpoint's loopback socket (`127.0.0.1:<port>`) | Loopback identifies nothing off this machine; the link reports no address when direct connections are off | Maintainers | Changes to the transport's probing or address reporting |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
 | Rooms bound to the personal network stay read only after it is left, and no op deletes them | A personal leave already ends that computer's fleet; the rooms are kept rather than lost. | leave step, 2026-11-23 | When the personal network gets its own forget. |
 | A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |

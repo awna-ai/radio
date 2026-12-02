@@ -12,25 +12,24 @@ pub const GOSSIP_ALPN: &[u8] = b"radio-gossip/1";
 pub const JOIN_ALPN: &[u8] = b"radio-join/1";
 pub const NET_ALPN: &[u8] = b"radio-net/1";
 pub const NET_JOIN_ALPN: &[u8] = b"radio-net-join/1";
-pub const NET_GOSSIP_ALPN: &[u8] = b"radio-net-gossip/1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Alpns {
     pub main: &'static [u8],
     pub join: &'static [u8],
-    pub gossip: &'static [u8],
+    pub gossip: Option<&'static [u8]>,
 }
 
 impl Alpns {
     pub const PERSONAL: Self = Self {
         main: ALPN,
         join: JOIN_ALPN,
-        gossip: GOSSIP_ALPN,
+        gossip: Some(GOSSIP_ALPN),
     };
     pub const NETWORK: Self = Self {
         main: NET_ALPN,
         join: NET_JOIN_ALPN,
-        gossip: NET_GOSSIP_ALPN,
+        gossip: None,
     };
 }
 
@@ -169,11 +168,11 @@ pub(crate) async fn bind_with_lookup(
             if relays.is_empty() {
                 return Err(NO_RELAY);
             }
-            if relays.len() > 8 {
+            if relays.len() > crate::fleet::RELAYS_MAX {
                 return Err(TOO_MANY_RELAYS);
             }
             let addrs = match direct {
-                None => vec![SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))],
+                None => Vec::new(),
                 Some(addrs) => {
                     if addrs.iter().any(|addr| addr.port() == PORT) {
                         return Err(NETWORK_PORT);
@@ -183,7 +182,12 @@ pub(crate) async fn bind_with_lookup(
             };
             (
                 addrs,
-                iroh::RelayMode::Custom(iroh::RelayMap::from_iter(relays.iter().cloned())),
+                iroh::RelayMode::Custom(iroh::RelayMap::from_iter(
+                    relays
+                        .iter()
+                        .cloned()
+                        .map(|url| iroh::RelayConfig::new(url, None)),
+                )),
             )
         }
     };
@@ -200,11 +204,13 @@ pub(crate) async fn bind_with_lookup(
     };
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(key)
-        .alpns(vec![
-            alpns.main.to_vec(),
-            alpns.join.to_vec(),
-            alpns.gossip.to_vec(),
-        ])
+        .alpns(
+            [alpns.main, alpns.join]
+                .into_iter()
+                .chain(alpns.gossip)
+                .map(<[u8]>::to_vec)
+                .collect(),
+        )
         .address_lookup(lookup)
         .transport_config(
             QuicTransportConfig::builder()
@@ -219,6 +225,12 @@ pub(crate) async fn bind_with_lookup(
         .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
         .max_tls_tickets(0)
         .clear_ip_transports();
+    if matches!(reach, Reach::Network { .. }) {
+        let mut report = iroh::endpoint::NetReportConfig::default();
+        report.captive_portal_check = false;
+        report.https_probes = true;
+        builder = builder.net_report_config(report);
+    }
     for addr in canonical {
         builder = builder.bind_addr(addr).map_err(|_| ADDRESS)?;
     }

@@ -1024,16 +1024,19 @@ async fn personal_and_network_protocols_are_isolated_on_the_wire() {
         admit::Gate,
         endpoint::{self, Alpns},
     };
-    let key = SecretKey::generate();
+    let client = common::hostile::hostile().await;
     let book = Book::new();
-    book.set(key.public(), Standing::Accepted);
+    book.set(client.id(), Standing::Accepted);
     book.set_join(true);
-    for (network, foreign) in [(true, Alpns::PERSONAL), (false, Alpns::NETWORK)] {
+    for (network, foreign, own) in [
+        (true, Alpns::PERSONAL, Alpns::NETWORK),
+        (false, Alpns::NETWORK, Alpns::PERSONAL),
+    ] {
         let gate = Arc::new(Gate::new(book.clone(), Limits::default()));
         let server = if network {
             endpoint::bind_network(
                 SecretKey::generate(),
-                &["http://relay.example".parse().unwrap()],
+                &["http://127.0.0.1:9".parse().unwrap()],
                 Some(vec!["127.0.0.1:0".parse().unwrap()]),
                 gate,
             )
@@ -1048,26 +1051,6 @@ async fn personal_and_network_protocols_are_isolated_on_the_wire() {
             .await
             .unwrap()
         };
-        // Its own hook permits the attempted protocols, so refusal must come from the server.
-        let client = if network {
-            endpoint::bind(
-                key.clone(),
-                &["127.0.0.1:0".parse().unwrap()],
-                Arc::new(Gate::new(book.clone(), Limits::default())),
-            )
-            .await
-            .unwrap()
-        } else {
-            endpoint::bind_network(
-                key.clone(),
-                &["http://relay.example".parse().unwrap()],
-                Some(vec!["127.0.0.1:0".parse().unwrap()]),
-                Arc::new(Gate::new(book.clone(), Limits::default())),
-            )
-            .await
-            .unwrap()
-        };
-        book.set(server.id(), Standing::Accepted);
         let acceptor = tokio::spawn({
             let server = server.clone();
             async move {
@@ -1076,18 +1059,27 @@ async fn personal_and_network_protocols_are_isolated_on_the_wire() {
                 }
             }
         });
-        for alpn in [foreign.main, foreign.join, foreign.gossip] {
-            let addr = iroh::EndpointAddr::from_parts(
-                server.id(),
-                server
-                    .bound_sockets()
-                    .into_iter()
-                    .map(iroh::TransportAddr::Ip),
-            );
-            assert!(bounded(client.connect(addr, alpn)).await.is_err());
+        let addr = iroh::EndpointAddr::from_parts(
+            server.id(),
+            server
+                .bound_sockets()
+                .into_iter()
+                .map(iroh::TransportAddr::Ip),
+        );
+        // The same dialer must reach this endpoint on each protocol it serves.
+        for alpn in [own.main, own.join].into_iter().chain(own.gossip) {
+            let connection = bounded(client.connect(addr.clone(), alpn)).await.unwrap();
+            assert_eq!(connection.alpn(), alpn);
+            connection.close(0u32.into(), &[]);
         }
-        bounded(client.close()).await;
+        for alpn in [foreign.main, foreign.join]
+            .into_iter()
+            .chain(foreign.gossip)
+        {
+            assert!(bounded(client.connect(addr.clone(), alpn)).await.is_err());
+        }
         bounded(server.close()).await;
         acceptor.await.unwrap();
     }
+    bounded(client.close()).await;
 }

@@ -1,31 +1,15 @@
 mod common;
 
+use common::hostile::hostile;
 use common::*;
-use iroh::endpoint::{ConnectOptions, ConnectionError, PortmapperConfig, presets};
+use iroh::endpoint::{ConnectOptions, ConnectionError};
 use radio_link::{
-    SecretKey,
     admit::{Limits, Standing},
     endpoint::ALPN,
     frame::{self, CONTROL_CAP},
     link::{Event, REFUSED},
     wire::{Answer, Request},
 };
-
-async fn hostile() -> iroh::Endpoint {
-    bounded(
-        iroh::Endpoint::builder(presets::Minimal)
-            .secret_key(SecretKey::generate())
-            .alpns(vec![ALPN.to_vec()])
-            .relay_mode(iroh::RelayMode::Disabled)
-            .portmapper_config(PortmapperConfig::Disabled)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
-            .unwrap()
-            .bind(),
-    )
-    .await
-    .unwrap()
-}
 
 #[tokio::test]
 async fn an_unknown_alpn_fails_the_handshake() {

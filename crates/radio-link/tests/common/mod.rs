@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod hostile;
+
 use radio_link::{
     EndpointId, SecretKey,
     admit::{Admission, Limits, Standing},

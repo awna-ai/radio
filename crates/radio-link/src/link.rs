@@ -23,6 +23,7 @@ use tokio::{
 pub const REFUSED: u32 = 1;
 pub const IDLE: u32 = 2;
 pub const BAD_FRAME: u32 = 3;
+pub const NO_TOPIC: &str = "a network has no topic yet";
 const BAD_BODY: &str = "the file body is not valid";
 pub(crate) const UNANSWERED: &str = "the computer did not answer";
 
@@ -62,7 +63,7 @@ pub enum Event {
 
 #[derive(Clone)]
 pub struct Link {
-    topic: Arc<crate::fleet_topic::FleetTopic>,
+    topic: Option<Arc<crate::fleet_topic::FleetTopic>>,
     endpoint: Endpoint,
     reach: Reach,
     gate: Arc<Gate>,
@@ -135,11 +136,13 @@ impl Link {
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         let endpoint =
             endpoint::bind_with_lookup(key, &reach, gate.clone(), lookup.clone()).await?;
-        let gossip = iroh_gossip::Gossip::builder()
-            .alpn(gate.alpns.gossip)
-            .max_message_size(crate::topic::TOPIC_MESSAGE_MAX)
-            .spawn(endpoint.clone());
-        let topic = Arc::new(crate::fleet_topic::FleetTopic::new(gossip, lookup));
+        let topic = gate.alpns.gossip.map(|alpn| {
+            let gossip = iroh_gossip::Gossip::builder()
+                .alpn(alpn)
+                .max_message_size(crate::topic::TOPIC_MESSAGE_MAX)
+                .spawn(endpoint.clone());
+            Arc::new(crate::fleet_topic::FleetTopic::new(gossip, lookup))
+        });
         // A file left by an earlier run lists no live connection.
         if let Some(status) = &gate.status {
             status.write();
@@ -165,24 +168,32 @@ impl Link {
     }
 
     pub fn configure_fleet(&self, db: Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>) {
-        self.topic.configure(db);
+        if let Some(topic) = &self.topic {
+            topic.configure(db);
+        }
     }
 
     pub async fn sync_topic(&self) -> Result<(), &'static str> {
-        self.topic.sync(self).await
+        self.topic.as_ref().ok_or(NO_TOPIC)?.sync(self).await
     }
 
     /// Refreshes accepted members and their addresses from the fleet store.
     #[doc(hidden)]
     pub fn refresh_addresses(&self, db: &std::sync::Mutex<crate::fleet_db::FleetDb>) {
-        let _ = self.topic.refresh(db, self.id());
+        if let Some(topic) = &self.topic {
+            let _ = topic.refresh(db, self.id());
+        }
     }
 
     pub async fn broadcast(
         &self,
         message: &crate::topic::TopicMessage,
     ) -> Result<(), &'static str> {
-        self.topic.broadcast(message).await
+        self.topic
+            .as_ref()
+            .ok_or(NO_TOPIC)?
+            .broadcast(message)
+            .await
     }
 
     pub fn id(&self) -> EndpointId {
@@ -215,7 +226,7 @@ impl Link {
         let gate = self.gate.clone();
         let local = self.local.clone();
         let messages = self.messages.clone();
-        let gossip = self.topic.gossip.clone();
+        let gossip = self.topic.as_ref().map(|topic| topic.gossip.clone());
         tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(gate.limits.handshakes));
             let mut connections = JoinSet::new();
@@ -238,7 +249,7 @@ impl Link {
                             let result = timeout(gate.limits.handshake, accepting).await;
                             drop(permit);
                             let Ok(Ok(connection)) = result else { return };
-                            if connection.alpn() == gate.alpns.gossip {
+                            if let Some(gossip) = gossip.filter(|_| Some(connection.alpn()) == gate.alpns.gossip) {
                                 if gate.admission.standing(&connection.remote_id()) != Standing::Accepted {
                                     connection.close(REFUSED.into(), &[]);
                                     return;
@@ -298,7 +309,7 @@ impl Link {
 
     pub async fn peer(&self, id: EndpointId, addrs: &[SocketAddr]) -> Result<Peer, &'static str> {
         let peer = self.peer_without_fetch(id, addrs).await?;
-        if let Some(db) = self.topic.db() {
+        if let Some(db) = self.topic.as_ref().and_then(|topic| topic.db()) {
             self.want_fetch(db, id);
         }
         Ok(peer)
@@ -309,12 +320,16 @@ impl Link {
         db: Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>,
         id: EndpointId,
     ) {
-        self.topic.want_fetch(self, db, id);
+        if let Some(topic) = &self.topic {
+            topic.want_fetch(self, db, id);
+        }
     }
 
     #[doc(hidden)]
     pub fn fetch_counts(&self) -> (u64, u64) {
-        self.topic.fetch_counts()
+        self.topic
+            .as_ref()
+            .map_or((0, 0), |topic| topic.fetch_counts())
     }
 
     pub(crate) async fn peer_without_fetch(
@@ -345,12 +360,16 @@ impl Link {
     /// Returns the topic's accepted members for tests.
     #[doc(hidden)]
     pub fn topic_accepted(&self) -> Vec<EndpointId> {
-        self.topic.accepted()
+        self.topic
+            .as_ref()
+            .map_or_else(Vec::new, |topic| topic.accepted())
     }
 
     #[doc(hidden)]
     pub fn topic_neighbors(&self) -> Vec<EndpointId> {
-        self.topic.neighbors()
+        self.topic
+            .as_ref()
+            .map_or_else(Vec::new, |topic| topic.neighbors())
     }
 
     #[doc(hidden)]
@@ -387,29 +406,39 @@ impl Link {
     }
 
     pub fn close_all(&self) {
-        self.topic.clear();
+        if let Some(topic) = &self.topic {
+            topic.clear();
+        }
         self.gate.close_all();
     }
 
     pub fn close_key(&self, key: &EndpointId) {
-        self.topic.lookup.remove_endpoint_info(*key);
+        if let Some(topic) = &self.topic {
+            topic.lookup.remove_endpoint_info(*key);
+        }
         self.gate.close_key(key);
     }
 
     /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_all_after(&self, keep: &Connection) {
-        self.topic.clear();
+        if let Some(topic) = &self.topic {
+            topic.clear();
+        }
         self.gate.close_all_except(keep);
     }
 
     /// Must run inside a Tokio runtime because it spawns the deferred close.
     pub fn close_key_after(&self, key: &EndpointId, keep: &Connection) {
-        self.topic.lookup.remove_endpoint_info(*key);
+        if let Some(topic) = &self.topic {
+            topic.lookup.remove_endpoint_info(*key);
+        }
         self.gate.close_key_except(key, keep);
     }
 
     pub async fn close(&self) {
-        self.topic.close().await;
+        if let Some(topic) = &self.topic {
+            topic.close().await;
+        }
         self.endpoint.close().await;
     }
 }

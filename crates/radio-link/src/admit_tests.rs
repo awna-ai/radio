@@ -410,7 +410,7 @@ async fn protocol_sets_never_cross_the_gate() {
         for standing in [Standing::Accepted, Standing::Unknown, Standing::Refused] {
             let gate = Gate::new(Arc::new(Book(standing)), Limits::default()).with_alpns(own);
             for set in [Alpns::PERSONAL, Alpns::NETWORK] {
-                for alpn in [set.main, set.gossip, set.join] {
+                for alpn in [set.main, set.join].into_iter().chain(set.gossip) {
                     let member = set == own && alpn != own.join && standing == Standing::Accepted;
                     assert_eq!(gate.member_protocol(alpn, &remote.id, standing), member);
                     let join = set == own && alpn == own.join && standing != Standing::Refused;
@@ -424,5 +424,25 @@ async fn protocol_sets_never_cross_the_gate() {
                 }
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn network_gate_refuses_every_other_protocol() {
+    use crate::endpoint::Alpns;
+    let remote = EndpointAddr::from(iroh::SecretKey::generate().public());
+    let gate =
+        Gate::new(Arc::new(Book(Standing::Accepted)), Limits::default()).with_alpns(Alpns::NETWORK);
+    for alpn in [
+        b"radio-gossip/1".as_slice(),
+        b"radio-net-gossip/1",
+        b"unknown",
+        b"",
+    ] {
+        assert!(!gate.member_protocol(alpn, &remote.id, Standing::Accepted));
+        assert!(matches!(
+            gate.before_connect(&remote, alpn).await,
+            BeforeConnectOutcome::Reject
+        ));
     }
 }

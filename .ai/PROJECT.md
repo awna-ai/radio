@@ -31,7 +31,7 @@ public, so it names no app and holds no one's data (`.ai/DECISIONS.md` D3).
 | `scripts/release.sh` | Builds a tag's release (a binary per Mac architecture, a checksum file) and, with `--publish`, uploads it (D14) | `tests/release_test.sh` (stand-ins for the toolchain and `gh`) |
 | `.ai/SECURITY.md` | The threat model | read before touching a trust boundary |
 
-The link library also builds a separate network endpoint with network protocols and the network's relays; with direct connections off it binds only loopback UDP and reports no IP address. The daemon does not start it yet.
+The link library also builds a separate network endpoint; with direct connections off it binds no UDP socket, speaks only `radio-net/1` and `radio-net-join/1`, runs no gossip yet, reaches only its network's relays, and reports no address. The daemon does not start it yet.
 
 The relay frames WebSocket itself over iroh-relay’s public stream seam and drives rustls’s
 unbuffered TLS server connection with a separate pooled read scratch buffer to keep idle members small.
