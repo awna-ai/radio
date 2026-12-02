@@ -342,7 +342,7 @@ impl FleetDb {
     /// Only applied removals and winning holds with a kept introduction are sent.
     /// Outstanding holds and removals of never-introduced keys are left out.
     /// Only the founder's store exports history, refusing incomplete histories or a replay
-    /// that does not register exactly its accepted and locally blocked members.
+    /// that does not register exactly its accepted and introduced locally blocked members.
     /// Personal stores return no history.
     pub fn relay_history(&self) -> Result<Vec<SignedRecord>, &'static str> {
         if !network_store(&self.conn)? {
@@ -433,13 +433,18 @@ impl FleetDb {
         let mut expected = BTreeSet::from([founder.clone()]);
         let mut members = self
             .conn
-            .prepare("SELECT key FROM computers WHERE state IN ('accepted', 'blocked')")
+            .prepare("SELECT key, state = 'accepted' FROM computers WHERE state IN ('accepted', 'blocked')")
             .map_err(|_| READ)?;
         for member in members
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
             .map_err(|_| READ)?
         {
-            expected.insert(member.map_err(|_| READ)?);
+            let (key, accepted) = member.map_err(|_| READ)?;
+            if accepted || introduced.contains(&key) {
+                expected.insert(key);
+            }
         }
         if replayed.members != expected {
             return Err("the network's history no longer replays");

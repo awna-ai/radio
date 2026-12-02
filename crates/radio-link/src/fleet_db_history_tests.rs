@@ -444,6 +444,36 @@ fn an_upgraded_store_with_an_unkept_tombstone_is_incomplete() {
 }
 
 #[test]
+fn an_upgraded_store_with_an_unkept_hold_is_incomplete() {
+    let temp = Temp::new();
+    let (db, founder) = network_store(&temp);
+    db.conn
+        .execute(
+            "INSERT INTO held VALUES (?1, ?2, 10.0)",
+            params![
+                founder.public().to_string(),
+                iroh::SecretKey::generate().public().to_string()
+            ],
+        )
+        .unwrap();
+    assert_eq!(kept_count(&db), 0);
+    assert_eq!(
+        db.relay_history().unwrap_err(),
+        "the network's history is incomplete"
+    );
+}
+
+#[test]
+fn a_blocked_pending_computer_does_not_stop_the_history() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let member = pending_network(&mut db, &founder);
+    assert_eq!(db.computer("cedar").unwrap().state, State::Pending);
+    db.block(&member.public().to_string()).unwrap();
+    assert!(db.relay_history().unwrap().is_empty());
+}
+
+#[test]
 fn a_blocked_member_is_still_sent() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
