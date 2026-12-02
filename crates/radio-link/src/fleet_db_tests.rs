@@ -3971,7 +3971,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE IF EXISTS membership_records; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -4991,7 +4991,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("DROP TABLE IF EXISTS membership_records; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5013,13 +5013,13 @@ fn migrates_schema_nine_keeping_records_and_codes() {
 }
 
 #[test]
-fn schema_10_migrates_to_11() {
+fn schema_10_migrates_to_the_current_version() {
     let temp = Temp::new();
     let (mut db, key) = temp.found();
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("DROP TABLE IF EXISTS membership_records; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5027,8 +5027,9 @@ fn schema_10_migrates_to_11() {
         db.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        11
+        SCHEMA_VERSION
     );
+    assert_eq!(count(&db, "membership_records"), 0);
     assert_eq!(db.fleet().unwrap(), record);
     assert_eq!(db.codes(10.0).unwrap(), vec![row]);
     assert_eq!(

@@ -17,7 +17,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     net::{IpAddr, SocketAddr},
@@ -30,7 +30,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -166,6 +166,19 @@ CREATE UNIQUE INDEX one_personal ON networks (scope) WHERE scope = 'personal';
 const SCHEMA_10: &str = "CREATE TABLE code_issues (created REAL NOT NULL) STRICT;";
 
 const SCHEMA_11: &str = "CREATE TABLE IF NOT EXISTS join_requests (key TEXT PRIMARY KEY, name TEXT NOT NULL, consent TEXT NOT NULL, asked REAL NOT NULL) STRICT;";
+
+const SCHEMA_12: &str = "
+CREATE TABLE membership_records (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    signer TEXT NOT NULL CHECK (length(signer) = 64),
+    counter INTEGER NOT NULL CHECK (counter >= 1),
+    subject TEXT NOT NULL CHECK (length(subject) = 64),
+    kind TEXT NOT NULL CHECK (kind IN ('introduction', 'removal')),
+    held INTEGER NOT NULL CHECK (held IN (0, 1)),
+    record TEXT NOT NULL,
+    UNIQUE (signer, counter)
+) STRICT;
+";
 
 pub const NETWORKS_OTHER_MAX: usize = 8;
 
@@ -322,6 +335,73 @@ impl FleetDb {
             .map_err(|_| WRITE)?;
         migrate(&mut conn)?;
         Ok(Self { conn, folder })
+    }
+
+    /// Returns signed records in the order they arrived, with earlier removals moved
+    /// just after their subject's introduction, keeping their order among themselves.
+    /// Only applied removals and winning holds are sent; outstanding holds are left out.
+    /// Refuses an incomplete history when an accepted non-founder lacks an introduction.
+    /// Personal stores return no history.
+    pub fn relay_history(&self) -> Result<Vec<SignedRecord>, &'static str> {
+        if !network_store(&self.conn)? {
+            return Ok(vec![]);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT record, held FROM membership_records ORDER BY seq")
+            .map_err(|_| READ)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
+            .map_err(|_| READ)?;
+        let mut introduced = HashSet::new();
+        let mut waiting: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut ordered: Vec<Option<SignedRecord>> = Vec::new();
+        for row in rows {
+            let (text, held) = row.map_err(|_| READ)?;
+            let record: SignedRecord = serde_json::from_str(&text).map_err(|_| READ)?;
+            record.verify().map_err(|_| READ)?;
+            if held {
+                continue;
+            }
+            match &record.body {
+                RecordBody::Introduction { newcomer, .. } => {
+                    introduced.insert(newcomer.clone());
+                    let pending = waiting.remove(newcomer).unwrap_or_default();
+                    ordered.push(Some(record));
+                    for index in pending {
+                        let removal = ordered[index].take().ok_or(READ)?;
+                        ordered.push(Some(removal));
+                    }
+                }
+                RecordBody::Removal { subject, .. } => {
+                    let known = introduced.contains(subject);
+                    if !known {
+                        waiting
+                            .entry(subject.clone())
+                            .or_default()
+                            .push(ordered.len());
+                    }
+                    ordered.push(Some(record));
+                }
+            }
+        }
+        let history = ordered.into_iter().flatten().collect();
+        let founder = load_fleet(&self.conn)?.ok_or(READ)?.body.founder;
+        let mut members = self
+            .conn
+            .prepare("SELECT key FROM computers WHERE state = 'accepted' AND key != ?1")
+            .map_err(|_| READ)?;
+        for member in members
+            .query_map([founder], |row| row.get::<_, String>(0))
+            .map_err(|_| READ)?
+        {
+            if !introduced.contains(&member.map_err(|_| READ)?) {
+                return Err("the network's history is incomplete");
+            }
+        }
+        Ok(history)
     }
 
     pub fn networks(&self) -> Result<Vec<Network>, &'static str> {
@@ -1223,6 +1303,7 @@ impl FleetDb {
             },
             node,
         );
+        keep_record(&tx, &introduction, false)?;
         computer.state = State::Accepted;
         computer.invited_by = Some(node.public().to_string());
         tx.commit().map_err(|_| WRITE)?;
@@ -1573,6 +1654,9 @@ impl FleetDb {
         };
         if applied != Applied::LeftFleet {
             seen(&tx, record.signer(), record.counter(), kind, now)?;
+            if network_store(&tx)? {
+                keep_record(&tx, record, applied == Applied::Held)?;
+            }
         }
         tx.commit().map_err(|_| WRITE)?;
         Ok(applied)
@@ -1674,6 +1758,9 @@ impl FleetDb {
             },
             node,
         );
+        if network_store(&tx)? {
+            keep_record(&tx, &record, false)?;
+        }
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, key))
     }
@@ -1705,6 +1792,9 @@ impl FleetDb {
             node,
         );
         let recipients = recipients(&tx, &own)?;
+        if network_store(&tx)? {
+            keep_record(&tx, &record, false)?;
+        }
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, recipients))
     }
@@ -2405,6 +2495,10 @@ fn apply_network_verdict(
                 }
             }
             if let Verdict::HeldRemoval { signer, .. } = verdict {
+                tx.execute(
+                    "UPDATE membership_records SET held = 0 WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
+                    params![newcomer, signer],
+                ).map_err(|_| WRITE)?;
                 delete_computer(tx, newcomer)?;
                 store_tombstone(tx, newcomer, Some(name), &signer, now)?;
                 return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
@@ -2672,7 +2766,9 @@ fn join_view(
 }
 
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
-    tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
+    drop_discarded_holds(tx)?;
+    tx.execute_batch("DELETE FROM membership_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -2745,6 +2841,7 @@ fn insert_computer(
     .map_err(|_| WRITE)?;
     conn.execute("DELETE FROM held WHERE subject = ?1", [&known.key])
         .map_err(|_| WRITE)?;
+    drop_discarded_holds(conn)?;
     Ok(())
 }
 fn store_tombstone(
@@ -2763,6 +2860,14 @@ fn store_tombstone(
         .map_err(|_| WRITE)?;
     tx.execute("DELETE FROM held WHERE subject = ?1", [key])
         .map_err(|_| WRITE)?;
+    drop_discarded_holds(tx)?;
+    Ok(())
+}
+fn drop_discarded_holds(tx: &Connection) -> Result<(), &'static str> {
+    tx.execute(
+        "DELETE FROM membership_records WHERE held = 1 AND NOT EXISTS (SELECT 1 FROM held h WHERE h.signer = membership_records.signer AND h.subject = membership_records.subject)",
+        [],
+    ).map_err(|_| WRITE)?;
     Ok(())
 }
 fn take_counter(tx: &Transaction<'_>) -> Result<u64, &'static str> {
@@ -2776,6 +2881,22 @@ fn take_counter(tx: &Transaction<'_>) -> Result<u64, &'static str> {
         .map_err(|_| WRITE)?;
     u64::try_from(counter).map_err(|_| READ)
 }
+fn keep_record(
+    tx: &Transaction<'_>,
+    record: &SignedRecord,
+    held: bool,
+) -> Result<(), &'static str> {
+    let (subject, kind) = match &record.body {
+        RecordBody::Introduction { newcomer, .. } => (newcomer, "introduction"),
+        RecordBody::Removal { subject, .. } => (subject, "removal"),
+    };
+    tx.execute(
+        "INSERT INTO membership_records (signer, counter, subject, kind, held, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![record.signer(), i64::try_from(record.counter()).map_err(|_| WRITE)?, subject, kind, held, serde_json::to_string(record).map_err(|_| WRITE)?],
+    ).map_err(|_| WRITE)?;
+    Ok(())
+}
+
 fn seen(
     tx: &Transaction<'_>,
     signer: &str,
@@ -2872,7 +2993,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=10 => {}
+        3..=11 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -2904,14 +3025,22 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 11 {
         tx.execute_batch(SCHEMA_11).map_err(|_| WRITE)?;
     }
+    if version < 12 {
+        tx.execute_batch(SCHEMA_12).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
 }
 
 #[cfg(test)]
-#[path = "fleet_db_tests.rs"]
-mod tests;
+mod tests {
+    include!("fleet_db_tests.rs");
+
+    mod history_tests {
+        include!("fleet_db_history_tests.rs");
+    }
+}
 
 #[cfg(test)]
 #[path = "fleet_db_network_rule_tests.rs"]

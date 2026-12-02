@@ -1049,3 +1049,76 @@ fn valid_batches_for_unregistered_networks_are_not_found() {
         );
     }
 }
+
+#[test]
+fn store_history_registers_and_replays_to_the_same_members() {
+    use crate::fleet_db::{Applied, FleetDb};
+    let mut f = Fixture::new();
+    let mut db = FleetDb::open(&f.path.join("store.db")).unwrap();
+    db.found_network(
+        &f.founder,
+        &f.record.body.id,
+        "birch",
+        &f.path.join("recovery.key"),
+    )
+    .unwrap();
+    let admitter = iroh::SecretKey::generate();
+    db.add_admitter(&f.founder, &admitter.public().to_string())
+        .unwrap();
+    f.record = db.fleet().unwrap().unwrap();
+    f.record.body.relays = vec![URL.into()];
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    let admit = |db: &mut FleetDb, newcomer: &iroh::SecretKey, name: &str| {
+        let (code, _) = db
+            .create_network_code(&f.founder, None, None, None, 10.0)
+            .unwrap();
+        let consent = membership::consent(
+            newcomer,
+            &f.record.body.id,
+            &f.founder.public().to_string(),
+            name,
+            &[],
+        );
+        db.admit_network(
+            &f.founder,
+            "birch",
+            &code,
+            &newcomer.public(),
+            name,
+            &[],
+            &consent,
+            10.0,
+        )
+        .unwrap();
+        db.admit_accept(&f.founder, &newcomer.public().to_string(), 11.0)
+            .unwrap();
+    };
+    admit(&mut db, &admitter, "maple");
+    let removed = iroh::SecretKey::generate();
+    admit(&mut db, &removed, "computer");
+    db.remove(&f.founder, &removed.public().to_string(), 12.0)
+        .unwrap();
+    let observer = f.founder.public();
+    let late = iroh::SecretKey::generate();
+    assert_eq!(
+        db.apply(&observer, "birch", &f.removal(&admitter, &late, 1), 13.0),
+        Ok(Applied::Held)
+    );
+    assert_eq!(
+        db.apply(&observer, "birch", &f.intro(&admitter, &late, 2), 14.0),
+        Ok(Applied::Removed(late.public()))
+    );
+    let mut expected: std::collections::BTreeSet<_> = db
+        .computers()
+        .unwrap()
+        .into_iter()
+        .filter(|computer| computer.state == crate::fleet_db::State::Accepted)
+        .map(|computer| computer.key)
+        .collect();
+    expected.insert(f.founder.public().to_string());
+    assert_eq!(f.register(&db.relay_history().unwrap()), Ok(expected.len()));
+    assert_eq!(
+        f.registry.state.read().unwrap().data[&f.record.body.id].members,
+        expected
+    );
+}
