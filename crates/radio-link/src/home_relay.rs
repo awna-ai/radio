@@ -28,7 +28,14 @@ fn score(member: &iroh::PublicKey, url: &str, weight: u16) -> u64 {
         .unwrap_or(0)
 }
 
-/// The member's home relay and fallback over the record's relays; None when it names none.
+fn rank(scored: &mut [(u64, &str)]) {
+    scored.sort_unstable_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+    });
+}
+
+/// The member's home relay and fallback; expects a verified record. None when it names no relays.
 pub fn home_relays<'a>(member: &iroh::PublicKey, body: &'a FleetBody) -> Option<HomeRelays<'a>> {
     let mut ranked: Vec<_> = body
         .relays
@@ -36,10 +43,7 @@ pub fn home_relays<'a>(member: &iroh::PublicKey, body: &'a FleetBody) -> Option<
         .enumerate()
         .map(|(index, url)| (score(member, url, body.relay_weight(index)), url.as_str()))
         .collect();
-    ranked.sort_unstable_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
-    });
+    rank(&mut ranked);
     Some(HomeRelays {
         home: ranked.first()?.1,
         fallback: ranked.get(1).map(|entry| entry.1),

@@ -133,9 +133,9 @@ rule, with no duplicates. Only the founder may change them; a recovery-signed re
 unchanged, and the personal network has none. A network's join codes carry its record's relays as hints;
 relay use remains unbuilt.
 Relay weights are signed by the founder, who already chooses the relays, so they add no new trust.
-A member's home relay is public, computed from her network endpoint id and the record; an operator
-learns nothing beyond which keys connect to the relay. A record that fails the weight rules is
-refused like any invalid record.
+Anyone who holds the record and the member list (every relay of the network does) can compute
+every member's home and fallback, so home placement is public within the network and its relays.
+A record that fails the weight rules is refused like any invalid record.
 A network store now keeps, as JSON, every signed membership record it applies or signs, and each
 removal it holds while that hold stands (a hold it later discards is dropped, and only a hold that wins
 is sent), in order. Only the founder's store gives a relay history. It is replayed at home under the

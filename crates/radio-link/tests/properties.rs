@@ -239,7 +239,12 @@ fn fleet_record(
         .map(|n| format!("https://r{n}.example"))
         .collect();
     let weights = if !relays.is_empty() && g.chance(50) {
-        (0..relays.len()).map(|_| 2 + g.below(99) as u16).collect()
+        let weights: Vec<_> = (0..relays.len()).map(|_| 1 + g.below(100) as u16).collect();
+        if weights.iter().all(|w| *w == 1) {
+            vec![]
+        } else {
+            weights
+        }
     } else {
         vec![]
     };

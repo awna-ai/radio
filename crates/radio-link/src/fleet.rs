@@ -71,13 +71,9 @@ fn valid_list(values: &[String], limit: usize, valid: impl Fn(&str) -> bool) -> 
 }
 
 impl FleetBody {
-    /// Returns a relay's weight, including the implicit weight of an unweighted record.
+    /// Returns a relay's weight; meaningful only on a verified record.
     pub fn relay_weight(&self, index: usize) -> u16 {
-        if self.relay_weights.is_empty() {
-            1
-        } else {
-            self.relay_weights[index]
-        }
+        self.relay_weights.get(index).copied().unwrap_or(1)
     }
 
     fn valid_weights(&self) -> bool {

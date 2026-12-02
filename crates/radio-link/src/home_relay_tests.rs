@@ -145,3 +145,23 @@ fn pinned_home_and_fallback_vectors() {
         ]
     );
 }
+
+#[test]
+fn short_weights_do_not_panic() {
+    let mut body = body();
+    body.relay_weights.truncate(1);
+    let chosen = home_relays(&KEYS[0], &body).unwrap();
+    assert_ne!(Some(chosen.home), chosen.fallback);
+}
+
+#[test]
+fn rank_breaks_ties_by_url_after_score() {
+    for (a, b) in [("https://a", "https://b"), ("https://b", "https://a")] {
+        let mut scored = [(5, a), (5, b), (6, "https://z")];
+        rank(&mut scored);
+        assert_eq!(
+            scored,
+            [(6, "https://z"), (5, "https://a"), (5, "https://b")]
+        );
+    }
+}
