@@ -464,6 +464,32 @@ fn an_upgraded_store_with_an_unkept_hold_is_incomplete() {
 }
 
 #[test]
+fn an_upgraded_blocked_member_makes_the_history_incomplete() {
+    let temp = Temp::new();
+    let (db, founder) = network_store(&temp);
+    let member = iroh::SecretKey::generate();
+    computer(
+        &db,
+        &member.public(),
+        "cedar",
+        State::Blocked,
+        Some(&founder.public()),
+        &[],
+    );
+    db.conn
+        .execute(
+            "INSERT INTO records VALUES (?1, 100, 'introduction', 10.0)",
+            [founder.public().to_string()],
+        )
+        .unwrap();
+    assert_eq!(kept_count(&db), 0);
+    assert_eq!(
+        db.relay_history().unwrap_err(),
+        "the network's history is incomplete"
+    );
+}
+
+#[test]
 fn a_blocked_pending_computer_does_not_stop_the_history() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);

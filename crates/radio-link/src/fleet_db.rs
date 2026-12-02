@@ -410,7 +410,9 @@ impl FleetDb {
             "SELECT EXISTS(SELECT 1 FROM held h WHERE NOT EXISTS
              (SELECT 1 FROM membership_records m WHERE m.held = 1 AND m.signer = h.signer AND m.subject = h.subject))
              OR EXISTS(SELECT 1 FROM tombstones t WHERE NOT EXISTS
-             (SELECT 1 FROM membership_records m WHERE m.kind = 'removal' AND m.subject = t.key))",
+             (SELECT 1 FROM membership_records m WHERE m.kind = 'removal' AND m.subject = t.key))
+             OR EXISTS(SELECT 1 FROM records r WHERE r.kind = 'introduction' AND NOT EXISTS
+             (SELECT 1 FROM membership_records m WHERE m.signer = r.signer AND m.counter = r.counter))",
             [], |row| row.get(0),
         ).map_err(|_| READ)?;
         if incomplete {
