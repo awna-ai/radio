@@ -317,14 +317,23 @@ fn replay_refuses_a_strangers_hold_and_reports_members() {
     let stranger = iroh::SecretKey::generate();
     let (record, _) = fleet::found_network(&founder, &"a".repeat(64), "garden").unwrap();
     let introduction = intro(&record, &founder, &member, vec![]);
-    let good = replay(&record, std::slice::from_ref(&introduction)).unwrap();
+    let good = replay(
+        std::slice::from_ref(&record),
+        &crate::relay_test_support::single_history(&record, std::slice::from_ref(&introduction))
+            .history,
+    )
+    .unwrap();
     assert_eq!(
         good.members,
         BTreeSet::from([founder.public().to_string(), member.public().to_string()])
     );
     let leave = removal(&record, &stranger, &stranger);
     assert_eq!(
-        replay(&record, &[introduction, leave]).err(),
+        replay(
+            std::slice::from_ref(&record),
+            &crate::relay_test_support::single_history(&record, &[introduction, leave]).history
+        )
+        .err(),
         Some("the signer is not accepted here")
     );
 }

@@ -83,7 +83,14 @@ fn register_maps_fixed_phrases_and_keeps_the_given_url() {
     ] {
         let transport = Answer::new(status, body);
         assert_eq!(
-            register(&transport, URL, "test-token", &record, &[], "proof"),
+            register(
+                &transport,
+                URL,
+                "test-token",
+                &record,
+                &RelayHistory::default(),
+                "proof"
+            ),
             expected
         );
         let calls = transport.calls.lock().unwrap();
@@ -93,7 +100,7 @@ fn register_maps_fixed_phrases_and_keeps_the_given_url() {
         let body: serde_json::Value = serde_json::from_slice(&calls[0].2).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"token":"test-token", "proof":"proof", "record":record,"history":[]})
+            serde_json::json!({"token":"test-token", "proof":"proof", "record":record,"records":[record],"history":[]})
         );
     }
 }
@@ -156,14 +163,24 @@ fn registration_caps_refuse_before_transport() {
             URL,
             "test-token",
             &record,
-            &vec![entry; RELAY_HISTORY_MAX + 1],
+            &crate::relay_test_support::single_history(
+                &record,
+                &vec![entry; RELAY_HISTORY_MAX + 1]
+            ),
             "proof"
         ),
         Err("the network's history is too large for a relay")
     );
     record.body.name = "x".repeat(REQUEST_BYTES_MAX);
     assert_eq!(
-        register(&NoSend, URL, "test-token", &record, &[], "proof"),
+        register(
+            &NoSend,
+            URL,
+            "test-token",
+            &record,
+            &RelayHistory::default(),
+            "proof"
+        ),
         Err("the network's history is too large for a relay")
     );
 }
@@ -263,7 +280,7 @@ mod live {
         registry: relay::Registry,
         founder: iroh::SecretKey,
         record: FleetRecord,
-        history: Vec<SignedRecord>,
+        history: RelayHistory,
         store: FleetDb,
         server: relay::RelayServer,
     }
@@ -445,7 +462,7 @@ mod live {
         );
         assert!(fixture.registry.networks().is_empty());
         let id = fixture.record.body.id.clone();
-        let records = serde_json::to_vec(&serde_json::json!({"records": fixture.history})).unwrap();
+        let records = serde_json::to_vec(&serde_json::json!({"records": fixture.history.history.iter().map(|e| &e.record).collect::<Vec<_>>()})).unwrap();
         let result = tokio::task::spawn_blocking(move || {
             LoopbackTransport { addr }.send(
                 RelayMethod::Post,
@@ -629,4 +646,23 @@ fn push_post_rejects_batches_over_the_record_cap() {
         &key,
     );
     let _ = post_records(&NoSend, URL, &record.body.id, &vec![entry; 257]);
+}
+
+#[test]
+fn registration_appends_pending_record_without_retagging_history() {
+    let founder = iroh::SecretKey::generate();
+    let (record, _) =
+        fleet::found_network(&founder, &fleet::new_network_id().unwrap(), "garden").unwrap();
+    let mut next = record.clone();
+    next.body.version += 1;
+    next = fleet::sign(next.body, fleet::Signer::Founder, &founder);
+    let history = RelayHistory {
+        records: vec![record.clone()],
+        history: vec![],
+    };
+    let bytes = serialized_registration("test-token", &next, &history, "proof").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["records"], serde_json::json!([record, next]));
+    assert_eq!(body["history"], serde_json::json!([]));
+    assert_eq!(history.records.len(), 1);
 }

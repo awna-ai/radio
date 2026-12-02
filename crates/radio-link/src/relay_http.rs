@@ -294,7 +294,8 @@ struct Registration {
     proof: String,
     token: String,
     record: crate::fleet::FleetRecord,
-    history: Vec<crate::membership::SignedRecord>,
+    history: Vec<crate::network_rule::HistoryEntry>,
+    records: Vec<crate::fleet::FleetRecord>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -424,7 +425,10 @@ async fn network_request(
                     &url,
                     &body.token,
                     &body.record,
-                    &body.history,
+                    &crate::network_rule::RelayHistory {
+                        records: body.records,
+                        history: body.history,
+                    },
                     &body.proof,
                     now,
                 )

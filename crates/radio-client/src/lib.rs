@@ -355,6 +355,7 @@ pub enum Request {
     /// Removes a computer's network key from a non-personal network's admitter list.
     NetworkAdmitterRemove { network: String, computer: String },
     /// Registers the network on one relay using a token read from standard input by the CLI.
+    /// The daemon registers a verified network chain and membership entries tagged by that chain.
     NetworkRelayAdd {
         network: String,
         url: String,

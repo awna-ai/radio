@@ -25,7 +25,7 @@ fn schema_twelve_backfills_only_the_founders_relay_outbox() {
         keep_record(&tx, &held, true).unwrap();
         tx.commit().unwrap();
         db.conn
-            .execute_batch("DROP TABLE IF EXISTS relay_outbox; DROP TABLE IF EXISTS relay_push;")
+            .execute_batch("DROP TABLE IF EXISTS relay_outbox; DROP TABLE IF EXISTS relay_push; ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key;")
             .unwrap();
         db.conn.pragma_update(None, "user_version", 12).unwrap();
         drop(db);
@@ -72,7 +72,7 @@ fn old_store_migrates_with_empty_history() {
     conn.pragma_update(None, "user_version", 11).unwrap();
     drop(conn);
     let db = temp.open();
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
     assert_eq!(
         db.conn
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
@@ -114,6 +114,16 @@ fn signed_json(records: &[SignedRecord]) -> Vec<String> {
         .collect()
 }
 
+fn history_json(history: &network_rule::RelayHistory) -> Vec<String> {
+    signed_json(
+        &history
+            .history
+            .iter()
+            .map(|e| e.record.clone())
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn kept_count(db: &FleetDb) -> i64 {
     db.conn
         .query_row("SELECT COUNT(*) FROM membership_records", [], |r| r.get(0))
@@ -145,7 +155,7 @@ fn network_store_keeps_each_applied_record_once() {
     );
     assert_eq!(kept_count(&db), 3);
     assert_eq!(
-        signed_json(&db.relay_history().unwrap()),
+        history_json(&db.relay_history().unwrap()),
         signed_json(&[admitted, introduction, removed])
     );
 }
@@ -162,13 +172,13 @@ fn own_signed_records_are_kept() {
         .remove(&founder, &member.public().to_string(), 12.0)
         .unwrap();
     assert_eq!(
-        signed_json(&db.relay_history().unwrap()),
+        history_json(&db.relay_history().unwrap()),
         signed_json(&[introduction, removed])
     );
     let (leave, _) = db.leave(&founder, 13.0).unwrap();
     assert_eq!(kept_count(&db), 3);
     assert!(
-        !signed_json(&db.relay_history().unwrap())
+        !history_json(&db.relay_history().unwrap())
             .contains(&serde_json::to_string(&leave).unwrap())
     );
 }
@@ -197,7 +207,7 @@ fn held_removal_comes_out_after_its_introduction() {
         Ok(Applied::Removed(member.public()))
     );
     assert_eq!(
-        signed_json(&db.relay_history().unwrap()),
+        history_json(&db.relay_history().unwrap()),
         signed_json(&[admitted, introduction, removed])
     );
 }
@@ -213,7 +223,7 @@ fn held_self_leave_without_introduction_is_left_out() {
         Ok(Applied::Held)
     );
     assert_eq!(kept_count(&db), 1);
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
 }
 
 #[test]
@@ -236,7 +246,14 @@ fn personal_store_keeps_and_returns_nothing() {
         .unwrap();
     db.apply(&node.public(), "birch", &removed, 11.0).unwrap();
     assert_eq!(kept_count(&db), 0);
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM fleet_records", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -249,7 +266,7 @@ fn forget_drops_kept_records() {
     assert_eq!(kept_count(&db), 1);
     db.forget().unwrap();
     assert_eq!(kept_count(&db), 0);
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
 }
 
 #[test]
@@ -260,7 +277,7 @@ fn applied_tombstone_without_introduction_is_left_out() {
     let unknown = iroh::SecretKey::generate();
     let removed = removal(&db, &founder, &unknown.public(), 1);
     db.apply(&observer, "birch", &removed, 10.0).unwrap();
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
 }
 
 #[test]
@@ -297,14 +314,17 @@ fn a_discarded_self_leave_never_reaches_the_history() {
     let (_, introduction) = db.admit_accept(&founder, "cedar", 11.0).unwrap();
     assert_eq!(db.computer("cedar").unwrap().state, State::Accepted);
     let history = db.relay_history().unwrap();
-    assert_eq!(signed_json(&history), signed_json(&[introduction]));
+    assert_eq!(history_json(&history), signed_json(&[introduction]));
     assert_eq!(kept_count(&db), 1);
     #[cfg(feature = "relay")]
     {
         let url = "https://relay.example";
         let mut record = db.fleet().unwrap().unwrap();
         record.body.relays = vec![url.into()];
+        record.body.version += 1;
         record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+        let mut history = history;
+        history.records.push(record.clone());
         let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();
         let token = registry.mint_token(60, 100).unwrap();
         let proof = network_rule::registration_proof(&founder, url, &record.body.id, &token);
@@ -356,7 +376,7 @@ fn losing_held_removals_are_dropped_and_the_winner_is_sent_once() {
     );
     expected.extend([introduction, removals[0].clone()]);
     assert_eq!(
-        signed_json(&db.relay_history().unwrap()),
+        history_json(&db.relay_history().unwrap()),
         signed_json(&expected)
     );
     assert_eq!(
@@ -375,7 +395,7 @@ fn losing_held_removals_are_dropped_and_the_winner_is_sent_once() {
 fn a_member_without_a_kept_introduction_makes_the_history_incomplete() {
     let temp = Temp::new();
     let (db, founder) = network_store(&temp);
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
     let member = iroh::SecretKey::generate();
     computer(
         &db,
@@ -405,9 +425,9 @@ fn a_pending_computers_own_leave_is_not_sent() {
     let leave = removal(&db, &member, &member.public(), 1);
     db.apply(&founder.public(), "birch", &leave, 12.0).unwrap();
     let history = db.relay_history().unwrap();
-    assert_eq!(signed_json(&history), signed_json(&[introduction]));
+    assert_eq!(history_json(&history), signed_json(&[introduction]));
     assert_eq!(
-        network_rule::replay(&db.fleet().unwrap().unwrap(), &history)
+        network_rule::replay(&history.records, &history.history)
             .unwrap()
             .members,
         std::collections::BTreeSet::from([
@@ -417,8 +437,7 @@ fn a_pending_computers_own_leave_is_not_sent() {
     );
 }
 
-#[test]
-fn a_demoted_admitters_records_make_the_history_refuse() {
+fn demoted_admitter_history(removed: bool) {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let admitter = iroh::SecretKey::generate();
@@ -435,12 +454,55 @@ fn a_demoted_admitters_records_make_the_history_refuse() {
         network_introduction(&db.fleet().unwrap().unwrap(), &admitter, &member, 1, vec![]);
     db.apply(&founder.public(), "birch", &introduction, 12.0)
         .unwrap();
+    if removed {
+        let removal = removal(&db, &admitter, &member.public(), 2);
+        db.apply(&founder.public(), "birch", &removal, 13.0)
+            .unwrap();
+    }
     db.remove_admitter(&founder, &admitter.public().to_string())
         .unwrap();
-    assert_eq!(
-        db.relay_history().unwrap_err(),
-        "the network's history no longer replays"
+    assert!(
+        db.relay_history().is_ok(),
+        "earlier authority must survive demotion"
     );
+    let before = history_json(&db.relay_history().unwrap());
+    let later = network_introduction(
+        &db.fleet().unwrap().unwrap(),
+        &admitter,
+        &iroh::SecretKey::generate(),
+        3,
+        vec![],
+    );
+    assert_eq!(
+        db.apply(&founder.public(), "birch", &later, 14.0),
+        Err("only the founder or an admitter introduces a computer to a network")
+    );
+    assert_eq!(history_json(&db.relay_history().unwrap()), before);
+    #[cfg(feature = "relay")]
+    {
+        let url = "https://relay.example";
+        let record = db.relay_record(&founder, vec![url.into()]).unwrap();
+        let mut history = db.relay_history().unwrap();
+        history.records.push(record.clone());
+        let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();
+        let token = registry.mint_token(60, 100).unwrap();
+        let proof = network_rule::registration_proof(&founder, url, &record.body.id, &token);
+        assert_eq!(
+            registry.register(url, &token, &record, &history, &proof, 100),
+            Ok(if removed { 2 } else { 3 })
+        );
+        assert_eq!(registry.allows(&member.public()), !removed);
+    }
+}
+
+#[test]
+fn demoted_admitter_introduction_replays() {
+    demoted_admitter_history(false);
+}
+
+#[test]
+fn demoted_admitter_removal_replays() {
+    demoted_admitter_history(true);
 }
 
 fn joined_store(temp: &Temp) -> (FleetDb, iroh::SecretKey, iroh::SecretKey) {
@@ -547,7 +609,7 @@ fn a_blocked_pending_computer_does_not_stop_the_history() {
     let member = pending_network(&mut db, &founder);
     assert_eq!(db.computer("cedar").unwrap().state, State::Pending);
     db.block(&member.public().to_string()).unwrap();
-    assert!(db.relay_history().unwrap().is_empty());
+    assert!(db.relay_history().unwrap().history.is_empty());
 }
 
 #[test]
@@ -560,9 +622,9 @@ fn a_blocked_member_is_still_sent() {
         .unwrap();
     db.block(&member.public().to_string()).unwrap();
     let history = db.relay_history().unwrap();
-    assert_eq!(signed_json(&history), signed_json(&[introduction]));
+    assert_eq!(history_json(&history), signed_json(&[introduction]));
     assert_eq!(
-        network_rule::replay(&db.fleet().unwrap().unwrap(), &history)
+        network_rule::replay(&history.records, &history.history)
             .unwrap()
             .members,
         std::collections::BTreeSet::from([
@@ -586,4 +648,122 @@ fn removing_this_computer_leaves_no_rows() {
 
 mod push_tests {
     include!("fleet_db_relay_push_tests.rs");
+}
+
+#[test]
+fn schema_thirteen_seeds_the_record_and_preserves_history() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let member = pending_network(&mut db, &founder);
+    db.admit_accept(&founder, &member.public().to_string(), 11.0)
+        .unwrap();
+    let before = history_json(&db.relay_history().unwrap());
+    db.conn.execute_batch("ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(SCHEMA_VERSION, 14, "record history needs schema fourteen");
+    assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM membership_records WHERE under = (SELECT seq FROM fleet_records)", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(
+        db.conn
+            .query_row("SELECT COUNT(*) FROM fleet_records", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(history_json(&db.relay_history().unwrap()), before);
+}
+
+#[test]
+fn recovery_old_founders_store_is_no_longer_the_founder() {
+    let temp = Temp::new();
+    let (mut db, _) = network_store(&temp);
+    let mut record = db.fleet().unwrap().unwrap();
+    let recovery = fs::read_to_string(temp.link().join("network-recovery.key")).unwrap();
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(recovery.trim().as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    record.body.epoch += 1;
+    record.body.founder = iroh::SecretKey::generate().public().to_string();
+    record = fleet::sign(
+        record.body,
+        fleet::Signer::Recovery,
+        &iroh::SecretKey::from_bytes(&bytes),
+    );
+    db.store_record(&record).unwrap();
+    assert_eq!(
+        db.relay_history().unwrap_err(),
+        "only the founder's store gives a relay history"
+    );
+}
+
+#[test]
+fn recovery_joined_founder_reaches_the_incomplete_history_guard() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    let recovery = iroh::SecretKey::generate();
+    let mut record = db.fleet().unwrap().unwrap();
+    record.body.recovery = recovery.public().to_string();
+    record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+    set_network_record(&db, &record);
+    record.body.epoch += 1;
+    record.body.founder = member.public().to_string();
+    record = fleet::sign(record.body, fleet::Signer::Recovery, &recovery);
+    db.store_record(&record).unwrap();
+    assert_eq!(
+        db.relay_history().unwrap_err(),
+        "the network's history is incomplete"
+    );
+}
+
+#[test]
+fn winning_held_removal_is_retagged_after_a_record_change() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let admitter = pending_network(&mut db, &founder);
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.add_admitter(&founder, &admitter.public().to_string())
+        .unwrap();
+    let member = iroh::SecretKey::generate();
+    let held = removal(&db, &admitter, &member.public(), 1);
+    db.apply(&founder.public(), "birch", &held, 11.0).unwrap();
+    let next = db.bumped_record(&founder, 1).unwrap();
+    db.store_record(&next).unwrap();
+    let introduction = network_introduction(&next, &admitter, &member, 2, vec![]);
+    db.apply(&founder.public(), "birch", &introduction, 12.0)
+        .unwrap();
+    let history = db.relay_history().unwrap();
+    assert_eq!(history.history[1].under, history.history[2].under);
+    assert_eq!(history.history[2].under, history.records.len() - 1);
+    assert_eq!(history.history[2].record, held);
+}
+
+#[test]
+fn migration_does_not_guess_the_local_founder_after_recovery() {
+    let temp = Temp::new();
+    let (mut db, _) = network_store(&temp);
+    let mut record = db.fleet().unwrap().unwrap();
+    let recovery = fs::read_to_string(temp.link().join("network-recovery.key")).unwrap();
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(recovery.trim().as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    record.body.epoch += 1;
+    record.body.founder = iroh::SecretKey::generate().public().to_string();
+    record = fleet::sign(
+        record.body,
+        fleet::Signer::Recovery,
+        &iroh::SecretKey::from_bytes(&bytes),
+    );
+    db.store_record(&record).unwrap();
+    db.conn.execute_batch("ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(
+        db.relay_history().err(),
+        Some("only the founder's store gives a relay history")
+    );
+    assert!(db.relay_push_due(100.0).unwrap().is_empty());
 }

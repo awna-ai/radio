@@ -243,3 +243,34 @@ async fn plain_and_tls_have_no_keying_material() {
             .is_none()
     );
 }
+
+#[test]
+fn registration_requires_chain_and_each_history_tag() {
+    let founder = iroh::SecretKey::generate();
+    let (record, _) =
+        crate::fleet::found_network(&founder, &crate::fleet::new_network_id().unwrap(), "garden")
+            .unwrap();
+    let mut body = serde_json::json!({"token":"test-token", "record":record, "records":[record], "history":[]});
+    assert!(serde_json::from_value::<Registration>(body.clone()).is_ok());
+    body.as_object_mut().unwrap().remove("records");
+    assert!(serde_json::from_value::<Registration>(body.clone()).is_err());
+    body["records"] = serde_json::json!([record]);
+    let entry = crate::relay_test_support::network::introduction(
+        &record,
+        &founder,
+        &iroh::SecretKey::generate(),
+        1,
+    );
+    body["history"] = serde_json::json!([{"record":entry}]);
+    assert!(serde_json::from_value::<Registration>(body.clone()).is_err());
+    body["history"][0]["under"] = serde_json::json!(0);
+    assert!(serde_json::from_value::<Registration>(body.clone()).is_ok());
+    for under in [
+        serde_json::json!(-1),
+        serde_json::json!(0.5),
+        serde_json::json!("0"),
+    ] {
+        body["history"][0]["under"] = under;
+        assert!(serde_json::from_value::<Registration>(body.clone()).is_err());
+    }
+}

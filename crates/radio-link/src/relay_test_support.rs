@@ -144,3 +144,19 @@ pub(crate) mod network {
         .expect("the removed member must disconnect");
     }
 }
+
+pub(crate) fn single_history(
+    record: &crate::fleet::FleetRecord,
+    history: &[crate::membership::SignedRecord],
+) -> crate::network_rule::RelayHistory {
+    crate::network_rule::RelayHistory {
+        records: vec![record.clone()],
+        history: history
+            .iter()
+            .map(|record| crate::network_rule::HistoryEntry {
+                under: 0,
+                record: record.clone(),
+            })
+            .collect(),
+    }
+}

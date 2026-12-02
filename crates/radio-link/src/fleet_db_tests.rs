@@ -3971,7 +3971,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5070,7 +5070,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5098,7 +5098,7 @@ fn schema_10_migrates_to_the_current_version() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5345,6 +5345,9 @@ fn network_join_refusals_leave_the_code_whole() {
 }
 
 fn set_network_record(db: &FleetDb, record: &FleetRecord) {
+    if super::network_store(&db.conn).unwrap() {
+        db.conn.execute("UPDATE fleet_records SET epoch = ?1, version = ?2, record = ?3 WHERE seq = (SELECT seq FROM fleet_records ORDER BY seq DESC LIMIT 1)", params![i64::try_from(record.body.epoch).unwrap(), i64::try_from(record.body.version).unwrap(), serde_json::to_string(record).unwrap()]).unwrap();
+    }
     db.conn
         .execute(
             "UPDATE fleet SET record = ?1",

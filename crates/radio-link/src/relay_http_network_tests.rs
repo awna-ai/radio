@@ -93,7 +93,7 @@ async fn http_registration_and_introductions_admit_members_live() {
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
     assert!(connect(addr, newcomer.clone()).await.is_err());
-    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"records":[record],"history":[]}).to_string();
     let result = request(addr, "POST", "/radio/v1/networks", &body).await;
     assert_eq!(result.0, 201);
     assert!(
@@ -129,7 +129,7 @@ async fn http_registration_and_introductions_admit_members_live() {
     )
     .await;
     assert_eq!((result.0, result.2.as_str()), (400, "too many records"));
-    let result = request(addr, "POST", "/radio/v1/networks", &serde_json::json!({"token":"rt1.secret-request-text","record":record,"history":[],"extra":true}).to_string()).await;
+    let result = request(addr, "POST", "/radio/v1/networks", &serde_json::json!({"token":"rt1.secret-request-text","record":record,"records":[record],"history":[],"extra":true}).to_string()).await;
     assert_eq!((result.0, result.2.as_str()), (400, "not a request"));
     drop((founder_client, newcomer_client));
     server.shutdown().await.unwrap();
@@ -193,7 +193,7 @@ async fn http_removal_disconnects_an_active_member_and_denies_reconnect() {
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
-    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"records":[record],"history":[{"under":0,"record":introduction(&record,&founder,&member,1)}]}).to_string();
     assert_eq!(
         request(addr, "POST", "/radio/v1/networks", &body).await.0,
         201
@@ -243,7 +243,7 @@ async fn dropping_the_relay_disconnects_every_network_member() {
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
-    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"records":[record],"history":[{"under":0,"record":introduction(&record,&founder,&member,1)}]}).to_string();
     assert_eq!(
         request(addr, "POST", "/radio/v1/networks", &body).await.0,
         201
@@ -395,7 +395,8 @@ async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses(
     let token = registry.mint_token(600, now).unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
-    let mut body = serde_json::json!({"token":token,"record":record,"history":[]});
+    let mut body =
+        serde_json::json!({"token":token,"record":record,"records":[record],"history":[]});
     let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;
     assert_eq!(
         (result.0, result.2.as_str()),

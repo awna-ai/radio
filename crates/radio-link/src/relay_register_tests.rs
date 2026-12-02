@@ -1,5 +1,5 @@
 use super::*;
-use crate::network_rule::registration_proof;
+use crate::network_rule::{self, registration_proof};
 use crate::{
     fleet::{self, FleetRecord, Signer},
     membership::{self, RecordBody, SignedRecord},
@@ -42,7 +42,7 @@ impl Fixture {
             URL,
             &token,
             &self.record,
-            history,
+            &crate::relay_test_support::single_history(&self.record, history),
             &registration_proof(&self.founder, URL, &self.record.body.id, &token),
             100,
         )
@@ -102,7 +102,7 @@ fn forged_history_preserves_the_token_and_writes_nothing() {
             URL,
             &token,
             &f.record,
-            &[intro],
+            &crate::relay_test_support::single_history(&f.record, &[intro]),
             &registration_proof(&f.founder, URL, &f.record.body.id, &token),
             100
         ),
@@ -176,7 +176,7 @@ fn spent_and_expired_tokens_cannot_register() {
             URL,
             &token,
             &f.record,
-            &[],
+            &crate::relay_test_support::single_history(&f.record, &[]),
             &registration_proof(&f.founder, URL, &f.record.body.id, &token),
             100,
         )
@@ -194,7 +194,7 @@ fn spent_and_expired_tokens_cannot_register() {
             URL,
             &token,
             &other,
-            &[],
+            &crate::relay_test_support::single_history(&other, &[]),
             &registration_proof(&f.founder, URL, &other.body.id, &token),
             100
         ),
@@ -206,7 +206,7 @@ fn spent_and_expired_tokens_cannot_register() {
             URL,
             &expired,
             &other,
-            &[],
+            &crate::relay_test_support::single_history(&other, &[]),
             &registration_proof(&f.founder, URL, &other.body.id, &expired),
             160
         ),
@@ -223,7 +223,7 @@ fn the_record_must_name_this_relay_before_spending() {
             "https://other.example",
             &token,
             &f.record,
-            &[],
+            &crate::relay_test_support::single_history(&f.record, &[]),
             &registration_proof(
                 &f.founder,
                 "https://other.example",
@@ -533,7 +533,7 @@ fn token_checks_precede_record_history_and_conflict() {
             "https://other.example",
             &bad,
             &f.record,
-            &history,
+            &crate::relay_test_support::single_history(&f.record, &history),
             &registration_proof(&f.founder, "https://other.example", &f.record.body.id, &bad),
             100
         ),
@@ -545,7 +545,7 @@ fn token_checks_precede_record_history_and_conflict() {
             URL,
             &bad,
             &f.record,
-            &[],
+            &crate::relay_test_support::single_history(&f.record, &[]),
             &registration_proof(&f.founder, URL, &f.record.body.id, &bad),
             100
         ),
@@ -712,8 +712,14 @@ fn registration_proof_binds_founder_url_network_and_token() {
         proof(&f.founder, URL, &f.record.body.id, "rt1.other"),
     ] {
         assert_eq!(
-            f.registry
-                .register(URL, &token, &f.record, &[], &signature, 100),
+            f.registry.register(
+                URL,
+                &token,
+                &f.record,
+                &crate::relay_test_support::single_history(&f.record, &[]),
+                &signature,
+                100
+            ),
             Err(Refusal::Forbidden("the registration is not the founder's"))
         );
         assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
@@ -724,7 +730,7 @@ fn registration_proof_binds_founder_url_network_and_token() {
             URL,
             &token,
             &f.record,
-            &[],
+            &crate::relay_test_support::single_history(&f.record, &[]),
             &proof(&f.founder, URL, &f.record.body.id, &token),
             100
         ),
@@ -804,7 +810,14 @@ fn independent_registries_spend_a_shared_token_only_once() {
             let signature = registration_proof(&f.founder, URL, &record.body.id, &token);
             std::thread::spawn(move || {
                 barrier.wait();
-                registry.register(URL, &token, &record, &[], &signature, 100)
+                registry.register(
+                    URL,
+                    &token,
+                    &record,
+                    &crate::relay_test_support::single_history(&record, &[]),
+                    &signature,
+                    100,
+                )
             })
         })
         .collect();
@@ -906,7 +919,14 @@ fn malformed_registration_tokens_do_not_take_the_writer_lock() {
     })
     .join();
     assert_eq!(
-        f.registry.register(URL, "invalid", &f.record, &[], "", 100),
+        f.registry.register(
+            URL,
+            "invalid",
+            &f.record,
+            &crate::relay_test_support::single_history(&f.record, &[]),
+            "",
+            100
+        ),
         Err(Refusal::Forbidden("not a live token"))
     );
 }
@@ -1067,6 +1087,7 @@ fn store_history_registers_and_replays_to_the_same_members() {
         .unwrap();
     f.record = db.fleet().unwrap().unwrap();
     f.record.body.relays = vec![URL.into()];
+    f.record.body.version += 1;
     f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
     let admit = |db: &mut FleetDb, newcomer: &iroh::SecretKey, name: &str| {
         let (code, _) = db
@@ -1116,9 +1137,206 @@ fn store_history_registers_and_replays_to_the_same_members() {
         .map(|computer| computer.key)
         .collect();
     expected.insert(f.founder.public().to_string());
-    assert_eq!(f.register(&db.relay_history().unwrap()), Ok(expected.len()));
+    let mut history = db.relay_history().unwrap();
+    history.records.push(f.record.clone());
+    assert_eq!(
+        register_chain(
+            &f,
+            &history.records,
+            &history
+                .history
+                .iter()
+                .map(|e| (e.under, e.record.clone()))
+                .collect::<Vec<_>>()
+        ),
+        Ok(expected.len())
+    );
     assert_eq!(
         f.registry.state.read().unwrap().data[&f.record.body.id].members,
         expected
     );
+}
+
+// This adapter exercises the registration boundary with an explicit chain and tags.
+fn register_chain(
+    f: &Fixture,
+    records: &[FleetRecord],
+    history: &[(usize, SignedRecord)],
+) -> Result<usize, Refusal> {
+    let token = f.registry.mint_token(60, 100).unwrap();
+    f.registry.register(
+        URL,
+        &token,
+        &f.record,
+        &network_rule::RelayHistory {
+            records: records.to_vec(),
+            history: history
+                .iter()
+                .map(|(under, record)| network_rule::HistoryEntry {
+                    under: *under,
+                    record: record.clone(),
+                })
+                .collect(),
+        },
+        &registration_proof(&f.founder, URL, &f.record.body.id, &token),
+        100,
+    )
+}
+
+#[test]
+fn registration_replays_before_demotion_and_refuses_later_authority() {
+    let mut f = Fixture::new();
+    let admitter = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    f.record.body.admitters.push(admitter.public().to_string());
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    let earlier = f.record.clone();
+    let history = vec![
+        (0, f.intro(&f.founder, &admitter, 1)),
+        (0, f.intro(&admitter, &member, 1)),
+    ];
+    f.record.body.version += 1;
+    f.record.body.admitters.clear();
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    let chain = vec![earlier, f.record.clone()];
+    for (suffix, proof_present, under) in [("unproved", false, 0), ("late", true, 1)] {
+        let registry = Registry::open(&f.path.join(suffix)).unwrap();
+        let token = registry.mint_token(60, 100).unwrap();
+        let proof = if proof_present {
+            registration_proof(&f.founder, URL, &f.record.body.id, &token)
+        } else {
+            String::new()
+        };
+        let mut tagged = history.clone();
+        tagged[1].0 = under;
+        let result = registry.register(
+            URL,
+            &token,
+            &f.record,
+            &network_rule::RelayHistory {
+                records: chain.clone(),
+                history: tagged
+                    .iter()
+                    .map(|(under, record)| network_rule::HistoryEntry {
+                        under: *under,
+                        record: record.clone(),
+                    })
+                    .collect(),
+            },
+            &proof,
+            100,
+        );
+        assert_eq!(
+            result,
+            Err(if proof_present {
+                Refusal::BadRequest("the history does not replay")
+            } else {
+                Refusal::Forbidden("the registration is not the founder's")
+            })
+        );
+        assert!(registry.networks().is_empty());
+        assert_eq!(registry.live_tokens(100).unwrap(), 1);
+    }
+    assert_eq!(register_chain(&f, &chain, &history), Ok(3));
+    assert!(f.registry.allows(&member.public()));
+    let later = f.intro(&admitter, &iroh::SecretKey::generate(), 2);
+    assert!(matches!(
+        f.registry
+            .apply_records(&f.record.body.id, &[later], 101)
+            .unwrap()
+            .0[0],
+        RecordOutcome::Refused(_)
+    ));
+}
+
+fn rejects_chain_case(case: usize) {
+    let f = Fixture::new();
+    let mut next = f.record.clone();
+    next.body.version += 1;
+    next = fleet::sign(next.body, Signer::Founder, &f.founder);
+    let mut last = next.clone();
+    last.body.version += 1;
+    last = fleet::sign(last.body, Signer::Founder, &f.founder);
+    let mut records = vec![f.record.clone(), next.clone(), last.clone()];
+    let mut history = vec![];
+    let mut fixture = f;
+    fixture.record = last;
+    match case {
+        0 => records.swap(0, 1),
+        1 => records[0] = Fixture::new().record.clone(),
+        2 => {
+            records.pop();
+        }
+        3 => records = vec![fixture.record.clone(); 1025],
+        4 => history.push((
+            3,
+            fixture.intro(&fixture.founder, &iroh::SecretKey::generate(), 1),
+        )),
+        5 => {
+            history.push((
+                1,
+                fixture.intro(&fixture.founder, &iroh::SecretKey::generate(), 1),
+            ));
+            history.push((
+                0,
+                fixture.intro(&fixture.founder, &iroh::SecretKey::generate(), 2),
+            ));
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        register_chain(&fixture, &records, &history),
+        Err(Refusal::BadRequest("the history does not replay")),
+        "case {case}"
+    );
+    assert!(fixture.registry.networks().is_empty());
+    assert!(
+        !fixture
+            .path
+            .join(format!("{}.json", fixture.record.body.id))
+            .exists()
+    );
+}
+#[test]
+fn chain_refuses_out_of_order() {
+    rejects_chain_case(0);
+}
+#[test]
+fn chain_refuses_other_network() {
+    rejects_chain_case(1);
+}
+#[test]
+fn chain_refuses_different_last_record() {
+    rejects_chain_case(2);
+}
+#[test]
+fn chain_refuses_too_many_links() {
+    rejects_chain_case(3);
+}
+#[test]
+fn chain_refuses_under_out_of_range() {
+    rejects_chain_case(4);
+}
+#[test]
+fn chain_refuses_decreasing_under() {
+    rejects_chain_case(5);
+}
+
+#[test]
+fn recovery_replays_old_founder_and_inserts_new_founder() {
+    let mut f = Fixture::new();
+    let member = iroh::SecretKey::generate();
+    let history = vec![(0, f.intro(&f.founder, &member, 1))];
+    let earlier = f.record.clone();
+    let next_founder = iroh::SecretKey::generate();
+    f.record.body.epoch += 1;
+    f.record.body.founder = next_founder.public().to_string();
+    f.record = fleet::sign(f.record.body.clone(), Signer::Recovery, &f.recovery);
+    f.founder = next_founder;
+    assert_eq!(
+        register_chain(&f, &[earlier, f.record.clone()], &history),
+        Ok(3)
+    );
+    assert!(f.registry.allows(&f.founder.public()));
+    assert!(f.registry.allows(&member.public()));
 }

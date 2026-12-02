@@ -6325,7 +6325,7 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
     )
     .unwrap();
     db.admit_accept(&founder, "cedar", 10.0).unwrap();
-    assert!(!db.relay_history().unwrap().is_empty());
+    assert!(!db.relay_history().unwrap().history.is_empty());
     let fake = Arc::new(RelayFake::default());
     fake.answers.lock().unwrap().extend([
         Ok((403, b"not a live token".to_vec())),
@@ -6368,7 +6368,7 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
     let (db, _) = server.network_store_and_key(&network).unwrap();
     assert_eq!(
         body["history"],
-        serde_json::to_value(db.relay_history().unwrap()).unwrap()
+        serde_json::to_value(db.relay_history().unwrap().history).unwrap()
     );
     assert!(radio_link::network_rule::verify_registration_proof(
         &stored.body.founder,

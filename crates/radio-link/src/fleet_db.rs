@@ -30,7 +30,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -194,6 +194,37 @@ CREATE TABLE relay_push (
     failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
     next_at REAL NOT NULL DEFAULT 0
 ) STRICT;
+";
+
+const SCHEMA_14: &str = "
+ALTER TABLE local ADD COLUMN own_key TEXT;
+UPDATE local SET own_key = (SELECT json_extract(record, '$.body.founder') FROM fleet)
+WHERE invited_by IS NULL AND (SELECT json_extract(record, '$.body.epoch') FROM fleet) = 0;
+CREATE TABLE fleet_records (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    epoch INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE (epoch, version)
+) STRICT;
+INSERT INTO fleet_records (epoch, version, record)
+SELECT json_extract(record, '$.body.epoch'), json_extract(record, '$.body.version'), record
+FROM fleet WHERE NOT EXISTS (SELECT 1 FROM networks);
+CREATE TABLE membership_records_new (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    signer TEXT NOT NULL CHECK (length(signer) = 64),
+    counter INTEGER NOT NULL CHECK (counter >= 1),
+    subject TEXT NOT NULL CHECK (length(subject) = 64),
+    kind TEXT NOT NULL CHECK (kind IN ('introduction', 'removal')),
+    held INTEGER NOT NULL CHECK (held IN (0, 1)),
+    record TEXT NOT NULL,
+    under INTEGER NOT NULL REFERENCES fleet_records(seq),
+    UNIQUE (signer, counter)
+) STRICT;
+INSERT INTO membership_records_new
+SELECT *, (SELECT seq FROM fleet_records) FROM membership_records;
+DROP TABLE membership_records;
+ALTER TABLE membership_records_new RENAME TO membership_records;
 ";
 
 #[derive(Debug, Clone)]
@@ -403,37 +434,61 @@ impl FleetDb {
     /// Only the founder's store exports history, refusing incomplete histories or a replay
     /// that does not register exactly its accepted and introduced locally blocked members.
     /// Personal stores return no history.
-    pub fn relay_history(&self) -> Result<Vec<SignedRecord>, &'static str> {
+    pub fn relay_history(&self) -> Result<network_rule::RelayHistory, &'static str> {
         if !network_store(&self.conn)? {
-            return Ok(vec![]);
+            return Ok(network_rule::RelayHistory::default());
         }
         if !is_founder_store(&self.conn)? {
             return Err("only the founder's store gives a relay history");
         }
+        let mut chain = self
+            .conn
+            .prepare("SELECT seq, record FROM fleet_records ORDER BY seq")
+            .map_err(|_| READ)?;
+        let rows = chain
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| READ)?;
+        let mut records = Vec::new();
+        let mut indices = HashMap::new();
+        for row in rows {
+            let (seq, text) = row.map_err(|_| READ)?;
+            indices.insert(seq, records.len());
+            records.push(serde_json::from_str::<FleetRecord>(&text).map_err(|_| READ)?);
+        }
         let mut stmt = self
             .conn
-            .prepare("SELECT record, held FROM membership_records ORDER BY seq")
+            .prepare("SELECT record, held, under FROM membership_records ORDER BY seq")
             .map_err(|_| READ)?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
             })
             .map_err(|_| READ)?;
         let mut introduced = HashSet::new();
         let mut waiting: HashMap<String, Vec<usize>> = HashMap::new();
-        let mut ordered: Vec<Option<SignedRecord>> = Vec::new();
+        let mut ordered: Vec<Option<network_rule::HistoryEntry>> = Vec::new();
         for row in rows {
-            let (text, held) = row.map_err(|_| READ)?;
+            let (text, held, seq) = row.map_err(|_| READ)?;
             let record: SignedRecord = serde_json::from_str(&text).map_err(|_| READ)?;
             record.verify().map_err(|_| READ)?;
             if held {
                 continue;
             }
+            let entry = network_rule::HistoryEntry {
+                under: *indices.get(&seq).ok_or(READ)?,
+                record: record.clone(),
+            };
             match &record.body {
                 RecordBody::Introduction { newcomer, .. } => {
                     introduced.insert(newcomer.clone());
                     let pending = waiting.remove(newcomer).unwrap_or_default();
-                    ordered.push(Some(record));
+                    ordered.push(Some(entry));
                     for index in pending {
                         let removal = ordered[index].take().ok_or(READ)?;
                         ordered.push(Some(removal));
@@ -447,7 +502,7 @@ impl FleetDb {
                             .or_default()
                             .push(ordered.len());
                     }
-                    ordered.push(Some(record));
+                    ordered.push(Some(entry));
                 }
             }
         }
@@ -483,7 +538,10 @@ impl FleetDb {
                 return Err("the network's history is incomplete");
             }
         }
-        let replayed = network_rule::replay(&record, &history)
+        if records.last() != Some(&record) {
+            return Err("the network's history no longer replays");
+        }
+        let replayed = network_rule::replay(&records, &history)
             .map_err(|_| "the network's history no longer replays")?;
         let mut expected = BTreeSet::from([founder.clone()]);
         let mut members = self
@@ -504,7 +562,7 @@ impl FleetDb {
         if replayed.members != expected {
             return Err("the network's history no longer replays");
         }
-        Ok(history)
+        Ok(network_rule::RelayHistory { records, history })
     }
 
     /// Snapshots the first batch for each currently named relay that is due.
@@ -1076,10 +1134,13 @@ impl FleetDb {
             let text = serde_json::to_string(&record).map_err(|_| WRITE)?;
             tx.execute("INSERT INTO fleet (one, record) VALUES (1, ?1)", [text])
                 .map_err(|_| WRITE)?;
+            if !personal {
+                keep_fleet_record(&tx, &record)?;
+            }
             if personal {
                 insert_network(&tx, &record.body.id, &record.body.name, Scope::Personal)?;
             }
-            tx.execute("INSERT INTO local VALUES (1, 1, NULL)", [])
+            tx.execute("INSERT INTO local (one, next_counter, invited_by, own_key) VALUES (1, 1, NULL, ?1)", [node.public().to_string()])
                 .map_err(|_| WRITE)?;
             tx.commit().map_err(|_| WRITE)
         })();
@@ -1746,6 +1807,7 @@ impl FleetDb {
             [serde_json::to_string(&answer.fleet).map_err(|_| WRITE)?],
         )
         .map_err(|_| WRITE)?;
+        keep_fleet_record(&tx, &answer.fleet)?;
         for known in &answer.computers {
             insert_computer(&tx, known, State::Accepted, now)?;
         }
@@ -1755,8 +1817,11 @@ impl FleetDb {
         for record in &answer.records {
             store_computer_record(&tx, record)?;
         }
-        tx.execute("INSERT INTO local VALUES (1, 1, ?1)", [inviter])
-            .map_err(|_| WRITE)?;
+        tx.execute(
+            "INSERT INTO local (one, next_counter, invited_by, own_key) VALUES (1, 1, ?1, ?2)",
+            params![inviter, own],
+        )
+        .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
 
@@ -1845,8 +1910,11 @@ impl FleetDb {
         for record in &answer.records {
             store_computer_record(&tx, record)?;
         }
-        tx.execute("INSERT INTO local VALUES (1, 1, ?1)", [inviter])
-            .map_err(|_| WRITE)?;
+        tx.execute(
+            "INSERT INTO local (one, next_counter, invited_by, own_key) VALUES (1, 1, ?1, ?2)",
+            params![inviter, own],
+        )
+        .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
 
@@ -2810,7 +2878,7 @@ fn apply_network_verdict(
                     }
                 }
                 tx.execute(
-                    "UPDATE membership_records SET held = 0 WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
+                    "UPDATE membership_records SET held = 0, under = (SELECT seq FROM fleet_records ORDER BY seq DESC LIMIT 1) WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
                     params![newcomer, signer],
                 ).map_err(|_| WRITE)?;
                 delete_computer(tx, newcomer)?;
@@ -3034,6 +3102,22 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
         .map_err(|_| WRITE)?;
+    if network_store(conn)? {
+        keep_fleet_record(conn, record)?;
+    }
+    Ok(())
+}
+
+fn keep_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
+    conn.execute(
+        "INSERT INTO fleet_records (epoch, version, record) VALUES (?1, ?2, ?3)",
+        params![
+            i64::try_from(record.body.epoch).map_err(|_| WRITE)?,
+            i64::try_from(record.body.version).map_err(|_| WRITE)?,
+            serde_json::to_string(record).map_err(|_| WRITE)?
+        ],
+    )
+    .map_err(|_| WRITE)?;
     Ok(())
 }
 
@@ -3060,12 +3144,12 @@ fn is_founder_store(conn: &Connection) -> Result<bool, &'static str> {
     if !network_store(conn)? {
         return Ok(false);
     }
-    let invited_by: Option<String> = conn
-        .query_row("SELECT invited_by FROM local WHERE one = 1", [], |row| {
+    let own: Option<String> = conn
+        .query_row("SELECT own_key FROM local WHERE one = 1", [], |row| {
             row.get(0)
         })
         .map_err(|_| READ)?;
-    Ok(invited_by.is_none())
+    Ok(own.as_deref() == Some(load_fleet(conn)?.ok_or(READ)?.body.founder.as_str()))
 }
 fn join_view(
     tx: &Transaction<'_>,
@@ -3137,7 +3221,7 @@ fn join_view(
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -3264,7 +3348,7 @@ fn keep_record(
         RecordBody::Removal { subject, .. } => (subject, "removal"),
     };
     tx.execute(
-        "INSERT INTO membership_records (signer, counter, subject, kind, held, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO membership_records (signer, counter, subject, kind, held, record, under) VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT seq FROM fleet_records ORDER BY seq DESC LIMIT 1))",
         params![record.signer(), i64::try_from(record.counter()).map_err(|_| WRITE)?, subject, kind, held, serde_json::to_string(record).map_err(|_| WRITE)?],
     ).map_err(|_| WRITE)?;
     let seq = tx.last_insert_rowid();
@@ -3387,7 +3471,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=12 => {}
+        3..=13 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3421,6 +3505,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 12 {
         tx.execute_batch(SCHEMA_12).map_err(|_| WRITE)?;
+    }
+    if version < 14 {
+        tx.execute_batch(SCHEMA_14).map_err(|_| WRITE)?;
     }
     if version < 13 {
         tx.execute_batch(SCHEMA_13).map_err(|_| WRITE)?;

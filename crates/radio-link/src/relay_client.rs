@@ -1,4 +1,8 @@
-use crate::{fleet::FleetRecord, membership::SignedRecord};
+use crate::{
+    fleet::FleetRecord,
+    membership::SignedRecord,
+    network_rule::{HistoryEntry, RelayHistory},
+};
 use std::{sync::Arc, time::Duration};
 
 pub const RELAY_ANSWER_MAX: usize = 65_536;
@@ -204,10 +208,16 @@ async fn read_capped(mut answer: reqwest::Response) -> Result<Vec<u8>, &'static 
 fn serialized_registration(
     token: &str,
     record: &FleetRecord,
-    history: &[SignedRecord],
+    history: &RelayHistory,
     proof: &str,
 ) -> Result<Vec<u8>, &'static str> {
-    if history.len() > RELAY_HISTORY_MAX {
+    let mut records = history.records.clone();
+    if records.last() != Some(record) {
+        records.push(record.clone());
+    }
+    if history.history.len() > RELAY_HISTORY_MAX
+        || records.len() > crate::network_rule::FLEET_RECORDS_MAX
+    {
         return Err(HISTORY_TOO_LARGE);
     }
     #[derive(serde::Serialize)]
@@ -215,13 +225,15 @@ fn serialized_registration(
         proof: &'a str,
         token: &'a str,
         record: &'a FleetRecord,
-        history: &'a [SignedRecord],
+        records: &'a [FleetRecord],
+        history: &'a [HistoryEntry],
     }
     let body = serde_json::to_vec(&Registration {
         proof,
         token,
         record,
-        history,
+        records: &records,
+        history: &history.history,
     })
     .map_err(|_| HISTORY_TOO_LARGE)?;
     if body.len() > REQUEST_BYTES_MAX {
@@ -234,7 +246,7 @@ fn serialized_registration(
 pub fn check_registration(
     token: &str,
     record: &FleetRecord,
-    history: &[SignedRecord],
+    history: &RelayHistory,
     proof: &str,
 ) -> Result<(), &'static str> {
     serialized_registration(token, record, history, proof).map(drop)
@@ -245,7 +257,7 @@ pub fn register(
     url: &str,
     token: &str,
     record: &FleetRecord,
-    history: &[SignedRecord],
+    history: &RelayHistory,
     proof: &str,
 ) -> Result<(), &'static str> {
     let body = serialized_registration(token, record, history, proof)?;

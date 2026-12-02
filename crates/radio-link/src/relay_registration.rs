@@ -144,12 +144,17 @@ impl Registry {
         url: &str,
         token: &str,
         record: &FleetRecord,
-        history: &[SignedRecord],
+        history: &network_rule::RelayHistory,
         proof: &str,
         now: u64,
     ) -> Result<usize, Refusal> {
         if !crate::relay_client::relay_token(token) {
             return Err(Refusal::Forbidden("not a live token"));
+        }
+        if history.records.last() != Some(record)
+            || network_rule::check_chain(&history.records).is_err()
+        {
+            return Err(Refusal::BadRequest("the history does not replay"));
         }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
@@ -182,16 +187,17 @@ impl Registry {
         {
             return Err(Refusal::Conflict);
         }
-        if history.len() > RELAY_HISTORY_MAX {
+        if history.history.len() > RELAY_HISTORY_MAX {
             return Err(Refusal::BadRequest("the history is too long"));
         }
-        let replayed = network_rule::replay(record, history).map_err(|phrase| {
-            Refusal::BadRequest(if phrase == "the signer is not accepted here" {
-                phrase
-            } else {
-                "the history does not replay"
-            })
-        })?;
+        let replayed =
+            network_rule::replay(&history.records, &history.history).map_err(|phrase| {
+                Refusal::BadRequest(if phrase == "the signer is not accepted here" {
+                    phrase
+                } else {
+                    "the history does not replay"
+                })
+            })?;
         let mut network = Network {
             members: replayed.members,
             inviters: replayed.inviters,

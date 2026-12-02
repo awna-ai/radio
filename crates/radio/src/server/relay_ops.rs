@@ -3,7 +3,7 @@ use radio_client::{NetworkInfo, RelayToken};
 use radio_link::{
     fleet::FleetRecord,
     fleet_db::{FleetDb, network_store_path},
-    membership::SignedRecord,
+    network_rule::RelayHistory,
     relay_client::RelayTransport,
 };
 
@@ -140,7 +140,7 @@ impl Server {
 enum RelayChange {
     Add {
         token: RelayToken,
-        history: Vec<SignedRecord>,
+        history: RelayHistory,
         proof: String,
         path: PathBuf,
     },

@@ -225,8 +225,12 @@ forget for that network answers `a relay change for this network is still runnin
 op's existing network-row checks. At most 4 relay workers run across all networks; a fifth add or
 remove answers `too many relay changes at once; try again` before any store change.
 Leaving or forgetting a network tells no relay; remove its relays first.
-Registration sends the signed next record, replayable membership history, token and founder's proof.
-A history over 4,096 records or a request body over 1 MiB answers
+Registration sends the signed next `record`, `records` (the stored network chain plus that next
+record, oldest first), `history` entries `{under, record}`, token and founder's proof. The last
+chain link equals `record`; each zero-based `under` index names the network record current when
+that membership record was applied, and indices never decrease. The relay verifies every chain
+link and replays each entry under its named link; live changes still use the current record.
+A history over 4,096 entries, a chain over 1,024 links or a request body over 1 MiB answers
 `the network's history is too large for a relay`; the store's history refusals pass through.
 A spent or rejected live token answers `the relay did not take the token`, an existing registration
 `the network is already on that relay`, and another refusal `the relay refused the network`.

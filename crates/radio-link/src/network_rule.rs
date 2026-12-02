@@ -207,13 +207,71 @@ pub struct Replayed {
     pub seen: BTreeSet<(String, u64)>,
 }
 
-/// Replays signed membership records against the final network record.
-pub fn replay(record: &FleetRecord, history: &[SignedRecord]) -> Result<Replayed, &'static str> {
+/// The network record current when this membership record was applied.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryEntry {
+    pub under: usize,
+    pub record: SignedRecord,
+}
+
+/// The stored network chain and its ordered membership history.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayHistory {
+    pub records: Vec<FleetRecord>,
+    pub history: Vec<HistoryEntry>,
+}
+
+pub const FLEET_RECORDS_MAX: usize = 1_024;
+
+/// Verifies every link, including links without membership changes.
+pub fn check_chain(records: &[FleetRecord]) -> Result<(), &'static str> {
+    if records.is_empty() || records.len() > FLEET_RECORDS_MAX {
+        return Err("the history does not replay");
+    }
+    let mut previous = None;
+    for record in records {
+        crate::fleet::accept(previous, record)?;
+        previous = Some(record);
+    }
+    Ok(())
+}
+
+fn advance(
+    state: &mut Replayed,
+    previous: &FleetRecord,
+    next: &FleetRecord,
+) -> Result<(), &'static str> {
+    if previous.body.founder != next.body.founder {
+        let founder = &next.body.founder;
+        if state.removed.contains(founder) {
+            return Err("the history does not replay");
+        }
+        state.members.insert(founder.clone());
+        state.inviters.remove(founder);
+    }
+    Ok(())
+}
+
+/// Replays each membership record under the network record current at application.
+pub fn replay(records: &[FleetRecord], history: &[HistoryEntry]) -> Result<Replayed, &'static str> {
+    check_chain(records)?;
     let mut state = Replayed {
-        members: BTreeSet::from([record.body.founder.clone()]),
+        members: BTreeSet::from([records[0].body.founder.clone()]),
         ..Replayed::default()
     };
-    for entry in history {
+    let mut current = 0;
+    for tagged in history {
+        if tagged.under >= records.len() || tagged.under < current {
+            return Err("the history does not replay");
+        }
+        while current < tagged.under {
+            advance(&mut state, &records[current], &records[current + 1])?;
+            current += 1;
+        }
+        let record = &records[current];
+        let entry = &tagged.record;
         let verdict = relay_verdict(
             record,
             entry,
@@ -245,6 +303,10 @@ pub fn replay(record: &FleetRecord, history: &[SignedRecord]) -> Result<Replayed
         state
             .seen
             .insert((entry.signer().to_owned(), entry.counter()));
+    }
+    while current + 1 < records.len() {
+        advance(&mut state, &records[current], &records[current + 1])?;
+        current += 1;
     }
     Ok(state)
 }
