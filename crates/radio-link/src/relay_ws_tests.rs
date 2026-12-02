@@ -329,3 +329,80 @@ async fn many_frames_in_one_read_flush_their_pongs() {
         assert_eq!(server_frame(&mut peer).await, (10, vec![], 0));
     }
 }
+
+fn attach_budget(ws: &mut WsStream<DuplexStream>, budgets: Vec<Arc<Mutex<Bucket>>>) {
+    let counts = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let slot = EndpointSlot::take(&counts, iroh::SecretKey::generate().public(), 4).unwrap();
+    ws.attach(budgets, slot);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_network_budget_delays_combined_reads_but_not_another_network() {
+    let shared = Arc::new(Mutex::new(
+        Bucket::new(2000, 1000, Duration::from_millis(100)).unwrap(),
+    ));
+    let other = Arc::new(Mutex::new(
+        Bucket::new(2000, 1000, Duration::from_millis(100)).unwrap(),
+    ));
+    let (mut first, mut a) = pair();
+    let (mut second, mut b) = pair();
+    let (mut independent, mut c) = pair();
+    attach_budget(&mut first, vec![shared.clone()]);
+    attach_budget(&mut second, vec![shared]);
+    attach_budget(&mut independent, vec![other]);
+    a.write_all(&frame(2, true, &[1; 1400])).await.unwrap();
+    assert_eq!(first.next().await.unwrap().unwrap().len(), 1400);
+    b.write_all(&frame(2, true, &[2; 1400])).await.unwrap();
+    pending(&mut second).await;
+    c.write_all(&frame(2, true, &[3; 1400])).await.unwrap();
+    assert_eq!(independent.next().await.unwrap().unwrap().len(), 1400);
+    tokio::time::advance(Duration::from_millis(799)).await;
+    pending(&mut second).await;
+    tokio::time::advance(Duration::from_millis(101)).await;
+    assert_eq!(second.next().await.unwrap().unwrap().len(), 1400);
+}
+
+#[tokio::test]
+async fn poisoned_network_budget_ends_the_stream() {
+    let budget = Arc::new(Mutex::new(
+        Bucket::new(2000, 1000, Duration::from_millis(100)).unwrap(),
+    ));
+    let poison = budget.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poison.lock().unwrap();
+        panic!("poison the budget");
+    })
+    .join();
+    let (mut ws, mut peer) = pair();
+    attach_budget(&mut ws, vec![budget]);
+    peer.write_all(&frame(2, true, b"garden")).await.unwrap();
+    assert!(ws.next().await.unwrap().is_err());
+    assert!(ws.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn attached_budgets_wait_for_the_latest_deadline() {
+    for slow_first in [false, true] {
+        let slow = Arc::new(Mutex::new(
+            Bucket::new(200, 100, Duration::from_millis(100)).unwrap(),
+        ));
+        let fast = Arc::new(Mutex::new(
+            Bucket::new(200, 1000, Duration::from_millis(100)).unwrap(),
+        ));
+        let (mut ws, mut peer) = pair();
+        attach_budget(
+            &mut ws,
+            if slow_first {
+                vec![slow, fast]
+            } else {
+                vec![fast, slow]
+            },
+        );
+        peer.write_all(&frame(2, true, &[1; 1000])).await.unwrap();
+        pending(&mut ws).await;
+        tokio::time::advance(Duration::from_secs(8)).await;
+        pending(&mut ws).await;
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(ws.next().await.unwrap().unwrap().len(), 1000);
+    }
+}

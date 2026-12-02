@@ -1,4 +1,5 @@
 //! HTTP entry points for the relay's pooled WebSocket stream.
+use crate::relay_caps::{EndpointSlot, IpKey, IpSlot, ip_key};
 use crate::relay_client::REQUEST_BYTES_MAX;
 use crate::relay_ws::WsStream;
 use http::{HeaderMap, Method, Response, StatusCode, header};
@@ -14,6 +15,7 @@ use iroh_relay::{
     },
 };
 use sha1::{Digest, Sha1};
+use std::collections::HashMap;
 use std::{
     convert::Infallible,
     io,
@@ -41,8 +43,14 @@ const TLS_HEADERS: [(&str, &str); 2] = [
 ];
 
 pub(crate) enum Conn {
-    Plain(TcpStream),
-    Tls(Box<crate::relay_tls::TlsStream>),
+    Plain {
+        io: TcpStream,
+        _slot: IpSlot,
+    },
+    Tls {
+        io: Box<crate::relay_tls::TlsStream>,
+        _slot: IpSlot,
+    },
 }
 
 impl AsyncRead for Conn {
@@ -52,8 +60,8 @@ impl AsyncRead for Conn {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Plain(io) => Pin::new(io).poll_read(cx, buf),
-            Self::Tls(io) => Pin::new(io).poll_read(cx, buf),
+            Self::Plain { io, .. } => Pin::new(io).poll_read(cx, buf),
+            Self::Tls { io, .. } => Pin::new(io).poll_read(cx, buf),
         }
     }
 }
@@ -64,20 +72,20 @@ impl AsyncWrite for Conn {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
-            Self::Plain(io) => Pin::new(io).poll_write(cx, buf),
-            Self::Tls(io) => Pin::new(io).poll_write(cx, buf),
+            Self::Plain { io, .. } => Pin::new(io).poll_write(cx, buf),
+            Self::Tls { io, .. } => Pin::new(io).poll_write(cx, buf),
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Plain(io) => Pin::new(io).poll_flush(cx),
-            Self::Tls(io) => Pin::new(io).poll_flush(cx),
+            Self::Plain { io, .. } => Pin::new(io).poll_flush(cx),
+            Self::Tls { io, .. } => Pin::new(io).poll_flush(cx),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
-            Self::Plain(io) => Pin::new(io).poll_shutdown(cx),
-            Self::Tls(io) => Pin::new(io).poll_shutdown(cx),
+            Self::Plain { io, .. } => Pin::new(io).poll_shutdown(cx),
+            Self::Tls { io, .. } => Pin::new(io).poll_shutdown(cx),
         }
     }
     fn poll_write_vectored(
@@ -86,14 +94,14 @@ impl AsyncWrite for Conn {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
-            Self::Plain(io) => Pin::new(io).poll_write_vectored(cx, bufs),
-            Self::Tls(io) => Pin::new(io).poll_write_vectored(cx, bufs),
+            Self::Plain { io, .. } => Pin::new(io).poll_write_vectored(cx, bufs),
+            Self::Tls { io, .. } => Pin::new(io).poll_write_vectored(cx, bufs),
         }
     }
     fn is_write_vectored(&self) -> bool {
         match self {
-            Self::Plain(io) => io.is_write_vectored(),
-            Self::Tls(io) => io.is_write_vectored(),
+            Self::Plain { io, .. } => io.is_write_vectored(),
+            Self::Tls { io, .. } => io.is_write_vectored(),
         }
     }
 }
@@ -105,8 +113,8 @@ impl ExportKeyingMaterial for Conn {
         context: Option<&[u8]>,
     ) -> Option<T> {
         match self {
-            Self::Plain(_) => None,
-            Self::Tls(io) => io.export_keying_material(output, label, context),
+            Self::Plain { .. } => None,
+            Self::Tls { io, .. } => io.export_keying_material(output, label, context),
         }
     }
 }
@@ -246,6 +254,9 @@ fn route(
 }
 
 pub(crate) struct Ctx {
+    pub(crate) endpoints: Arc<Mutex<HashMap<iroh::EndpointId, usize>>>,
+    pub(crate) ips: Arc<Mutex<HashMap<IpKey, usize>>>,
+    pub(crate) per_ip: usize,
     pub(crate) registry: crate::relay::Registry,
     pub(crate) url: Option<String>,
     pub(crate) clients: Clients,
@@ -542,6 +553,13 @@ async fn handle(
                                 .authorize_with(&request, &ctx.access, &mut ws)
                                 .await
                                 .map_err(|_| ())?;
+                            let slot = EndpointSlot::take(
+                                &ctx.endpoints,
+                                endpoint,
+                                crate::relay::ENDPOINT_CONNECTIONS_MAX,
+                            )
+                            .ok_or(())?;
+                            ws.attach(ctx.registry.budgets(&endpoint), slot);
                             let config = Config::new(
                                 guard,
                                 RelayedStream::new(ws, ctx.key_cache.clone()),
@@ -591,7 +609,10 @@ pub(crate) async fn accept_loop(
     loop {
         while tasks.try_join_next().is_some() {}
         match listener.accept().await {
-            Ok((socket, _)) => {
+            Ok((socket, peer)) => {
+                let Some(slot) = IpSlot::take(&ctx.ips, ip_key(peer.ip()), ctx.per_ip) else {
+                    continue;
+                };
                 if socket.set_nodelay(true).is_err() {
                     continue;
                 }
@@ -601,10 +622,16 @@ pub(crate) async fn accept_loop(
                     let _ = tokio::time::timeout(ctx.establish, async move {
                         let conn = match tls {
                             Some(config) => match crate::relay_tls::accept(socket, config).await {
-                                Ok(conn) => Conn::Tls(Box::new(conn)),
+                                Ok(conn) => Conn::Tls {
+                                    io: Box::new(conn),
+                                    _slot: slot,
+                                },
                                 Err(_) => return,
                             },
-                            None => Conn::Plain(socket),
+                            None => Conn::Plain {
+                                io: socket,
+                                _slot: slot,
+                            },
                         };
                         serve_connection(conn, ctx, relay_listener).await;
                     })

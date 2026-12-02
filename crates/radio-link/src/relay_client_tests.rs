@@ -343,6 +343,7 @@ mod live {
             let history = store.relay_history().unwrap();
             let server = relay::serve(
                 relay::RelayOptions {
+                    per_ip: crate::relay::PER_IP_DEFAULT,
                     url: Some(ADDRESS.into()),
                     http: "127.0.0.1:0".parse().unwrap(),
                     tls: None,
@@ -362,7 +363,9 @@ mod live {
             }
         }
         fn token(&self) -> String {
-            self.registry.mint_token(600, now()).unwrap()
+            self.registry
+                .mint_token(600, now(), crate::relay::Limits::DEFAULT)
+                .unwrap()
         }
         fn seed(&self, token: &str) {
             let history =
@@ -418,7 +421,11 @@ mod live {
             .collect();
         assert_eq!(
             fixture.registry.networks(),
-            vec![(fixture.record.body.id.clone(), expected.len())]
+            vec![(
+                fixture.record.body.id.clone(),
+                expected.len(),
+                crate::relay::Limits::DEFAULT
+            )]
         );
         for key in expected {
             assert!(fixture.registry.allows(&key.parse().unwrap()));

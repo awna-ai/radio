@@ -27,14 +27,50 @@ use std::{
 compile_error!("the relay registry supports macOS and Linux only");
 
 const FOLDER: &str = "the relay folder is not usable";
-const MAX_MEMBERS: usize = 250_000;
+pub const MAX_MEMBERS: usize = 250_000;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const TOKEN_BYTES_MAX: u64 = 64 * 1024;
 pub const TOKEN_TTL_DEFAULT: u64 = 86_400;
 pub const TOKEN_TTL_MIN: u64 = 60;
 pub const TOKEN_TTL_MAX: u64 = 604_800;
 pub const TOKENS_MAX: usize = 64;
-// Per-connection placeholders, replaced by the later caps step.
+pub const MEMBERS_DEFAULT: u32 = 1_000;
+pub const NETWORK_RATE_DEFAULT: u32 = 4 * 1024 * 1024;
+pub const NETWORK_RATE_MIN: u32 = 64 * 1024;
+pub const NETWORK_RATE_MAX: u32 = 1024 * 1024 * 1024;
+pub const ENDPOINT_CONNECTIONS_MAX: usize = 4;
+pub const PER_IP_DEFAULT: usize = 64;
+pub const PER_IP_MAX: usize = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub members: u32,
+    pub rate: u32,
+}
+impl Limits {
+    pub const DEFAULT: Self = Self {
+        members: MEMBERS_DEFAULT,
+        rate: NETWORK_RATE_DEFAULT,
+    };
+
+    pub fn valid(self) -> bool {
+        (1..=MAX_MEMBERS as u32).contains(&self.members)
+            && (NETWORK_RATE_MIN..=NETWORK_RATE_MAX).contains(&self.rate)
+    }
+
+    fn budget(self) -> Result<Arc<Mutex<iroh_relay::server::streams::Bucket>>, String> {
+        let bucket = iroh_relay::server::streams::Bucket::new(
+            self.rate.saturating_mul(2) as i64,
+            self.rate as i64,
+            std::time::Duration::from_millis(100),
+        )
+        .map_err(|_| FOLDER)?;
+        Ok(Arc::new(Mutex::new(bucket)))
+    }
+}
+
+// These cap one connection; the shared network budget caps the network.
 const RECEIVE_RATE: u32 = 2 * 1024 * 1024;
 const RECEIVE_BURST: u32 = 4 * 1024 * 1024;
 
@@ -44,10 +80,20 @@ struct State {
     counts: HashMap<iroh::EndpointId, usize>,
     unreadable: BTreeSet<String>,
     data: BTreeMap<String, Network>,
+    budgets: BTreeMap<String, (Limits, Arc<Mutex<iroh_relay::server::streams::Bucket>>)>,
 }
 impl State {
+    fn budget(&mut self, id: &str, limits: Limits) -> Result<(), String> {
+        if self.budgets.get(id).is_none_or(|(old, _)| *old != limits) {
+            self.budgets.insert(id.into(), (limits, limits.budget()?));
+        }
+        Ok(())
+    }
     fn replace(&mut self, network: &str, members: Option<HashSet<iroh::EndpointId>>) {
         self.data.remove(network);
+        if members.is_none() {
+            self.budgets.remove(network);
+        }
         if let Some(old) = self.networks.remove(network) {
             for id in old {
                 let count = self
@@ -82,6 +128,8 @@ pub struct Registry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Network {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<Limits>,
     #[serde(deserialize_with = "member_set")]
     members: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +155,8 @@ struct Tokens {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Token {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<Limits>,
     hash: String,
     expires: u64,
 }
@@ -353,9 +403,12 @@ fn private_bytes(file: File, maximum: u64) -> Result<Vec<u8>, String> {
 }
 
 impl Registry {
-    pub fn mint_token(&self, ttl: u64, now: u64) -> Result<String, String> {
+    pub fn mint_token(&self, ttl: u64, now: u64, limits: Limits) -> Result<String, String> {
         if !(TOKEN_TTL_MIN..=TOKEN_TTL_MAX).contains(&ttl) {
             return Err("not a token lifetime".into());
+        }
+        if !limits.valid() {
+            return Err(FOLDER.into());
         }
         let expires = now.checked_add(ttl).ok_or("not a token lifetime")?;
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
@@ -369,6 +422,7 @@ impl Registry {
         getrandom::fill(&mut secret).map_err(|_| "could not make a token")?;
         let token = format!("rt1.{}", data_encoding::HEXLOWER.encode(&secret));
         tokens.tokens.push(Token {
+            limits: Some(limits),
             hash: token_hash(&token),
             expires,
         });
@@ -422,10 +476,11 @@ impl Registry {
         let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| FOLDER)?;
         let mut hashes = HashSet::new();
         if tokens.tokens.len() > TOKENS_MAX
-            || tokens
-                .tokens
-                .iter()
-                .any(|token| !crate::wire::hex64(&token.hash) || !hashes.insert(&token.hash))
+            || tokens.tokens.iter().any(|token| {
+                !token.limits.unwrap_or(Limits::DEFAULT).valid()
+                    || !crate::wire::hex64(&token.hash)
+                    || !hashes.insert(&token.hash)
+            })
         {
             return Err(FOLDER.into());
         }
@@ -461,6 +516,7 @@ impl Registry {
             };
             match Self::load(&folder, &name) {
                 Ok(data) => {
+                    state.budget(id, data.limits.unwrap_or(Limits::DEFAULT))?;
                     state.replace(id, Some(endpoint_set(data.members.iter())?));
                     state.data.insert(id.to_owned(), data);
                 }
@@ -511,6 +567,7 @@ impl Registry {
             members: members.iter().cloned().collect(),
             ..Network::default()
         };
+        data.validate()?;
         let bytes = serde_json::to_vec(&data).map_err(|_| FOLDER)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("too many members".into());
@@ -520,6 +577,7 @@ impl Registry {
         let _folder_lock = FolderLock::acquire(&self.folder)?;
         self.write_file(network, &bytes)?;
         let mut state = self.state.write().map_err(|_| FOLDER)?;
+        state.budget(network, data.limits.unwrap_or(Limits::DEFAULT))?;
         state.replace(network, Some(set));
         state.data.insert(network.to_owned(), data);
         drop(state);
@@ -588,13 +646,37 @@ impl Registry {
             .read()
             .is_ok_and(|state| state.counts.contains_key(endpoint))
     }
-    pub fn networks(&self) -> Vec<(String, usize)> {
-        self.state
-            .read()
-            .expect("registry lock poisoned")
+    pub(crate) fn budgets(
+        &self,
+        endpoint: &iroh::EndpointId,
+    ) -> Vec<Arc<Mutex<iroh_relay::server::streams::Bucket>>> {
+        let Ok(state) = self.state.read() else {
+            return vec![];
+        };
+        state
             .networks
             .iter()
-            .map(|(id, members)| (id.clone(), members.len()))
+            .filter(|(_, members)| members.contains(endpoint))
+            .filter_map(|(id, _)| state.budgets.get(id).map(|(_, budget)| budget.clone()))
+            .collect()
+    }
+
+    pub fn networks(&self) -> Vec<(String, usize, Limits)> {
+        let state = self.state.read().expect("registry lock poisoned");
+        state
+            .networks
+            .iter()
+            .map(|(id, members)| {
+                (
+                    id.clone(),
+                    members.len(),
+                    state
+                        .data
+                        .get(id)
+                        .and_then(|data| data.limits)
+                        .unwrap_or(Limits::DEFAULT),
+                )
+            })
             .collect()
     }
     pub fn unreadable(&self) -> Vec<String> {
@@ -626,6 +708,7 @@ pub fn relay_url(url: &str) -> bool {
 }
 
 pub struct RelayOptions {
+    pub per_ip: usize,
     pub url: Option<String>,
     pub http: SocketAddr,
     pub tls: Option<Tls>,
@@ -719,6 +802,9 @@ async fn serve_with(
     registry: Registry,
     establish: std::time::Duration,
 ) -> Result<RelayServer, String> {
+    if !(1..=PER_IP_MAX).contains(&options.per_ip) {
+        return Err("not a per-address connection limit".into());
+    }
     let mut tls_config = None;
     let mut https_addr = None;
     let mut quic_addr = None;
@@ -787,6 +873,9 @@ async fn serve_with(
     rate.max_burst_bytes = NonZeroU32::new(RECEIVE_BURST);
     let ctx = Arc::new(crate::relay_http::Ctx {
         clients,
+        endpoints: Arc::default(),
+        ips: Arc::default(),
+        per_ip: options.per_ip,
         upgrades: Mutex::new(Some(tokio::task::JoinSet::new())),
         key_cache: iroh_relay::KeyCache::new(iroh_relay::defaults::DEFAULT_KEY_CACHE_CAPACITY),
         access: Arc::new(RelayAccess(registry.clone())),

@@ -8,7 +8,11 @@ use crate::{
 
 impl Network {
     pub(super) fn validate(&self) -> Result<(), String> {
-        endpoint_set(self.members.iter())?;
+        endpoint_set(self.members.iter()).map_err(|_| FOLDER)?;
+        let limits = self.limits.unwrap_or(Limits::DEFAULT);
+        if !limits.valid() || self.members.len() > limits.members as usize {
+            return Err(FOLDER.into());
+        }
         let members: HashSet<&str> = self.members.iter().map(String::as_str).collect();
         if self.record.as_ref().is_some_and(|record| {
             record.verify().is_err()
@@ -159,7 +163,7 @@ impl Registry {
         }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
-        self.live_token_locked(token, now)?;
+        let limits = self.live_token_locked(token, now)?;
         if !network_rule::verify_registration_proof(
             &record.body.founder,
             url,
@@ -199,7 +203,11 @@ impl Registry {
                     "the history does not replay"
                 })
             })?;
+        if replayed.members.len() > limits.members as usize {
+            return Err(Refusal::Forbidden("the network is full"));
+        }
         let mut network = Network {
+            limits: Some(limits),
             members: replayed.members,
             inviters: replayed.inviters,
             held: replayed.held,
@@ -307,6 +315,12 @@ impl Registry {
                 },
                 true,
             ) {
+                Ok(Verdict::Add { .. })
+                    if data.members.len()
+                        >= data.limits.unwrap_or(Limits::DEFAULT).members as usize =>
+                {
+                    outcomes.push(RecordOutcome::Refused("the network is full"));
+                }
                 Ok(verdict) => {
                     data.apply(entry, verdict, now);
                     changed = true;
@@ -351,6 +365,9 @@ impl Registry {
                 return Err(Refusal::BadRequest("the record names a removed computer"));
             }
             if !data.members.contains(&record.body.founder) {
+                if data.members.len() >= data.limits.unwrap_or(Limits::DEFAULT).members as usize {
+                    return Err(Refusal::Forbidden("the network is full"));
+                }
                 data.members.insert(record.body.founder.clone());
             }
             data.inviters.remove(&record.body.founder);
@@ -391,6 +408,11 @@ impl Registry {
             .map_err(|_| Refusal::Folder)?;
         let mut state = self.state.write().map_err(|_| Refusal::Folder)?;
         let before = state.networks.get(id).cloned().unwrap_or_default();
+        if let Some(data) = &data {
+            state
+                .budget(id, data.limits.unwrap_or(Limits::DEFAULT))
+                .map_err(|_| Refusal::Folder)?;
+        }
         state.replace(id, members);
         if let Some(data) = data {
             state.data.insert(id.into(), data);
@@ -403,20 +425,18 @@ impl Registry {
         Ok(gone)
     }
 
-    fn live_token_locked(&self, token: &str, now: u64) -> Result<(), Refusal> {
+    fn live_token_locked(&self, token: &str, now: u64) -> Result<Limits, Refusal> {
         if !crate::relay_client::relay_token(token) {
             return Err(Refusal::Forbidden("not a live token"));
         }
         let tokens = self.load_tokens().map_err(|_| Refusal::Folder)?;
         let hash = token_hash(token);
-        if !tokens
+        tokens
             .tokens
             .iter()
-            .any(|entry| entry.hash == hash && entry.expires > now)
-        {
-            return Err(Refusal::Forbidden("not a live token"));
-        }
-        Ok(())
+            .find(|entry| entry.hash == hash && entry.expires > now)
+            .map(|entry| entry.limits.unwrap_or(Limits::DEFAULT))
+            .ok_or(Refusal::Forbidden("not a live token"))
     }
 }
 fn token_refusal(error: String) -> Refusal {

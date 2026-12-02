@@ -37,7 +37,14 @@ impl Fixture {
         }
     }
     fn register(&self, history: &[SignedRecord]) -> Result<usize, Refusal> {
-        let token = self.registry.mint_token(60, 100).unwrap();
+        self.register_with_limits(history, Limits::DEFAULT)
+    }
+    fn register_with_limits(
+        &self,
+        history: &[SignedRecord],
+        limits: Limits,
+    ) -> Result<usize, Refusal> {
+        let token = self.registry.mint_token(60, 100, limits).unwrap();
         self.registry.register(
             URL,
             &token,
@@ -94,7 +101,10 @@ impl Drop for Fixture {
 #[test]
 fn forged_history_preserves_the_token_and_writes_nothing() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let mut intro = f.intro(&f.founder, &iroh::SecretKey::generate(), 1);
     intro.signature = "00".repeat(64);
     assert_eq!(
@@ -170,7 +180,10 @@ fn only_the_inviter_or_founder_removes_a_member() {
 #[test]
 fn spent_and_expired_tokens_cannot_register() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     f.registry
         .register(
             URL,
@@ -200,7 +213,10 @@ fn spent_and_expired_tokens_cannot_register() {
         ),
         Err(Refusal::Forbidden("not a live token"))
     );
-    let expired = f.registry.mint_token(60, 100).unwrap();
+    let expired = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert_eq!(
         f.registry.register(
             URL,
@@ -217,7 +233,10 @@ fn spent_and_expired_tokens_cannot_register() {
 #[test]
 fn the_record_must_name_this_relay_before_spending() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert_eq!(
         f.registry.register(
             "https://other.example",
@@ -314,7 +333,16 @@ fn hourly_admissions_are_capped_but_history_is_exempt() {
     history.extend(
         (1..=1001).map(|counter| f.intro(&admitter, &iroh::SecretKey::generate(), counter)),
     );
-    assert_eq!(f.register(&history), Ok(1003));
+    assert_eq!(
+        f.register_with_limits(
+            &history,
+            Limits {
+                members: 2000,
+                ..Limits::DEFAULT
+            }
+        ),
+        Ok(1003)
+    );
     let mut other = Fixture::new();
     let other_admitter = iroh::SecretKey::generate();
     other
@@ -324,7 +352,13 @@ fn hourly_admissions_are_capped_but_history_is_exempt() {
         .push(other_admitter.public().to_string());
     other.record = fleet::sign(other.record.body.clone(), Signer::Founder, &other.founder);
     other
-        .register(&[other.intro(&other.founder, &other_admitter, 1)])
+        .register_with_limits(
+            &[other.intro(&other.founder, &other_admitter, 1)],
+            Limits {
+                members: 2000,
+                ..Limits::DEFAULT
+            },
+        )
         .unwrap();
     for chunk in history[1..].chunks(250) {
         let records: Vec<_> = chunk
@@ -422,6 +456,7 @@ async fn timed_out_requests_still_disconnect_removed_members() {
     f.register(&[]).unwrap();
     let server = serve_with(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: Some(URL.into()),
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -710,7 +745,10 @@ fn proof(key: &iroh::SecretKey, url: &str, network: &str, token: &str) -> String
 #[test]
 fn registration_proof_binds_founder_url_network_and_token() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let stranger = iroh::SecretKey::generate();
     for signature in [
         String::new(),
@@ -810,7 +848,10 @@ fn registration_history_is_bounded_before_replay() {
 #[test]
 fn independent_registries_spend_a_shared_token_only_once() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let workers: Vec<_> = (0..2)
         .map(|_| {
@@ -1176,7 +1217,10 @@ fn register_chain(
     records: &[FleetRecord],
     history: &[(usize, SignedRecord)],
 ) -> Result<usize, Refusal> {
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     f.registry.register(
         URL,
         &token,
@@ -1214,7 +1258,9 @@ fn registration_replays_before_demotion_and_refuses_later_authority() {
     let chain = vec![earlier, f.record.clone()];
     for (suffix, proof_present, under) in [("unproved", false, 0), ("late", true, 1)] {
         let registry = Registry::open(&f.path.join(suffix)).unwrap();
-        let token = registry.mint_token(60, 100).unwrap();
+        let token = registry
+            .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+            .unwrap();
         let proof = if proof_present {
             registration_proof(&f.founder, URL, &f.record.body.id, &token)
         } else {
@@ -1370,7 +1416,10 @@ fn recovery_replays_old_founder_and_inserts_new_founder() {
 #[test]
 fn proof_check_precedes_invalid_chain() {
     let f = Fixture::new();
-    let token = f.registry.mint_token(60, 100).unwrap();
+    let token = f
+        .registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let mut history = crate::relay_test_support::single_history(&f.record, &[]);
     history.records.insert(0, f.record.clone());
     assert_eq!(
@@ -1402,4 +1451,167 @@ fn recovery_refuses_an_already_removed_founder() {
     assert!(f.registry.networks().is_empty());
     assert!(!f.path.join(format!("{}.json", f.record.body.id)).exists());
     assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+}
+
+#[test]
+fn registration_cap_preserves_token_and_persists_limits() {
+    for cap in [2, 3] {
+        let f = Fixture::new();
+        let limits = Limits {
+            members: cap,
+            rate: 65536,
+        };
+        let token = f.registry.mint_token(60, 100, limits).unwrap();
+        let history = [
+            f.intro(&f.founder, &iroh::SecretKey::generate(), 1),
+            f.intro(&f.founder, &iroh::SecretKey::generate(), 2),
+        ];
+        let result = f.registry.register(
+            URL,
+            &token,
+            &f.record,
+            &crate::relay_test_support::single_history(&f.record, &history),
+            &registration_proof(&f.founder, URL, &f.record.body.id, &token),
+            100,
+        );
+        let file = f.path.join(format!("{}.json", f.record.body.id));
+        if cap == 2 {
+            assert_eq!(result, Err(Refusal::Forbidden("the network is full")));
+            assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+            assert!(!file.exists());
+        } else {
+            assert_eq!(result, Ok(3));
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            assert_eq!(
+                saved["limits"],
+                serde_json::json!({"members":3,"rate":65536})
+            );
+        }
+    }
+}
+
+#[test]
+fn full_network_removes_then_retries_the_same_introduction() {
+    let f = Fixture::new();
+    let old = iroh::SecretKey::generate();
+    f.register_with_limits(
+        &[f.intro(&f.founder, &old, 1)],
+        Limits {
+            members: 2,
+            rate: 65536,
+        },
+    )
+    .unwrap();
+    let registry = Registry::open_existing(&f.path).unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let intro = f.intro(&f.founder, &newcomer, 2);
+    assert_eq!(
+        registry.apply_records(
+            &f.record.body.id,
+            &[intro.clone(), f.removal(&f.founder, &old, 3)],
+            100
+        ),
+        Ok((
+            vec![
+                RecordOutcome::Refused("the network is full"),
+                RecordOutcome::Applied
+            ],
+            vec![old.public()]
+        ))
+    );
+    assert!(!registry.allows(&newcomer.public()));
+    assert_eq!(
+        registry.apply_records(&f.record.body.id, &[intro], 100),
+        Ok((vec![RecordOutcome::Applied], vec![]))
+    );
+    assert!(registry.allows(&newcomer.public()));
+}
+
+#[test]
+fn old_token_registers_with_default_limits() {
+    let f = Fixture::new();
+    let token = format!("rt1.{}", "ab".repeat(32));
+    fs::write(
+        f.path.join("tokens.json"),
+        format!(
+            "{{\"tokens\":[{{\"hash\":\"{}\",\"expires\":200}}]}}",
+            token_hash(&token)
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        f.path.join("tokens.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert_eq!(
+        f.registry.register(
+            URL,
+            &token,
+            &f.record,
+            &crate::relay_test_support::single_history(&f.record, &[]),
+            &registration_proof(&f.founder, URL, &f.record.body.id, &token),
+            100
+        ),
+        Ok(1)
+    );
+    assert_eq!(
+        f.registry.networks(),
+        vec![(f.record.body.id.clone(), 1, Limits::DEFAULT)]
+    );
+}
+
+#[test]
+fn recovery_cannot_add_a_founder_to_a_full_network() {
+    let f = Fixture::new();
+    f.register_with_limits(
+        &[],
+        Limits {
+            members: 1,
+            ..Limits::DEFAULT
+        },
+    )
+    .unwrap();
+    let mut body = f.record.body.clone();
+    body.epoch += 1;
+    body.founder = iroh::SecretKey::generate().public().to_string();
+    let record = fleet::sign(body, Signer::Recovery, &f.recovery);
+    assert_eq!(
+        f.registry.update_record(URL, &record.body.id, &record, 100),
+        Err(Refusal::Forbidden("the network is full"))
+    );
+    assert_eq!(f.registry.networks()[0].1, 1);
+}
+
+#[test]
+fn membership_updates_preserve_budget_and_changed_limits_rebuild_it() {
+    let f = Fixture::new();
+    f.register_with_limits(
+        &[],
+        Limits {
+            members: 3,
+            rate: 65536,
+        },
+    )
+    .unwrap();
+    let before = f.registry.budgets(&f.founder.public()).pop().unwrap();
+    f.registry
+        .apply_records(
+            &f.record.body.id,
+            &[f.intro(&f.founder, &iroh::SecretKey::generate(), 1)],
+            100,
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &before,
+        &f.registry.budgets(&f.founder.public())[0]
+    ));
+    f.registry
+        .admit(&f.record.body.id, &[f.founder.public().to_string()])
+        .unwrap();
+    assert!(!Arc::ptr_eq(
+        &before,
+        &f.registry.budgets(&f.founder.public())[0]
+    ));
 }

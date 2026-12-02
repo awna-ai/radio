@@ -1,5 +1,6 @@
 use radio_link::relay::{
-    Registry, RelayOptions, TOKEN_TTL_DEFAULT, TOKEN_TTL_MAX, TOKEN_TTL_MIN, Tls, relay_url, serve,
+    Limits, PER_IP_DEFAULT, PER_IP_MAX, Registry, RelayOptions, TOKEN_TTL_DEFAULT, TOKEN_TTL_MAX,
+    TOKEN_TTL_MIN, Tls, relay_url, serve,
 };
 use std::{
     collections::BTreeMap,
@@ -10,12 +11,20 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--url <https url>] [--tls-cert <pem> --tls-key <pem> --https <addr> [--quic <addr>]]\n       radio-relay status [--state <folder>]\n       radio-relay admit [--state <folder>] [--ttl <seconds>]";
+const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--url <https url>] [--per-ip <n>] [--tls-cert <pem> --tls-key <pem> --https <addr> [--quic <addr>]]\n       radio-relay status [--state <folder>]\n       radio-relay admit [--state <folder>] [--ttl <seconds>] [--members <n>] [--rate <bytes per second>]";
 
 enum Command {
     Status(PathBuf),
-    Admit(PathBuf, u64),
+    Admit(PathBuf, u64, Limits),
     Serve(PathBuf, RelayOptions),
+}
+
+fn digits(value: std::ffi::OsString) -> Result<u64, ()> {
+    let text = value.to_str().ok_or(())?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    text.parse().map_err(|_| ())
 }
 
 fn parse() -> Result<Command, ()> {
@@ -34,6 +43,9 @@ fn parse() -> Result<Command, ()> {
                 | "--quic"
                 | "--ttl"
                 | "--url"
+                | "--members"
+                | "--rate"
+                | "--per-ip"
         ) {
             return Err(());
         }
@@ -56,23 +68,40 @@ fn parse() -> Result<Command, ()> {
     if command == "admit" {
         let ttl = flags
             .remove("--ttl")
-            .map(|value| {
-                let text = value.to_str().ok_or(())?;
-                if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(());
-                }
-                text.parse::<u64>().map_err(|_| ())
-            })
+            .map(digits)
             .transpose()?
             .unwrap_or(TOKEN_TTL_DEFAULT);
-        if !flags.is_empty() || !(TOKEN_TTL_MIN..=TOKEN_TTL_MAX).contains(&ttl) {
+        let members = flags
+            .remove("--members")
+            .map(digits)
+            .transpose()?
+            .unwrap_or(Limits::DEFAULT.members as u64);
+        let rate = flags
+            .remove("--rate")
+            .map(digits)
+            .transpose()?
+            .unwrap_or(Limits::DEFAULT.rate as u64);
+        let limits = Limits {
+            members: members.try_into().map_err(|_| ())?,
+            rate: rate.try_into().map_err(|_| ())?,
+        };
+        if !flags.is_empty() || !limits.valid() || !(TOKEN_TTL_MIN..=TOKEN_TTL_MAX).contains(&ttl) {
             return Err(());
         }
-        return Ok(Command::Admit(state, ttl));
+        return Ok(Command::Admit(state, ttl, limits));
     }
     if command != "serve" {
         return Err(());
     }
+    let per_ip = flags
+        .remove("--per-ip")
+        .map(digits)
+        .transpose()?
+        .unwrap_or(PER_IP_DEFAULT as u64);
+    if !(1..=PER_IP_MAX as u64).contains(&per_ip) {
+        return Err(());
+    }
+    let per_ip = per_ip as usize;
     let url = flags
         .remove("--url")
         .map(|value| {
@@ -119,7 +148,15 @@ fn parse() -> Result<Command, ()> {
     if !flags.is_empty() {
         return Err(());
     }
-    Ok(Command::Serve(state, RelayOptions { http, tls, url }))
+    Ok(Command::Serve(
+        state,
+        RelayOptions {
+            per_ip,
+            http,
+            tls,
+            url,
+        },
+    ))
 }
 
 async fn until_stopped<T>(
@@ -141,8 +178,8 @@ fn now() -> Result<u64, String> {
 
 async fn run(command: Command) -> Result<i32, String> {
     match command {
-        Command::Admit(state, ttl) => {
-            let token = Registry::open(&state)?.mint_token(ttl, now()?)?;
+        Command::Admit(state, ttl, limits) => {
+            let token = Registry::open(&state)?.mint_token(ttl, now()?, limits)?;
             writeln!(io::stdout().lock(), "{token}")
                 .map_err(|_| "the token could not be written")?;
         }
@@ -150,8 +187,13 @@ async fn run(command: Command) -> Result<i32, String> {
             let registry = Registry::open_existing(&state)?;
             let mut stdout = io::stdout().lock();
             let mut write_failed = false;
-            for (id, members) in registry.networks() {
-                write_failed |= writeln!(stdout, "{id} {members}").is_err();
+            for (id, members, limits) in registry.networks() {
+                write_failed |= writeln!(
+                    stdout,
+                    "{id} {members} of {} rate {}",
+                    limits.members, limits.rate
+                )
+                .is_err();
             }
             let unreadable = registry.unreadable();
             for file in &unreadable {

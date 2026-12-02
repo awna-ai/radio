@@ -104,6 +104,7 @@ pub(crate) mod network {
     ) -> relay::RelayServer {
         relay::serve(
             relay::RelayOptions {
+                per_ip: crate::relay::PER_IP_DEFAULT,
                 url,
                 http: "127.0.0.1:0".parse().unwrap(),
                 tls: None,

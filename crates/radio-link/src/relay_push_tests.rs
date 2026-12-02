@@ -294,7 +294,9 @@ mod network {
         let record = store.fleet().unwrap().unwrap();
         let id = record.body.id.clone();
         let history = store.relay_history().unwrap();
-        let token = registry.mint_token(600, now()).unwrap();
+        let token = registry
+            .mint_token(600, now(), crate::relay::Limits::DEFAULT)
+            .unwrap();
         let server = server(registry.clone(), Some(URL.into())).await;
         let addr = server.http_addr().unwrap();
         let proof = registration_proof(&founder, URL, &id, &token);

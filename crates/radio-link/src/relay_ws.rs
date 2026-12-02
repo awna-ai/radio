@@ -1,4 +1,5 @@
 //! WebSocket framing without a read buffer held by an idle member.
+use crate::relay_caps::EndpointSlot;
 use bytes::Bytes;
 use futures_core::Stream;
 use futures_sink::Sink;
@@ -7,6 +8,7 @@ use iroh_relay::{
     protos::streams::StreamError,
     server::{ClientRateLimit, streams::Bucket},
 };
+use std::sync::{Arc, Mutex};
 use std::{
     cell::RefCell,
     future::Future,
@@ -35,6 +37,8 @@ pub(crate) struct WsStream<IO> {
     close_sent: bool,
     ended: bool,
     bucket: Option<Bucket>,
+    budgets: Vec<Arc<Mutex<Bucket>>>,
+    slot: Option<EndpointSlot>,
     refill: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
@@ -70,8 +74,15 @@ impl<IO> WsStream<IO> {
             close_sent: false,
             ended: false,
             bucket,
+            budgets: vec![],
+            slot: None,
             refill: None,
         })
+    }
+
+    pub(crate) fn attach(&mut self, budgets: Vec<Arc<Mutex<Bucket>>>, slot: EndpointSlot) {
+        self.budgets = budgets;
+        self.slot = Some(slot);
     }
 
     #[cfg(test)]
@@ -247,6 +258,13 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> Stream for WsStream<IO> {
             return Poll::Ready(this.flush_controls(cx).err().map(Err));
         }
         loop {
+            // Shared debt holds even a complete frame until its reserved bytes refill.
+            if !this.budgets.is_empty()
+                && let Some(refill) = &mut this.refill
+            {
+                ready!(refill.as_mut().poll(cx));
+                this.refill = None;
+            }
             match this.decode() {
                 Ok(Frame::Message(bytes)) => {
                     return Poll::Ready(Some(this.flush_controls(cx).map(|()| bytes)));
@@ -315,9 +333,22 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> Stream for WsStream<IO> {
                     ))))
                 };
             }
-            if let Some(bucket) = &mut this.bucket
-                && let Err(instant) = bucket.consume(n)
-            {
+            let mut until = this
+                .bucket
+                .as_mut()
+                .and_then(|bucket| bucket.consume(n).err());
+            for budget in &this.budgets {
+                let Ok(mut bucket) = budget.lock() else {
+                    this.ended = true;
+                    return Poll::Ready(Some(Err(StreamError::from_display(
+                        "the network budget is not usable",
+                    ))));
+                };
+                if let Err(instant) = bucket.consume(n) {
+                    until = Some(until.map_or(instant, |previous| previous.max(instant)));
+                }
+            }
+            if let Some(instant) = until {
                 this.refill = Some(Box::pin(tokio::time::sleep_until(instant)));
             }
         }

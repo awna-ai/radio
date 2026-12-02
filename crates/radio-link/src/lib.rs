@@ -33,6 +33,8 @@ pub mod relay;
 pub(crate) mod relay_ws;
 
 #[cfg(feature = "relay")]
+pub(crate) mod relay_caps;
+#[cfg(feature = "relay")]
 pub(crate) mod relay_http;
 #[cfg(feature = "relay")]
 pub(crate) mod relay_tls;

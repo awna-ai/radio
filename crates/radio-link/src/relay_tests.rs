@@ -81,14 +81,17 @@ fn networks_stay_apart() {
         .admit(&net(1), &[a.public().to_string(), b.public().to_string()])
         .unwrap();
     registry.admit(&net(2), &[b.public().to_string()]).unwrap();
-    assert_eq!(registry.networks(), vec![(net(1), 2), (net(2), 1)]);
+    assert_eq!(
+        registry.networks(),
+        vec![(net(1), 2, Limits::DEFAULT), (net(2), 1, Limits::DEFAULT)]
+    );
     assert!(registry.remove(&net(1)).unwrap());
     assert!(!registry.allows(&a.public()));
     assert!(registry.allows(&b.public()));
     registry.admit(&net(2), &[]).unwrap();
     assert!(!registry.allows(&b.public()));
     assert!(!registry.remove(&net(1)).unwrap());
-    assert_eq!(registry.networks(), vec![(net(2), 0)]);
+    assert_eq!(registry.networks(), vec![(net(2), 0, Limits::DEFAULT)]);
 }
 #[test]
 fn the_registry_survives_a_reopen() {
@@ -102,7 +105,10 @@ fn the_registry_survives_a_reopen() {
     }
     let reopened = temp.registry();
     assert!(reopened.allows(&member.public()));
-    assert_eq!(reopened.networks(), vec![(net(1), 1), (net(2), 1)]);
+    assert_eq!(
+        reopened.networks(),
+        vec![(net(1), 1, Limits::DEFAULT), (net(2), 1, Limits::DEFAULT)]
+    );
     for (path, mode) in [
         (temp.0.clone(), 0o700),
         (temp.0.join(format!("{}.json", net(1))), 0o600),
@@ -256,7 +262,7 @@ fn a_failed_write_preserves_admitted_members() {
     assert!(result.is_err());
     assert!(registry.allows(&member));
     assert!(!registry.allows(&replacement));
-    assert_eq!(registry.networks(), vec![(net(1), 1)]);
+    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::DEFAULT)]);
     assert!(temp.registry().allows(&member));
 }
 
@@ -276,6 +282,7 @@ fn tls(temp: &Temp, quic: bool) -> Tls {
 async fn assert_key_refused(temp: &Temp, tls: Tls) {
     let result = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(tls),
@@ -324,6 +331,7 @@ async fn assert_tls_serves(quic: bool) {
     let tls = tls(&temp, quic);
     let server = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(tls),
@@ -380,6 +388,7 @@ async fn a_live_relay_admits_only_registered_members() {
         .unwrap();
     let result = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -438,7 +447,7 @@ fn a_failed_folder_sync_after_rename_updates_memory() {
     assert!(temp.registry().allows(&replacement));
     assert!(!registry.allows(&member));
     assert!(registry.allows(&replacement));
-    assert_eq!(registry.networks(), vec![(net(1), 1)]);
+    assert_eq!(registry.networks(), vec![(net(1), 1, Limits::DEFAULT)]);
 }
 
 #[test]
@@ -481,6 +490,7 @@ async fn two_members_relay_a_datagram() {
         .unwrap();
     let server = serve_with(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -573,6 +583,7 @@ async fn two_members_relay_a_datagram_over_tls() {
         .unwrap();
     let server = serve_with(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(Tls {
@@ -667,6 +678,7 @@ async fn a_tls_relay_admits_only_registered_members() {
         .unwrap();
     let server = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(Tls {
@@ -704,6 +716,7 @@ async fn a_tls_relay_admits_only_registered_members() {
 async fn short_establish_server(registry: Registry) -> RelayServer {
     serve_with(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -774,6 +787,7 @@ async fn the_server_keeps_the_receive_limit() {
     let temp = Temp::new();
     let server = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -833,7 +847,7 @@ fn separate_registries_preserve_minted_and_spent_tokens() {
             barrier.wait();
             let mut unspent = Vec::new();
             for index in 0..40 {
-                let token = registry.mint_token(60, 100)?;
+                let token = registry.mint_token(60, 100, crate::relay::Limits::DEFAULT)?;
                 if index % 20 == 0 {
                     unspent.push(token);
                 } else {
@@ -897,7 +911,9 @@ fn separate_registries_preserve_minted_and_spent_tokens() {
 fn admit_tokens_are_private_and_spent_once() {
     let temp = Temp::new();
     let registry = temp.registry();
-    let token = registry.mint_token(86_400, 100).unwrap();
+    let token = registry
+        .mint_token(86_400, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert!(token.starts_with("rt1.") && token.len() == 68);
     assert!(
         token[4..]
@@ -942,7 +958,9 @@ fn admit_tokens_are_private_and_spent_once() {
 fn an_admit_token_is_live_until_the_second_before_expiry() {
     let temp = Temp::new();
     let registry = temp.registry();
-    let token = registry.mint_token(60, 100).unwrap();
+    let token = registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert_eq!(registry.spend_token(&token, 159), Ok(()));
     assert_eq!(
         registry.spend_token(&token, 159).unwrap_err(),
@@ -968,7 +986,9 @@ fn malformed_tokens_are_refused_before_reading_a_damaged_file() {
 fn oversized_and_duplicate_token_lists_are_refused_without_changes() {
     let temp = Temp::new();
     let registry = temp.registry();
-    let token = registry.mint_token(60, 100).unwrap();
+    let token = registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let hash = token_hash(&token);
     let mut oversized: Vec<_> = (0..TOKENS_MAX)
         .map(|n| serde_json::json!({"hash": format!("{n:064x}"), "expires": 160}))
@@ -979,7 +999,12 @@ fn oversized_and_duplicate_token_lists_are_refused_without_changes() {
         let bytes = serde_json::to_vec(&serde_json::json!({"tokens": entries})).unwrap();
         temp.write("tokens.json", &bytes, 0o600);
         assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
-        assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+        assert_eq!(
+            registry
+                .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+                .unwrap_err(),
+            FOLDER
+        );
         assert_eq!(registry.spend_token(&token, 100).unwrap_err(), FOLDER);
         assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), bytes);
     }
@@ -989,7 +1014,9 @@ fn oversized_and_duplicate_token_lists_are_refused_without_changes() {
 fn expired_and_unknown_admit_tokens_have_one_error() {
     let temp = Temp::new();
     let registry = temp.registry();
-    let token = registry.mint_token(60, 100).unwrap();
+    let token = registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert_eq!(
         registry.spend_token(&token, 160).unwrap_err(),
         "not a live token"
@@ -1003,7 +1030,9 @@ fn expired_and_unknown_admit_tokens_have_one_error() {
         registry.spend_token(&unknown, 100).unwrap_err(),
         "not a live token"
     );
-    registry.mint_token(60, 160).unwrap();
+    registry
+        .mint_token(60, 160, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let value: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.0.join("tokens.json")).unwrap()).unwrap();
     assert_eq!(value["tokens"].as_array().unwrap().len(), 1);
@@ -1014,16 +1043,24 @@ fn expired_and_unknown_admit_tokens_have_one_error() {
 fn admit_tokens_stop_at_the_live_cap_and_expiry_frees_a_place() {
     let temp = Temp::new();
     let registry = temp.registry();
-    registry.mint_token(60, 100).unwrap();
+    registry
+        .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+        .unwrap();
     for _ in 1..64 {
-        registry.mint_token(61, 100).unwrap();
+        registry
+            .mint_token(61, 100, crate::relay::Limits::DEFAULT)
+            .unwrap();
     }
     assert_eq!(
-        registry.mint_token(60, 100).unwrap_err(),
+        registry
+            .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+            .unwrap_err(),
         "too many live tokens"
     );
     assert_eq!(registry.live_tokens(160).unwrap(), 63);
-    registry.mint_token(60, 160).unwrap();
+    registry
+        .mint_token(60, 160, crate::relay::Limits::DEFAULT)
+        .unwrap();
     assert_eq!(registry.live_tokens(160).unwrap(), 64);
 }
 
@@ -1033,12 +1070,16 @@ fn admit_token_lifetimes_are_bounded_and_cannot_overflow() {
     let registry = temp.registry();
     for ttl in [59, 604_801] {
         assert_eq!(
-            registry.mint_token(ttl, 100).unwrap_err(),
+            registry
+                .mint_token(ttl, 100, crate::relay::Limits::DEFAULT)
+                .unwrap_err(),
             "not a token lifetime"
         );
     }
     assert_eq!(
-        registry.mint_token(60, u64::MAX).unwrap_err(),
+        registry
+            .mint_token(60, u64::MAX, crate::relay::Limits::DEFAULT)
+            .unwrap_err(),
         "not a token lifetime"
     );
     assert!(!temp.0.join("tokens.json").exists());
@@ -1060,7 +1101,7 @@ async fn damaged_admit_tokens_do_not_stop_networks_or_get_overwritten() {
         temp.registry().admit(&net(1), &[member.to_string()]).unwrap();
         temp.write("tokens.json", &body, mode);
         let registry = temp.registry();
-        assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+        assert_eq!(registry.mint_token(60, 100, crate::relay::Limits::DEFAULT).unwrap_err(), FOLDER);
         assert_eq!(registry.spend_token(&format!("rt1.{}", "0".repeat(64)), 100).unwrap_err(), FOLDER);
         assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
         assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
@@ -1070,6 +1111,7 @@ async fn damaged_admit_tokens_do_not_stop_networks_or_get_overwritten() {
     for (_temp, registry) in registries {
         let server = serve(
             RelayOptions {
+                per_ip: crate::relay::PER_IP_DEFAULT,
                 url: None,
                 http: "127.0.0.1:0".parse().unwrap(),
                 tls: None,
@@ -1093,7 +1135,12 @@ async fn linked_admit_tokens_are_refused_without_overwriting_the_target() {
     temp.write("target", body, 0o600);
     symlink(temp.0.join("target"), temp.0.join("tokens.json")).unwrap();
     let registry = temp.registry();
-    assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+    assert_eq!(
+        registry
+            .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+            .unwrap_err(),
+        FOLDER
+    );
     assert_eq!(
         registry
             .spend_token(&format!("rt1.{}", "0".repeat(64)), 100)
@@ -1110,6 +1157,7 @@ async fn linked_admit_tokens_are_refused_without_overwriting_the_target() {
     assert!(registry.allows(&member));
     let server = serve(
         RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
@@ -1157,7 +1205,12 @@ fn another_users_admit_tokens_are_refused_when_chown_is_available() {
         return;
     }
     let registry = temp.registry();
-    assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+    assert_eq!(
+        registry
+            .mint_token(60, 100, crate::relay::Limits::DEFAULT)
+            .unwrap_err(),
+        FOLDER
+    );
     assert_eq!(
         registry
             .spend_token(&format!("rt1.{}", "0".repeat(64)), 100)
@@ -1166,4 +1219,143 @@ fn another_users_admit_tokens_are_refused_when_chown_is_available() {
     );
     assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
     assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
+}
+
+#[tokio::test]
+async fn per_ip_cap_survives_upgrade_and_releases_closed_sockets() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = key();
+    registry
+        .admit(&net(1), &[member.public().to_string()])
+        .unwrap();
+    let server = serve_with(
+        RelayOptions {
+            per_ip: 2,
+            url: None,
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        },
+        registry,
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    let addr = server.http_addr().unwrap();
+    let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
+    first
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = [0; 1024];
+    assert!(first.read(&mut response).await.unwrap() > 0);
+    let mut upgraded = crate::relay_test_support::network::connect(addr, member)
+        .await
+        .unwrap();
+    let mut third = tokio::net::TcpStream::connect(addr).await.unwrap();
+    assert!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), third.read(&mut response)).await,
+            Ok(Ok(0))
+        ),
+        "the third socket must read EOF at once"
+    );
+    // Both admitted sockets still answer, including the one upgraded to WebSocket.
+    first
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(first.read(&mut response).await.unwrap() > 0);
+    use futures_lite::StreamExt;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), upgraded.next())
+            .await
+            .is_err()
+    );
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut replacement = tokio::net::TcpStream::connect(addr).await.unwrap();
+    replacement
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut body = String::new();
+    replacement.read_to_string(&mut body).await.unwrap();
+    assert!(body.starts_with("HTTP/1.1 200"));
+    server.shutdown().await.unwrap();
+}
+
+#[test]
+fn old_files_use_default_limits_and_invalid_limits_are_unreadable() {
+    let temp = Temp::new();
+    temp.write(&format!("{}.json", net(1)), b"{\"members\":[]}", 0o600);
+    temp.write(
+        "tokens.json",
+        format!(
+            "{{\"tokens\":[{{\"hash\":\"{}\",\"expires\":200}}]}}",
+            "a".repeat(64)
+        )
+        .as_bytes(),
+        0o600,
+    );
+    let registry = temp.registry();
+    assert_eq!(registry.networks(), vec![(net(1), 0, Limits::DEFAULT)]);
+    assert_eq!(registry.live_tokens(100), Ok(1));
+    for limits in [
+        "{\"members\":0,\"rate\":65536}",
+        "{\"members\":250001,\"rate\":65536}",
+        "{\"members\":1,\"rate\":65535}",
+        "{\"members\":1,\"rate\":1073741825}",
+        "{\"members\":1,\"rate\":65536,\"extra\":1}",
+    ] {
+        temp.write(
+            &format!("{}.json", net(2)),
+            format!("{{\"members\":[],\"limits\":{limits}}}").as_bytes(),
+            0o600,
+        );
+        assert_eq!(
+            temp.registry().unreadable(),
+            vec![format!("{}.json", net(2))]
+        );
+    }
+    let a = key().public().to_string();
+    let b = key().public().to_string();
+    temp.write(
+        &format!("{}.json", net(2)),
+        serde_json::to_vec(
+            &serde_json::json!({"members":[a,b],"limits":{"members":1,"rate":65536}}),
+        )
+        .unwrap()
+        .as_slice(),
+        0o600,
+    );
+    assert_eq!(
+        temp.registry().unreadable(),
+        vec![format!("{}.json", net(2))]
+    );
+}
+
+#[test]
+fn budgets_are_shared_preserved_and_removed_with_networks() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = key();
+    registry
+        .admit(&net(1), &[member.public().to_string()])
+        .unwrap();
+    let first = registry.budgets(&member.public()).pop().unwrap();
+    registry
+        .admit(&net(1), &[member.public().to_string()])
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &registry.budgets(&member.public())[0]));
+    registry
+        .admit(&net(2), &[member.public().to_string()])
+        .unwrap();
+    assert_eq!(registry.budgets(&member.public()).len(), 2);
+    registry.remove(&net(1)).unwrap();
+    assert_eq!(registry.budgets(&member.public()).len(), 1);
+    registry.remove(&net(2)).unwrap();
+    assert!(registry.budgets(&member.public()).is_empty());
+    assert_eq!(Arc::strong_count(&first), 1);
 }

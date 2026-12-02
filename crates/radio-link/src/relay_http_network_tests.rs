@@ -88,6 +88,7 @@ async fn http_registration_and_introductions_admit_members_live() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs(),
+            crate::relay::Limits::DEFAULT,
         )
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
@@ -189,6 +190,7 @@ async fn http_removal_disconnects_an_active_member_and_denies_reconnect() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs(),
+            crate::relay::Limits::DEFAULT,
         )
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
@@ -239,6 +241,7 @@ async fn dropping_the_relay_disconnects_every_network_member() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs(),
+            crate::relay::Limits::DEFAULT,
         )
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
@@ -291,6 +294,7 @@ async fn the_plain_listener_beside_tls_takes_no_networks() {
     fs::set_permissions(temp.0.join("key.pem"), fs::Permissions::from_mode(0o600)).unwrap();
     let server = relay::serve(
         relay::RelayOptions {
+            per_ip: crate::relay::PER_IP_DEFAULT,
             url: Some(URL.into()),
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(relay::Tls {
@@ -352,6 +356,9 @@ async fn removal_during_authentication_cannot_leave_a_live_connection() {
         resume: tokio::sync::Notify::new(),
     });
     let ctx = Arc::new(super::Ctx {
+        endpoints: Arc::default(),
+        ips: Arc::default(),
+        per_ip: crate::relay::PER_IP_DEFAULT,
         registry: registry.clone(),
         url: Some(URL.into()),
         clients: super::Clients::default(),
@@ -392,7 +399,9 @@ async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let token = registry.mint_token(600, now).unwrap();
+    let token = registry
+        .mint_token(600, now, crate::relay::Limits::DEFAULT)
+        .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
     let mut body =
@@ -411,7 +420,9 @@ async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses(
             .0,
         201
     );
-    let token = registry.mint_token(600, now).unwrap();
+    let token = registry
+        .mint_token(600, now, crate::relay::Limits::DEFAULT)
+        .unwrap();
     body["token"] = token.clone().into();
     body["proof"] =
         crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token).into();
@@ -466,6 +477,113 @@ async fn valid_records_for_an_unregistered_network_answer_not_found() {
     assert_eq!(
         (result.0, result.2.as_str()),
         (404, "the network is not registered here")
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_connections_are_capped_and_slots_are_reused() {
+    use futures_lite::StreamExt;
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let member = iroh::SecretKey::generate();
+    registry
+        .admit(&"a".repeat(64), &[member.public().to_string()])
+        .unwrap();
+    let server = server(registry, None).await;
+    let addr = server.http_addr().unwrap();
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        clients.push(connect(addr, member.clone()).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut fifth = connect(addr, member.clone()).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match fifth.next().await {
+                    None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await
+        .is_ok(),
+        "the fifth connection must close"
+    );
+    for client in &mut clients {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), async {
+                loop {
+                    match client.next().await {
+                        None | Some(Err(_)) => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            })
+            .await
+            .is_err(),
+            "the first four connections must stay open"
+        );
+    }
+    drop(clients.remove(0));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut replacement = connect(addr, member).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), replacement.next())
+            .await
+            .is_err()
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_network_refusals_cross_the_http_boundary() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let founder = crate::SecretKey::generate();
+    let newcomer = crate::SecretKey::generate();
+    let record = network(&founder);
+    let intro = introduction(&record, &founder, &newcomer, 1);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = registry
+        .mint_token(
+            60,
+            now,
+            relay::Limits {
+                members: 1,
+                rate: 65536,
+            },
+        )
+        .unwrap();
+    let proof = crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token);
+    let mut body = serde_json::json!({"token":token, "proof":proof, "record":record, "records":[record], "history":[{"under":0,"record":intro}]} );
+    let server = server(registry.clone(), Some(URL.into())).await;
+    let addr = server.http_addr().unwrap();
+    let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;
+    assert_eq!((result.0, result.2.as_str()), (403, "the network is full"));
+    assert_eq!(registry.live_tokens(now), Ok(1));
+    body["history"] = serde_json::json!([]);
+    assert_eq!(
+        request(addr, "POST", "/radio/v1/networks", &body.to_string())
+            .await
+            .0,
+        201
+    );
+    let result = request(
+        addr,
+        "POST",
+        &format!("/radio/v1/networks/{}/records", record.body.id),
+        &serde_json::json!({"records":[intro]}).to_string(),
+    )
+    .await;
+    assert_eq!(result.0, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&result.2).unwrap(),
+        serde_json::json!({"results":["refused: the network is full"]})
     );
     server.shutdown().await.unwrap();
 }

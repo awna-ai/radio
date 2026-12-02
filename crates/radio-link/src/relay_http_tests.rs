@@ -179,6 +179,9 @@ async fn shutdown_cancels_upgrades_and_refuses_new_ones() {
     ));
     let registry = crate::relay::Registry::open(&folder).unwrap();
     let ctx = Ctx {
+        endpoints: Arc::default(),
+        ips: Arc::default(),
+        per_ip: crate::relay::PER_IP_DEFAULT,
         registry,
         url: None,
         clients: Clients::default(),
@@ -218,13 +221,22 @@ async fn plain_and_tls_have_no_keying_material() {
         .await
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
-    let plain = Conn::Plain(server);
+    let counts = Arc::default();
+    let slot = IpSlot::take(&counts, ip_key("127.0.0.1".parse().unwrap()), 2).unwrap();
+    let plain = Conn::Plain {
+        io: server,
+        _slot: slot,
+    };
     assert!(
         plain
             .export_keying_material([0; 32], b"label", Some(b"context"))
             .is_none()
     );
-    let Conn::Plain(server) = plain else {
+    let Conn::Plain {
+        io: server,
+        _slot: slot,
+    } = plain
+    else {
         unreachable!()
     };
     let connector = tokio_rustls::TlsConnector::from(client_config);
@@ -235,7 +247,10 @@ async fn plain_and_tls_have_no_keying_material() {
             socket
         )
     );
-    let server = Conn::Tls(Box::new(server.unwrap()));
+    let server = Conn::Tls {
+        io: Box::new(server.unwrap()),
+        _slot: slot,
+    };
     let _client = client.unwrap();
     assert!(
         server
@@ -273,4 +288,30 @@ fn registration_requires_chain_and_each_history_tag() {
         body["history"][0]["under"] = under;
         assert!(serde_json::from_value::<Registration>(body.clone()).is_err());
     }
+}
+
+#[test]
+fn address_keys_normalize_mapped_ipv4_and_group_ipv6_by_prefix() {
+    use crate::relay_caps::ip_key;
+    let key = |ip: &str| ip_key(ip.parse().unwrap());
+    assert_eq!(key("127.0.0.1"), key("::ffff:127.0.0.1"));
+    assert_ne!(key("127.0.0.1"), key("127.0.0.2"));
+    assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::2"));
+    assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+    assert_ne!(key("::127.0.0.1"), key("127.0.0.1"));
+}
+
+#[test]
+fn connection_slots_refuse_overflow_and_remove_idle_counters() {
+    let counts = Arc::default();
+    let key = ip_key("127.0.0.1".parse().unwrap());
+    let first = IpSlot::take(&counts, key, 2).unwrap();
+    let second = IpSlot::take(&counts, key, 2).unwrap();
+    assert!(IpSlot::take(&counts, key, 2).is_none());
+    drop(first);
+    assert_eq!(counts.lock().unwrap().get(&key), Some(&1));
+    let replacement = IpSlot::take(&counts, key, 2).unwrap();
+    drop(second);
+    drop(replacement);
+    assert!(counts.lock().unwrap().is_empty());
 }

@@ -326,7 +326,7 @@ fn a_discarded_self_leave_never_reaches_the_history() {
         let mut history = history;
         history.records.push(record.clone());
         let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();
-        let token = registry.mint_token(60, 100).unwrap();
+        let token = registry.mint_token(60, 100, crate::relay::Limits::DEFAULT).unwrap();
         let proof = network_rule::registration_proof(&founder, url, &record.body.id, &token);
         assert_eq!(
             registry.register(url, &token, &record, &history, &proof, 100),
@@ -485,7 +485,7 @@ fn demoted_admitter_history(removed: bool) {
         let mut history = db.relay_history().unwrap();
         history.records.push(record.clone());
         let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();
-        let token = registry.mint_token(60, 100).unwrap();
+        let token = registry.mint_token(60, 100, crate::relay::Limits::DEFAULT).unwrap();
         let proof = network_rule::registration_proof(&founder, url, &record.body.id, &token);
         assert_eq!(
             registry.register(url, &token, &record, &history, &proof, 100),
