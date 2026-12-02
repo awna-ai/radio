@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+pub const RELAY_WEIGHT_MAX: u16 = 100;
 pub const RELAYS_MAX: usize = 8;
 pub const RECORD_DOMAIN: &[u8] = b"radio fleet record 1\n";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +13,8 @@ pub struct FleetBody {
     pub recovery: String,
     pub release_key: Option<String>,
     pub relays: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_weights: Vec<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admitters: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -67,6 +70,27 @@ fn valid_list(values: &[String], limit: usize, valid: impl Fn(&str) -> bool) -> 
             .all(|(index, value)| valid(value) && !values[..index].contains(value))
 }
 
+impl FleetBody {
+    /// Returns a relay's weight, including the implicit weight of an unweighted record.
+    pub fn relay_weight(&self, index: usize) -> u16 {
+        if self.relay_weights.is_empty() {
+            1
+        } else {
+            self.relay_weights[index]
+        }
+    }
+
+    fn valid_weights(&self) -> bool {
+        self.relay_weights.is_empty()
+            || (self.relay_weights.len() == self.relays.len()
+                && self
+                    .relay_weights
+                    .iter()
+                    .all(|w| (1..=RELAY_WEIGHT_MAX).contains(w))
+                && self.relay_weights.iter().any(|w| *w != 1))
+    }
+}
+
 impl FleetRecord {
     pub fn verify(&self) -> Result<(), &'static str> {
         const INVALID: &str = "not a fleet record";
@@ -81,6 +105,7 @@ impl FleetRecord {
                 relays: body.relays.clone(),
             })
             .valid()
+            || !body.valid_weights()
             || !valid_list(&body.admitters, 64, |key| {
                 key != body.recovery && public_key(key).is_some()
             })
@@ -139,6 +164,7 @@ pub fn accept(current: Option<&FleetRecord>, new: &FleetRecord) -> Result<(), &'
             }
             if new.body.name != current.body.name
                 || new.body.relays != current.body.relays
+                || new.body.relay_weights != current.body.relay_weights
                 || new.body.admitters != current.body.admitters
                 || new.body.moderators != current.body.moderators
                 || new.body.links != current.body.links
@@ -195,6 +221,7 @@ pub fn found_network(
         recovery: recovery.public().to_string(),
         release_key: None,
         relays: vec![],
+        relay_weights: vec![],
         admitters: vec![],
         moderators: vec![],
         links: vec![],

@@ -6,7 +6,7 @@ const OTHER: &str = "https://second.example";
 
 fn attach(db: &mut FleetDb, founder: &iroh::SecretKey, relays: &[&str]) {
     let record = db
-        .relay_record(founder, relays.iter().map(|s| (*s).into()).collect())
+        .relay_record(founder, relays.iter().map(|s| (*s).into()).collect(), vec![])
         .unwrap();
     db.store_record(&record).unwrap();
 }
@@ -73,7 +73,7 @@ fn founder_changes_queue_and_survive_reopening() {
 fn member_changes_do_not_queue_and_stale_rows_are_not_drained() {
     let temp = Temp::new();
     let (mut db, member, founder) = joined_store(&temp);
-    let record = db.relay_record(&founder, vec![RELAY.into()]).unwrap();
+    let record = db.relay_record(&founder, vec![RELAY.into()], vec![]).unwrap();
     db.store_record(&record).unwrap();
     db.leave(&member, 15.0).unwrap();
     assert_eq!(count(&db, "relay_outbox"), 0);

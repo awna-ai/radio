@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 19);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 20);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1759,6 +1759,67 @@ fn network_relay_commands_read_the_token_only_from_standard_input() {
             ]))
             .unwrap()
             .resolve(input.as_bytes())
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn relay_weight_commands_parse_integer_weights() {
+    for (words, expected) in [
+        (
+            vec![
+                "network",
+                "relay",
+                "add",
+                "garden",
+                "https://a.example",
+                "--weight",
+                "3",
+            ],
+            serde_json::json!({"op":"network_relay_add","network":"garden","url":"https://a.example","token":"","weight":3}),
+        ),
+        (
+            vec![
+                "network",
+                "relay",
+                "weight",
+                "garden",
+                "https://a.example",
+                "2",
+            ],
+            serde_json::json!({"op":"network_relay_weight","network":"garden","url":"https://a.example","weight":2}),
+        ),
+    ] {
+        let command = parse(&args(&words));
+        assert!(command.is_ok(), "{command:?}");
+        assert_eq!(
+            serde_json::to_value(command.unwrap().request).unwrap(),
+            expected
+        );
+    }
+    for weight in ["many", "1.5", "-1", "65536"] {
+        assert!(
+            parse(&args(&[
+                "network",
+                "relay",
+                "add",
+                "garden",
+                "https://a.example",
+                "--weight",
+                weight
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(&args(&[
+                "network",
+                "relay",
+                "weight",
+                "garden",
+                "https://a.example",
+                weight
+            ]))
             .is_err()
         );
     }

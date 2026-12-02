@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":19},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":20},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4311,6 +4311,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         founder: None,
         admitters: None,
         relays: None,
+        relay_weights: None,
     }
 }
 
@@ -4440,6 +4441,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 founder: Some("c".repeat(64)),
                 admitters: None,
                 relays: None,
+                relay_weights: None,
             }),
             ..response
         }
@@ -6189,6 +6191,7 @@ fn relay_operations_check_membership_and_personal_scope_first() {
         "network_relay_add",
         "network_relay_remove",
         "network_relay_list",
+        "network_relay_weight",
     ] {
         for (id, error) in [
             (&personal, "the personal network has no relays"),
@@ -6198,6 +6201,9 @@ fn relay_operations_check_membership_and_personal_scope_first() {
             let mut request = serde_json::json!({"v":1,"op":op,"network":id});
             if op != "network_relay_list" {
                 request["url"] = "https://relay.example".into();
+            }
+            if op == "network_relay_weight" {
+                request["weight"] = 1.into();
             }
             if op == "network_relay_add" {
                 request["token"] =
@@ -6404,7 +6410,7 @@ fn relay_add_checks_duplicate_and_limit_without_transport() {
     let relays: Vec<String> = (0..8)
         .map(|i| format!("https://relay{i}.example"))
         .collect();
-    let record = db.relay_record(&key, relays).unwrap();
+    let record = db.relay_record(&key, relays, vec![]).unwrap();
     db.store_record(&record).unwrap();
     let before = relay_stored(&server, &network);
     for (url, error) in [
@@ -6464,7 +6470,7 @@ fn relay_remove_keeps_record_when_unreachable_and_reports_whether_relay_was_told
         let (fixture, server, network) = relay_fixture();
         let (mut db, key) = server.network_store_and_key(&network).unwrap();
         let record = db
-            .relay_record(&key, vec!["https://relay.example/".into()])
+            .relay_record(&key, vec!["https://relay.example/".into()], vec![])
             .unwrap();
         db.store_record(&record).unwrap();
         let transport = RemovalRelay {
@@ -6487,7 +6493,7 @@ fn relay_list_is_available_to_non_founder_members() {
     let (_fixture, server, network) = relay_fixture();
     let (mut db, key) = server.network_store_and_key(&network).unwrap();
     let record = db
-        .relay_record(&key, vec!["https://relay.example".into()])
+        .relay_record(&key, vec!["https://relay.example".into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
     let member_fixture = Fixture::new();
@@ -6552,10 +6558,9 @@ fn relay_list_is_available_to_non_founder_members() {
         let result = member_server
             .dispatch(serde_json::json!({"v":1,"op":"network_relay_list","network":network}))
             .unwrap();
-        assert_eq!(
-            result.network.unwrap().relays,
-            Some(vec!["https://relay.example".into()])
-        );
+        let network = result.network.unwrap();
+        assert_eq!(network.relays, Some(vec!["https://relay.example".into()]));
+        assert_eq!(network.relay_weights, Some(vec![1]));
     }
 }
 
@@ -6661,7 +6666,7 @@ fn relay_worker_blocks_leave_and_forget() {
         let request = if remove {
             let (mut db, key) = server.network_store_and_key(&network).unwrap();
             let record = db
-                .relay_record(&key, vec!["https://relay.example/".into()])
+                .relay_record(&key, vec!["https://relay.example/".into()], vec![])
                 .unwrap();
             db.store_record(&record).unwrap();
             serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})
@@ -6885,7 +6890,7 @@ fn relay_remove_refuses_non_founder_for_listed_and_unlisted_urls_without_writes(
         if listed {
             let (mut db, key) = server.network_store_and_key(&network).unwrap();
             let record = db
-                .relay_record(&key, vec!["https://relay.example/".into()])
+                .relay_record(&key, vec!["https://relay.example/".into()], vec![])
                 .unwrap();
             db.store_record(&record).unwrap();
         }
@@ -6933,7 +6938,7 @@ fn relay_workers_have_a_global_cap_before_any_store_change() {
     let fifth = &networks[4];
     let (mut db, key) = server.network_store_and_key(fifth).unwrap();
     let record = db
-        .relay_record(&key, vec!["https://relay.example/".into()])
+        .relay_record(&key, vec!["https://relay.example/".into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
     drop(db);
@@ -7077,7 +7082,7 @@ fn check_network_relay_push(served: bool) {
             .unwrap();
         founder_db.admit_accept(&founder, "cedar", 10.0).unwrap();
         let record = founder_db
-            .relay_record(&founder, vec!["https://relay.example".into()])
+            .relay_record(&founder, vec!["https://relay.example".into()], vec![])
             .unwrap();
         founder_db.store_record(&record).unwrap();
         let NetworkJoinAnswer::Admitted { view } = founder_db
@@ -7282,7 +7287,7 @@ fn membership_push_reserves_its_network_until_the_transport_returns() {
     let (_fixture, mut server, network) = relay_fixture();
     let (mut db, founder) = server.network_store_and_key(&network).unwrap();
     let record = db
-        .relay_record(&founder, vec!["https://relay.example/".into()])
+        .relay_record(&founder, vec!["https://relay.example/".into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
     let newer = db.bumped_record(&founder, 1).unwrap();
@@ -7385,5 +7390,150 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
         );
         assert!(answer.unwrap().ok);
         assert!(changes.lock().unwrap().held.is_empty());
+    }
+}
+
+#[test]
+fn relay_weighted_add_list_and_remove_keep_weights_with_urls() {
+    let (_fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().extend([
+        Ok((201, br#"{"registered":true}"#.to_vec())),
+        Ok((201, br#"{"registered":true}"#.to_vec())),
+        Ok((200, br#"{"registered":false}"#.to_vec())),
+    ]);
+    let mut server = server.with_relay_transport(fake.clone());
+    let first = finish_relay(&mut server, relay_add_request(&network)).unwrap();
+    assert_eq!(
+        serde_json::to_value(first).unwrap()["network"]["relay_weights"],
+        serde_json::json!([1])
+    );
+    let mut request = relay_add_request(&network);
+    request["url"] = "https://b.example/".into();
+    request["weight"] = 7.into();
+    let added = finish_relay(&mut server, request).unwrap();
+    assert_eq!(
+        serde_json::to_value(added).unwrap()["network"]["relay_weights"],
+        serde_json::json!([1, 7])
+    );
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_relay_list","network":network}))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(listed).unwrap()["network"]["relay_weights"],
+        serde_json::json!([1, 7])
+    );
+    let removed = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://b.example/"})).unwrap();
+    assert_eq!(
+        serde_json::to_value(removed).unwrap()["network"]["relay_weights"],
+        serde_json::json!([1])
+    );
+    let stored: serde_json::Value =
+        serde_json::from_slice(&relay_stored(&server, &network)).unwrap();
+    assert!(stored["body"].get("relay_weights").is_none());
+    let calls = fake.calls.lock().unwrap();
+    let registration: serde_json::Value = serde_json::from_slice(&calls[1].2).unwrap();
+    assert_eq!(
+        registration["record"]["body"]["relay_weights"],
+        serde_json::json!([1, 7])
+    );
+}
+
+#[test]
+fn relay_weight_change_advances_once_and_same_weight_keeps_signed_bytes() {
+    let (_fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().extend([
+        Ok((201, br#"{"registered":true}"#.to_vec())),
+        Ok((201, br#"{"registered":true}"#.to_vec())),
+    ]);
+    let mut server = server.with_relay_transport(fake.clone());
+    finish_relay(&mut server, relay_add_request(&network)).unwrap();
+    let mut added = relay_add_request(&network);
+    added["url"] = "https://b.example/".into();
+    added["weight"] = 7.into();
+    finish_relay(&mut server, added).unwrap();
+    let request = serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":8});
+    let changed = server.dispatch(request.clone());
+    assert!(changed.is_ok(), "weight change failed: {changed:?}");
+    let changed = serde_json::to_value(changed.unwrap()).unwrap();
+    assert_eq!(changed["network"]["version"], 4);
+    assert_eq!(
+        changed["network"]["relays"],
+        serde_json::json!(["https://relay.example/", "https://b.example/"])
+    );
+    assert_eq!(
+        changed["network"]["relay_weights"],
+        serde_json::json!([8, 7])
+    );
+    let before = relay_stored(&server, &network);
+    let unchanged = server.dispatch(request).unwrap();
+    assert_eq!(
+        serde_json::to_value(unchanged).unwrap()["network"]["version"],
+        4
+    );
+    assert_eq!(relay_stored(&server, &network), before);
+    assert!(server.pending_relay.is_none());
+    assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    let (db, _) = server.network_store_and_key(&network).unwrap();
+    let stored = db.fleet().unwrap().unwrap();
+    assert_eq!(stored.body.version, 4);
+    assert_eq!(stored.verify(), Ok(()));
+}
+
+#[test]
+fn relay_weight_change_refusals_follow_the_shared_guards() {
+    let (fixture, mut server, network) = relay_fixture();
+    let request = |url: &str, weight: u16| serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":url,"weight":weight});
+    let before = relay_stored(&server, &network);
+    for (url, weight, error) in [
+        ("http://a.example", 0, "not a relay address"),
+        ("https://a.example", 0, "not a relay weight; 1 to 100"),
+        ("https://a.example", 101, "not a relay weight; 1 to 100"),
+        (
+            "https://a.example",
+            1,
+            "that relay is not in the network's record",
+        ),
+    ] {
+        assert_eq!(server.dispatch(request(url, weight)).unwrap_err(), error);
+        assert_eq!(relay_stored(&server, &network), before);
+    }
+    let guard = server.relay_guard(&network, false).unwrap();
+    assert_eq!(
+        server.dispatch(request("http://a.example", 0)).unwrap_err(),
+        "a relay change for this network is still running"
+    );
+    drop(guard);
+    fs::write(
+        fixture
+            .0
+            .join("link/networks")
+            .join(format!("{network}.key")),
+        radio_link::SecretKey::generate().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        server.dispatch(request("http://a.example", 0)).unwrap_err(),
+        "only the founder changes the network's record"
+    );
+    assert_eq!(relay_stored(&server, &network), before);
+}
+
+#[test]
+fn relay_add_checks_weight_after_address_before_registration() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let before = relay_stored(&server, &network);
+    for (url, weight, error) in [
+        ("http://a.example", 0, "not a relay address"),
+        ("https://a.example", 0, "not a relay weight; 1 to 100"),
+        ("https://a.example", 101, "not a relay weight; 1 to 100"),
+    ] {
+        let mut request = relay_add_request(&network);
+        request["url"] = url.into();
+        request["weight"] = weight.into();
+        assert_eq!(server.dispatch(request).unwrap_err(), error);
+        assert_eq!(relay_stored(&server, &network), before);
+        assert!(server.pending_relay.is_none());
     }
 }

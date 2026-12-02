@@ -4820,7 +4820,7 @@ fn relay_record_is_signed_next_record_without_storing_it() {
     let admitter = iroh::SecretKey::generate().public().to_string();
     let before = db.add_admitter(&founder, &admitter).unwrap();
     let relays = vec!["https://relay.example/path/".to_owned()];
-    let next = db.relay_record(&founder, relays.clone()).unwrap();
+    let next = db.relay_record(&founder, relays.clone(), vec![]).unwrap();
     assert_eq!(db.fleet().unwrap(), Some(before.clone()));
     assert_eq!(next.body.version, before.body.version + 1);
     assert_eq!(next.body.relays, relays);
@@ -4837,7 +4837,7 @@ fn relay_record_refuses_non_founders_and_invalid_relays_without_writes() {
     let before = db.fleet().unwrap();
     let other = iroh::SecretKey::generate();
     assert_eq!(
-        db.relay_record(&other, vec!["https://relay.example".into()])
+        db.relay_record(&other, vec!["https://relay.example".into()], vec![])
             .err(),
         Some("only the founder changes the network's record")
     );
@@ -4846,7 +4846,7 @@ fn relay_record_refuses_non_founders_and_invalid_relays_without_writes() {
         vec!["https://relay.example".into(); 9],
     ] {
         assert_eq!(
-            db.relay_record(&founder, relays).err(),
+            db.relay_record(&founder, relays, vec![]).err(),
             Some("not a fleet record")
         );
     }
@@ -4858,7 +4858,7 @@ fn store_record_refuses_a_record_made_stale_by_another_writer() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let next = db
-        .relay_record(&founder, vec!["https://relay.example".into()])
+        .relay_record(&founder, vec!["https://relay.example".into()], vec![])
         .unwrap();
     let current = temp
         .open()
@@ -4877,7 +4877,7 @@ fn relay_record_and_store_record_keep_personal_networks_without_relays() {
     let (mut db, founder) = temp.found();
     let before = db.fleet().unwrap().unwrap();
     assert_eq!(
-        db.relay_record(&founder, vec!["https://relay.example".into()])
+        db.relay_record(&founder, vec!["https://relay.example".into()], vec![])
             .err(),
         Some("the personal network has no relays")
     );

@@ -1,7 +1,7 @@
 use super::*;
 use radio_client::{NetworkInfo, RelayToken};
 use radio_link::{
-    fleet::FleetRecord,
+    fleet::{FleetRecord, RELAY_WEIGHT_MAX},
     fleet_db::{FleetDb, network_store_path},
     network_rule::RelayHistory,
     relay_client::RelayTransport,
@@ -39,6 +39,7 @@ impl Server {
         let mut network = self.relay_network(id)?;
         let db = self.network_store(id)?;
         let record = db.fleet()?.ok_or("no such network")?;
+        network.relay_weights = Some(relay_weights(&record));
         network.relays = Some(record.body.relays);
         Ok(Response {
             network: Some(network),
@@ -51,6 +52,7 @@ impl Server {
         id: &str,
         url: String,
         token: RelayToken,
+        weight: Option<u16>,
     ) -> Result<Response, String> {
         if !radio_link::relay_client::relay_token(token.as_str()) {
             return Err("not a relay token".into());
@@ -65,6 +67,9 @@ impl Server {
         if !radio_link::code::relay_name(&url) {
             return Err("not a relay address".into());
         }
+        let weight = weight.unwrap_or(1);
+        check_weight(weight)?;
+        let mut weights = relay_weights(&current);
         let mut relays = current.body.relays;
         if relays.contains(&url) {
             return Err("that relay is already in the network's record".into());
@@ -73,7 +78,8 @@ impl Server {
             return Err("a network names at most 8 relays".into());
         }
         relays.push(url.clone());
-        let record = db.relay_record(&key, relays)?;
+        weights.push(weight);
+        let record = db.relay_record(&key, relays, weights)?;
         let history = db.relay_history()?;
         let proof = radio_link::network_rule::registration_proof(&key, &url, id, token.as_str());
         radio_link::relay_client::check_registration(token.as_str(), &record, &history, &proof)?;
@@ -99,6 +105,48 @@ impl Server {
         Ok(success())
     }
 
+    pub(super) fn network_relay_weight(
+        &mut self,
+        id: &str,
+        url: String,
+        weight: u16,
+    ) -> Result<Response, String> {
+        let mut network = self.relay_network(id)?;
+        self.check_relay_change(id)?;
+        let (mut db, key) = self.network_store_and_key(id)?;
+        let current = db.fleet()?.ok_or("no such network")?;
+        if key.public().to_string() != current.body.founder {
+            return Err("only the founder changes the network's record".into());
+        }
+        if !radio_link::code::relay_name(&url) {
+            return Err("not a relay address".into());
+        }
+        check_weight(weight)?;
+        let index = current
+            .body
+            .relays
+            .iter()
+            .position(|value| value == &url)
+            .ok_or("that relay is not in the network's record")?;
+        let _guard = self.relay_guard(id, false)?;
+        let record = if current.body.relay_weight(index) == weight {
+            current
+        } else {
+            let mut weights = relay_weights(&current);
+            weights[index] = weight;
+            let record = db.relay_record(&key, current.body.relays, weights)?;
+            db.store_record(&record)?;
+            record
+        };
+        network.version = Some(record.body.version);
+        network.relay_weights = Some(relay_weights(&record));
+        network.relays = Some(record.body.relays);
+        Ok(Response {
+            network: Some(network),
+            ..success()
+        })
+    }
+
     pub(super) fn network_relay_remove(
         &mut self,
         id: &str,
@@ -117,9 +165,11 @@ impl Server {
         let guard = self.relay_guard(id, true)?;
         let record = if let Some(index) = current.body.relays.iter().position(|value| value == &url)
         {
+            let mut weights = relay_weights(&current);
             let mut relays = current.body.relays;
             relays.remove(index);
-            db.relay_record(&key, relays)?
+            weights.remove(index);
+            db.relay_record(&key, relays, weights)?
         } else {
             // A registration whose answer was lost may hold the next version already.
             db.bumped_record(&key, 2)?
@@ -135,6 +185,19 @@ impl Server {
         });
         Ok(success())
     }
+}
+
+fn check_weight(weight: u16) -> Result<(), &'static str> {
+    if !(1..=RELAY_WEIGHT_MAX).contains(&weight) {
+        return Err("not a relay weight; 1 to 100");
+    }
+    Ok(())
+}
+
+fn relay_weights(record: &FleetRecord) -> Vec<u16> {
+    (0..record.body.relays.len())
+        .map(|index| record.body.relay_weight(index))
+        .collect()
 }
 
 enum RelayChange {
@@ -186,6 +249,7 @@ impl WaitingRelay {
             )),
         };
         self.network.version = Some(self.record.body.version);
+        self.network.relay_weights = Some(relay_weights(&self.record));
         self.network.relays = Some(self.record.body.relays.clone());
         Ok(Response {
             network: Some(self.network),

@@ -586,6 +586,7 @@ impl Server {
             | Request::NetworkAdmitterAdd { .. }
             | Request::NetworkAdmitterRemove { .. }
             | Request::NetworkRelayAdd { .. }
+            | Request::NetworkRelayWeight { .. }
             | Request::NetworkRelayRemove { .. }
             | Request::NetworkRelayList { .. }
             | Request::NetworkJoin { .. }
@@ -1330,8 +1331,16 @@ impl Server {
                 network,
                 url,
                 token,
+                weight,
             } => {
-                return self.network_relay_add(&network, url, token);
+                return self.network_relay_add(&network, url, token, weight);
+            }
+            Request::NetworkRelayWeight {
+                network,
+                url,
+                weight,
+            } => {
+                return self.network_relay_weight(&network, url, weight);
             }
             Request::NetworkRelayRemove { network, url } => {
                 return self.network_relay_remove(&network, url);
@@ -1870,6 +1879,7 @@ fn network_info(row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo
         founder: None,
         admitters: None,
         relays: None,
+        relay_weights: None,
     }
 }
 
@@ -1907,6 +1917,7 @@ fn twin_answer(
                         founder: None,
                         admitters: None,
                         relays: None,
+                        relay_weights: None,
                     })
             })
             .ok_or("no such network")?

@@ -2253,9 +2253,15 @@ impl FleetDb {
         &self,
         key: &iroh::SecretKey,
         relays: Vec<String>,
+        weights: Vec<u16>,
     ) -> Result<FleetRecord, &'static str> {
         next_founder_record(&self.conn, key, 1, |body| {
             body.relays = relays;
+            body.relay_weights = if weights.iter().all(|w| *w == 1) {
+                vec![]
+            } else {
+                weights
+            };
             Ok(())
         })
     }

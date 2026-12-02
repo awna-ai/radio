@@ -481,7 +481,7 @@ fn demoted_admitter_history(removed: bool) {
     #[cfg(feature = "relay")]
     {
         let url = "https://relay.example";
-        let record = db.relay_record(&founder, vec![url.into()]).unwrap();
+        let record = db.relay_record(&founder, vec![url.into()], vec![]).unwrap();
         let mut history = db.relay_history().unwrap();
         history.records.push(record.clone());
         let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();

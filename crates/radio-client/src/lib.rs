@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 19;
+pub const PROTOCOL_MINOR: u32 = 20;
 
-/// The ops major 1, minor 19 serves, in this order.
+/// The ops major 1, minor 20 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -72,6 +72,7 @@ pub const OPS: &[&str] = &[
     "network_relay_add",
     "network_relay_remove",
     "network_relay_list",
+    "network_relay_weight",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -360,11 +361,19 @@ pub enum Request {
         network: String,
         url: String,
         token: RelayToken,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weight: Option<u16>,
     },
     /// Removes a listed relay with the next signed record and attempts to tell it.
     /// For an unlisted URL, signs and stores the current body two versions ahead,
     /// keeping relays unchanged, then sends it to unregister the network there.
     NetworkRelayRemove { network: String, url: String },
+    /// Changes a listed relay's weight with the founder's next signed record.
+    NetworkRelayWeight {
+        network: String,
+        url: String,
+        weight: u16,
+    },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },
     /// Joins a personal network through a one-time code.
@@ -719,9 +728,12 @@ pub struct NetworkInfo {
     /// The current admitters' network keys, present only after an admitter add or remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitters: Option<Vec<String>>,
-    /// The current relays, present after a relay add, remove or list.
+    /// The current relays, present after a relay add, remove, weight change or list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relays: Option<Vec<String>>,
+    /// One weight per relay, including 1s, in the same order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_weights: Option<Vec<u16>>,
 }
 
 /// An open join code returned without its secret.
@@ -791,7 +803,7 @@ mod tests {
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 19);
+        assert_eq!(PROTOCOL_MINOR, 20);
         assert_eq!(
             &OPS[39..],
             &[
@@ -813,7 +825,8 @@ mod tests {
                 "network_admitter_remove",
                 "network_relay_add",
                 "network_relay_remove",
-                "network_relay_list"
+                "network_relay_list",
+                "network_relay_weight"
             ]
         );
     }
@@ -868,7 +881,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 19);
+        assert_eq!(PROTOCOL_MINOR, 20);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -905,7 +918,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 19);
+        assert_eq!(PROTOCOL_MINOR, 20);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -933,7 +946,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 19);
+        assert_eq!(PROTOCOL_MINOR, 20);
         assert_eq!(
             &OPS[20..23],
             &[

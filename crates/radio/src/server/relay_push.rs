@@ -201,7 +201,7 @@ mod tests {
             .id;
         let (mut db, founder) = server.network_store_and_key(&id).unwrap();
         let record = db
-            .relay_record(&founder, vec!["https://relay.example".into()])
+            .relay_record(&founder, vec!["https://relay.example".into()], vec![])
             .unwrap();
         db.store_record(&record).unwrap();
         let record = db.bumped_record(&founder, 1).unwrap();

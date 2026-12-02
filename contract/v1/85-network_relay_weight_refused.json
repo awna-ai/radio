@@ -1,0 +1,14 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_relay_weight",
+    "network": "unknown",
+    "url": "https://a.example",
+    "weight": 2
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

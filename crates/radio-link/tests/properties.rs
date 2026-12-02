@@ -235,6 +235,14 @@ fn fleet_record(
     recovery: &iroh::SecretKey,
     signer: Signer,
 ) -> FleetRecord {
+    let relays: Vec<_> = (0..g.below(9))
+        .map(|n| format!("https://r{n}.example"))
+        .collect();
+    let weights = if !relays.is_empty() && g.chance(50) {
+        (0..relays.len()).map(|_| 2 + g.below(99) as u16).collect()
+    } else {
+        vec![]
+    };
     fleet::sign(
         FleetBody {
             id: hex64(g),
@@ -248,7 +256,8 @@ fn fleet_record(
             } else {
                 None
             },
-            relays: vec![],
+            relays,
+            relay_weights: weights,
             admitters: vec![],
             moderators: vec![],
             links: vec![],
@@ -1218,6 +1227,7 @@ fn fleet_accept_keeps_its_promises() {
                     None
                 },
                 relays: vec![],
+                relay_weights: vec![],
                 admitters: vec![],
                 moderators: vec![],
                 links: vec![],
@@ -1286,6 +1296,7 @@ fn fleet_accept_keeps_its_promises() {
                     assert!(new.body.epoch > current.body.epoch);
                     assert_eq!(new.body.name, current.body.name);
                     assert_eq!(new.body.relays, current.body.relays);
+                    assert_eq!(new.body.relay_weights, current.body.relay_weights);
                     assert_eq!(new.body.admitters, current.body.admitters);
                     assert_eq!(new.body.moderators, current.body.moderators);
                     assert_eq!(new.body.links, current.body.links);

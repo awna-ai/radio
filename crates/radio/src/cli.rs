@@ -86,7 +86,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "code", "revoke", rest @ ..] => ("network_code_revoke", 2, rest, &[]),
         ["network", "admitter", "add", rest @ ..] => ("network_admitter_add", 2, rest, &[]),
         ["network", "admitter", "remove", rest @ ..] => ("network_admitter_remove", 2, rest, &[]),
-        ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &[]),
+        ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &["--weight"]),
+        ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
         ["network", "relay", "list", rest @ ..] => ("network_relay_list", 1, rest, &[]),
         ["network", "computer", "list", rest @ ..] => ("network_computer_list", 1, rest, &[]),
@@ -281,8 +282,17 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 network: positionals[0].into(),
                 url: positionals[1].into(),
                 token: String::new().into(),
+                weight: seen
+                    .get("--weight")
+                    .map(|value| digits(value))
+                    .transpose()?,
             }
         }
+        "network_relay_weight" => Request::NetworkRelayWeight {
+            network: positionals[0].into(),
+            url: positionals[1].into(),
+            weight: digits(positionals[2])?,
+        },
         "network_relay_remove" => Request::NetworkRelayRemove {
             network: positionals[0].into(),
             url: positionals[1].into(),

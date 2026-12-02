@@ -13,6 +13,7 @@ fn body(node: &iroh::SecretKey, recovery: &iroh::SecretKey) -> FleetBody {
         recovery: recovery.public().to_string(),
         release_key: None,
         relays: vec![],
+        relay_weights: vec![],
         admitters: vec![],
         moderators: vec![],
         links: vec![],
@@ -554,6 +555,73 @@ fn only_the_founder_changes_relays() {
     next.epoch += 1;
     assert_eq!(
         accept(Some(&current), &sign(next, Signer::Recovery, &recovery)),
+        Err("the recovery key changes only the founding member and the release key")
+    );
+}
+
+#[test]
+fn weighted_record_is_signed_and_unweighted_bytes_stay_unchanged() {
+    let node = iroh::SecretKey::from_bytes(&[1; 32]);
+    let recovery = iroh::SecretKey::from_bytes(&[2; 32]);
+    let b = body(&node, &recovery);
+    let old_json = serde_json::to_value(&b).unwrap();
+    assert!(old_json.get("relay_weights").is_none());
+    // Preserve field order from the pre-weights body when checking the signature.
+    let old_body = format!(
+        "{{\"id\":\"{}\",\"name\":\"lantern\",\"version\":1,\"epoch\":0,\"founder\":\"{}\",\"recovery\":\"{}\",\"release_key\":null,\"relays\":[]}}",
+        b.id, b.founder, b.recovery
+    );
+    let mut old_bytes = RECORD_DOMAIN.to_vec();
+    old_bytes.extend(old_body.as_bytes());
+    assert_eq!(signed_bytes(&b), old_bytes);
+    assert_eq!(
+        sign(b.clone(), Signer::Founder, &node).signature,
+        data_encoding::HEXLOWER.encode(&node.sign(&old_bytes).to_bytes())
+    );
+    let mut json = serde_json::to_value(&b).unwrap();
+    json["relays"] = serde_json::json!(["https://a.example", "https://b.example"]);
+    json["relay_weights"] = serde_json::json!([1, 2]);
+    let decoded = serde_json::from_value::<FleetBody>(json);
+    assert!(decoded.is_ok(), "valid relay weights must decode");
+    assert_eq!(
+        sign(decoded.unwrap(), Signer::Founder, &node).verify(),
+        Ok(())
+    );
+}
+
+macro_rules! invalid_weights {
+    ($name:ident, $weights:expr) => {
+        #[test]
+        fn $name() {
+            let (node, recovery) = keys();
+            let mut b = body(&node, &recovery);
+            b.relays = vec!["https://a.example".into(), "https://b.example".into()];
+            b.relay_weights = $weights;
+            assert_eq!(
+                sign(b, Signer::Founder, &node).verify(),
+                Err("not a fleet record")
+            );
+        }
+    };
+}
+invalid_weights!(relay_weights_wrong_length, vec![2]);
+invalid_weights!(relay_weights_zero, vec![0, 2]);
+invalid_weights!(relay_weights_above_max, vec![1, 101]);
+invalid_weights!(relay_weights_all_one, vec![1, 1]);
+
+#[test]
+fn recovery_cannot_change_only_relay_weights() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    b.relays = vec!["https://a.example".into(), "https://b.example".into()];
+    b.relay_weights = vec![1, 2];
+    let current = sign(b.clone(), Signer::Founder, &node);
+    b.epoch += 1;
+    b.relay_weights = vec![2, 1];
+    let next = sign(b, Signer::Recovery, &recovery);
+    assert_eq!(next.verify(), Ok(()));
+    assert_eq!(
+        accept(Some(&current), &next),
         Err("the recovery key changes only the founding member and the release key")
     );
 }

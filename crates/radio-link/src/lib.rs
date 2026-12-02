@@ -8,6 +8,7 @@ pub mod fleet_db;
 mod fleet_topic;
 pub mod frame;
 pub mod handler;
+pub mod home_relay;
 pub mod join;
 pub mod key;
 pub mod link;
