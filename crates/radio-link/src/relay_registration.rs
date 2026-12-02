@@ -7,7 +7,7 @@ use crate::{
 
 impl Network {
     pub(super) fn validate(&self) -> Result<(), String> {
-        endpoint_set(&self.members)?;
+        endpoint_set(self.members.iter())?;
         let members: HashSet<&str> = self.members.iter().map(String::as_str).collect();
         if self.record.as_ref().is_some_and(|record| {
             record.verify().is_err()
@@ -54,7 +54,7 @@ impl Network {
     fn apply(&mut self, record: &SignedRecord, verdict: Verdict, now: u64, replay: bool) {
         match verdict {
             Verdict::Add { newcomer, inviter } => {
-                self.members.push(newcomer.clone());
+                self.members.insert(newcomer.clone());
                 self.inviters.insert(newcomer, inviter.clone());
                 if !replay {
                     self.admissions.push((inviter, now));
@@ -92,23 +92,18 @@ impl NetworkView for View<'_> {
         Ok(self.network.removed.contains(key))
     }
     fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
-        Ok(self
-            .network
-            .members
-            .iter()
-            .any(|member| member == key)
-            .then(|| {
-                if self
-                    .network
-                    .record
-                    .as_ref()
-                    .is_some_and(|record| record.body.founder == key)
-                {
-                    None
-                } else {
-                    self.network.inviters.get(key).cloned()
-                }
-            }))
+        Ok(self.network.members.contains(key).then(|| {
+            if self
+                .network
+                .record
+                .as_ref()
+                .is_some_and(|record| record.body.founder == key)
+            {
+                None
+            } else {
+                self.network.inviters.get(key).cloned()
+            }
+        }))
     }
     fn blocked(&self, _key: &str) -> Result<bool, &'static str> {
         Ok(false)
@@ -154,10 +149,24 @@ impl Registry {
         token: &str,
         record: &FleetRecord,
         history: &[SignedRecord],
+        proof: &str,
         now: u64,
     ) -> Result<usize, Refusal> {
+        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+            return Err(Refusal::Forbidden("not a live token"));
+        }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
+        self.live_token_locked(token, now)?;
+        if !network_rule::verify_registration_proof(
+            &record.body.founder,
+            url,
+            &record.body.id,
+            token,
+            proof,
+        ) {
+            return Err(Refusal::Forbidden("the registration is not the founder's"));
+        }
         record.verify().map_err(Refusal::BadRequest)?;
         if !record.body.relays.iter().any(|relay| relay == url) {
             return Err(Refusal::Forbidden("the record does not name this relay"));
@@ -177,17 +186,16 @@ impl Registry {
         {
             return Err(Refusal::Conflict);
         }
-        self.live_token_locked(token, now)?;
         if history.len() > 4096 {
             return Err(Refusal::BadRequest("the history is too long"));
         }
         let mut network = Network {
-            members: vec![record.body.founder.clone()],
+            members: BTreeSet::from([record.body.founder.clone()]),
             record: Some(record.clone()),
             ..Network::default()
         };
         for entry in history {
-            let verdict = network_rule::check(
+            let verdict = relay_check(
                 record,
                 entry,
                 &View {
@@ -196,7 +204,13 @@ impl Registry {
                     replay: true,
                 },
             )
-            .map_err(|_| Refusal::BadRequest("the history does not replay"))?;
+            .map_err(|phrase| {
+                Refusal::BadRequest(if phrase == "the signer is not accepted here" {
+                    phrase
+                } else {
+                    "the history does not replay"
+                })
+            })?;
             network.apply(entry, verdict, now, true);
         }
         let bytes = network.bytes(now)?;
@@ -217,14 +231,39 @@ impl Registry {
         if records.len() > 256 {
             return Err(Refusal::BadRequest("too many records"));
         }
+        let prechecked: Vec<_> = records
+            .iter()
+            .map(|entry| {
+                entry.verify().and_then(|()| {
+                    if entry.fleet() == network {
+                        Ok(())
+                    } else {
+                        Err("the record is for another fleet")
+                    }
+                })
+            })
+            .collect();
+        if prechecked.iter().all(Result::is_err) {
+            return Ok((
+                prechecked
+                    .into_iter()
+                    .map(|result| RecordOutcome::Refused(result.unwrap_err()))
+                    .collect(),
+                vec![],
+            ));
+        }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
         let mut data = self.registered(network)?;
         let record = data.record.clone().ok_or(Refusal::NotFound)?;
         let mut outcomes = Vec::with_capacity(records.len());
         let mut changed = false;
-        for entry in records {
-            match network_rule::check(
+        for (entry, precheck) in records.iter().zip(prechecked) {
+            if let Err(phrase) = precheck {
+                outcomes.push(RecordOutcome::Refused(phrase));
+                continue;
+            }
+            match relay_check(
                 &record,
                 entry,
                 &View {
@@ -247,7 +286,8 @@ impl Registry {
             self.write_file(network, &bytes)
                 .map_err(|_| Refusal::Folder)?;
             let gone = self.replace_data(network, Some(data))?;
-            self.sync_folder().map_err(|_| Refusal::Folder)?;
+            self.sync_folder()
+                .map_err(|_| Refusal::FolderAfterUpdate(gone.clone()))?;
             gone
         } else {
             vec![]
@@ -260,6 +300,7 @@ impl Registry {
         url: &str,
         network: &str,
         record: &FleetRecord,
+        now: u64,
     ) -> Result<(bool, Vec<iroh::EndpointId>), Refusal> {
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
@@ -271,14 +312,10 @@ impl Registry {
                 return Err(Refusal::BadRequest("the record names a removed computer"));
             }
             if !data.members.contains(&record.body.founder) {
-                data.members.push(record.body.founder.clone());
+                data.members.insert(record.body.founder.clone());
             }
             data.inviters.remove(&record.body.founder);
             data.record = Some(record.clone());
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| Refusal::Folder)?
-                .as_secs();
             let bytes = data.bytes(now)?;
             self.write_file(network, &bytes)
                 .map_err(|_| Refusal::Folder)?;
@@ -287,7 +324,8 @@ impl Registry {
             unlink_at(&self.folder, &format!("{network}.json")).map_err(|_| Refusal::Folder)?;
             self.replace_data(network, None)?
         };
-        self.sync_folder().map_err(|_| Refusal::Folder)?;
+        self.sync_folder()
+            .map_err(|_| Refusal::FolderAfterUpdate(gone.clone()))?;
         Ok((registered, gone))
     }
 
@@ -309,7 +347,7 @@ impl Registry {
     ) -> Result<Vec<iroh::EndpointId>, Refusal> {
         let members = data
             .as_ref()
-            .map(|data| endpoint_set(&data.members))
+            .map(|data| endpoint_set(data.members.iter()))
             .transpose()
             .map_err(|_| Refusal::Folder)?;
         let mut state = self.state.write().map_err(|_| Refusal::Folder)?;
@@ -348,4 +386,18 @@ fn token_refusal(error: String) -> Refusal {
     } else {
         Refusal::Folder
     }
+}
+
+fn relay_check(
+    record: &FleetRecord,
+    entry: &SignedRecord,
+    view: &View<'_>,
+) -> Result<Verdict, &'static str> {
+    let verdict = network_rule::check(record, entry, view)?;
+    if let Verdict::Hold { signer, .. } = &verdict
+        && view.member(signer)?.is_none()
+    {
+        return Err("the signer is not accepted here");
+    }
+    Ok(verdict)
 }

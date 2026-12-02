@@ -1,4 +1,5 @@
 use super::*;
+use crate::network_rule::registration_proof;
 use crate::{
     fleet::{self, FleetRecord, Signer},
     membership::{self, RecordBody, SignedRecord},
@@ -9,6 +10,7 @@ struct Fixture {
     path: PathBuf,
     registry: Registry,
     founder: iroh::SecretKey,
+    recovery: iroh::SecretKey,
     record: FleetRecord,
 }
 impl Fixture {
@@ -21,7 +23,7 @@ impl Fixture {
         ));
         let registry = Registry::open(&path).unwrap();
         let founder = iroh::SecretKey::generate();
-        let (mut record, _) =
+        let (mut record, recovery) =
             fleet::found_network(&founder, &fleet::new_network_id().unwrap(), "test-network")
                 .unwrap();
         record.body.relays = vec![URL.into()];
@@ -30,13 +32,20 @@ impl Fixture {
             path,
             registry,
             founder,
+            recovery,
             record,
         }
     }
     fn register(&self, history: &[SignedRecord]) -> Result<usize, Refusal> {
         let token = self.registry.mint_token(60, 100).unwrap();
-        self.registry
-            .register(URL, &token, &self.record, history, 100)
+        self.registry.register(
+            URL,
+            &token,
+            &self.record,
+            history,
+            &registration_proof(&self.founder, URL, &self.record.body.id, &token),
+            100,
+        )
     }
     fn intro(
         &self,
@@ -89,7 +98,14 @@ fn forged_history_preserves_the_token_and_writes_nothing() {
     let mut intro = f.intro(&f.founder, &iroh::SecretKey::generate(), 1);
     intro.signature = "00".repeat(64);
     assert_eq!(
-        f.registry.register(URL, &token, &f.record, &[intro], 100),
+        f.registry.register(
+            URL,
+            &token,
+            &f.record,
+            &[intro],
+            &registration_proof(&f.founder, URL, &f.record.body.id, &token),
+            100
+        ),
         Err(Refusal::BadRequest("the history does not replay"))
     );
     assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
@@ -156,7 +172,14 @@ fn spent_and_expired_tokens_cannot_register() {
     let f = Fixture::new();
     let token = f.registry.mint_token(60, 100).unwrap();
     f.registry
-        .register(URL, &token, &f.record, &[], 100)
+        .register(
+            URL,
+            &token,
+            &f.record,
+            &[],
+            &registration_proof(&f.founder, URL, &f.record.body.id, &token),
+            100,
+        )
         .unwrap();
     let (mut other, _) = fleet::found_network(
         &f.founder,
@@ -167,12 +190,26 @@ fn spent_and_expired_tokens_cannot_register() {
     other.body.relays = vec![URL.into()];
     other = fleet::sign(other.body, Signer::Founder, &f.founder);
     assert_eq!(
-        f.registry.register(URL, &token, &other, &[], 100),
+        f.registry.register(
+            URL,
+            &token,
+            &other,
+            &[],
+            &registration_proof(&f.founder, URL, &other.body.id, &token),
+            100
+        ),
         Err(Refusal::Forbidden("not a live token"))
     );
     let expired = f.registry.mint_token(60, 100).unwrap();
     assert_eq!(
-        f.registry.register(URL, &expired, &other, &[], 160),
+        f.registry.register(
+            URL,
+            &expired,
+            &other,
+            &[],
+            &registration_proof(&f.founder, URL, &other.body.id, &expired),
+            160
+        ),
         Err(Refusal::Forbidden("not a live token"))
     );
 }
@@ -182,8 +219,19 @@ fn the_record_must_name_this_relay_before_spending() {
     let f = Fixture::new();
     let token = f.registry.mint_token(60, 100).unwrap();
     assert_eq!(
-        f.registry
-            .register("https://other.example", &token, &f.record, &[], 100),
+        f.registry.register(
+            "https://other.example",
+            &token,
+            &f.record,
+            &[],
+            &registration_proof(
+                &f.founder,
+                "https://other.example",
+                &f.record.body.id,
+                &token
+            ),
+            100
+        ),
         Err(Refusal::Forbidden("the record does not name this relay"))
     );
     assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
@@ -196,7 +244,8 @@ fn stale_updates_change_nothing() {
     let path = f.path.join(format!("{}.json", f.record.body.id));
     let bytes = fs::read(&path).unwrap();
     assert_eq!(
-        f.registry.update_record(URL, &f.record.body.id, &f.record),
+        f.registry
+            .update_record(URL, &f.record.body.id, &f.record, 100),
         Err(Refusal::BadRequest("the fleet record is not newer"))
     );
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -339,7 +388,7 @@ fn registered_state_survives_reopen_and_old_files_still_admit() {
     assert!(reopened.allows(&member.public()));
     assert_eq!(
         reopened.apply_records(&legacy, &[], 100),
-        Err(Refusal::NotFound)
+        Ok((vec![], vec![]))
     );
 }
 
@@ -449,4 +498,383 @@ async fn timed_out_requests_still_disconnect_removed_members() {
         "a cancelled HTTP handler must not lose disconnections"
     );
     server.shutdown().await.unwrap();
+}
+
+#[test]
+fn strangers_cannot_hold_leaves_live_or_in_replay() {
+    let f = Fixture::new();
+    let stranger = iroh::SecretKey::generate();
+    let leave = f.removal(&stranger, &stranger, 1);
+    assert_eq!(
+        f.register(std::slice::from_ref(&leave)),
+        Err(Refusal::BadRequest("the signer is not accepted here"))
+    );
+    f.register(&[]).unwrap();
+    assert_eq!(
+        f.registry
+            .apply_records(&f.record.body.id, &[leave], 100)
+            .unwrap()
+            .0,
+        vec![RecordOutcome::Refused("the signer is not accepted here")]
+    );
+    let state = f.registry.state.read().unwrap();
+    let data = &state.data[&f.record.body.id];
+    assert!(data.held.is_empty());
+    assert!(data.seen.is_empty());
+}
+
+#[test]
+fn token_checks_precede_record_history_and_conflict() {
+    let f = Fixture::new();
+    let bad = "rt1.".to_owned() + &"0".repeat(64);
+    let history = vec![f.removal(&f.founder, &f.founder, 1); 4097];
+    assert_eq!(
+        f.registry.register(
+            "https://other.example",
+            &bad,
+            &f.record,
+            &history,
+            &registration_proof(&f.founder, "https://other.example", &f.record.body.id, &bad),
+            100
+        ),
+        Err(Refusal::Forbidden("not a live token"))
+    );
+    f.register(&[]).unwrap();
+    assert_eq!(
+        f.registry.register(
+            URL,
+            &bad,
+            &f.record,
+            &[],
+            &registration_proof(&f.founder, URL, &f.record.body.id, &bad),
+            100
+        ),
+        Err(Refusal::Forbidden("not a live token"))
+    );
+}
+
+#[test]
+fn invalid_records_and_empty_batches_do_not_take_the_writer_lock() {
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    // Poisoning makes an accidental lock observable without hanging the test.
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.writers.lock().unwrap();
+        panic!("poison the writer lock");
+    })
+    .join();
+    assert_eq!(
+        f.registry.apply_records(&f.record.body.id, &[], 100),
+        Ok((vec![], vec![]))
+    );
+    let mut forged = f.removal(&f.founder, &f.founder, 1);
+    forged.signature = "00".repeat(64);
+    let phrase = forged.verify().unwrap_err();
+    assert_eq!(
+        f.registry.apply_records(&f.record.body.id, &[forged], 100),
+        Ok((vec![RecordOutcome::Refused(phrase)], vec![]))
+    );
+    let other = Fixture::new();
+    assert_eq!(
+        f.registry.apply_records(
+            &f.record.body.id,
+            &[other.removal(&other.founder, &other.founder, 1)],
+            100
+        ),
+        Ok((
+            vec![RecordOutcome::Refused("the record is for another fleet")],
+            vec![]
+        ))
+    );
+}
+
+fn proof(key: &iroh::SecretKey, url: &str, network: &str, token: &str) -> String {
+    let hash = token_hash(token);
+    let bytes = format!("radio relay registration 1\n{url}\n{network}\n{hash}");
+    data_encoding::HEXLOWER.encode(&key.sign(bytes.as_bytes()).to_bytes())
+}
+
+#[test]
+fn registration_proof_binds_founder_url_network_and_token() {
+    let f = Fixture::new();
+    let token = f.registry.mint_token(60, 100).unwrap();
+    let stranger = iroh::SecretKey::generate();
+    for signature in [
+        String::new(),
+        proof(&stranger, URL, &f.record.body.id, &token),
+        proof(
+            &f.founder,
+            "https://other.example",
+            &f.record.body.id,
+            &token,
+        ),
+        proof(&f.founder, URL, &fleet::new_network_id().unwrap(), &token),
+        proof(&f.founder, URL, &f.record.body.id, "rt1.other"),
+    ] {
+        assert_eq!(
+            f.registry
+                .register(URL, &token, &f.record, &[], &signature, 100),
+            Err(Refusal::Forbidden("the registration is not the founder's"))
+        );
+        assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+        assert!(f.registry.networks().is_empty());
+    }
+    assert_eq!(
+        f.registry.register(
+            URL,
+            &token,
+            &f.record,
+            &[],
+            &proof(&f.founder, URL, &f.record.body.id, &token),
+            100
+        ),
+        Ok(1)
+    );
+}
+
+#[test]
+fn failed_folder_sync_returns_disconnections_for_records_and_updates() {
+    for update in [false, true] {
+        let f = Fixture::new();
+        f.register(&[]).unwrap();
+        f.registry.fail_folder_sync.store(true, Ordering::Relaxed);
+        let error = if update {
+            let mut body = f.record.body.clone();
+            body.version += 1;
+            body.relays.clear();
+            f.registry
+                .update_record(
+                    URL,
+                    &body.id.clone(),
+                    &fleet::sign(body, Signer::Founder, &f.founder),
+                    100,
+                )
+                .unwrap_err()
+        } else {
+            f.registry
+                .apply_records(
+                    &f.record.body.id,
+                    &[f.removal(&f.founder, &f.founder, 1)],
+                    100,
+                )
+                .unwrap_err()
+        };
+        assert_eq!(error, Refusal::FolderAfterUpdate(vec![f.founder.public()]));
+        assert!(!f.registry.allows(&f.founder.public()));
+    }
+}
+
+#[test]
+fn registration_conflicts_in_memory_and_with_an_unreadable_file() {
+    for unreadable in [false, true] {
+        let f = Fixture::new();
+        if unreadable {
+            fs::write(f.path.join(format!("{}.json", f.record.body.id)), b"broken").unwrap();
+        } else {
+            f.register(&[]).unwrap();
+        }
+        assert_eq!(f.register(&[]), Err(Refusal::Conflict));
+        assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+    }
+}
+
+#[test]
+fn registration_history_is_bounded_before_replay() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.register(&vec![f.removal(&f.founder, &f.founder, 1); 4097]),
+        Err(Refusal::BadRequest("the history is too long"))
+    );
+    assert_eq!(f.registry.live_tokens(100).unwrap(), 1);
+}
+
+#[test]
+fn independent_registries_spend_a_shared_token_only_once() {
+    let f = Fixture::new();
+    let token = f.registry.mint_token(60, 100).unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let registry = Registry::open_existing(&f.path).unwrap();
+            let token = token.clone();
+            let barrier = barrier.clone();
+            let mut body = f.record.body.clone();
+            body.id = fleet::new_network_id().unwrap();
+            let record = fleet::sign(body, Signer::Founder, &f.founder);
+            let signature = registration_proof(&f.founder, URL, &record.body.id, &token);
+            std::thread::spawn(move || {
+                barrier.wait();
+                registry.register(URL, &token, &record, &[], &signature, 100)
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|result| **result == Ok(1)).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| **result == Err(Refusal::Forbidden("not a live token")))
+            .count(),
+        1
+    );
+    assert_eq!(
+        Registry::open_existing(&f.path).unwrap().networks().len(),
+        1
+    );
+}
+
+#[test]
+fn removing_one_membership_keeps_a_member_of_another_network() {
+    let f = Fixture::new();
+    let member = iroh::SecretKey::generate();
+    f.register(&[f.intro(&f.founder, &member, 1)]).unwrap();
+    f.registry
+        .admit(
+            &fleet::new_network_id().unwrap(),
+            &[member.public().to_string()],
+        )
+        .unwrap();
+    let (_, gone) = f
+        .registry
+        .apply_records(&f.record.body.id, &[f.removal(&f.founder, &member, 2)], 100)
+        .unwrap();
+    assert!(gone.is_empty());
+    assert!(f.registry.allows(&member.public()));
+}
+
+#[test]
+fn recovery_updates_keep_the_old_founder_and_add_the_new_one() {
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    let new = iroh::SecretKey::generate();
+    let mut body = f.record.body.clone();
+    body.epoch += 1;
+    body.founder = new.public().to_string();
+    let record = fleet::sign(body, Signer::Recovery, &f.recovery);
+    assert_eq!(
+        f.registry.update_record(URL, &record.body.id, &record, 123),
+        Ok((true, vec![]))
+    );
+    assert!(f.registry.allows(&new.public()));
+    assert!(f.registry.allows(&f.founder.public()));
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    assert!(reopened.allows(&new.public()));
+    assert!(reopened.allows(&f.founder.public()));
+}
+
+#[test]
+fn updates_refuse_removed_founders_wrong_ids_and_list_only_networks() {
+    let f = Fixture::new();
+    let removed = iroh::SecretKey::generate();
+    f.register(&[f.removal(&f.founder, &removed, 1)]).unwrap();
+    let mut body = f.record.body.clone();
+    body.epoch += 1;
+    body.founder = removed.public().to_string();
+    let record = fleet::sign(body, Signer::Recovery, &f.recovery);
+    assert_eq!(
+        f.registry.update_record(URL, &record.body.id, &record, 100),
+        Err(Refusal::BadRequest("the record names a removed computer"))
+    );
+    let mut body = f.record.body.clone();
+    body.id = fleet::new_network_id().unwrap();
+    body.version += 1;
+    let record = fleet::sign(body, Signer::Founder, &f.founder);
+    assert_eq!(
+        f.registry
+            .update_record(URL, &f.record.body.id, &record, 100),
+        Err(Refusal::BadRequest("the fleet record is for another fleet"))
+    );
+    f.registry
+        .admit(&record.body.id, &[f.founder.public().to_string()])
+        .unwrap();
+    assert_eq!(
+        f.registry.update_record(URL, &record.body.id, &record, 100),
+        Err(Refusal::NotFound)
+    );
+}
+
+#[test]
+fn malformed_registration_tokens_do_not_take_the_writer_lock() {
+    let f = Fixture::new();
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.writers.lock().unwrap();
+        panic!("poison the writer lock");
+    })
+    .join();
+    assert_eq!(
+        f.registry.register(URL, "invalid", &f.record, &[], "", 100),
+        Err(Refusal::Forbidden("not a live token"))
+    );
+}
+
+#[test]
+fn accepted_admitters_can_hold_unknown_removals_live_and_in_replay() {
+    for replay in [false, true] {
+        let mut f = Fixture::new();
+        let admitter = iroh::SecretKey::generate();
+        let unknown = iroh::SecretKey::generate();
+        f.record.body.admitters.push(admitter.public().to_string());
+        f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+        let intro = f.intro(&f.founder, &admitter, 1);
+        let removal = f.removal(&admitter, &unknown, 1);
+        if replay {
+            f.register(&[intro, removal]).unwrap();
+        } else {
+            f.register(&[intro]).unwrap();
+            assert_eq!(
+                f.registry
+                    .apply_records(&f.record.body.id, &[removal], 100)
+                    .unwrap()
+                    .0,
+                vec![RecordOutcome::Applied]
+            );
+        }
+        let state = f.registry.state.read().unwrap();
+        assert!(
+            state.data[&f.record.body.id]
+                .held
+                .contains(&(admitter.public().to_string(), unknown.public().to_string()))
+        );
+    }
+}
+
+#[test]
+fn record_updates_use_the_supplied_time_for_admission_expiry() {
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    f.registry
+        .apply_records(
+            &f.record.body.id,
+            &[f.intro(&f.founder, &iroh::SecretKey::generate(), 1)],
+            100,
+        )
+        .unwrap();
+    let mut body = f.record.body.clone();
+    body.version += 1;
+    let record = fleet::sign(body, Signer::Founder, &f.founder);
+    f.registry
+        .update_record(URL, &record.body.id, &record, 101)
+        .unwrap();
+    assert_eq!(
+        f.registry.state.read().unwrap().data[&record.body.id]
+            .admissions
+            .len(),
+        1
+    );
+    let mut body = record.body;
+    body.version += 1;
+    let record = fleet::sign(body, Signer::Founder, &f.founder);
+    f.registry
+        .update_record(URL, &record.body.id, &record, 3700)
+        .unwrap();
+    assert!(
+        f.registry.state.read().unwrap().data[&record.body.id]
+            .admissions
+            .is_empty()
+    );
 }

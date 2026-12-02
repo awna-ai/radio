@@ -291,6 +291,8 @@ const REQUEST_BYTES_MAX: usize = 1_048_576;
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default)]
+    proof: String,
     token: String,
     record: crate::fleet::FleetRecord,
     history: Vec<crate::membership::SignedRecord>,
@@ -333,12 +335,24 @@ fn refusal(error: crate::relay::Refusal) -> Response<String> {
         Refusal::Forbidden(phrase) => (StatusCode::FORBIDDEN, phrase),
         Refusal::NotFound => (StatusCode::NOT_FOUND, "the network is not registered here"),
         Refusal::Conflict => (StatusCode::CONFLICT, "the network is already registered"),
-        Refusal::Folder => (
+        Refusal::Folder | Refusal::FolderAfterUpdate(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "the relay folder is not usable",
         ),
     };
     response(status, phrase)
+}
+
+fn disconnect_after_update<T>(
+    result: Result<T, crate::relay::Refusal>,
+    clients: &Clients,
+) -> Result<T, crate::relay::Refusal> {
+    if let Err(crate::relay::Refusal::FolderAfterUpdate(gone)) = &result {
+        for endpoint in gone {
+            clients.disconnect(*endpoint, None);
+        }
+    }
+    result
 }
 
 async fn request_bytes(
@@ -407,7 +421,14 @@ async fn network_request(
             };
             let network = body.record.body.id.clone();
             match tokio::task::spawn_blocking(move || {
-                registry.register(&url, &body.token, &body.record, &body.history, now)
+                registry.register(
+                    &url,
+                    &body.token,
+                    &body.record,
+                    &body.history,
+                    &body.proof,
+                    now,
+                )
             })
             .await
             {
@@ -426,7 +447,10 @@ async fn network_request(
             };
             let clients = ctx.clients.clone();
             match tokio::task::spawn_blocking(move || {
-                let (outcomes, removed) = registry.apply_records(&network, &body.records, now)?;
+                let (outcomes, removed) = disconnect_after_update(
+                    registry.apply_records(&network, &body.records, now),
+                    &clients,
+                )?;
                 for endpoint in removed {
                     clients.disconnect(endpoint, None);
                 }
@@ -458,7 +482,10 @@ async fn network_request(
             };
             let clients = ctx.clients.clone();
             match tokio::task::spawn_blocking(move || {
-                let (registered, removed) = registry.update_record(&url, &network, &record)?;
+                let (registered, removed) = disconnect_after_update(
+                    registry.update_record(&url, &network, &record, now),
+                    &clients,
+                )?;
                 for endpoint in removed {
                     clients.disconnect(endpoint, None);
                 }

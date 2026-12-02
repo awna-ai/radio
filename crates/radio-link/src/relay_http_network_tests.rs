@@ -191,7 +191,7 @@ async fn http_registration_and_introductions_admit_members_live() {
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
     assert!(connect(addr, newcomer.clone()).await.is_err());
-    let body = serde_json::json!({"token":token,"record":record,"history":[]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[]}).to_string();
     let result = request(addr, "POST", "/radio/v1/networks", &body).await;
     assert_eq!(result.0, 201);
     assert!(
@@ -304,7 +304,7 @@ async fn http_removal_disconnects_an_active_member_and_denies_reconnect() {
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
-    let body = serde_json::json!({"token":token,"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
     assert_eq!(
         request(addr, "POST", "/radio/v1/networks", &body).await.0,
         201
@@ -354,7 +354,7 @@ async fn dropping_the_relay_disconnects_every_network_member() {
         .unwrap();
     let server = server(registry.clone(), Some(URL.into())).await;
     let addr = server.http_addr().unwrap();
-    let body = serde_json::json!({"token":token,"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
+    let body = serde_json::json!({"token":token,"proof":crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),"record":record,"history":[introduction(&record,&founder,&member,1)]}).to_string();
     assert_eq!(
         request(addr, "POST", "/radio/v1/networks", &body).await.0,
         201
@@ -491,4 +491,69 @@ async fn removal_during_authentication_cannot_leave_a_live_connection() {
     let _ = serving.await;
     ctx.shutdown_upgrades().await;
     ctx.clients.shutdown().await;
+}
+
+#[tokio::test]
+async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let founder = iroh::SecretKey::generate();
+    let record = network(&founder);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = registry.mint_token(600, now).unwrap();
+    let server = server(registry.clone(), Some(URL.into())).await;
+    let addr = server.http_addr().unwrap();
+    let mut body = serde_json::json!({"token":token,"record":record,"history":[]});
+    let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (403, "the registration is not the founder's")
+    );
+    assert_eq!(registry.live_tokens(now).unwrap(), 1);
+    body["proof"] =
+        crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token).into();
+    assert_eq!(
+        request(addr, "POST", "/radio/v1/networks", &body.to_string())
+            .await
+            .0,
+        201
+    );
+    let token = registry.mint_token(600, now).unwrap();
+    body["token"] = token.clone().into();
+    body["proof"] =
+        crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token).into();
+    let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (409, "the network is already registered")
+    );
+    let other = network(&founder);
+    fs::write(temp.0.join(format!("{}.json", other.body.id)), b"broken").unwrap();
+    body["record"] = serde_json::to_value(&other).unwrap();
+    body["proof"] =
+        crate::network_rule::registration_proof(&founder, URL, &other.body.id, &token).into();
+    let result = request(addr, "POST", "/radio/v1/networks", &body.to_string()).await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (409, "the network is already registered")
+    );
+    let legacy = network(&founder);
+    registry
+        .admit(&legacy.body.id, &[founder.public().to_string()])
+        .unwrap();
+    let result = request(
+        addr,
+        "PUT",
+        &format!("/radio/v1/networks/{}", legacy.body.id),
+        &serde_json::to_string(&legacy).unwrap(),
+    )
+    .await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (404, "the network is not registered here")
+    );
+    server.shutdown().await.unwrap();
 }

@@ -82,7 +82,8 @@ pub struct Registry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Network {
-    members: Vec<String>,
+    #[serde(deserialize_with = "member_set")]
+    members: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     record: Option<crate::fleet::FleetRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -114,7 +115,21 @@ fn token_hash(token: &str) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(token.as_bytes()))
 }
 
-fn endpoint_set(members: &[String]) -> Result<HashSet<iroh::EndpointId>, String> {
+fn member_set<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<String>, D::Error> {
+    let members = Vec::<String>::deserialize(deserializer)?;
+    let count = members.len();
+    let set: BTreeSet<_> = members.into_iter().collect();
+    if set.len() != count {
+        return Err(serde::de::Error::custom("not an endpoint id"));
+    }
+    Ok(set)
+}
+
+fn endpoint_set<'a>(
+    members: impl ExactSizeIterator<Item = &'a String>,
+) -> Result<HashSet<iroh::EndpointId>, String> {
     if members.len() > MAX_MEMBERS {
         return Err("too many members".into());
     }
@@ -446,7 +461,7 @@ impl Registry {
             };
             match Self::load(&folder, &name) {
                 Ok(data) => {
-                    state.replace(id, Some(endpoint_set(&data.members)?));
+                    state.replace(id, Some(endpoint_set(data.members.iter())?));
                     state.data.insert(id.to_owned(), data);
                 }
                 Err(_) => {
@@ -491,9 +506,9 @@ impl Registry {
         if !crate::wire::hex64(network) {
             return Err("not a network".into());
         }
-        let set = endpoint_set(members)?;
+        let set = endpoint_set(members.iter())?;
         let data = Network {
-            members: members.to_vec(),
+            members: members.iter().cloned().collect(),
             ..Network::default()
         };
         let bytes = serde_json::to_vec(&data).map_err(|_| FOLDER)?;
@@ -821,6 +836,7 @@ pub enum Refusal {
     NotFound,
     Conflict,
     Folder,
+    FolderAfterUpdate(Vec<iroh::EndpointId>),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordOutcome {

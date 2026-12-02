@@ -3,6 +3,57 @@ use crate::{
     membership::{RecordBody, SignedRecord},
 };
 
+/// Separates relay registration signatures from all other signed messages.
+pub const REGISTRATION_DOMAIN: &[u8] = b"radio relay registration 1\n";
+
+fn registration_bytes(url: &str, network: &str, token: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let hash = data_encoding::HEXLOWER.encode(&Sha256::digest(token.as_bytes()));
+    let mut bytes = REGISTRATION_DOMAIN.to_vec();
+    bytes.extend_from_slice(format!("{url}\n{network}\n{hash}").as_bytes());
+    bytes
+}
+
+/// The founder authorizes this network on this relay using this token.
+pub fn registration_proof(
+    founder: &iroh::SecretKey,
+    url: &str,
+    network: &str,
+    token: &str,
+) -> String {
+    data_encoding::HEXLOWER.encode(
+        &founder
+            .sign(&registration_bytes(url, network, token))
+            .to_bytes(),
+    )
+}
+
+pub fn verify_registration_proof(
+    founder: &str,
+    url: &str,
+    network: &str,
+    token: &str,
+    proof: &str,
+) -> bool {
+    let Some(key) = crate::fleet::public_key(founder) else {
+        return false;
+    };
+    if proof.len() != 128 {
+        return false;
+    }
+    let Ok(bytes) = data_encoding::HEXLOWER.decode(proof.as_bytes()) else {
+        return false;
+    };
+    let Ok(bytes) = <[u8; 64]>::try_from(bytes) else {
+        return false;
+    };
+    key.verify(
+        &registration_bytes(url, network, token),
+        &iroh::Signature::from_bytes(&bytes),
+    )
+    .is_ok()
+}
+
 pub const ADMISSIONS_PER_HOUR: u64 = 1_000;
 pub const HELD_PER_SIGNER: u64 = 64;
 pub const HELD_MAX: u64 = 1_024;
