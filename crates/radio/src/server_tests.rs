@@ -7440,7 +7440,7 @@ fn relay_weighted_add_list_and_remove_keep_weights_with_urls() {
 }
 
 #[test]
-fn relay_weight_change_advances_once_and_same_weight_keeps_signed_bytes() {
+fn relay_weight_change_and_reset_to_one_preserve_other_weights_and_mark_relays_due() {
     let (fixture, server, network) = relay_fixture();
     let fake = Arc::new(RelayFake::default());
     fake.answers.lock().unwrap().extend([
@@ -7451,13 +7451,17 @@ fn relay_weight_change_advances_once_and_same_weight_keeps_signed_bytes() {
     finish_relay(&mut server, relay_add_request(&network)).unwrap();
     let mut added = relay_add_request(&network);
     added["url"] = "https://b.example/".into();
+    added["weight"] = 7.into();
     finish_relay(&mut server, added).unwrap();
     let request = serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":7});
     let path =
         radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
     let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute("UPDATE relay_push SET record_due = 0", [])
-        .unwrap();
+    assert_eq!(
+        conn.execute("UPDATE relay_push SET record_due = 0", [])
+            .unwrap(),
+        2
+    );
     let changed = server.dispatch(request.clone());
     assert!(changed.is_ok(), "weight change failed: {changed:?}");
     let changed = serde_json::to_value(changed.unwrap()).unwrap();
@@ -7468,7 +7472,7 @@ fn relay_weight_change_advances_once_and_same_weight_keeps_signed_bytes() {
     );
     assert_eq!(
         changed["network"]["relay_weights"],
-        serde_json::json!([7, 1])
+        serde_json::json!([7, 7])
     );
     let before = relay_stored(&server, &network);
     let unchanged = server.dispatch(request.clone()).unwrap();
@@ -7493,10 +7497,16 @@ fn relay_weight_change_advances_once_and_same_weight_keeps_signed_bytes() {
     assert_eq!(stored.verify(), Ok(()));
     let mut reset = request;
     reset["weight"] = 1.into();
-    server.dispatch(reset).unwrap();
+    server.dispatch(reset.clone()).unwrap();
     let stored: serde_json::Value =
         serde_json::from_slice(&relay_stored(&server, &network)).unwrap();
     assert_eq!(stored["body"]["version"], 5);
+    assert_eq!(stored["body"]["relay_weights"], serde_json::json!([1, 7]));
+    reset["url"] = "https://b.example/".into();
+    server.dispatch(reset).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_slice(&relay_stored(&server, &network)).unwrap();
+    assert_eq!(stored["body"]["version"], 6);
     assert!(stored["body"].get("relay_weights").is_none());
 }
 
