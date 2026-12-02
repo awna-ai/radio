@@ -10,6 +10,7 @@ use crate::{
         SignedRecord,
     },
     network_rule::{self, NetworkView, REMOVE_AUTH, Verdict},
+    relay_gate,
     topic::Announcement,
     wire,
 };
@@ -30,7 +31,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -227,6 +228,10 @@ DROP TABLE membership_records;
 ALTER TABLE membership_records_new RENAME TO membership_records;
 ";
 
+const SCHEMA_15: &str = "
+CREATE TABLE known_relays (url TEXT PRIMARY KEY, marked REAL NOT NULL) STRICT;
+";
+
 #[derive(Debug, Clone)]
 pub struct RelayPush {
     pub relay: String,
@@ -381,6 +386,68 @@ pub fn network_store_path(fleet_db: &Path, network: &str) -> Result<PathBuf, &'s
 }
 
 impl FleetDb {
+    pub fn known_relays(&self) -> Result<Vec<String>, &'static str> {
+        self.conn
+            .prepare("SELECT url FROM known_relays ORDER BY url")
+            .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+            .map_err(|_| READ)
+    }
+
+    pub fn mark_relay(&mut self, url: &str, now: f64) -> Result<(), &'static str> {
+        if !crate::code::relay_name(url) {
+            return Err("not a relay address");
+        }
+        let url = relay_gate::canonical_relay(url);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM known_relays WHERE url = ?1)",
+                [&url],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)?;
+        if exists {
+            return Ok(());
+        }
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM known_relays", [], |row| row.get(0))
+            .map_err(|_| READ)?;
+        if count >= 64 {
+            return Err("at most 64 relays are marked");
+        }
+        tx.execute(
+            "INSERT INTO known_relays (url, marked) VALUES (?1, ?2)",
+            params![url, now],
+        )
+        .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
+    pub fn unmark_relay(&mut self, url: &str) -> Result<(), &'static str> {
+        if !crate::code::relay_name(url) {
+            return Err("not a relay address");
+        }
+        self.conn
+            .execute(
+                "DELETE FROM known_relays WHERE url = ?1",
+                [relay_gate::canonical_relay(url)],
+            )
+            .map(|_| ())
+            .map_err(|_| WRITE)
+    }
+
+    pub fn relay_gate(&self, relays: &[String]) -> Result<(), &'static str> {
+        let marks = self.known_relays()?.into_iter().collect();
+        if relay_gate::unmarked(relays, &marks, relay_gate::OUTSIDE_REVIEW_PASSED).is_empty() {
+            Ok(())
+        } else {
+            Err(relay_gate::REFUSED)
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self, &'static str> {
         Self::open_with_create(path, true)
     }
@@ -3478,7 +3545,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=13 => {}
+        3..=14 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3529,6 +3596,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
                 tx.execute("INSERT INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
         }
+    }
+    if version < 15 {
+        tx.execute_batch(SCHEMA_15).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

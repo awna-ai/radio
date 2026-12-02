@@ -10,6 +10,34 @@ use radio_link::{
 const STILL_RUNNING: &str = "a relay change for this network is still running";
 
 impl Server {
+    pub(super) fn network_relay_known(
+        &mut self,
+        url: Option<String>,
+        known: Option<bool>,
+        now: f64,
+    ) -> Result<Response, String> {
+        let mut db = self.fleet_db()?;
+        let action = match (url, known) {
+            (None, None) => "listed",
+            (None, Some(_)) => return Err("known needs a url".into()),
+            (Some(url), Some(false)) => {
+                db.unmark_relay(&url)?;
+                "unmarked"
+            }
+            (Some(url), _) => {
+                db.mark_relay(&url, now)?;
+                "marked"
+            }
+        };
+        let known_relays = db.known_relays()?;
+        drop(db);
+        self.log.event("network_relay_known", action, &[]);
+        Ok(Response {
+            known_relays: Some(known_relays),
+            ..success()
+        })
+    }
+
     pub(super) fn check_relay_change(&self, id: &str) -> Result<(), String> {
         if self
             .relay_changes

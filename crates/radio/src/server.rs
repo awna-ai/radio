@@ -589,6 +589,7 @@ impl Server {
             | Request::NetworkRelayWeight { .. }
             | Request::NetworkRelayRemove { .. }
             | Request::NetworkRelayList { .. }
+            | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
             | Request::NetworkForget { .. }
@@ -1257,7 +1258,24 @@ impl Server {
                 }
                 (None, Request::FleetInit { name })
             }
-            Request::NetworkJoin { code } => (None, Request::Join { code }),
+            Request::NetworkJoin { code } => {
+                if let Ok(network_code) = radio_link::code::NetworkCode::parse(&code)
+                    && !network_code.hints.relays.is_empty()
+                {
+                    if self.fleet_db.is_none()
+                        && !self
+                            .fleet_db_path
+                            .as_ref()
+                            .is_some_and(|path| path.exists())
+                    {
+                        return Err(radio_link::relay_gate::REFUSED.into());
+                    }
+                    self.fleet_db()?.relay_gate(&network_code.hints.relays)?;
+                }
+                // Reject network codes before legacy response lookup can open the index.
+                radio_link::code::JoinCode::parse(&code)?;
+                (None, Request::Join { code })
+            }
             Request::NetworkCodeCreate {
                 network,
                 name,
@@ -1347,6 +1365,9 @@ impl Server {
             }
             Request::NetworkRelayList { network } => {
                 return self.network_relay_list(&network);
+            }
+            Request::NetworkRelayKnown { url, known } => {
+                return self.network_relay_known(url, known, now);
             }
             Request::NetworkLeave { network } => {
                 let info = self.require_member_network(&network)?;

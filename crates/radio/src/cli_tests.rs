@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 20);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 21);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1822,5 +1822,56 @@ fn relay_weight_commands_parse_integer_weights() {
             ]))
             .is_err()
         );
+    }
+}
+
+#[test]
+fn known_relay_commands_build_list_mark_and_unmark_requests() {
+    for (words, value) in [
+        (
+            vec!["network", "relay", "known"],
+            serde_json::json!({"op":"network_relay_known"}),
+        ),
+        (
+            vec!["network", "relay", "known", "https://relay.example"],
+            serde_json::json!({"op":"network_relay_known","url":"https://relay.example"}),
+        ),
+        (
+            vec![
+                "network",
+                "relay",
+                "known",
+                "https://relay.example",
+                "--unmark",
+            ],
+            serde_json::json!({"op":"network_relay_known","url":"https://relay.example","known":false}),
+        ),
+    ] {
+        let parsed = parse(&args(&words));
+        assert!(parsed.is_ok(), "{words:?}: {parsed:?}");
+        let command = parsed.unwrap();
+        assert_eq!(command.body, None);
+        assert_eq!(serde_json::to_value(command.request).unwrap(), value);
+    }
+    for words in [
+        vec!["network", "relay", "known", "--unmark"],
+        vec![
+            "network",
+            "relay",
+            "known",
+            "https://a.example",
+            "https://b.example",
+        ],
+        vec![
+            "network",
+            "relay",
+            "known",
+            "https://a.example",
+            "--unmark",
+            "--unmark",
+        ],
+        vec!["network", "relay", "known", "--other"],
+    ] {
+        assert!(parse(&args(&words)).is_err(), "{words:?}");
     }
 }

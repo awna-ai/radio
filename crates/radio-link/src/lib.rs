@@ -17,6 +17,7 @@ pub mod network_rule;
 pub mod node;
 mod peers;
 pub mod relay_client;
+pub mod relay_gate;
 pub mod relay_push;
 pub use peers::{KeptPeer, KeptState};
 pub mod sim;

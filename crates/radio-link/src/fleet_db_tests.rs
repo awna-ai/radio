@@ -3971,7 +3971,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5070,7 +5070,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5098,7 +5098,7 @@ fn schema_10_migrates_to_the_current_version() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -6624,4 +6624,108 @@ fn network_join_and_record_update_take_relays() {
         .add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
         .unwrap();
     assert_eq!(updated.body.relays, vec!["https://relay.example"]);
+}
+
+#[test]
+fn known_relays_are_canonical_sorted_and_idempotent() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    assert!(db.known_relays().unwrap().is_empty());
+    db.mark_relay("https://b.example", 10.0).unwrap();
+    db.mark_relay("https://a.example/path", 20.0).unwrap();
+    assert_eq!(
+        db.known_relays().unwrap(),
+        vec!["https://a.example/path", "https://b.example/"]
+    );
+    db.mark_relay("https://b.example/", 30.0).unwrap();
+    assert_eq!(db.known_relays().unwrap().len(), 2);
+    let marked: f64 = db
+        .conn
+        .query_row(
+            "SELECT marked FROM known_relays WHERE url = ?1",
+            ["https://b.example/"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 10.0);
+    db.unmark_relay("https://b.example").unwrap();
+    db.unmark_relay("https://b.example/").unwrap();
+    assert_eq!(db.known_relays().unwrap(), vec!["https://a.example/path"]);
+    drop(db);
+    assert_eq!(
+        temp.open().known_relays().unwrap(),
+        vec!["https://a.example/path"]
+    );
+}
+
+#[test]
+fn known_relays_schema_fourteen_migrates_with_no_marks() {
+    let temp = Temp::new();
+    key::private_folder(&temp.0).unwrap();
+    let conn = Connection::open(temp.path()).unwrap();
+    for schema in [
+        SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6, SCHEMA_7, SCHEMA_8, SCHEMA_9,
+        SCHEMA_10, SCHEMA_11, SCHEMA_12, SCHEMA_13, SCHEMA_14,
+    ] {
+        conn.execute_batch(schema).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 14).unwrap();
+    drop(conn);
+    let db = temp.open();
+    assert_eq!(
+        db.conn
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        15
+    );
+    assert!(db.known_relays().unwrap().is_empty());
+}
+
+#[test]
+fn known_relays_refuse_bad_urls_and_a_sixty_fifth_mark_without_writes() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    for url in ["http://relay.example", "https://127.0.0.1"] {
+        assert_eq!(db.mark_relay(url, 1.0), Err("not a relay address"));
+        assert_eq!(db.unmark_relay(url), Err("not a relay address"));
+        assert!(db.known_relays().unwrap().is_empty());
+    }
+    for i in 0..64 {
+        db.mark_relay(&format!("https://r{i}.example"), i as f64)
+            .unwrap();
+    }
+    let before = db.known_relays().unwrap();
+    assert_eq!(
+        db.mark_relay("https://overflow.example", 100.0),
+        Err("at most 64 relays are marked")
+    );
+    assert_eq!(db.known_relays().unwrap(), before);
+    db.mark_relay("https://r0.example/", 200.0).unwrap();
+    assert_eq!(db.known_relays().unwrap(), before);
+    assert_eq!(
+        db.conn
+            .query_row(
+                "SELECT marked FROM known_relays WHERE url = ?1",
+                ["https://r0.example/"],
+                |row| row.get::<_, f64>(0)
+            )
+            .unwrap(),
+        0.0
+    );
+}
+
+#[test]
+fn known_relays_gate_refuses_any_unmarked_relay_and_never_writes() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    db.mark_relay("https://a.example", 1.0).unwrap();
+    let relays = ["https://a.example/", "https://b.example"].map(String::from);
+    let changes = db.conn.total_changes();
+    assert_eq!(db.relay_gate(&relays), Err(crate::relay_gate::REFUSED));
+    assert_eq!(db.conn.total_changes(), changes);
+    db.mark_relay("https://b.example/", 2.0).unwrap();
+    let changes = db.conn.total_changes();
+    assert_eq!(db.relay_gate(&relays), Ok(()));
+    assert_eq!(db.relay_gate(&[]), Ok(()));
+    assert_eq!(db.conn.total_changes(), changes);
 }

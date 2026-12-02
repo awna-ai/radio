@@ -37,6 +37,7 @@ fn digits<T: std::str::FromStr>(value: &str) -> Result<T, ()> {
 #[allow(clippy::result_unit_err)]
 pub fn parse(args: &[String]) -> Result<Command, ()> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut relay_unmark = false;
     let (op, positional_count, rest, allowed): (&str, usize, &[&str], &[&str]) = match words
         .as_slice()
     {
@@ -90,6 +91,18 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
         ["network", "relay", "list", rest @ ..] => ("network_relay_list", 1, rest, &[]),
+        ["network", "relay", "known", rest @ ..] => {
+            let urls = match rest {
+                [] => rest,
+                [url] if !url.starts_with("--") => rest,
+                [url, "--unmark"] if !url.starts_with("--") => {
+                    relay_unmark = true;
+                    &rest[..1]
+                }
+                _ => return Err(()),
+            };
+            ("network_relay_known", urls.len(), urls, &[])
+        }
         ["network", "computer", "list", rest @ ..] => ("network_computer_list", 1, rest, &[]),
         ["network", "computer", "accept", rest @ ..] => ("network_computer_accept", 2, rest, &[]),
         ["network", "computer", "block", rest @ ..] => ("network_computer_block", 2, rest, &[]),
@@ -296,6 +309,10 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_relay_remove" => Request::NetworkRelayRemove {
             network: positionals[0].into(),
             url: positionals[1].into(),
+        },
+        "network_relay_known" => Request::NetworkRelayKnown {
+            url: positionals.first().map(|url| (*url).into()),
+            known: relay_unmark.then_some(false),
         },
         "network_relay_list" => Request::NetworkRelayList {
             network: positionals[0].into(),

@@ -25,7 +25,7 @@ fn schema_twelve_backfills_only_the_founders_relay_outbox() {
         keep_record(&tx, &held, true).unwrap();
         tx.commit().unwrap();
         db.conn
-            .execute_batch("DROP TABLE IF EXISTS relay_outbox; DROP TABLE IF EXISTS relay_push; ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key;")
+            .execute_batch("DROP TABLE known_relays; DROP TABLE IF EXISTS relay_outbox; DROP TABLE IF EXISTS relay_push; ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key;")
             .unwrap();
         db.conn.pragma_update(None, "user_version", 12).unwrap();
         drop(db);
@@ -658,10 +658,15 @@ fn schema_thirteen_seeds_the_record_and_preserves_history() {
     db.admit_accept(&founder, &member.public().to_string(), 11.0)
         .unwrap();
     let before = history_json(&db.relay_history().unwrap());
-    db.conn.execute_batch("ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
+    db.conn.execute_batch("DROP TABLE known_relays; ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(SCHEMA_VERSION, 14, "record history needs schema fourteen");
+    assert_eq!(
+        db.conn
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        SCHEMA_VERSION
+    );
     assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM membership_records WHERE under = (SELECT seq FROM fleet_records)", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     assert_eq!(
         db.conn
@@ -758,7 +763,7 @@ fn migration_does_not_guess_the_local_founder_after_recovery() {
         &iroh::SecretKey::from_bytes(&bytes),
     );
     db.store_record(&record).unwrap();
-    db.conn.execute_batch("ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
+    db.conn.execute_batch("DROP TABLE known_relays; ALTER TABLE membership_records DROP COLUMN under; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; PRAGMA user_version = 13;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(

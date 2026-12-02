@@ -60,6 +60,7 @@ on. Today Radio links the copies on your computers; rooms that span them come ne
 
 A computer can now start an internal or external network.
 A network's founder can name admitters, who can make codes that several people can use.
+Before you join a network, mark the relays it uses that you or your household run; Radio won't join one on a relay you haven't marked.
 
 ### How your apps work together across them
 
@@ -334,8 +335,9 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
 | **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body (protocol minor 19). Optional `weight` is an integer from 1 to 100, default 1. The answer includes the new `version`, `relays` and `relay_weights` (weight in protocol minor 20). |
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
-| **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
+| **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
+| **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. Every success answers the sorted `known_relays`. At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
 | **`network_computer_accept`** | Lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. |
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
@@ -659,9 +661,10 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network admitter add <network> <computer>` | `network_admitter_add` |
 | `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
 | `radio network relay add <network> <url> [--weight <n>]` (reads one token line on standard input) | `network_relay_add` (weights in protocol minor 20) |
-| `radio network relay weight <network> <url> <n>` | `network_relay_weight` (protocol minor 20) |
 | `radio network relay remove <network> <url>` | `network_relay_remove` (protocol minor 19) |
 | `radio network relay list <network>` | `network_relay_list` (protocol minor 19; weights in protocol minor 20) |
+| `radio network relay weight <network> <url> <n>` | `network_relay_weight` (protocol minor 20) |
+| `radio network relay known [<url>] [--unmark]` | `network_relay_known` (protocol minor 21) |
 | `radio network computer list <network>` | `network_computer_list` |
 | `radio network computer accept <network> <computer>` | `network_computer_accept` |
 | `radio network computer block <network> <computer>` | `network_computer_block` |

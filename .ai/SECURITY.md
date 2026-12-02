@@ -132,6 +132,14 @@ A network record now names at most 8 relays, each an `https://` relay name by th
 rule, with no duplicates. Only the founder may change them; a recovery-signed record keeps them
 unchanged, and the personal network has none. A network's join codes carry its record's relays as hints;
 relay use remains unbuilt.
+The relay gate is built, with marks per computer in the index store's `known_relays` table.
+It refuses a network code naming any unmarked relay before the personal-code parser runs.
+The gate is keyed on the relay URL, never the network's scope.
+Its compile-time `OUTSIDE_REVIEW_PASSED` constant stays false until the outside review's own change flips it, recorded here and in `CONTRACT.md`.
+These marks identify URLs; N10's certificate-key pinning remains unbuilt.
+The later join and dialing slices must call `relay_gate` before dialing any relay a received code or record names, and on every newer record.
+Tests are in `relay_gate_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
+
 Relay weights are signed by the founder, who already chooses the relays, so they add no new trust.
 Anyone who holds the record and the member list (every relay of the network does) can compute
 every member's home and fallback, so home placement is public within the network and its relays.
@@ -887,3 +895,4 @@ missing objects, and reads ref names.
 - 2026-12-01: the relay drives unbuffered TLS with pooled reads, bounded pending input and output, truncation errors and no early data; member authentication uses the signed challenge because the unbuffered connection has no exporter.
 - 2026-12-02: noq-proto 1.3.0 comes from a pinned public fork that carries a fix for a stateless reset replacing a received close reason; the supply-chain list and `tests/pins.rs` say so.
 - 2026-12-02: relay-listener registration spends a live admit token only after a verified record names the relay and its bounded history replays; signed membership changes apply live and disconnect members no network still admits, while signed-record posting remains open to anyone and needs the relay-limits work caps.
+- 2026-12-02: relay marks on this computer and the relay gate are built, with a compile-time outside-review switch and refusal of network codes naming unmarked relays before join; scoped joining and received-record dialing remain unbuilt.

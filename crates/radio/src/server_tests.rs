@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":20},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":21},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -7565,4 +7565,199 @@ fn relay_add_checks_weight_after_address_before_registration() {
         assert_eq!(relay_stored(&server, &network), before);
         assert!(server.pending_relay.is_none());
     }
+}
+
+#[test]
+fn known_relay_operation_lists_marks_and_unmarks_without_starting_a_link() {
+    let fixture = Fixture::new();
+    let fake = Arc::new(RelayFake::default());
+    let mut server = room_network_server(&fixture).with_relay_transport(fake.clone());
+    let log_path = fixture.0.join("radio.log");
+    let log = Log::to_file(fs::File::create(&log_path).unwrap(), u64::MAX);
+    server = server.with_log(log);
+    let request = |url: Option<&str>, known: Option<bool>| {
+        let mut value = serde_json::json!({"v":1,"op":"network_relay_known"});
+        if let Some(url) = url {
+            value["url"] = url.into();
+        }
+        if let Some(known) = known {
+            value["known"] = known.into();
+        }
+        value
+    };
+    let listed = server.dispatch(request(None, None));
+    assert!(listed.is_ok(), "{listed:?}");
+    assert_eq!(
+        serde_json::to_value(listed.unwrap()).unwrap()["known_relays"],
+        serde_json::json!([])
+    );
+    for known in [None, Some(true)] {
+        let marked = server
+            .dispatch(request(Some("https://relay.example"), known))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(marked).unwrap()["known_relays"],
+            serde_json::json!(["https://relay.example/"])
+        );
+    }
+    let unmarked = server
+        .dispatch(request(Some("https://relay.example/"), Some(false)))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(unmarked).unwrap()["known_relays"],
+        serde_json::json!([])
+    );
+    let log = fs::read_to_string(log_path).unwrap();
+    for action in ["listed", "marked", "unmarked"] {
+        assert!(log.contains(&format!("network_relay_known {action}")));
+    }
+    assert!(!log.contains("relay.example"));
+    assert!(server.link.is_none());
+    assert!(server.pending_relay.is_none());
+    assert!(fake.calls.lock().unwrap().is_empty());
+    assert!(server.fleet_db().unwrap().networks().unwrap().is_empty());
+}
+
+#[test]
+fn network_join_gate_without_index_refuses_relay_without_creating_store() {
+    network_join_without_index_keeps_store_absent(true);
+}
+
+#[test]
+fn network_join_without_relays_does_not_open_index_store() {
+    network_join_without_index_keeps_store_absent(false);
+}
+
+fn network_join_without_index_keeps_store_absent(with_relay: bool) {
+    let (_founder_fixture, mut founder, network) = relay_fixture();
+    if with_relay {
+        let fake = Arc::new(RelayFake::default());
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Ok((201, Vec::new())));
+        founder = founder.with_relay_transport(fake);
+        finish_relay(&mut founder, relay_add_request(&network)).unwrap();
+    }
+    let code = founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code
+        .unwrap();
+    let fixture = Fixture::new();
+    let mut joiner = room_network_server(&fixture);
+    fs::create_dir_all(fixture.0.join("link")).unwrap();
+    let path = fixture.0.join("fleet.db");
+    assert!(!path.exists());
+    assert!(joiner.fleet_db.is_none());
+    assert_eq!(
+        joiner
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+            .unwrap_err(),
+        if with_relay {
+            radio_link::relay_gate::REFUSED
+        } else {
+            "not a join code"
+        }
+    );
+    assert!(!path.exists(), "network_join created fleet.db");
+    assert!(joiner.fleet_db.is_none());
+}
+
+#[test]
+fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbuilt() {
+    let (_founder_fixture, founder, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    fake.answers
+        .lock()
+        .unwrap()
+        .push_back(Ok((201, Vec::new())));
+    let mut founder = founder.with_relay_transport(fake.clone());
+    finish_relay(&mut founder, relay_add_request(&network)).unwrap();
+    let code = founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code
+        .unwrap();
+    assert_eq!(
+        radio_link::code::NetworkCode::parse(&code)
+            .unwrap()
+            .hints
+            .relays,
+        vec!["https://relay.example/"]
+    );
+    let (fixture, joiner, own_network) = scoped_leave_fixture();
+    let mut joiner = joiner.with_relay_transport(fake.clone());
+    let index_path = fixture.0.join("fleet.db");
+    let store_path = radio_link::fleet_db::network_store_path(&index_path, &own_network).unwrap();
+    let rooms = room_contents(&joiner);
+    let index = network_tables(&index_path);
+    let stored = network_tables(&store_path);
+    let mut files: Vec<_> = fs::read_dir(fixture.0.join("networks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(
+        joiner
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+            .unwrap_err(),
+        "a relay this network uses is not marked as yours"
+    );
+    assert_eq!(network_tables(&index_path), index);
+    assert_eq!(network_tables(&store_path), stored);
+    assert_eq!(room_contents(&joiner), rooms);
+    let mut after: Vec<_> = fs::read_dir(fixture.0.join("networks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    after.sort();
+    assert_eq!(after, files);
+    joiner
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example"}),
+        )
+        .unwrap();
+    let marked = network_tables(&index_path);
+    assert_eq!(
+        joiner
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+            .unwrap_err(),
+        "not a join code"
+    );
+    assert_eq!(network_tables(&index_path), marked);
+    assert_eq!(network_tables(&store_path), stored);
+    assert_eq!(room_contents(&joiner), rooms);
+    assert!(joiner.link.is_none());
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn known_relay_refusals_are_fixed_and_do_not_change_marks() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_relay_known"}))
+        .unwrap();
+    let path = fixture.0.join("fleet.db");
+    for known in [false, true] {
+        let before = network_tables(&path);
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_relay_known","known":known}))
+                .unwrap_err(),
+            "known needs a url"
+        );
+        for url in ["http://relay.example", "https://127.0.0.1"] {
+            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":url,"known":known})).unwrap_err(), "not a relay address");
+        }
+        assert_eq!(network_tables(&path), before);
+    }
+    for i in 0..64 {
+        server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":format!("https://r{i}.example")})).unwrap();
+    }
+    let before = network_tables(&path);
+    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":"https://overflow.example"})).unwrap_err(), "at most 64 relays are marked");
+    assert_eq!(network_tables(&path), before);
+    assert!(server.link.is_none());
 }
