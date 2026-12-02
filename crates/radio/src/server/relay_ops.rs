@@ -15,6 +15,7 @@ impl Server {
             .relay_changes
             .lock()
             .map_err(|_| STILL_RUNNING)?
+            .held
             .contains(id)
         {
             return Err(STILL_RUNNING.into());
@@ -30,8 +31,8 @@ impl Server {
         Ok(network)
     }
 
-    fn relay_guard(&self, id: &str) -> Result<RelayGuard, String> {
-        RelayGuard::take(self.relay_changes.clone(), id).map_err(String::from)
+    pub(super) fn relay_guard(&self, id: &str, counted: bool) -> Result<RelayGuard, String> {
+        RelayGuard::take(self.relay_changes.clone(), id, counted).map_err(String::from)
     }
 
     pub(super) fn network_relay_list(&mut self, id: &str) -> Result<Response, String> {
@@ -87,7 +88,7 @@ impl Server {
             record,
             network,
             transport: self.relay_transport.clone(),
-            _guard: self.relay_guard(id)?,
+            _guard: self.relay_guard(id, true)?,
             change: RelayChange::Add {
                 token,
                 history,
@@ -113,7 +114,7 @@ impl Server {
         if !radio_link::code::relay_name(&url) {
             return Err("not a relay address".into());
         }
-        let guard = self.relay_guard(id)?;
+        let guard = self.relay_guard(id, true)?;
         let record = if let Some(index) = current.body.relays.iter().position(|value| value == &url)
         {
             let mut relays = current.body.relays;
@@ -194,25 +195,37 @@ impl WaitingRelay {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RelayChanges {
+    pub(super) held: HashSet<String>,
+    counted: usize,
+}
+
 pub(super) struct RelayGuard {
+    counted: bool,
     id: String,
-    changes: Arc<Mutex<HashSet<String>>>,
+    changes: Arc<Mutex<RelayChanges>>,
 }
 impl RelayGuard {
     pub(super) fn take(
-        changes: Arc<Mutex<HashSet<String>>>,
+        changes: Arc<Mutex<RelayChanges>>,
         id: &str,
+        counted: bool,
     ) -> Result<Self, &'static str> {
         let mut held = changes.lock().map_err(|_| STILL_RUNNING)?;
-        if held.contains(id) {
+        if held.held.contains(id) {
             return Err(STILL_RUNNING);
         }
-        if held.len() >= 4 {
+        if counted && held.counted >= 4 {
             return Err("too many relay changes at once; try again");
         }
-        held.insert(id.to_owned());
+        held.held.insert(id.to_owned());
+        if counted {
+            held.counted += 1;
+        }
         drop(held);
         Ok(Self {
+            counted,
             id: id.to_owned(),
             changes,
         })
@@ -222,7 +235,45 @@ impl RelayGuard {
 impl Drop for RelayGuard {
     fn drop(&mut self) {
         if let Ok(mut changes) = self.changes.lock() {
-            changes.remove(&self.id);
+            changes.held.remove(&self.id);
+            if self.counted {
+                changes.counted -= 1;
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_relay_workers_count_toward_the_global_cap() {
+        let changes = Arc::new(Mutex::new(RelayChanges::default()));
+        let uncounted: Vec<_> = (0..6)
+            .map(|i| RelayGuard::take(changes.clone(), &format!("background-{i}"), false).unwrap())
+            .collect();
+        let mut workers: Vec<_> = (0..4)
+            .map(|i| RelayGuard::take(changes.clone(), &format!("worker-{i}"), true).unwrap())
+            .collect();
+        assert_eq!(
+            RelayGuard::take(changes.clone(), "fifth", true).err(),
+            Some("too many relay changes at once; try again")
+        );
+        let local = RelayGuard::take(changes.clone(), "local-change", false).unwrap();
+        assert_eq!(
+            RelayGuard::take(changes.clone(), "local-change", true).err(),
+            Some(STILL_RUNNING)
+        );
+        assert_eq!(
+            RelayGuard::take(changes.clone(), "worker-0", false).err(),
+            Some(STILL_RUNNING)
+        );
+        workers.pop();
+        let fifth = RelayGuard::take(changes.clone(), "fifth", true).unwrap();
+        drop((uncounted, workers, local, fifth));
+        let held = changes.lock().unwrap();
+        assert!(held.held.is_empty());
+        assert_eq!(held.counted, 0);
     }
 }

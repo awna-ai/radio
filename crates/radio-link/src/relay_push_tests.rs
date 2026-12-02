@@ -109,6 +109,35 @@ mod network {
     }
 
     #[test]
+    fn not_registered_relay_is_reported() {
+        struct Missing;
+        impl RelayTransport for Missing {
+            fn send(
+                &self,
+                _: RelayMethod,
+                _: &str,
+                _: Vec<u8>,
+            ) -> Result<(u16, Vec<u8>), &'static str> {
+                Ok((404, vec![]))
+            }
+        }
+        let temp = Temp::new();
+        let (mut store, _, _) = founder_store(&temp);
+        let id = store.fleet().unwrap().unwrap().body.id;
+        let missing = push_once(
+            &mut store,
+            &id,
+            &Missing,
+            100.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(missing, 1);
+        assert!(store.relay_push_due(100.0).unwrap().is_empty());
+    }
+
+    #[test]
     fn unavailable_relay_retries_only_after_its_backoff() {
         let temp = Temp::new();
         let (mut store, founder, member) = founder_store(&temp);

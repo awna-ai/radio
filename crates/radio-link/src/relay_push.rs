@@ -10,7 +10,8 @@ pub fn push_once(
     now: f64,
     jitter: &mut dyn FnMut() -> f64,
     backoff: RelayBackoff,
-) -> Result<(), &'static str> {
+) -> Result<usize, &'static str> {
+    let mut unregistered = 0;
     for sent in store.relay_push_due(now)? {
         let mut outcome = PushOutcome::default();
         if let Some(record) = &sent.record {
@@ -29,9 +30,11 @@ pub fn push_once(
                 &records,
             ));
         }
-        store.relay_push_done(&sent.relay, &sent, &outcome, now, jitter(), backoff)?;
+        if store.relay_push_done(&sent.relay, &sent, &outcome, now, jitter(), backoff)? {
+            unregistered += 1;
+        }
     }
-    Ok(())
+    Ok(unregistered)
 }
 
 pub fn jitter() -> f64 {

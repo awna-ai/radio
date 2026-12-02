@@ -82,7 +82,7 @@ pub struct Server {
     waiting_sends: Arc<AtomicUsize>,
     pending_message: Option<WaitingMessage>,
     pending_relay: Option<WaitingRelay>,
-    relay_changes: Arc<Mutex<HashSet<String>>>,
+    relay_changes: Arc<Mutex<relay_ops::RelayChanges>>,
     relay_transport: Arc<dyn radio_link::relay_client::RelayTransport>,
     relay_push_wake: Arc<(Mutex<bool>, Condvar)>,
     relay_push_tick: Duration,
@@ -212,7 +212,7 @@ impl Server {
             waiting_sends: Arc::new(AtomicUsize::new(0)),
             pending_message: None,
             pending_relay: None,
-            relay_changes: Arc::new(Mutex::new(HashSet::new())),
+            relay_changes: Arc::new(Mutex::new(relay_ops::RelayChanges::default())),
             relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
             relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
             relay_push_tick: Duration::from_secs(30),
@@ -1342,7 +1342,7 @@ impl Server {
             Request::NetworkLeave { network } => {
                 let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
-                    self.check_relay_change(&network)?;
+                    let _guard = self.relay_guard(&network, false)?;
                     // Scoped networks have no endpoint yet. Signing is best effort; the
                     // retained store and key are not required to leave the local index.
                     if let Ok((mut db, key)) = self.network_store_and_key(&network) {
@@ -1367,7 +1367,7 @@ impl Server {
                 if info.state != "left" {
                     return Err("leave the network first".into());
                 }
-                self.check_relay_change(&network)?;
+                let _guard = self.relay_guard(&network, false)?;
                 self.store.delete_network_rooms(&network)?;
                 self.fleet_db()?.forget_network(&network)?;
                 let networks = self.fleet_db()?.networks()?;
@@ -1449,7 +1449,7 @@ impl Server {
         if network.scope == "personal" {
             return Err("the personal network has no admitters yet".into());
         }
-        self.check_relay_change(id)?;
+        let _guard = self.relay_guard(id, false)?;
         let (mut db, key) = self.network_store_and_key(id)?;
         let record = if add {
             db.add_admitter(&key, computer)?
@@ -1641,7 +1641,15 @@ impl Server {
                 None => {}
             }
         }
-        self.relay_push_wake.1.notify_all();
+        {
+            let mut pending = self
+                .relay_push_wake
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *pending = true;
+            self.relay_push_wake.1.notify_all();
+        }
         if let Some(pusher) = pusher {
             let _ = pusher.join();
         }

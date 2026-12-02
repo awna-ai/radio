@@ -460,3 +460,55 @@ fn backoff_jitter_stays_in_range_and_saturates() {
     }
     assert_eq!(backoff.delay(u64::MAX, 0.0), 300.0);
 }
+
+#[test]
+fn new_removal_is_due_now_without_resetting_failures() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let member = kept_member(&mut db, &founder);
+    db.conn
+        .execute("UPDATE relay_push SET failures = 3, next_at = 10000", [])
+        .unwrap();
+    db.remove(&founder, &member.public().to_string(), 12.0)
+        .unwrap();
+    assert_eq!(schedule(&db, RELAY), (false, 3, 0.0));
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Err(Fail::Unreachable)),
+        },
+        20.0,
+    );
+    assert_eq!(schedule(&db, RELAY), (false, 4, 28.0));
+}
+
+#[test]
+fn newer_network_record_is_due_now_without_resetting_failures() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    db.conn
+        .execute("UPDATE relay_push SET failures = 3, next_at = 10000", [])
+        .unwrap();
+    let record = db.bumped_record(&founder, 1).unwrap();
+    db.store_record(&record).unwrap();
+    assert_eq!(schedule(&db, RELAY), (true, 3, 0.0));
+    assert_eq!(db.relay_push_due(20.0).unwrap()[0].record, Some(record));
+}
+
+#[test]
+fn open_existing_never_creates_a_missing_store() {
+    let temp = Temp::new();
+    let (db, _) = network_store(&temp);
+    drop(db);
+    let db = FleetDb::open_existing(&temp.path()).unwrap();
+    assert!(db.fleet().unwrap().is_some());
+    drop(db);
+    let path = temp.0.join("missing.db");
+    assert!(FleetDb::open_existing(&path).is_err());
+    assert!(!path.exists());
+}

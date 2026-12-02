@@ -59,7 +59,7 @@ struct Pusher {
     link_dir: PathBuf,
     transport: Arc<dyn RelayTransport>,
     stopping: Arc<AtomicBool>,
-    changes: Arc<Mutex<HashSet<String>>>,
+    changes: Arc<Mutex<relay_ops::RelayChanges>>,
     wake: Wake,
     tick: Duration,
     backoff: RelayBackoff,
@@ -92,7 +92,7 @@ impl Pusher {
         {
             return self.tick;
         }
-        let networks = match FleetDb::open(&self.fleet_db).and_then(|db| db.networks()) {
+        let networks = match FleetDb::open_existing(&self.fleet_db).and_then(|db| db.networks()) {
             Ok(networks) => networks,
             Err(_) => {
                 self.log.event("relay", "network list unavailable", &[]);
@@ -107,9 +107,6 @@ impl Pusher {
             if network.scope == Scope::Personal || network.state != "member" {
                 continue;
             }
-            let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), &network.id) else {
-                continue;
-            };
             match self.push_network(&network.id) {
                 Ok(Some(next)) => next_at = Some(next_at.map_or(next, |old| old.min(next))),
                 Ok(None) => {}
@@ -131,15 +128,102 @@ impl Pusher {
         if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return Err("the network store is unavailable");
         }
-        let mut db = FleetDb::open(&path)?;
-        radio_link::relay_push::push_once(
+        let db = FleetDb::open_existing(&path)?;
+        let now = now().map_err(|_| "not a time")?;
+        if db.relay_push_due(now)?.is_empty() {
+            return db.relay_push_next_at();
+        }
+        drop(db);
+        let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), id, false) else {
+            return Ok(None);
+        };
+        let index = FleetDb::open_existing(&self.fleet_db)?;
+        let network = index
+            .networks()?
+            .into_iter()
+            .find(|network| network.id == id);
+        if !network
+            .is_some_and(|network| network.scope != Scope::Personal && network.state == "member")
+            || !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        {
+            return Ok(None);
+        }
+        let mut db = FleetDb::open_existing(&path)?;
+        let unregistered = radio_link::relay_push::push_once(
             &mut db,
             id,
             self.transport.as_ref(),
-            now().map_err(|_| "not a time")?,
+            now,
             &mut radio_link::relay_push::jitter,
             self.backoff,
         )?;
+        if unregistered > 0 {
+            self.log.event(
+                "relay",
+                "a relay no longer holds the network",
+                &[("network", Field::Text(id))],
+            );
+        }
         db.relay_push_next_at()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::tests::{Fixture, room_network_server};
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingRelay(AtomicUsize);
+    impl RelayTransport for CountingRelay {
+        fn send(
+            &self,
+            _: radio_link::relay_client::RelayMethod,
+            _: &str,
+            _: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok((200, br#"{"registered":true}"#.to_vec()))
+        }
+    }
+
+    #[test]
+    fn stale_candidate_is_not_pushed_after_leaving() {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        let id = server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+            )
+            .unwrap()
+            .network
+            .unwrap()
+            .id;
+        let (mut db, founder) = server.network_store_and_key(&id).unwrap();
+        let record = db
+            .relay_record(&founder, vec!["https://relay.example".into()])
+            .unwrap();
+        db.store_record(&record).unwrap();
+        let record = db.bumped_record(&founder, 1).unwrap();
+        db.store_record(&record).unwrap();
+        let candidates = server.fleet_db().unwrap().networks().unwrap();
+        assert_eq!(candidates[0].state, "member");
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":id}))
+            .unwrap();
+        let transport = Arc::new(CountingRelay(AtomicUsize::new(0)));
+        let worker = Pusher {
+            fleet_db: server.fleet_db_path.clone().unwrap(),
+            link_dir: server.link_dir.clone().unwrap(),
+            transport: transport.clone(),
+            stopping: server.stopping.clone(),
+            changes: server.relay_changes.clone(),
+            wake: server.relay_push_wake.clone(),
+            tick: server.relay_push_tick,
+            backoff: server.relay_push_backoff,
+            log: server.log.clone(),
+        };
+        worker.push_network(&candidates[0].id).unwrap();
+        assert_eq!(transport.0.load(Ordering::SeqCst), 0);
     }
 }

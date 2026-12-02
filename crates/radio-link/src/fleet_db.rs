@@ -351,13 +351,22 @@ pub fn network_store_path(fleet_db: &Path, network: &str) -> Result<PathBuf, &'s
 
 impl FleetDb {
     pub fn open(path: &Path) -> Result<Self, &'static str> {
+        Self::open_with_create(path, true)
+    }
+
+    /// Opens a kept store without creating a missing file.
+    pub fn open_existing(path: &Path) -> Result<Self, &'static str> {
+        Self::open_with_create(path, false)
+    }
+
+    fn open_with_create(path: &Path, create: bool) -> Result<Self, &'static str> {
         let parent = path.parent().ok_or("the fleet folder is not usable")?;
         let _folder = key::private_folder(parent).map_err(|_| "the fleet folder is not usable")?;
         let folder = parent.canonicalize().map_err(|_| OPEN)?;
         let path = folder.join(path.file_name().ok_or(OPEN)?);
         let file = OpenOptions::new()
             .write(true)
-            .create(true)
+            .create(create)
             .truncate(false)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -370,14 +379,13 @@ impl FleetDb {
         }
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|_| OPEN)?;
-        let mut conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|_| OPEN)?;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut conn = Connection::open_with_flags(path, flags).map_err(|_| OPEN)?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|_| READ)?;
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -570,18 +578,18 @@ impl FleetDb {
         now: f64,
         jitter: f64,
         backoff: RelayBackoff,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         use crate::relay_client::{Fail, PutAnswer, RecordAnswer};
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         if !is_founder_store(&tx)? {
-            return Ok(());
+            return Ok(false);
         }
         let current = load_fleet(&tx)?.ok_or(READ)?;
         if sent.relay != relay || !current.body.relays.iter().any(|url| url == relay) {
-            return Ok(());
+            return Ok(false);
         }
         let mut progress = false;
         let unregistered = matches!(
@@ -658,7 +666,8 @@ impl FleetDb {
                 .map_err(|_| WRITE)?;
             }
         }
-        tx.commit().map_err(|_| WRITE)
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(unregistered)
     }
 
     pub fn networks(&self) -> Result<Vec<Network>, &'static str> {
@@ -2788,6 +2797,16 @@ fn apply_network_verdict(
                     let fleet = load_fleet(tx)?.ok_or(READ)?;
                     for relay in &fleet.body.relays {
                         tx.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE kind = 'removal' AND subject = ?2 AND signer = ?3 AND held = 1", params![relay, newcomer, signer]).map_err(|_| WRITE)?;
+                        tx.execute(
+                            "INSERT OR IGNORE INTO relay_push (relay, record_due) VALUES (?1, 0)",
+                            [relay],
+                        )
+                        .map_err(|_| WRITE)?;
+                        tx.execute(
+                            "UPDATE relay_push SET next_at = 0 WHERE relay = ?1",
+                            [relay],
+                        )
+                        .map_err(|_| WRITE)?;
                     }
                 }
                 tx.execute(
@@ -3006,7 +3025,7 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
         }
         for relay in &record.body.relays {
             let existing = old.body.relays.contains(relay);
-            conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due", params![relay, existing]).map_err(|_| WRITE)?;
+            conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due, next_at = 0", params![relay, existing]).map_err(|_| WRITE)?;
             if !existing {
                 conn.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
@@ -3259,6 +3278,11 @@ fn keep_record(
             .map_err(|_| WRITE)?;
             tx.execute(
                 "INSERT OR IGNORE INTO relay_push (relay, record_due) VALUES (?1, 0)",
+                [relay],
+            )
+            .map_err(|_| WRITE)?;
+            tx.execute(
+                "UPDATE relay_push SET next_at = 0 WHERE relay = ?1",
                 [relay],
             )
             .map_err(|_| WRITE)?;

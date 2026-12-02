@@ -5099,7 +5099,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         waiting_sends: Arc::new(AtomicUsize::new(0)),
         pending_message: None,
         pending_relay: None,
-        relay_changes: Arc::new(Mutex::new(HashSet::new())),
+        relay_changes: Arc::new(Mutex::new(relay_ops::RelayChanges::default())),
         relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
         relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
         relay_push_tick: Duration::from_secs(30),
@@ -6621,7 +6621,7 @@ fn relay_worker_guards_only_its_network_and_never_logs_the_token() {
     let mut line = String::new();
     BufReader::new(client).read_line(&mut line).unwrap();
     assert!(serde_json::from_str::<Response>(&line).unwrap().ok);
-    assert!(server.relay_changes.lock().unwrap().is_empty());
+    assert!(server.relay_changes.lock().unwrap().held.is_empty());
     // A refused request exercises the log's op and fixed-error path too.
     let (mut client, stream) = UnixStream::pair().unwrap();
     writeln!(client, "{}", relay_add_request(&network)).unwrap();
@@ -7139,7 +7139,7 @@ fn check_network_relay_push(served: bool) {
         let stopping = server.stopping();
         let changes = server.relay_changes.clone();
         if !served && founder_store {
-            changes.lock().unwrap().insert(network.clone());
+            changes.lock().unwrap().held.insert(network.clone());
         }
         let (finished, stopped) = std::sync::mpsc::channel();
         let mut direct = None;
@@ -7161,7 +7161,7 @@ fn check_network_relay_push(served: bool) {
         if !served && founder_store {
             assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
             assert_eq!(relay.calls.load(Ordering::SeqCst), 0);
-            changes.lock().unwrap().remove(&network);
+            changes.lock().unwrap().held.remove(&network);
         }
         if founder_store {
             let introduction = received
@@ -7300,6 +7300,13 @@ fn membership_push_reserves_its_network_until_the_transport_returns() {
     let refused = server.dispatch(serde_json::json!({
         "v": 1, "op": "network_relay_remove", "network": network, "url": "https://relay.example/"
     }));
+    let leave = server.dispatch(serde_json::json!({
+        "v": 1, "op": "network_leave", "network": network
+    }));
+    let admitter = server.dispatch(serde_json::json!({
+        "v": 1, "op": "network_admitter_add", "network": network,
+        "computer": radio_link::SecretKey::generate().public().to_string()
+    }));
     release_tx.send(()).unwrap();
     server.stopping.store(true, Ordering::SeqCst);
     server.relay_push_wake.1.notify_all();
@@ -7308,5 +7315,75 @@ fn membership_push_reserves_its_network_until_the_transport_returns() {
         refused.unwrap_err(),
         "a relay change for this network is still running"
     );
-    assert!(server.relay_changes.lock().unwrap().is_empty());
+    assert_eq!(
+        leave.unwrap_err(),
+        "a relay change for this network is still running"
+    );
+    assert_eq!(
+        admitter.unwrap_err(),
+        "a relay change for this network is still running"
+    );
+    assert!(server.relay_changes.lock().unwrap().held.is_empty());
+}
+
+#[test]
+fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
+    for op in [
+        "network_leave",
+        "network_forget",
+        "network_admitter_add",
+        "network_admitter_remove",
+    ] {
+        let (fixture, mut server, network) = relay_fixture();
+        let computer = radio_link::SecretKey::generate().public().to_string();
+        if op == "network_admitter_remove" {
+            server
+                .network_admitter_change(&network, &computer, true)
+                .unwrap();
+        }
+        let path = if op == "network_forget" {
+            server.fleet_db().unwrap().leave_network(&network).unwrap();
+            fixture.db()
+        } else {
+            radio_link::fleet_db::network_store_path(
+                server.fleet_db_path.as_deref().unwrap(),
+                &network,
+            )
+            .unwrap()
+        };
+        let blocker = rusqlite::Connection::open(path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let changes = server.relay_changes.clone();
+        let id = network.clone();
+        let (started, entered) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            started.send(()).unwrap();
+            let mut request = serde_json::json!({"v":1,"op":op,"network":network});
+            if op.starts_with("network_admitter_") {
+                request["computer"] = computer.into();
+            }
+            server.dispatch(request)
+        });
+        entered.recv_timeout(Duration::from_secs(1)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let reserved = loop {
+            if changes.lock().unwrap().held.contains(&id) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        let pusher_refused = relay_ops::RelayGuard::take(changes.clone(), &id, false).err();
+        blocker.execute_batch("ROLLBACK").unwrap();
+        let answer = worker.join().unwrap();
+        assert!(reserved, "{op} did not reserve its network");
+        assert_eq!(
+            pusher_refused,
+            Some("a relay change for this network is still running")
+        );
+        assert!(answer.unwrap().ok);
+        assert!(changes.lock().unwrap().held.is_empty());
+    }
 }
