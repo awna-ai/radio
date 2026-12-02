@@ -545,6 +545,39 @@ fn recovery_new_founder_queues_the_record_for_every_relay() {
 }
 
 #[test]
+fn recovery_new_founder_queues_existing_membership_for_every_relay() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    let newcomer = iroh::SecretKey::generate();
+    let intro = network_introduction(
+        &db.fleet().unwrap().unwrap(),
+        &founder,
+        &newcomer,
+        10,
+        vec![],
+    );
+    db.apply(&member.public(), "birch", &intro, 13.0)
+        .unwrap();
+    let removed = removal(&db, &founder, &newcomer.public(), 11);
+    db.apply(&member.public(), "birch", &removed, 14.0)
+        .unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 0);
+    let record = recovery_for_push(&db, &founder, &member);
+    db.store_record(&record).unwrap();
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 2);
+    for relay in [RELAY, OTHER] {
+        let push = due.iter().find(|push| push.relay == relay).unwrap();
+        assert_eq!(
+            push.records.iter().map(|r| &r.1).collect::<Vec<_>>(),
+            vec![&intro, &removed]
+        );
+    }
+    assert_eq!(count(&db, "relay_outbox"), 4);
+}
+
+#[test]
 fn recovery_old_founder_does_not_queue_the_record() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);

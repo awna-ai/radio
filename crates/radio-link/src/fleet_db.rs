@@ -3082,6 +3082,7 @@ fn next_founder_record(
 
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let old = load_fleet(conn)?.ok_or(READ)?;
+    let was_founder = is_founder_store(conn)?;
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
         .map_err(|_| WRITE)?;
@@ -3100,7 +3101,7 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
         for relay in &record.body.relays {
             let existing = old.body.relays.contains(relay);
             conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due, next_at = 0", params![relay, existing]).map_err(|_| WRITE)?;
-            if !existing {
+            if !existing || !was_founder {
                 conn.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
         }
