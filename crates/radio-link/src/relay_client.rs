@@ -8,6 +8,11 @@ const UNREACHABLE: &str = "the relay could not be reached";
 const NOT_UNDERSTOOD: &str = "the relay's answer is not understood";
 const HISTORY_TOO_LARGE: &str = "the network's history is too large for a relay";
 
+/// Whether a relay admit token has the shared wire shape.
+pub fn relay_token(token: &str) -> bool {
+    token.strip_prefix("rt1.").is_some_and(crate::wire::hex64)
+}
+
 #[derive(Clone, Copy)]
 pub enum RelayMethod {
     Post,

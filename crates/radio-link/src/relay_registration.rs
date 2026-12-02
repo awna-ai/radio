@@ -148,7 +148,7 @@ impl Registry {
         proof: &str,
         now: u64,
     ) -> Result<usize, Refusal> {
-        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+        if !crate::relay_client::relay_token(token) {
             return Err(Refusal::Forbidden("not a live token"));
         }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
@@ -397,7 +397,7 @@ impl Registry {
     }
 
     fn live_token_locked(&self, token: &str, now: u64) -> Result<(), Refusal> {
-        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+        if !crate::relay_client::relay_token(token) {
             return Err(Refusal::Forbidden("not a live token"));
         }
         let tokens = self.load_tokens().map_err(|_| Refusal::Folder)?;

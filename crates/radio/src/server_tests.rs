@@ -6702,7 +6702,7 @@ fn relay_worker_never_recreates_a_removed_store() {
 }
 
 #[test]
-fn relay_remove_unlisted_url_sends_current_record_without_writing() {
+fn relay_remove_unlisted_url_stores_and_sends_record_two_versions_ahead() {
     for (answer, told) in [
         (Ok((200, br#"{"registered":false}"#.to_vec())), true),
         (Ok((404, vec![])), true),
@@ -6719,15 +6719,25 @@ fn relay_remove_unlisted_url_sends_current_record_without_writing() {
             &network,
         )
         .unwrap();
-        let bytes = fs::read(&path).unwrap();
         let response = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap();
         assert_eq!(response.relay_told, Some(told));
         let record: radio_link::fleet::FleetRecord = serde_json::from_slice(&before).unwrap();
         let info = response.network.unwrap();
-        assert_eq!(info.version, Some(record.body.version));
-        assert_eq!(info.relays, Some(record.body.relays));
-        assert_eq!(relay_stored(&server, &network), before);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(info.version, Some(record.body.version + 2));
+        assert_eq!(info.relays, Some(record.body.relays.clone()));
+        let stored = relay_stored(&server, &network);
+        let updated: radio_link::fleet::FleetRecord = serde_json::from_slice(&stored).unwrap();
+        let mut expected = record.body.clone();
+        expected.version += 2;
+        assert_eq!(updated.body, expected);
+        radio_link::fleet::accept(Some(&record), &updated).unwrap();
+        assert_eq!(
+            radio_link::fleet_db::FleetDb::open(&path)
+                .unwrap()
+                .fleet()
+                .unwrap(),
+            Some(updated)
+        );
         let calls = fake.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(matches!(
@@ -6738,7 +6748,168 @@ fn relay_remove_unlisted_url_sends_current_record_without_writing() {
             calls[0].1,
             format!("https://relay.example/radio/v1/networks/{network}")
         );
-        assert_eq!(calls[0].2, before);
+        assert_eq!(calls[0].2, stored);
+    }
+}
+
+// Simulates a registration taken by a relay whose answer never reaches the daemon.
+#[derive(Default)]
+struct LostRegistrationRelay {
+    record: Mutex<Option<radio_link::fleet::FleetRecord>>,
+}
+
+impl radio_link::relay_client::RelayTransport for LostRegistrationRelay {
+    fn send(
+        &self,
+        method: radio_link::relay_client::RelayMethod,
+        url: &str,
+        body: Vec<u8>,
+    ) -> RelayAnswer {
+        use radio_link::{fleet, relay_client::RelayMethod};
+        let mut held = self.record.lock().unwrap();
+        match method {
+            RelayMethod::Post if url.ends_with("/records") => {
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let records: Vec<radio_link::membership::SignedRecord> =
+                    serde_json::from_value(request["records"].clone()).unwrap();
+                assert!(!records.is_empty());
+                for record in records {
+                    record.verify().unwrap();
+                }
+                Ok((if held.is_some() { 200 } else { 404 }, vec![]))
+            }
+            RelayMethod::Post => {
+                if held.is_some() {
+                    return Ok((409, vec![]));
+                }
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let record: fleet::FleetRecord =
+                    serde_json::from_value(request["record"].clone()).unwrap();
+                fleet::accept(None, &record).unwrap();
+                assert!(
+                    record
+                        .body
+                        .relays
+                        .contains(&"https://relay.example/".into())
+                );
+                *held = Some(record);
+                Err("the relay could not be reached")
+            }
+            RelayMethod::Put => {
+                let record: fleet::FleetRecord = serde_json::from_slice(&body).unwrap();
+                let Some(current) = held.as_ref() else {
+                    return Ok((404, vec![]));
+                };
+                if fleet::accept(Some(current), &record).is_err() {
+                    return Ok((400, vec![]));
+                }
+                let registered = record
+                    .body
+                    .relays
+                    .contains(&"https://relay.example/".into());
+                *held = registered.then_some(record);
+                Ok((
+                    200,
+                    serde_json::to_vec(&serde_json::json!({"registered":registered})).unwrap(),
+                ))
+            }
+        }
+    }
+}
+
+#[test]
+fn relay_remove_recovers_registration_ahead_of_store_after_lost_answer() {
+    use radio_link::relay_client::{RelayMethod, RelayTransport};
+    let (_fixture, server, network) = relay_fixture();
+    let relay = Arc::new(LostRegistrationRelay::default());
+    let mut server = server.with_relay_transport(relay.clone());
+    let before = relay_stored(&server, &network);
+    let current: radio_link::fleet::FleetRecord = serde_json::from_slice(&before).unwrap();
+    assert_eq!(
+        finish_relay(&mut server, relay_add_request(&network)).unwrap_err(),
+        "the relay could not be reached"
+    );
+    assert_eq!(relay_stored(&server, &network), before);
+    assert_eq!(
+        relay.record.lock().unwrap().as_ref().unwrap().body.version,
+        current.body.version + 1
+    );
+    assert_eq!(
+        finish_relay(&mut server, relay_add_request(&network)).unwrap_err(),
+        "the network is already on that relay"
+    );
+    // The old removal cannot displace the registration's newer record.
+    assert_eq!(
+        radio_link::relay_client::update(relay.as_ref(), "https://relay.example/", &current),
+        Err("the relay refused the record")
+    );
+    let response = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap();
+    assert_eq!(response.relay_told, Some(true));
+    assert_eq!(
+        response.network.unwrap().version,
+        Some(current.body.version + 2)
+    );
+    assert!(relay.record.lock().unwrap().is_none());
+    let stored: radio_link::fleet::FleetRecord =
+        serde_json::from_slice(&relay_stored(&server, &network)).unwrap();
+    assert_eq!(stored.body.version, current.body.version + 2);
+    assert_eq!(stored.body.relays, current.body.relays);
+    let (_, founder) = server.network_store_and_key(&network).unwrap();
+    let membership_record = radio_link::membership::sign(
+        radio_link::membership::RecordBody::Removal {
+            fleet: network.clone(),
+            signer: founder.public().to_string(),
+            counter: 1,
+            subject: founder.public().to_string(),
+        },
+        &founder,
+    );
+    assert_eq!(
+        relay
+            .send(
+                RelayMethod::Post,
+                &format!("https://relay.example/radio/v1/networks/{network}/records"),
+                serde_json::to_vec(&serde_json::json!({"records":[membership_record]})).unwrap()
+            )
+            .unwrap()
+            .0,
+        404
+    );
+}
+
+#[test]
+fn relay_remove_refuses_non_founder_for_listed_and_unlisted_urls_without_writes() {
+    for listed in [false, true] {
+        let (fixture, server, network) = relay_fixture();
+        if listed {
+            let (mut db, key) = server.network_store_and_key(&network).unwrap();
+            let record = db
+                .relay_record(&key, vec!["https://relay.example/".into()])
+                .unwrap();
+            db.store_record(&record).unwrap();
+        }
+        let before = relay_stored(&server, &network);
+        let path = radio_link::fleet_db::network_store_path(
+            server.fleet_db_path.as_deref().unwrap(),
+            &network,
+        )
+        .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::write(
+            fixture
+                .0
+                .join("link/networks")
+                .join(format!("{network}.key")),
+            radio_link::SecretKey::generate().to_bytes(),
+        )
+        .unwrap();
+        let fake = Arc::new(RelayFake::default());
+        let mut server = server.with_relay_transport(fake.clone());
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap_err(), "only the founder changes the network's record");
+        assert_eq!(relay_stored(&server, &network), before);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert!(server.pending_relay.is_none());
     }
 }
 

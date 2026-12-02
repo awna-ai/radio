@@ -378,7 +378,7 @@ impl Registry {
 
     /// Registration uses this to spend the operator's single-use admit token.
     pub fn spend_token(&self, token: &str, now: u64) -> Result<(), String> {
-        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+        if !crate::relay_client::relay_token(token) {
             return Err("not a live token".into());
         }
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;

@@ -1970,10 +1970,19 @@ impl FleetDb {
         key: &iroh::SecretKey,
         relays: Vec<String>,
     ) -> Result<FleetRecord, &'static str> {
-        next_founder_record(&self.conn, key, |body| {
+        next_founder_record(&self.conn, key, 1, |body| {
             body.relays = relays;
             Ok(())
         })
+    }
+
+    /// Signs the current body with its version advanced, without storing it.
+    pub fn bumped_record(
+        &self,
+        key: &iroh::SecretKey,
+        by: u64,
+    ) -> Result<FleetRecord, &'static str> {
+        next_founder_record(&self.conn, key, by, |_| Ok(()))
     }
 
     /// Stores a newer record after checking it against the current record atomically.
@@ -2005,7 +2014,7 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let record = next_founder_record(&tx, key, |body| {
+        let record = next_founder_record(&tx, key, 1, |body| {
             if fleet::public_key(computer).is_none() || computer == body.recovery {
                 return Err("not a computer key");
             }
@@ -2755,6 +2764,7 @@ fn delete_computer(tx: &Transaction<'_>, key: &str) -> Result<(), &'static str> 
 fn next_founder_record(
     conn: &Connection,
     key: &iroh::SecretKey,
+    by: u64,
     change: impl FnOnce(&mut fleet::FleetBody) -> Result<(), &'static str>,
 ) -> Result<FleetRecord, &'static str> {
     let current = load_fleet(conn)?.ok_or("not in a fleet")?;
@@ -2763,7 +2773,7 @@ fn next_founder_record(
     }
     let mut body = current.body.clone();
     change(&mut body)?;
-    body.version = body.version.checked_add(1).ok_or(WRITE)?;
+    body.version = body.version.checked_add(by).ok_or(WRITE)?;
     let record = fleet::sign(body, fleet::Signer::Founder, key);
     fleet::accept(Some(&current), &record)?;
     check_record_relays(conn, &record, false)?;

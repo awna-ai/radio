@@ -360,7 +360,9 @@ pub enum Request {
         url: String,
         token: RelayToken,
     },
-    /// Removes the relay from the network record and attempts to tell it.
+    /// Removes a listed relay with the next signed record and attempts to tell it.
+    /// For an unlisted URL, signs and stores the current body two versions ahead,
+    /// keeping relays unchanged, then sends it to unregister the network there.
     NetworkRelayRemove { network: String, url: String },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },

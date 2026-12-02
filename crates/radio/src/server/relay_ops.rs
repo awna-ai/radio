@@ -62,12 +62,7 @@ impl Server {
         url: String,
         token: RelayToken,
     ) -> Result<Response, String> {
-        if !token.as_str().strip_prefix("rt1.").is_some_and(|secret| {
-            secret.len() == 64
-                && secret
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }) {
+        if !radio_link::relay_client::relay_token(token.as_str()) {
             return Err("not a relay token".into());
         }
         let network = self.relay_network(id)?;
@@ -134,12 +129,12 @@ impl Server {
         {
             let mut relays = current.body.relays;
             relays.remove(index);
-            let record = db.relay_record(&key, relays)?;
-            db.store_record(&record)?;
-            record
+            db.relay_record(&key, relays)?
         } else {
-            current
+            // A registration whose answer was lost may hold the next version already.
+            db.bumped_record(&key, 2)?
         };
+        db.store_record(&record)?;
         self.pending_relay = Some(WaitingRelay {
             url,
             record,
