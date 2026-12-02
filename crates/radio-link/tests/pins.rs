@@ -1,3 +1,5 @@
+const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 /// noq-proto comes from the fork that carries the draining-reset fix (`.ai/SECURITY.md`, supply chain).
 const NOQ_PROTO_SOURCE: &str = "git+https://github.com/awna-ai/noq?rev=29acfe80c030770b83ce693df0f8572a918c8d63#29acfe80c030770b83ce693df0f8572a918c8d63";
 
@@ -65,14 +67,18 @@ fn transport_versions_and_features_are_pinned() {
             .filter(|(package, _, _, _)| *package == name)
             .map(|(_, _, source, _)| *source)
             .collect();
-        assert_eq!(
-            sources,
-            [Some(
-                "registry+https://github.com/rust-lang/crates.io-index"
-            )],
-            "{name} comes from crates.io"
-        );
+        assert_eq!(sources, [Some(REGISTRY)], "{name} comes from crates.io");
     }
+    let names: Vec<_> = packages
+        .iter()
+        .filter(|(_, _, source, _)| source.is_some() && *source != Some(REGISTRY))
+        .map(|(name, _, _, _)| *name)
+        .collect();
+    assert_eq!(
+        names,
+        ["noq-proto"],
+        "only noq-proto comes from outside crates.io"
+    );
     let versions: Vec<_> = packages
         .iter()
         .filter(|(name, _, _, _)| *name == "rustls")
@@ -101,7 +107,6 @@ fn lock_disagreements(root: &str, fuzz: &str) -> Vec<String> {
     if shared.is_empty() {
         disagreements.push("the lockfiles hold no package names in common".into());
     }
-    const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
     let mut reviewed: std::collections::BTreeSet<_> = [
         (
             "arbitrary",
