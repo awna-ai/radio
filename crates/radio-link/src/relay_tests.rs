@@ -816,6 +816,84 @@ async fn bytes_before_the_upgrade_are_refused() {
 }
 
 #[test]
+fn separate_registries_preserve_minted_and_spent_tokens() {
+    let temp = Temp::new();
+    let mint = temp.registry();
+    let spend = temp.registry();
+    let (send, receive) = std::sync::mpsc::sync_channel(16);
+    let receive = Arc::new(Mutex::new(receive));
+    let start = Arc::new(std::sync::Barrier::new(16));
+    let mut minters = Vec::new();
+    let mut spenders = Vec::new();
+    for _ in 0..8 {
+        let registry = mint.clone();
+        let send = send.clone();
+        let barrier = start.clone();
+        minters.push(std::thread::spawn(move || {
+            barrier.wait();
+            let mut unspent = Vec::new();
+            for index in 0..300 {
+                let token = registry.mint_token(60, 100)?;
+                if index % 100 == 0 {
+                    unspent.push(token);
+                } else {
+                    send.send(token).unwrap();
+                }
+                assert!(registry.live_tokens(100).unwrap() <= TOKENS_MAX);
+            }
+            Ok::<_, String>(unspent)
+        }));
+        let registry = spend.clone();
+        let incoming = receive.clone();
+        let barrier = start.clone();
+        spenders.push(std::thread::spawn(move || {
+            barrier.wait();
+            let mut spent = Vec::new();
+            loop {
+                let token = incoming.lock().unwrap().recv();
+                let Ok(token) = token else { break };
+                let first = registry.spend_token(&token, 100);
+                let second = registry.spend_token(&token, 100);
+                let live = registry.live_tokens(100);
+                spent.push((token, first, second, live));
+            }
+            spent
+        }));
+    }
+    drop(send);
+    let minted: Vec<_> = minters
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    let spent: Vec<_> = spenders
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    let spent_count = spent.len();
+    for (token, first, second, live) in spent {
+        assert_eq!(first, Ok(()), "a freshly minted token must be live");
+        assert_eq!(second, Err("not a live token".into()));
+        assert!(live.unwrap() <= TOKENS_MAX);
+        assert_eq!(
+            spend.spend_token(&token, 100).unwrap_err(),
+            "not a live token"
+        );
+    }
+    let unspent: Vec<_> = minted.into_iter().flat_map(Result::unwrap).collect();
+    assert_eq!(unspent.len(), 24);
+    assert_eq!(spent_count, 2376);
+    assert_eq!(mint.live_tokens(100).unwrap(), unspent.len());
+    for token in unspent {
+        spend.spend_token(&token, 100).unwrap();
+        assert_eq!(
+            spend.spend_token(&token, 100).unwrap_err(),
+            "not a live token"
+        );
+    }
+    assert_eq!(mint.live_tokens(100).unwrap(), 0);
+}
+
+#[test]
 fn admit_tokens_are_private_and_spent_once() {
     let temp = Temp::new();
     let registry = temp.registry();
@@ -858,6 +936,53 @@ fn admit_tokens_are_private_and_spent_once() {
         "not a live token"
     );
     assert_eq!(registry.live_tokens(100).unwrap(), 0);
+}
+
+#[test]
+fn an_admit_token_is_live_until_the_second_before_expiry() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let token = registry.mint_token(60, 100).unwrap();
+    assert_eq!(registry.spend_token(&token, 159), Ok(()));
+    assert_eq!(
+        registry.spend_token(&token, 159).unwrap_err(),
+        "not a live token"
+    );
+}
+
+#[test]
+fn malformed_tokens_are_refused_before_reading_a_damaged_file() {
+    let temp = Temp::new();
+    temp.write("tokens.json", b"broken", 0o600);
+    let registry = temp.registry();
+    for token in ["wrong".to_owned(), format!("rt1.{}", "A".repeat(64))] {
+        assert_eq!(
+            registry.spend_token(&token, 100).unwrap_err(),
+            "not a live token"
+        );
+    }
+    assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), b"broken");
+}
+
+#[test]
+fn oversized_and_duplicate_token_lists_are_refused_without_changes() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let token = registry.mint_token(60, 100).unwrap();
+    let hash = token_hash(&token);
+    let mut oversized: Vec<_> = (0..TOKENS_MAX)
+        .map(|n| serde_json::json!({"hash": format!("{n:064x}"), "expires": 160}))
+        .collect();
+    let entry = serde_json::json!({"hash": hash, "expires": 160});
+    oversized.push(entry.clone());
+    for entries in [oversized, vec![entry.clone(), entry]] {
+        let bytes = serde_json::to_vec(&serde_json::json!({"tokens": entries})).unwrap();
+        temp.write("tokens.json", &bytes, 0o600);
+        assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
+        assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+        assert_eq!(registry.spend_token(&token, 100).unwrap_err(), FOLDER);
+        assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), bytes);
+    }
 }
 
 #[test]
@@ -936,7 +1061,7 @@ async fn damaged_admit_tokens_do_not_stop_networks_or_get_overwritten() {
         temp.write("tokens.json", &body, mode);
         let registry = temp.registry();
         assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
-        assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+        assert_eq!(registry.spend_token(&format!("rt1.{}", "0".repeat(64)), 100).unwrap_err(), FOLDER);
         assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
         assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
         assert!(registry.allows(&member));
@@ -969,7 +1094,12 @@ async fn linked_admit_tokens_are_refused_without_overwriting_the_target() {
     symlink(temp.0.join("target"), temp.0.join("tokens.json")).unwrap();
     let registry = temp.registry();
     assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
-    assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+    assert_eq!(
+        registry
+            .spend_token(&format!("rt1.{}", "0".repeat(64)), 100)
+            .unwrap_err(),
+        FOLDER
+    );
     assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
     assert_eq!(fs::read(temp.0.join("target")).unwrap(), body);
     assert!(
@@ -1028,7 +1158,12 @@ fn another_users_admit_tokens_are_refused_when_chown_is_available() {
     }
     let registry = temp.registry();
     assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
-    assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+    assert_eq!(
+        registry
+            .spend_token(&format!("rt1.{}", "0".repeat(64)), 100)
+            .unwrap_err(),
+        FOLDER
+    );
     assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
     assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
 }

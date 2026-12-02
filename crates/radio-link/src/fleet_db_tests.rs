@@ -4720,6 +4720,30 @@ fn network_store(temp: &Temp) -> (FleetDb, iroh::SecretKey) {
 }
 
 #[test]
+fn network_codes_carry_exactly_the_record_relays() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let relays = vec![
+        "https://second.example".into(),
+        "https://first.example/path".into(),
+    ];
+    let mut record = db.fleet().unwrap().unwrap();
+    record.body.version += 1;
+    record.body.relays = relays.clone();
+    record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+    record.verify().unwrap();
+    set_network_record(&db, &record);
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    assert_eq!(code.hints.relays, relays);
+    assert_eq!(
+        NetworkCode::parse(&code.encode()).unwrap().hints.relays,
+        relays
+    );
+}
+
+#[test]
 fn network_codes_validate_counts_and_daily_limit() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);

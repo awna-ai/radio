@@ -491,6 +491,55 @@ fn relay_lists_refuse_invalid_names_duplicates_and_ninth_entry() {
 }
 
 #[test]
+fn relay_lists_must_fit_join_code_hints() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    b.relays = (0..RELAYS_MAX)
+        .map(|n| format!("https://relay{n}.example/{}", "a".repeat(200)))
+        .collect();
+    assert!(b.relays.iter().all(|relay| crate::code::relay_name(relay)));
+    let hints = crate::code::NetworkHints {
+        relays: b.relays.clone(),
+    };
+    assert!(serde_json::to_vec(&hints).unwrap().len() > 1024);
+    assert_eq!(
+        sign(b, Signer::Founder, &node).verify(),
+        Err("not a fleet record")
+    );
+}
+
+#[test]
+fn recovery_may_keep_relays_unchanged() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    b.relays.push("https://relay.example".into());
+    let current = sign(b.clone(), Signer::Founder, &node);
+    b.epoch += 1;
+    b.founder = iroh::SecretKey::generate().public().to_string();
+    assert_eq!(
+        accept(Some(&current), &sign(b, Signer::Recovery, &recovery)),
+        Ok(())
+    );
+}
+
+#[test]
+fn founder_may_remove_a_relay() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    b.relays = vec![
+        "https://first.example".into(),
+        "https://second.example".into(),
+    ];
+    let current = sign(b.clone(), Signer::Founder, &node);
+    b.version += 1;
+    b.relays.remove(0);
+    assert_eq!(
+        accept(Some(&current), &sign(b, Signer::Founder, &node)),
+        Ok(())
+    );
+}
+
+#[test]
 fn only_the_founder_changes_relays() {
     let (node, recovery) = keys();
     let b = body(&node, &recovery);

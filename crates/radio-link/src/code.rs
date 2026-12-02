@@ -128,8 +128,8 @@ pub struct NetworkCode {
     pub hints: NetworkHints,
 }
 impl NetworkHints {
-    fn valid(&self) -> bool {
-        self.relays.len() <= 8
+    pub(crate) fn valid(&self) -> bool {
+        self.relays.len() <= crate::fleet::RELAYS_MAX
             && self
                 .relays
                 .iter()

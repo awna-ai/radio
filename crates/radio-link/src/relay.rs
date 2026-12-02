@@ -154,6 +154,34 @@ impl Drop for Directory {
     }
 }
 
+// The mutex orders clones sharing a descriptor; flock orders separately opened registries.
+struct FolderLock<'a>(&'a File);
+impl<'a> FolderLock<'a> {
+    fn acquire(folder: &'a File) -> Result<Self, String> {
+        loop {
+            // SAFETY: folder is a live directory descriptor, held for the guard's lifetime.
+            if unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(Self(folder));
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err(FOLDER.into());
+            }
+        }
+    }
+}
+impl Drop for FolderLock<'_> {
+    fn drop(&mut self) {
+        loop {
+            // SAFETY: the guard still borrows the live descriptor on which it acquired the lock.
+            if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } == 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+        }
+    }
+}
+
 fn folder_names(folder: &File) -> Result<Vec<String>, String> {
     // SAFETY: folder is live; fcntl returns a new close-on-exec descriptor, owned here
     // until fdopendir succeeds.
@@ -303,6 +331,7 @@ impl Registry {
         }
         let expires = now.checked_add(ttl).ok_or("not a token lifetime")?;
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let _folder_lock = FolderLock::acquire(&self.folder)?;
         let mut tokens = self.load_tokens()?;
         tokens.tokens.retain(|token| token.expires > now);
         if tokens.tokens.len() >= TOKENS_MAX {
@@ -321,11 +350,12 @@ impl Registry {
 
     /// Registration uses this to spend the operator's single-use admit token.
     pub fn spend_token(&self, token: &str, now: u64) -> Result<(), String> {
-        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
-        let mut tokens = self.load_tokens()?;
         if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
             return Err("not a live token".into());
         }
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let _folder_lock = FolderLock::acquire(&self.folder)?;
+        let mut tokens = self.load_tokens()?;
         let hash = token_hash(token);
         let index = tokens
             .tokens
@@ -339,6 +369,7 @@ impl Registry {
 
     pub fn live_tokens(&self, now: u64) -> Result<usize, String> {
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let _folder_lock = FolderLock::acquire(&self.folder)?;
         Ok(self
             .load_tokens()?
             .tokens
@@ -357,10 +388,12 @@ impl Registry {
         };
         let bytes = private_bytes(file, TOKEN_BYTES_MAX)?;
         let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| FOLDER)?;
-        if tokens
-            .tokens
-            .iter()
-            .any(|token| !crate::wire::hex64(&token.hash))
+        let mut hashes = HashSet::new();
+        if tokens.tokens.len() > TOKENS_MAX
+            || tokens
+                .tokens
+                .iter()
+                .any(|token| !crate::wire::hex64(&token.hash) || !hashes.insert(&token.hash))
         {
             return Err(FOLDER.into());
         }
@@ -383,6 +416,7 @@ impl Registry {
 
     fn from_folder(folder: File, sweep: bool) -> Result<Self, String> {
         let mut state = State::default();
+        let folder_lock = sweep.then(|| FolderLock::acquire(&folder)).transpose()?;
         for name in folder_names(&folder)? {
             if sweep && sweep_temp(&folder, &name)? {
                 continue;
@@ -400,6 +434,7 @@ impl Registry {
                 }
             }
         }
+        drop(folder_lock);
         Ok(Self {
             folder: Arc::new(folder),
             writers: Arc::new(Mutex::new(())),
@@ -438,6 +473,7 @@ impl Registry {
         }
         // Order writers across clones without making connection checks wait on disk.
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let _folder_lock = FolderLock::acquire(&self.folder)?;
         self.write_file(network, &bytes)?;
         self.state
             .write()
@@ -491,6 +527,7 @@ impl Registry {
             return Err("not a network".into());
         }
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let _folder_lock = FolderLock::acquire(&self.folder)?;
         let removed = unlink_at(&self.folder, &format!("{network}.json"))?;
         let mut state = self.state.write().map_err(|_| FOLDER)?;
         let existed = state.networks.contains_key(network);

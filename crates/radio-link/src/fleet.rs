@@ -77,7 +77,10 @@ impl FleetRecord {
             || !crate::wire::member_name(&body.name)
             || body.version == 0
             || founder == recovery
-            || !valid_list(&body.relays, RELAYS_MAX, crate::code::relay_name)
+            || !(crate::code::NetworkHints {
+                relays: body.relays.clone(),
+            })
+            .valid()
             || !valid_list(&body.admitters, 64, |key| {
                 key != body.recovery && public_key(key).is_some()
             })
