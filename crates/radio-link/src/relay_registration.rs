@@ -51,14 +51,12 @@ impl Network {
         Ok(bytes)
     }
 
-    fn apply(&mut self, record: &SignedRecord, verdict: Verdict, now: u64, replay: bool) {
+    fn apply(&mut self, record: &SignedRecord, verdict: Verdict, now: u64) {
         match verdict {
             Verdict::Add { newcomer, inviter } => {
                 self.members.insert(newcomer.clone());
                 self.inviters.insert(newcomer, inviter.clone());
-                if !replay {
-                    self.admissions.push((inviter, now));
-                }
+                self.admissions.push((inviter, now));
             }
             Verdict::HeldRemoval {
                 newcomer: subject, ..
@@ -82,7 +80,6 @@ impl Network {
 struct View<'a> {
     network: &'a Network,
     now: u64,
-    replay: bool,
 }
 impl NetworkView for View<'_> {
     fn seen(&self, signer: &str, counter: u64) -> Result<bool, &'static str> {
@@ -109,18 +106,16 @@ impl NetworkView for View<'_> {
         Ok(false)
     }
     fn admissions_last_hour(&self, signer: &str) -> Result<u64, &'static str> {
-        Ok(if self.replay {
-            0
-        } else {
-            self.network
-                .admissions
-                .iter()
-                .filter(|(key, at)| {
-                    key == signer && self.now.checked_sub(3600).is_none_or(|cutoff| *at > cutoff)
-                })
-                .count() as u64
-        })
+        Ok(self
+            .network
+            .admissions
+            .iter()
+            .filter(|(key, at)| {
+                key == signer && self.now.checked_sub(3600).is_none_or(|cutoff| *at > cutoff)
+            })
+            .count() as u64)
     }
+
     fn held_for(&self, subject: &str, inviter: &str) -> Result<Option<String>, &'static str> {
         Ok(self
             .network
@@ -189,31 +184,22 @@ impl Registry {
         if history.len() > 4096 {
             return Err(Refusal::BadRequest("the history is too long"));
         }
+        let replayed = network_rule::replay(record, history).map_err(|phrase| {
+            Refusal::BadRequest(if phrase == "the signer is not accepted here" {
+                phrase
+            } else {
+                "the history does not replay"
+            })
+        })?;
         let mut network = Network {
-            members: BTreeSet::from([record.body.founder.clone()]),
+            members: replayed.members,
+            inviters: replayed.inviters,
+            held: replayed.held,
+            removed: replayed.removed,
+            seen: replayed.seen,
             record: Some(record.clone()),
             ..Network::default()
         };
-        for entry in history {
-            let verdict = relay_check(
-                record,
-                entry,
-                &View {
-                    network: &network,
-                    now,
-                    replay: true,
-                },
-                false,
-            )
-            .map_err(|phrase| {
-                Refusal::BadRequest(if phrase == "the signer is not accepted here" {
-                    phrase
-                } else {
-                    "the history does not replay"
-                })
-            })?;
-            network.apply(entry, verdict, now, true);
-        }
         let bytes = network.bytes(now)?;
         let members = network.members.len();
         self.spend_token_locked(token, now).map_err(token_refusal)?;
@@ -304,18 +290,17 @@ impl Registry {
                 outcomes.push(RecordOutcome::Refused(phrase));
                 continue;
             }
-            match relay_check(
+            match network_rule::relay_verdict(
                 &record,
                 entry,
                 &View {
                     network: &data,
                     now,
-                    replay: false,
                 },
                 true,
             ) {
                 Ok(verdict) => {
-                    data.apply(entry, verdict, now, false);
+                    data.apply(entry, verdict, now);
                     changed = true;
                     outcomes.push(RecordOutcome::Applied);
                 }
@@ -432,23 +417,4 @@ fn token_refusal(error: String) -> Refusal {
     } else {
         Refusal::Folder
     }
-}
-
-fn relay_check(
-    record: &FleetRecord,
-    entry: &SignedRecord,
-    view: &View<'_>,
-    verified: bool,
-) -> Result<Verdict, &'static str> {
-    let verdict = if verified {
-        network_rule::check_verified(record, entry, view)
-    } else {
-        network_rule::check(record, entry, view)
-    }?;
-    if let Verdict::Hold { signer, .. } = &verdict
-        && view.member(signer)?.is_none()
-    {
-        return Err("the signer is not accepted here");
-    }
-    Ok(verdict)
 }

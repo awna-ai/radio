@@ -17,7 +17,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     net::{IpAddr, SocketAddr},
@@ -339,8 +339,10 @@ impl FleetDb {
 
     /// Returns signed records in the order they arrived, with earlier removals moved
     /// just after their subject's introduction, keeping their order among themselves.
-    /// Only applied removals and winning holds are sent; outstanding holds are left out.
-    /// Refuses an incomplete history when an accepted non-founder lacks an introduction.
+    /// Only applied removals and winning holds with a kept introduction are sent.
+    /// Outstanding holds and removals of never-introduced keys are left out.
+    /// Only the founder's store exports history, refusing incomplete histories or a replay
+    /// that does not register exactly its accepted and locally blocked members.
     /// Personal stores return no history.
     pub fn relay_history(&self) -> Result<Vec<SignedRecord>, &'static str> {
         if !network_store(&self.conn)? {
@@ -387,8 +389,33 @@ impl FleetDb {
                 }
             }
         }
-        let history = ordered.into_iter().flatten().collect();
-        let founder = load_fleet(&self.conn)?.ok_or(READ)?.body.founder;
+        for indices in waiting.values() {
+            for &index in indices {
+                ordered[index] = None;
+            }
+        }
+        let history: Vec<_> = ordered.into_iter().flatten().collect();
+        let record = load_fleet(&self.conn)?.ok_or(READ)?;
+        let founder = &record.body.founder;
+        let invited_by: Option<String> = self
+            .conn
+            .query_row("SELECT invited_by FROM local WHERE one = 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| READ)?;
+        if invited_by.is_some() {
+            return Err("only the founder's store gives a relay history");
+        }
+        let incomplete: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM held h WHERE NOT EXISTS
+             (SELECT 1 FROM membership_records m WHERE m.held = 1 AND m.signer = h.signer AND m.subject = h.subject))
+             OR EXISTS(SELECT 1 FROM tombstones t WHERE NOT EXISTS
+             (SELECT 1 FROM membership_records m WHERE m.kind = 'removal' AND m.subject = t.key))",
+            [], |row| row.get(0),
+        ).map_err(|_| READ)?;
+        if incomplete {
+            return Err("the network's history is incomplete");
+        }
         let mut members = self
             .conn
             .prepare("SELECT key FROM computers WHERE state = 'accepted' AND key != ?1")
@@ -400,6 +427,22 @@ impl FleetDb {
             if !introduced.contains(&member.map_err(|_| READ)?) {
                 return Err("the network's history is incomplete");
             }
+        }
+        let replayed = network_rule::replay(&record, &history)
+            .map_err(|_| "the network's history no longer replays")?;
+        let mut expected = BTreeSet::from([founder.clone()]);
+        let mut members = self
+            .conn
+            .prepare("SELECT key FROM computers WHERE state IN ('accepted', 'blocked')")
+            .map_err(|_| READ)?;
+        for member in members
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| READ)?
+        {
+            expected.insert(member.map_err(|_| READ)?);
+        }
+        if replayed.members != expected {
+            return Err("the network's history no longer replays");
         }
         Ok(history)
     }

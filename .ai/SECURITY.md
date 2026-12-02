@@ -134,10 +134,14 @@ unchanged, and the personal network has none. A network's join codes carry its r
 relay use remains unbuilt.
 A network store now keeps, as JSON, every signed membership record it applies or signs, and each
 removal it holds while that hold stands (a hold it later discards is dropped, and only a hold that wins
-is sent), in order, so that its founder can register the network on a relay. A store made before this
-keeps only the records applied since, and its history counts as incomplete (refused) while any accepted
-member lacks a kept introduction; the personal store keeps none
-(`crates/radio-link/src/fleet_db_history_tests.rs`).
+is sent), in order. Only the founder's store gives a relay history. It is replayed at home under the
+relay's own rule (one function in `network_rule`) and refused unless it registers exactly the store's
+members. A demoted admitter's or a former founder's earlier records therefore make it refuse for now;
+how a relay takes those histories is not designed yet. Removals of keys never introduced are not sent;
+a local block is not sent and leaves the relay's member in place. A store made before this keeps only
+the records applied since, and its history counts as incomplete (refused) while any accepted member
+lacks a kept introduction, a held row lacks a kept hold, or a tombstone lacks a kept removal.
+The personal store keeps none (`crates/radio-link/src/fleet_db_history_tests.rs`).
 The computer ops and daemon join still serve only the personal network. Scoped leave and forget
 are built; scoped removals remain library only. N1 is built for room bindings, local-client
 visibility and read-only rooms after leaving (below); its network transport remains unbuilt.

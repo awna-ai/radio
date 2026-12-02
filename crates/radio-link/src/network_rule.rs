@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
     fleet::FleetRecord,
     membership::{RecordBody, SignedRecord},
@@ -193,6 +195,125 @@ pub fn check_verified(
             })
         }
     }
+}
+
+/// The membership state produced by registration replay.
+#[derive(Debug, Default)]
+pub struct Replayed {
+    pub members: BTreeSet<String>,
+    pub inviters: BTreeMap<String, String>,
+    pub held: BTreeSet<(String, String)>,
+    pub removed: BTreeSet<String>,
+    pub seen: BTreeSet<(String, u64)>,
+}
+
+/// Replays signed membership records against the final network record.
+pub fn replay(record: &FleetRecord, history: &[SignedRecord]) -> Result<Replayed, &'static str> {
+    let mut state = Replayed {
+        members: BTreeSet::from([record.body.founder.clone()]),
+        ..Replayed::default()
+    };
+    for entry in history {
+        let verdict = relay_verdict(
+            record,
+            entry,
+            &ReplayView {
+                network: &state,
+                founder: &record.body.founder,
+            },
+            false,
+        )?;
+        match verdict {
+            Verdict::Add { newcomer, inviter } => {
+                state.members.insert(newcomer.clone());
+                state.inviters.insert(newcomer, inviter.clone());
+            }
+            Verdict::HeldRemoval {
+                newcomer: subject, ..
+            }
+            | Verdict::Remove { subject, .. }
+            | Verdict::Tombstone { subject, .. } => {
+                state.members.retain(|key| key != &subject);
+                state.inviters.remove(&subject);
+                state.held.retain(|(_, key)| key != &subject);
+                state.removed.insert(subject);
+            }
+            Verdict::Hold { signer, subject } => {
+                state.held.insert((signer, subject));
+            }
+        }
+        state
+            .seen
+            .insert((entry.signer().to_owned(), entry.counter()));
+    }
+    Ok(state)
+}
+
+struct ReplayView<'a> {
+    network: &'a Replayed,
+    founder: &'a str,
+}
+impl NetworkView for ReplayView<'_> {
+    fn seen(&self, signer: &str, counter: u64) -> Result<bool, &'static str> {
+        Ok(self.network.seen.contains(&(signer.into(), counter)))
+    }
+    fn removed(&self, key: &str) -> Result<bool, &'static str> {
+        Ok(self.network.removed.contains(key))
+    }
+    fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
+        Ok(self.network.members.contains(key).then(|| {
+            if self.founder == key {
+                None
+            } else {
+                self.network.inviters.get(key).cloned()
+            }
+        }))
+    }
+    fn blocked(&self, _key: &str) -> Result<bool, &'static str> {
+        Ok(false)
+    }
+    fn admissions_last_hour(&self, _signer: &str) -> Result<u64, &'static str> {
+        Ok(0)
+    }
+    fn held_for(&self, subject: &str, inviter: &str) -> Result<Option<String>, &'static str> {
+        Ok(self
+            .network
+            .held
+            .iter()
+            .find(|(signer, key)| key == subject && (signer == inviter || signer == subject))
+            .map(|(signer, _)| signer.clone()))
+    }
+    fn held_from(&self, signer: &str) -> Result<u64, &'static str> {
+        Ok(self
+            .network
+            .held
+            .iter()
+            .filter(|(key, _)| key == signer)
+            .count() as u64)
+    }
+    fn held_total(&self) -> Result<u64, &'static str> {
+        Ok(self.network.held.len() as u64)
+    }
+}
+
+/// Checks the relay membership rule, refusing a hold from a stranger.
+pub fn relay_verdict(
+    record: &FleetRecord,
+    entry: &SignedRecord,
+    view: &impl NetworkView,
+    verified: bool,
+) -> Result<Verdict, &'static str> {
+    let verdict = if verified {
+        check_verified(record, entry, view)
+    } else {
+        check(record, entry, view)
+    }?;
+    if let Verdict::Hold { signer, .. } = &verdict
+        && view.member(signer)?.is_none()
+    {
+        return Err("the signer is not accepted here");
+    }
+    Ok(verdict)
 }
 
 #[cfg(test)]

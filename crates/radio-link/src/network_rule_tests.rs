@@ -309,3 +309,22 @@ fn removals_return_each_verdict_and_refuse_each_boundary() {
         );
     }
 }
+
+#[test]
+fn replay_refuses_a_strangers_hold_and_reports_members() {
+    let founder = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    let stranger = iroh::SecretKey::generate();
+    let (record, _) = fleet::found_network(&founder, &"a".repeat(64), "garden").unwrap();
+    let introduction = intro(&record, &founder, &member, vec![]);
+    let good = replay(&record, std::slice::from_ref(&introduction)).unwrap();
+    assert_eq!(
+        good.members,
+        BTreeSet::from([founder.public().to_string(), member.public().to_string()])
+    );
+    let leave = removal(&record, &stranger, &stranger);
+    assert_eq!(
+        replay(&record, &[introduction, leave]).err(),
+        Some("the signer is not accepted here")
+    );
+}
