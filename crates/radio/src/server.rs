@@ -1,4 +1,5 @@
 mod relay_ops;
+mod relay_push;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
@@ -22,7 +23,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -83,6 +84,9 @@ pub struct Server {
     pending_relay: Option<WaitingRelay>,
     relay_changes: Arc<Mutex<HashSet<String>>>,
     relay_transport: Arc<dyn radio_link::relay_client::RelayTransport>,
+    relay_push_wake: Arc<(Mutex<bool>, Condvar)>,
+    relay_push_tick: Duration,
+    relay_push_backoff: radio_link::fleet_db::RelayBackoff,
     waiting_messages: Arc<AtomicUsize>,
     handlers: Arc<dyn radio_link::handler::Handlers>,
     send_cap: usize,
@@ -210,6 +214,9 @@ impl Server {
             pending_relay: None,
             relay_changes: Arc::new(Mutex::new(HashSet::new())),
             relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
+            relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
+            relay_push_tick: Duration::from_secs(30),
+            relay_push_backoff: radio_link::fleet_db::RelayBackoff::default(),
             waiting_messages: Arc::new(AtomicUsize::new(0)),
             handlers: Arc::new(radio_link::handler::NoHandlers),
             send_cap: 4,
@@ -465,6 +472,7 @@ impl Server {
         }
         let pending = self.pending_relay.take();
         if let Some(waiting) = pending.filter(|_| response.ok) {
+            let wake = self.relay_push_wake.clone();
             let log = self.log.clone();
             let deadline = self.answer_deadline;
             let worker_op = op.clone();
@@ -473,6 +481,7 @@ impl Server {
                     let response = waiting
                         .run()
                         .unwrap_or_else(|error| failure(network_phrase(&error).to_owned()));
+                    relay_push::wake_after_answer(&wake, &response);
                     answer(
                         &mut stream,
                         &response,
@@ -489,6 +498,7 @@ impl Server {
             }
             response = failure("the relay change could not be started".into());
         }
+        relay_push::wake_after_answer(&self.relay_push_wake, &response);
         answer(
             &mut stream,
             &response,
@@ -1614,13 +1624,14 @@ impl Server {
 
     /// Accepts and answers connections one at a time until the process stops.
     pub fn serve(mut self) {
-        loop {
+        let pusher = self.start_relay_pusher();
+        while !self.stopping.load(Ordering::SeqCst) {
             let incoming = self.listener.incoming().next();
             match incoming {
                 Some(Ok(stream)) => {
                     if self.stopping.load(Ordering::SeqCst) {
                         drop(stream);
-                        continue;
+                        break;
                     }
                     let busy = self.busy();
                     let _guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -1629,6 +1640,10 @@ impl Server {
                 Some(Err(_)) => std::thread::sleep(ACCEPT_BACKOFF),
                 None => {}
             }
+        }
+        self.relay_push_wake.1.notify_all();
+        if let Some(pusher) = pusher {
+            let _ = pusher.join();
         }
     }
 

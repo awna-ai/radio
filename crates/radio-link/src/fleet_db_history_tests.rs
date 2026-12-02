@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn schema_twelve_backfills_only_the_founders_relay_outbox() {
+    for founder_store in [true, false] {
+        let temp = Temp::new();
+        let (mut db, local, founder) = if founder_store {
+            let (db, founder) = network_store(&temp);
+            (db, founder.clone(), founder)
+        } else {
+            joined_store(&temp)
+        };
+        let mut record = db.fleet().unwrap().unwrap();
+        record.body.relays = vec![
+            "https://first.example".into(),
+            "https://second.example".into(),
+        ];
+        let record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+        set_network_record(&db, &record);
+        let member = iroh::SecretKey::generate();
+        let introduction = network_introduction(&record, &founder, &member, 100, vec![]);
+        let held = removal(&db, &local, &iroh::SecretKey::generate().public(), 101);
+        let tx = db.conn.transaction().unwrap();
+        keep_record(&tx, &introduction, false).unwrap();
+        keep_record(&tx, &held, true).unwrap();
+        tx.commit().unwrap();
+        db.conn
+            .execute_batch("DROP TABLE IF EXISTS relay_outbox; DROP TABLE IF EXISTS relay_push;")
+            .unwrap();
+        db.conn.pragma_update(None, "user_version", 12).unwrap();
+        drop(db);
+        let db = temp.open();
+        let tables: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('relay_outbox', 'relay_push')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 2, "the relay queue tables must be migrated");
+        let pushes: i64 = db.conn.query_row("SELECT COUNT(*) FROM relay_push WHERE record_due = 1 AND failures = 0 AND next_at = 0", [], |r| r.get(0)).unwrap();
+        assert_eq!(pushes, if founder_store { 2 } else { 0 });
+        let queued: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM relay_outbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queued, if founder_store { 2 } else { 0 });
+        let held_queued: i64 = db.conn.query_row("SELECT COUNT(*) FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq WHERE m.held = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(held_queued, 0);
+    }
+}
+
+#[test]
 fn old_store_migrates_with_empty_history() {
     let temp = Temp::new();
     fs::create_dir_all(&temp.0).unwrap();
@@ -531,4 +582,8 @@ fn removing_this_computer_leaves_no_rows() {
         Ok(Applied::LeftFleet)
     );
     assert_eq!(kept_count(&db), 0);
+}
+
+mod push_tests {
+    include!("fleet_db_relay_push_tests.rs");
 }

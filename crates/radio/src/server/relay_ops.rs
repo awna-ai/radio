@@ -31,18 +31,7 @@ impl Server {
     }
 
     fn relay_guard(&self, id: &str) -> Result<RelayGuard, String> {
-        let mut changes = self.relay_changes.lock().map_err(|_| STILL_RUNNING)?;
-        if changes.contains(id) {
-            return Err(STILL_RUNNING.into());
-        }
-        if changes.len() >= 4 {
-            return Err("too many relay changes at once; try again".into());
-        }
-        changes.insert(id.to_owned());
-        Ok(RelayGuard {
-            id: id.to_owned(),
-            changes: self.relay_changes.clone(),
-        })
+        RelayGuard::take(self.relay_changes.clone(), id).map_err(String::from)
     }
 
     pub(super) fn network_relay_list(&mut self, id: &str) -> Result<Response, String> {
@@ -205,10 +194,31 @@ impl WaitingRelay {
     }
 }
 
-struct RelayGuard {
+pub(super) struct RelayGuard {
     id: String,
     changes: Arc<Mutex<HashSet<String>>>,
 }
+impl RelayGuard {
+    pub(super) fn take(
+        changes: Arc<Mutex<HashSet<String>>>,
+        id: &str,
+    ) -> Result<Self, &'static str> {
+        let mut held = changes.lock().map_err(|_| STILL_RUNNING)?;
+        if held.contains(id) {
+            return Err(STILL_RUNNING);
+        }
+        if held.len() >= 4 {
+            return Err("too many relay changes at once; try again");
+        }
+        held.insert(id.to_owned());
+        drop(held);
+        Ok(Self {
+            id: id.to_owned(),
+            changes,
+        })
+    }
+}
+
 impl Drop for RelayGuard {
     fn drop(&mut self) {
         if let Ok(mut changes) = self.changes.lock() {

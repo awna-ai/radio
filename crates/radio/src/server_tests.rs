@@ -5101,6 +5101,9 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         pending_relay: None,
         relay_changes: Arc::new(Mutex::new(HashSet::new())),
         relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
+        relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
+        relay_push_tick: Duration::from_secs(30),
+        relay_push_backoff: radio_link::fleet_db::RelayBackoff::default(),
         waiting_messages: Arc::new(AtomicUsize::new(0)),
         handlers: Arc::new(radio_link::handler::NoHandlers),
         send_cap: 4,
@@ -5605,13 +5608,10 @@ fn network_tables(path: &std::path::Path) -> Vec<(String, Vec<Vec<String>>)> {
         .into_iter()
         .map(|table| {
             let mut stmt = db
-                .prepare(&format!(
-                    "SELECT * FROM \"{}\" ORDER BY rowid",
-                    table.replace('"', "\"\"")
-                ))
+                .prepare(&format!("SELECT * FROM \"{}\"", table.replace('"', "\"\"")))
                 .unwrap();
             let columns = stmt.column_count();
-            let rows = stmt
+            let mut rows: Vec<Vec<String>> = stmt
                 .query_map([], |row| {
                     (0..columns)
                         .map(|i| {
@@ -5623,6 +5623,7 @@ fn network_tables(path: &std::path::Path) -> Vec<(String, Vec<Vec<String>>)> {
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
+            rows.sort();
             (table, rows)
         })
         .collect()
@@ -6998,4 +6999,314 @@ fn relay_add_checks_token_shape_before_opening_any_store() {
         assert!(server.pending_relay.is_none());
         assert!(fake.calls.lock().unwrap().is_empty());
     }
+}
+
+struct PushRelay {
+    calls: AtomicUsize,
+    posted: std::sync::mpsc::Sender<Vec<radio_link::membership::SignedRecord>>,
+}
+
+impl radio_link::relay_client::RelayTransport for PushRelay {
+    fn send(
+        &self,
+        method: radio_link::relay_client::RelayMethod,
+        _url: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), &'static str> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match method {
+            radio_link::relay_client::RelayMethod::Put => {
+                Ok((200, br#"{"registered":true}"#.to_vec()))
+            }
+            radio_link::relay_client::RelayMethod::Post => {
+                let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let records: Vec<radio_link::membership::SignedRecord> =
+                    serde_json::from_value(value["records"].clone()).unwrap();
+                let results = vec!["applied"; records.len()];
+                self.posted.send(records).unwrap();
+                Ok((
+                    200,
+                    serde_json::to_vec(&serde_json::json!({"results":results})).unwrap(),
+                ))
+            }
+        }
+    }
+}
+
+#[test]
+fn served_network_changes_reach_relays_only_from_the_founder_and_stop_cleanly() {
+    check_network_relay_push(true);
+}
+
+#[test]
+fn relay_worker_pushes_only_founder_changes_and_stops_without_a_listener() {
+    check_network_relay_push(false);
+}
+
+fn check_network_relay_push(served: bool) {
+    use radio_link::fleet_db::{FleetDb, Scope, network_store_path};
+    use radio_link::membership::{NetworkJoinAnswer, RecordBody};
+    for founder_store in [true, false] {
+        let (founder_fixture, founder_server, network) = relay_fixture();
+        let (mut founder_db, founder) = founder_server.network_store_and_key(&network).unwrap();
+        let member_fixture = Fixture::new();
+        let mut member_server = room_network_server(&member_fixture);
+        let member =
+            radio_link::key::create_network_key(&member_fixture.0.join("link"), &network).unwrap();
+        let (code, _) = founder_db
+            .create_network_code(&founder, None, None, None, 10.0)
+            .unwrap();
+        let consent = radio_link::membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "cedar",
+            &[],
+        );
+        founder_db
+            .admit_network(
+                &founder,
+                "birch",
+                &code,
+                &member.public(),
+                "cedar",
+                &[],
+                &consent,
+                10.0,
+            )
+            .unwrap();
+        founder_db.admit_accept(&founder, "cedar", 10.0).unwrap();
+        let record = founder_db
+            .relay_record(&founder, vec!["https://relay.example".into()])
+            .unwrap();
+        founder_db.store_record(&record).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = founder_db
+            .admit_network(
+                &founder,
+                "birch",
+                &code,
+                &member.public(),
+                "cedar",
+                &[],
+                &consent,
+                10.0,
+            )
+            .unwrap()
+        else {
+            panic!("member is still waiting")
+        };
+        member_server
+            .fleet_db()
+            .unwrap()
+            .add_network(&network, "orchard", Scope::Internal)
+            .unwrap();
+        let mut joined = FleetDb::open(
+            &network_store_path(&member_fixture.0.join("fleet.db"), &network).unwrap(),
+        )
+        .unwrap();
+        joined
+            .joined_network(&member.public(), &code, &view, 10.0)
+            .unwrap();
+        let unbound = if founder_store {
+            founder_server
+        } else {
+            member_server
+        };
+        let fixture = if founder_store {
+            &founder_fixture
+        } else {
+            &member_fixture
+        };
+        let (posted, received) = std::sync::mpsc::channel();
+        let relay = Arc::new(PushRelay {
+            calls: AtomicUsize::new(0),
+            posted,
+        });
+        let server = if served {
+            drop(unbound);
+            fixture
+                .bind()
+                .with_link_dir(fixture.0.join("link"))
+                .with_fleet_db(fixture.0.join("fleet.db"))
+        } else {
+            unbound
+        }
+        .with_relay_transport(relay.clone())
+        .with_relay_push(
+            Duration::from_millis(20),
+            radio_link::fleet_db::RelayBackoff::default(),
+        );
+        let stopping = server.stopping();
+        let changes = server.relay_changes.clone();
+        if !served && founder_store {
+            changes.lock().unwrap().insert(network.clone());
+        }
+        let (finished, stopped) = std::sync::mpsc::channel();
+        let mut direct = None;
+        let serving = if served {
+            thread::spawn(move || {
+                server.serve();
+                finished.send(()).unwrap();
+            })
+        } else {
+            let worker = server
+                .start_relay_pusher()
+                .expect("the relay pusher did not start");
+            direct = Some(server);
+            thread::spawn(move || {
+                worker.join().unwrap();
+                finished.send(()).unwrap();
+            })
+        };
+        if !served && founder_store {
+            assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+            assert_eq!(relay.calls.load(Ordering::SeqCst), 0);
+            changes.lock().unwrap().remove(&network);
+        }
+        if founder_store {
+            let introduction = received
+                .recv_timeout(Duration::from_secs(3))
+                .expect("the relay pusher did not send the introduction");
+            assert!(
+                introduction
+                    .iter()
+                    .any(|record| matches!(record.body, RecordBody::Introduction { .. }))
+            );
+            founder_db.remove(&founder, "cedar", 11.0).unwrap();
+        } else {
+            joined.leave(&member, 11.0).unwrap();
+        }
+        if served {
+            assert!(
+                request(
+                    &fixture.socket(),
+                    &Request::NetworkRelayList {
+                        network: network.clone()
+                    }
+                )
+                .unwrap()
+                .ok
+            );
+        } else {
+            let (stream, mut caller) = UnixStream::pair().unwrap();
+            writeln!(
+                caller,
+                "{}",
+                serde_json::json!({
+                    "v": 1, "op": "network_relay_list", "network": network
+                })
+            )
+            .unwrap();
+            direct.as_mut().unwrap().serve_one(stream);
+            let mut line = String::new();
+            BufReader::new(caller).read_line(&mut line).unwrap();
+            assert!(serde_json::from_str::<Response>(&line).unwrap().ok);
+        }
+        if founder_store {
+            let records = received
+                .recv_timeout(Duration::from_secs(3))
+                .expect("the relay pusher did not send the removal");
+            assert_eq!(records.len(), 1);
+            assert!(matches!(records[0].body, RecordBody::Removal { .. }));
+        } else {
+            assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+            assert_eq!(relay.calls.load(Ordering::SeqCst), 0);
+        }
+        stopping.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(fixture.socket());
+        stopped
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the served daemon did not stop its pusher");
+        serving.join().unwrap();
+    }
+}
+
+#[test]
+fn relay_push_wakes_only_after_successful_answers_that_name_networks() {
+    let (_fixture, mut server, id) = relay_fixture();
+    let network = server.require_network(&id).unwrap();
+    let answers = [
+        (
+            Response {
+                network: Some(network.clone()),
+                ..Default::default()
+            },
+            false,
+        ),
+        (success(), false),
+        (
+            Response {
+                room_network: Some("local".into()),
+                ..success()
+            },
+            false,
+        ),
+        (
+            Response {
+                networks: Some(vec![]),
+                ..success()
+            },
+            false,
+        ),
+        (
+            Response {
+                network: Some(network.clone()),
+                ..success()
+            },
+            true,
+        ),
+        (
+            Response {
+                room_network: Some(id),
+                ..success()
+            },
+            true,
+        ),
+        (
+            Response {
+                networks: Some(vec![network]),
+                ..success()
+            },
+            true,
+        ),
+    ];
+    for (answer, expected) in answers {
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
+        relay_push::wake_after_answer(&wake, &answer);
+        assert_eq!(*wake.0.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn membership_push_reserves_its_network_until_the_transport_returns() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let (mut db, founder) = server.network_store_and_key(&network).unwrap();
+    let record = db
+        .relay_record(&founder, vec!["https://relay.example/".into()])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    let newer = db.bumped_record(&founder, 1).unwrap();
+    db.store_record(&newer).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    server = server.with_relay_transport(Arc::new(BlockingRelay {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+    }));
+    let worker = server.start_relay_pusher().unwrap();
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the relay pusher did not contact the transport");
+    let refused = server.dispatch(serde_json::json!({
+        "v": 1, "op": "network_relay_remove", "network": network, "url": "https://relay.example/"
+    }));
+    release_tx.send(()).unwrap();
+    server.stopping.store(true, Ordering::SeqCst);
+    server.relay_push_wake.1.notify_all();
+    worker.join().unwrap();
+    assert_eq!(
+        refused.unwrap_err(),
+        "a relay change for this network is still running"
+    );
+    assert!(server.relay_changes.lock().unwrap().is_empty());
 }

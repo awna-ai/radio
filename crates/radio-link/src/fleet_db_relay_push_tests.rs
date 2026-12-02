@@ -1,0 +1,462 @@
+use super::*;
+use crate::relay_client::{Fail, PushOutcome, PutAnswer, RecordAnswer};
+
+const RELAY: &str = "https://first.example";
+const OTHER: &str = "https://second.example";
+
+fn attach(db: &mut FleetDb, founder: &iroh::SecretKey, relays: &[&str]) {
+    let record = db
+        .relay_record(founder, relays.iter().map(|s| (*s).into()).collect())
+        .unwrap();
+    db.store_record(&record).unwrap();
+}
+
+fn count(db: &FleetDb, table: &str) -> i64 {
+    assert!(["relay_outbox", "relay_push"].contains(&table));
+    db.conn
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn schedule(db: &FleetDb, relay: &str) -> (bool, i64, f64) {
+    db.conn
+        .query_row(
+            "SELECT record_due, failures, next_at FROM relay_push WHERE relay = ?1",
+            [relay],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+fn kept_member(db: &mut FleetDb, founder: &iroh::SecretKey) -> iroh::SecretKey {
+    let member = pending_network(db, founder);
+    db.admit_accept(founder, &member.public().to_string(), 11.0)
+        .unwrap();
+    member
+}
+
+fn finish(db: &mut FleetDb, sent: &RelayPush, outcome: PushOutcome, now: f64) {
+    db.relay_push_done(
+        &sent.relay,
+        sent,
+        &outcome,
+        now,
+        0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn founder_changes_queue_and_survive_reopening() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let member = kept_member(&mut db, &founder);
+    let (removed, _) = db
+        .remove(&founder, &member.public().to_string(), 12.0)
+        .unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 2);
+    drop(db);
+    let db = temp.open();
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(
+        due[0].record.is_none(),
+        "registration already took the new record"
+    );
+    assert_eq!(due[0].records.len(), 2);
+    assert_eq!(due[0].records[1].1, removed);
+}
+
+#[test]
+fn member_changes_do_not_queue_and_stale_rows_are_not_drained() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    let record = db.relay_record(&founder, vec![RELAY.into()]).unwrap();
+    db.store_record(&record).unwrap();
+    db.leave(&member, 15.0).unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 0);
+    assert_eq!(count(&db, "relay_push"), 0);
+    db.conn
+        .execute(
+            "INSERT INTO relay_push (relay, record_due) VALUES (?1, 1)",
+            [RELAY],
+        )
+        .unwrap();
+    assert!(db.relay_push_due(20.0).unwrap().is_empty());
+    assert_eq!(db.relay_push_next_at().unwrap(), None);
+    struct NoSend;
+    impl crate::relay_client::RelayTransport for NoSend {
+        fn send(
+            &self,
+            _: crate::relay_client::RelayMethod,
+            _: &str,
+            _: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            panic!("a member store must never dial a relay");
+        }
+    }
+    crate::relay_push::push_once(
+        &mut db,
+        &record.body.id,
+        &NoSend,
+        20.0,
+        &mut || 0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn records_refused_by_a_relay_stay_until_taken() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let member = kept_member(&mut db, &founder);
+    db.remove(&founder, &member.public().to_string(), 12.0)
+        .unwrap();
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Applied, RecordAnswer::Refused])),
+        },
+        20.0,
+    );
+    assert_eq!(count(&db, "relay_outbox"), 1);
+    assert_eq!(schedule(&db, RELAY), (false, 0, 20.0));
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Refused])),
+        },
+        20.0,
+    );
+    assert_eq!(schedule(&db, RELAY), (false, 1, 21.0));
+    assert!(db.relay_push_due(20.5).unwrap().is_empty());
+    assert_eq!(db.relay_push_next_at().unwrap(), Some(21.0));
+    let sent = db.relay_push_due(21.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Already])),
+        },
+        21.0,
+    );
+    assert_eq!(count(&db, "relay_outbox"), 0);
+    assert_eq!(schedule(&db, RELAY), (false, 0, 21.0));
+    assert_eq!(db.relay_push_next_at().unwrap(), None);
+}
+
+#[test]
+fn unreachable_push_uses_backoff_then_progress_resets_it() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    kept_member(&mut db, &founder);
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Err(Fail::Unreachable)),
+        },
+        20.0,
+    );
+    assert_eq!(count(&db, "relay_outbox"), 1);
+    assert_eq!(schedule(&db, RELAY), (false, 1, 21.0));
+    assert!(db.relay_push_due(20.9).unwrap().is_empty());
+    let sent = db.relay_push_due(21.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Applied])),
+        },
+        21.0,
+    );
+    assert_eq!(schedule(&db, RELAY), (false, 0, 21.0));
+    assert!(db.relay_push_due(21.0).unwrap().is_empty());
+}
+
+#[test]
+fn removed_relays_are_deleted_and_only_current_relays_are_due() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    kept_member(&mut db, &founder);
+    attach(&mut db, &founder, &[OTHER]);
+    assert_eq!(count(&db, "relay_outbox"), 1);
+    assert_eq!(count(&db, "relay_push"), 1);
+    db.conn
+        .execute(
+            "INSERT INTO relay_push (relay, record_due) VALUES (?1, 1)",
+            [RELAY],
+        )
+        .unwrap();
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].relay, OTHER);
+}
+
+#[test]
+fn a_record_answer_clears_only_the_version_it_sent() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    assert!(!schedule(&db, RELAY).0);
+    db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        .unwrap();
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    assert!(sent.record.is_some());
+    db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        .unwrap();
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: Some(Ok(PutAnswer::Taken)),
+            post: None,
+        },
+        20.0,
+    );
+    assert!(schedule(&db, RELAY).0);
+    let sent = db.relay_push_due(21.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: Some(Ok(PutAnswer::NotNewer)),
+            post: None,
+        },
+        21.0,
+    );
+    assert!(!schedule(&db, RELAY).0);
+    db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        .unwrap();
+    let sent = db.relay_push_due(22.0).unwrap().remove(0);
+    finish(
+        &mut db,
+        &sent,
+        PushOutcome {
+            put: Some(Ok(PutAnswer::Taken)),
+            post: None,
+        },
+        22.0,
+    );
+    assert!(!schedule(&db, RELAY).0);
+}
+
+#[test]
+fn adding_a_relay_backfills_kept_records_but_not_its_registration_record() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    kept_member(&mut db, &founder);
+    attach(&mut db, &founder, &[RELAY]);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 2);
+    assert!(
+        due.iter()
+            .find(|p| p.relay == RELAY)
+            .unwrap()
+            .record
+            .is_some()
+    );
+    let added = due.iter().find(|p| p.relay == OTHER).unwrap();
+    assert!(added.record.is_none());
+    assert_eq!(added.records.len(), 1);
+}
+
+#[test]
+fn unregistered_answers_drop_all_rows_for_that_relay_only() {
+    for put in [true, false] {
+        let temp = Temp::new();
+        let (mut db, founder) = network_store(&temp);
+        attach(&mut db, &founder, &[RELAY, OTHER]);
+        kept_member(&mut db, &founder);
+        db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+            .unwrap();
+        let sent = db
+            .relay_push_due(20.0)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.relay == RELAY)
+            .unwrap();
+        let outcome = if put {
+            PushOutcome {
+                put: Some(Ok(PutAnswer::NotRegistered)),
+                post: None,
+            }
+        } else {
+            PushOutcome {
+                put: None,
+                post: Some(Err(Fail::NotRegistered)),
+            }
+        };
+        finish(&mut db, &sent, outcome, 20.0);
+        assert_eq!(schedule(&db, RELAY), (false, 0, 20.0));
+        assert_eq!(count(&db, "relay_outbox"), 1);
+        assert_eq!(db.relay_push_due(20.0).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn batches_are_capped_and_ordered_by_sequence() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let record = db.fleet().unwrap().unwrap();
+    let member = iroh::SecretKey::generate();
+    let tx = db.conn.transaction().unwrap();
+    for counter in 1..=300 {
+        keep_record(
+            &tx,
+            &network_introduction(&record, &founder, &member, counter, vec![]),
+            false,
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let first = db.relay_push_due(20.0).unwrap().remove(0);
+    assert_eq!(first.records.len(), 256);
+    assert_eq!(
+        first
+            .records
+            .iter()
+            .map(|r| r.1.counter())
+            .collect::<Vec<_>>(),
+        (1..=256).collect::<Vec<_>>()
+    );
+    struct Batches(std::sync::Mutex<Vec<Vec<u64>>>);
+    impl crate::relay_client::RelayTransport for Batches {
+        fn send(
+            &self,
+            method: crate::relay_client::RelayMethod,
+            url: &str,
+            body: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            assert!(matches!(method, crate::relay_client::RelayMethod::Post));
+            assert!(url.starts_with(RELAY));
+            #[derive(serde::Deserialize)]
+            struct Batch {
+                records: Vec<SignedRecord>,
+            }
+            let batch: Batch = serde_json::from_slice(&body).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push(batch.records.iter().map(SignedRecord::counter).collect());
+            Ok((
+                200,
+                serde_json::to_vec(
+                    &serde_json::json!({"results": vec!["applied"; batch.records.len()]}),
+                )
+                .unwrap(),
+            ))
+        }
+    }
+    let batches = Batches(std::sync::Mutex::new(vec![]));
+    crate::relay_push::push_once(
+        &mut db,
+        &record.body.id,
+        &batches,
+        20.0,
+        &mut || 0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    let second = db.relay_push_due(20.0).unwrap().remove(0);
+    assert_eq!(second.records.len(), 44);
+    assert_eq!(
+        second
+            .records
+            .iter()
+            .map(|r| r.1.counter())
+            .collect::<Vec<_>>(),
+        (257..=300).collect::<Vec<_>>()
+    );
+    crate::relay_push::push_once(
+        &mut db,
+        &record.body.id,
+        &batches,
+        20.0,
+        &mut || 0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        *batches.0.lock().unwrap(),
+        vec![
+            (1..=256).collect::<Vec<_>>(),
+            (257..=300).collect::<Vec<_>>()
+        ]
+    );
+    assert_eq!(count(&db, "relay_outbox"), 0);
+}
+
+#[test]
+fn held_removals_queue_only_when_released_and_discarded_holds_never_queue() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let admitter = kept_member(&mut db, &founder);
+    db.add_admitter(&founder, &admitter.public().to_string())
+        .unwrap();
+    attach(&mut db, &founder, &[RELAY]);
+    let member = iroh::SecretKey::generate();
+    let removed = removal(&db, &admitter, &member.public(), 1);
+    db.apply(&founder.public(), "birch", &removed, 11.0)
+        .unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 1);
+    let intro = network_introduction(&db.fleet().unwrap().unwrap(), &admitter, &member, 2, vec![]);
+    db.apply(&founder.public(), "birch", &intro, 12.0).unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 3);
+    assert!(
+        db.relay_push_due(20.0).unwrap()[0]
+            .records
+            .iter()
+            .any(|r| r.1 == removed)
+    );
+    let unknown = iroh::SecretKey::generate();
+    let leave = removal(&db, &unknown, &unknown.public(), 1);
+    db.apply(&founder.public(), "birch", &leave, 13.0).unwrap();
+    let code = db
+        .create_network_code(&founder, None, None, None, 14.0)
+        .unwrap()
+        .0;
+    network_ask(&mut db, &founder, &code, &unknown, "maple").unwrap();
+    db.admit_accept(&founder, "maple", 14.0).unwrap();
+    let due = db.relay_push_due(20.0).unwrap();
+    assert!(!due[0].records.iter().any(|r| r.1 == leave));
+    assert_eq!(count(&db, "relay_outbox"), 4);
+    db.forget().unwrap();
+    assert_eq!(count(&db, "relay_outbox"), 0);
+    assert_eq!(count(&db, "relay_push"), 0);
+}
+
+#[test]
+fn backoff_jitter_stays_in_range_and_saturates() {
+    let backoff = RelayBackoff::default();
+    for failures in [1, 2, 5, 10, 1000] {
+        let d = (2.0_f64 * 2.0_f64.powi((failures.min(1000) - 1) as i32)).min(600.0);
+        for jitter in [0.0, 0.25, 0.999_999] {
+            let actual = backoff.delay(failures, jitter);
+            assert!(
+                actual >= d / 2.0 && actual < d,
+                "{failures}: {actual} outside [{}, {d})",
+                d / 2.0
+            );
+        }
+    }
+    assert_eq!(backoff.delay(u64::MAX, 0.0), 300.0);
+}

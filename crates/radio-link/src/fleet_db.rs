@@ -30,7 +30,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -181,6 +181,57 @@ CREATE TABLE membership_records (
 ";
 
 pub const NETWORKS_OTHER_MAX: usize = 8;
+
+const SCHEMA_13: &str = "
+CREATE TABLE relay_outbox (
+    relay TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (relay, seq)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE relay_push (
+    relay TEXT PRIMARY KEY,
+    record_due INTEGER NOT NULL CHECK (record_due IN (0, 1)),
+    failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    next_at REAL NOT NULL DEFAULT 0
+) STRICT;
+";
+
+#[derive(Debug, Clone)]
+pub struct RelayPush {
+    pub relay: String,
+    pub record: Option<FleetRecord>,
+    pub records: Vec<(i64, SignedRecord)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RelayBackoff {
+    pub base_secs: f64,
+    pub cap_secs: f64,
+}
+impl Default for RelayBackoff {
+    fn default() -> Self {
+        Self {
+            base_secs: 2.0,
+            cap_secs: 600.0,
+        }
+    }
+}
+impl RelayBackoff {
+    pub fn delay(self, failures: u64, jitter: f64) -> f64 {
+        let mut delay = self.base_secs.min(self.cap_secs);
+        for _ in 1..failures {
+            if delay >= self.cap_secs {
+                break;
+            }
+            delay = if delay >= self.cap_secs / 2.0 {
+                self.cap_secs
+            } else {
+                delay * 2.0
+            };
+        }
+        delay * (0.5 + 0.5 * jitter)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -348,6 +399,9 @@ impl FleetDb {
         if !network_store(&self.conn)? {
             return Ok(vec![]);
         }
+        if !is_founder_store(&self.conn)? {
+            return Err("only the founder's store gives a relay history");
+        }
         let mut stmt = self
             .conn
             .prepare("SELECT record, held FROM membership_records ORDER BY seq")
@@ -397,15 +451,6 @@ impl FleetDb {
         let history: Vec<_> = ordered.into_iter().flatten().collect();
         let record = load_fleet(&self.conn)?.ok_or(READ)?;
         let founder = &record.body.founder;
-        let invited_by: Option<String> = self
-            .conn
-            .query_row("SELECT invited_by FROM local WHERE one = 1", [], |row| {
-                row.get(0)
-            })
-            .map_err(|_| READ)?;
-        if invited_by.is_some() {
-            return Err("only the founder's store gives a relay history");
-        }
         let incomplete: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM held h WHERE NOT EXISTS
              (SELECT 1 FROM membership_records m WHERE m.held = 1 AND m.signer = h.signer AND m.subject = h.subject))
@@ -452,6 +497,168 @@ impl FleetDb {
             return Err("the network's history no longer replays");
         }
         Ok(history)
+    }
+
+    /// Snapshots the first batch for each currently named relay that is due.
+    pub fn relay_push_due(&self, now: f64) -> Result<Vec<RelayPush>, &'static str> {
+        if !is_founder_store(&self.conn)? {
+            return Ok(vec![]);
+        }
+        let record = load_fleet(&self.conn)?.ok_or(READ)?;
+        let mut pushes = Vec::new();
+        for relay in &record.body.relays {
+            let due: Option<bool> = self
+                .conn
+                .query_row(
+                    "SELECT record_due FROM relay_push WHERE relay = ?1 AND next_at <= ?2",
+                    params![relay, now],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| READ)?;
+            let Some(record_due) = due else { continue };
+            let mut stmt = self.conn.prepare(
+                "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq WHERE o.relay = ?1 ORDER BY o.seq LIMIT 256",
+            ).map_err(|_| READ)?;
+            let rows = stmt
+                .query_map([relay], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| READ)?;
+            let mut records = Vec::new();
+            for row in rows {
+                let (seq, text) = row.map_err(|_| READ)?;
+                let signed = serde_json::from_str(&text).map_err(|_| READ)?;
+                records.push((seq, signed));
+            }
+            if record_due || !records.is_empty() {
+                pushes.push(RelayPush {
+                    relay: relay.clone(),
+                    record: record_due.then(|| record.clone()),
+                    records,
+                });
+            }
+        }
+        Ok(pushes)
+    }
+
+    /// Earliest retry with work remaining; idle rows never keep the worker awake.
+    pub fn relay_push_next_at(&self) -> Result<Option<f64>, &'static str> {
+        if !is_founder_store(&self.conn)? {
+            return Ok(None);
+        }
+        let record = load_fleet(&self.conn)?.ok_or(READ)?;
+        let mut next: Option<f64> = None;
+        for relay in &record.body.relays {
+            let at: Option<f64> = self.conn.query_row(
+                "SELECT next_at FROM relay_push p WHERE relay = ?1 AND (record_due = 1 OR EXISTS (SELECT 1 FROM relay_outbox o WHERE o.relay = p.relay))",
+                [relay], |row| row.get(0),
+            ).optional().map_err(|_| READ)?;
+            if let Some(at) = at {
+                next = Some(next.map_or(at, |old| old.min(at)));
+            }
+        }
+        Ok(next)
+    }
+
+    /// Acknowledge only work in the snapshot, retaining concurrently queued changes.
+    pub fn relay_push_done(
+        &mut self,
+        relay: &str,
+        sent: &RelayPush,
+        outcome: &crate::relay_client::PushOutcome,
+        now: f64,
+        jitter: f64,
+        backoff: RelayBackoff,
+    ) -> Result<(), &'static str> {
+        use crate::relay_client::{Fail, PutAnswer, RecordAnswer};
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if !is_founder_store(&tx)? {
+            return Ok(());
+        }
+        let current = load_fleet(&tx)?.ok_or(READ)?;
+        if sent.relay != relay || !current.body.relays.iter().any(|url| url == relay) {
+            return Ok(());
+        }
+        let mut progress = false;
+        let unregistered = matches!(
+            outcome.put,
+            Some(Ok(PutAnswer::NotRegistered) | Err(Fail::NotRegistered))
+        ) || matches!(outcome.post, Some(Err(Fail::NotRegistered)));
+        if unregistered {
+            progress |= tx
+                .execute("DELETE FROM relay_outbox WHERE relay = ?1", [relay])
+                .map_err(|_| WRITE)?
+                > 0;
+            progress |= tx
+                .execute(
+                    "UPDATE relay_push SET record_due = 0 WHERE relay = ?1 AND record_due = 1",
+                    [relay],
+                )
+                .map_err(|_| WRITE)?
+                > 0;
+        } else {
+            if matches!(
+                outcome.put,
+                Some(Ok(PutAnswer::Taken | PutAnswer::NotNewer))
+            ) && sent
+                .record
+                .as_ref()
+                .is_some_and(|record| record.body.version == current.body.version)
+            {
+                progress |= tx
+                    .execute(
+                        "UPDATE relay_push SET record_due = 0 WHERE relay = ?1 AND record_due = 1",
+                        [relay],
+                    )
+                    .map_err(|_| WRITE)?
+                    > 0;
+            }
+            if let Some(Ok(answers)) = &outcome.post
+                && answers.len() == sent.records.len()
+            {
+                for ((seq, _), answer) in sent.records.iter().zip(answers) {
+                    if matches!(answer, RecordAnswer::Applied | RecordAnswer::Already) {
+                        progress |= tx
+                            .execute(
+                                "DELETE FROM relay_outbox WHERE relay = ?1 AND seq = ?2",
+                                params![relay, seq],
+                            )
+                            .map_err(|_| WRITE)?
+                            > 0;
+                    }
+                }
+            }
+        }
+        if progress {
+            tx.execute(
+                "UPDATE relay_push SET failures = 0, next_at = ?2 WHERE relay = ?1",
+                params![relay, now],
+            )
+            .map_err(|_| WRITE)?;
+        } else {
+            let failures: Option<i64> = tx
+                .query_row(
+                    "SELECT failures FROM relay_push WHERE relay = ?1",
+                    [relay],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| READ)?;
+            if let Some(failures) = failures {
+                let failures = failures.saturating_add(1);
+                let next_at = now + backoff.delay(failures as u64, jitter);
+                tx.execute(
+                    "UPDATE relay_push SET failures = ?2, next_at = ?3 WHERE relay = ?1",
+                    params![relay, failures, next_at],
+                )
+                .map_err(|_| WRITE)?;
+            }
+        }
+        tx.commit().map_err(|_| WRITE)
     }
 
     pub fn networks(&self) -> Result<Vec<Network>, &'static str> {
@@ -2577,6 +2784,12 @@ fn apply_network_verdict(
                 }
             }
             if let Verdict::HeldRemoval { signer, .. } = verdict {
+                if is_founder_store(tx)? {
+                    let fleet = load_fleet(tx)?.ok_or(READ)?;
+                    for relay in &fleet.body.relays {
+                        tx.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE kind = 'removal' AND subject = ?2 AND signer = ?3 AND held = 1", params![relay, newcomer, signer]).map_err(|_| WRITE)?;
+                    }
+                }
                 tx.execute(
                     "UPDATE membership_records SET held = 0 WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
                     params![newcomer, signer],
@@ -2781,6 +2994,24 @@ fn next_founder_record(
 }
 
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
+    let old = load_fleet(conn)?.ok_or(READ)?;
+    if is_founder_store(conn)? {
+        for relay in &old.body.relays {
+            if !record.body.relays.contains(relay) {
+                conn.execute("DELETE FROM relay_outbox WHERE relay = ?1", [relay])
+                    .map_err(|_| WRITE)?;
+                conn.execute("DELETE FROM relay_push WHERE relay = ?1", [relay])
+                    .map_err(|_| WRITE)?;
+            }
+        }
+        for relay in &record.body.relays {
+            let existing = old.body.relays.contains(relay);
+            conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due", params![relay, existing]).map_err(|_| WRITE)?;
+            if !existing {
+                conn.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
+            }
+        }
+    }
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
         .map_err(|_| WRITE)?;
@@ -2805,6 +3036,17 @@ fn network_store(conn: &Connection) -> Result<bool, &'static str> {
         |r| r.get(0),
     )
     .map_err(|_| READ)
+}
+fn is_founder_store(conn: &Connection) -> Result<bool, &'static str> {
+    if !network_store(conn)? {
+        return Ok(false);
+    }
+    let invited_by: Option<String> = conn
+        .query_row("SELECT invited_by FROM local WHERE one = 1", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| READ)?;
+    Ok(invited_by.is_none())
 }
 fn join_view(
     tx: &Transaction<'_>,
@@ -2876,7 +3118,7 @@ fn join_view(
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM membership_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -2973,6 +3215,10 @@ fn store_tombstone(
 }
 fn drop_discarded_holds(tx: &Connection) -> Result<(), &'static str> {
     tx.execute(
+        "DELETE FROM relay_outbox WHERE seq IN (SELECT seq FROM membership_records WHERE held = 1 AND NOT EXISTS (SELECT 1 FROM held h WHERE h.signer = membership_records.signer AND h.subject = membership_records.subject))",
+        [],
+    ).map_err(|_| WRITE)?;
+    tx.execute(
         "DELETE FROM membership_records WHERE held = 1 AND NOT EXISTS (SELECT 1 FROM held h WHERE h.signer = membership_records.signer AND h.subject = membership_records.subject)",
         [],
     ).map_err(|_| WRITE)?;
@@ -3002,6 +3248,22 @@ fn keep_record(
         "INSERT INTO membership_records (signer, counter, subject, kind, held, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![record.signer(), i64::try_from(record.counter()).map_err(|_| WRITE)?, subject, kind, held, serde_json::to_string(record).map_err(|_| WRITE)?],
     ).map_err(|_| WRITE)?;
+    let seq = tx.last_insert_rowid();
+    if !held && is_founder_store(tx)? {
+        let fleet = load_fleet(tx)?.ok_or(READ)?;
+        for relay in &fleet.body.relays {
+            tx.execute(
+                "INSERT OR IGNORE INTO relay_outbox (relay, seq) VALUES (?1, ?2)",
+                params![relay, seq],
+            )
+            .map_err(|_| WRITE)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO relay_push (relay, record_due) VALUES (?1, 0)",
+                [relay],
+            )
+            .map_err(|_| WRITE)?;
+        }
+    }
     Ok(())
 }
 
@@ -3101,7 +3363,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=11 => {}
+        3..=12 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3135,6 +3397,20 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 12 {
         tx.execute_batch(SCHEMA_12).map_err(|_| WRITE)?;
+    }
+    if version < 13 {
+        tx.execute_batch(SCHEMA_13).map_err(|_| WRITE)?;
+        if is_founder_store(&tx)? {
+            let record = load_fleet(&tx)?.ok_or(READ)?;
+            for relay in &record.body.relays {
+                tx.execute(
+                    "INSERT INTO relay_push (relay, record_due) VALUES (?1, 1)",
+                    [relay],
+                )
+                .map_err(|_| WRITE)?;
+                tx.execute("INSERT INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
+            }
+        }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

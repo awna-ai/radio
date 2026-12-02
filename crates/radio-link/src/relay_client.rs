@@ -29,6 +29,105 @@ pub trait RelayTransport: Send + Sync {
     ) -> Result<(u16, Vec<u8>), &'static str>;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PutAnswer {
+    Taken,
+    NotNewer,
+    NotRegistered,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordAnswer {
+    Applied,
+    Already,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fail {
+    Unreachable,
+    NotRegistered,
+}
+
+#[derive(Default, Debug)]
+pub struct PushOutcome {
+    pub put: Option<Result<PutAnswer, Fail>>,
+    pub post: Option<Result<Vec<RecordAnswer>, Fail>>,
+}
+
+pub fn post_records(
+    transport: &dyn RelayTransport,
+    url: &str,
+    network: &str,
+    records: &[SignedRecord],
+) -> Result<Vec<RecordAnswer>, Fail> {
+    debug_assert!(records.len() <= 256, "too many records");
+    if records.len() > 256 || !crate::wire::hex64(network) {
+        return Err(Fail::Unreachable);
+    }
+    #[derive(serde::Serialize)]
+    struct Records<'a> {
+        records: &'a [SignedRecord],
+    }
+    #[derive(serde::Deserialize)]
+    struct Answers {
+        results: Vec<String>,
+    }
+    let request = serde_json::to_vec(&Records { records }).map_err(|_| Fail::Unreachable)?;
+    if request.len() > REQUEST_BYTES_MAX {
+        return Err(Fail::Unreachable);
+    }
+    let endpoint = format!(
+        "{}/radio/v1/networks/{network}/records",
+        url.strip_suffix('/').unwrap_or(url)
+    );
+    let (status, body) = transport
+        .send(RelayMethod::Post, &endpoint, request)
+        .map_err(|_| Fail::Unreachable)?;
+    if status == 404 {
+        return Err(Fail::NotRegistered);
+    }
+    if status != 200 || body.len() > RELAY_ANSWER_MAX {
+        return Err(Fail::Unreachable);
+    }
+    let answers: Answers = serde_json::from_slice(&body).map_err(|_| Fail::Unreachable)?;
+    if answers.results.len() != records.len() {
+        return Err(Fail::Unreachable);
+    }
+    answers
+        .results
+        .iter()
+        .map(|answer| match answer.as_str() {
+            "applied" => Ok(RecordAnswer::Applied),
+            "already" => Ok(RecordAnswer::Already),
+            phrase if phrase.starts_with("refused: ") => Ok(RecordAnswer::Refused),
+            _ => Err(Fail::Unreachable),
+        })
+        .collect()
+}
+
+pub fn put_record(
+    transport: &dyn RelayTransport,
+    url: &str,
+    record: &FleetRecord,
+) -> Result<PutAnswer, Fail> {
+    let (status, body) = update_request(transport, url, record).map_err(|_| Fail::Unreachable)?;
+    match status {
+        400 => Ok(PutAnswer::NotNewer),
+        404 => Ok(PutAnswer::NotRegistered),
+        200 if body.len() <= RELAY_ANSWER_MAX => {
+            let answer: Registration =
+                serde_json::from_slice(&body).map_err(|_| Fail::Unreachable)?;
+            Ok(if answer.registered {
+                PutAnswer::Taken
+            } else {
+                PutAnswer::NotRegistered
+            })
+        }
+        _ => Err(Fail::Unreachable),
+    }
+}
+
 pub struct HttpsTransport;
 impl RelayTransport for HttpsTransport {
     fn send(
@@ -71,7 +170,7 @@ fn http_client() -> Result<reqwest::Client, &'static str> {
         .map_err(|_| UNREACHABLE)
 }
 
-async fn send_http(
+pub(crate) async fn send_http(
     method: RelayMethod,
     url: &str,
     body: Vec<u8>,
@@ -162,22 +261,31 @@ pub fn register(
     })
 }
 
-pub fn update(
+#[derive(serde::Deserialize)]
+struct Registration {
+    registered: bool,
+}
+
+fn update_request(
     transport: &dyn RelayTransport,
     url: &str,
     record: &FleetRecord,
-) -> Result<bool, &'static str> {
-    #[derive(serde::Deserialize)]
-    struct Registration {
-        registered: bool,
-    }
+) -> Result<(u16, Vec<u8>), &'static str> {
     let body = serde_json::to_vec(record).map_err(|_| "the relay refused the record")?;
     let endpoint = format!(
         "{}/radio/v1/networks/{}",
         url.strip_suffix('/').unwrap_or(url),
         record.body.id
     );
-    let (status, body) = transport.send(RelayMethod::Put, &endpoint, body)?;
+    transport.send(RelayMethod::Put, &endpoint, body)
+}
+
+pub fn update(
+    transport: &dyn RelayTransport,
+    url: &str,
+    record: &FleetRecord,
+) -> Result<bool, &'static str> {
+    let (status, body) = update_request(transport, url, record)?;
     if status == 404 {
         return Ok(false);
     }

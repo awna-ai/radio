@@ -16,6 +16,7 @@ pub mod network_rule;
 pub mod node;
 mod peers;
 pub mod relay_client;
+pub mod relay_push;
 pub use peers::{KeptPeer, KeptState};
 pub mod sim;
 pub mod status;
@@ -33,3 +34,6 @@ pub(crate) mod relay_ws;
 pub(crate) mod relay_http;
 #[cfg(feature = "relay")]
 pub(crate) mod relay_tls;
+
+#[cfg(test)]
+mod relay_test_support;

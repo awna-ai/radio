@@ -350,6 +350,7 @@ once across all networks (`too many relay changes at once; try again`). A relay 
 another change, an admitter change, leave and forget for that network with
 `a relay change for this network is still running`, after their network-row checks.
 Leaving or forgetting tells no relay; remove its relays first.
+Membership changes reach the network's relays from the founder's computer, retried until taken.
 
 `network_list` lists the networks; `network_scope_set` re-marks any non-personal network in the index
 internal or external; an unknown id answers `no such network`. The personal

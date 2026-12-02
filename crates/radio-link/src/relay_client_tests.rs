@@ -1,4 +1,5 @@
 use super::*;
+use crate::relay_test_support::LoopbackTransport;
 use crate::{fleet, membership};
 use std::sync::Mutex;
 const URL: &str = "https://relay.example/base/";
@@ -174,24 +175,6 @@ fn real_transport_refuses_plain_http_before_connecting() {
     );
 }
 
-struct LoopbackTransport {
-    addr: std::net::SocketAddr,
-}
-impl RelayTransport for LoopbackTransport {
-    fn send(
-        &self,
-        method: RelayMethod,
-        url: &str,
-        body: Vec<u8>,
-    ) -> Result<(u16, Vec<u8>), &'static str> {
-        let url = url.replacen("https://relay.example", &format!("http://{}", self.addr), 1);
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(send_http(method, &url, body))
-    }
-}
 fn local_answer(oversized: bool) {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -489,4 +472,161 @@ async fn answer_reader_caps_bodies_at_exact_limit() {
             assert_eq!(result.unwrap().len(), length);
         }
     }
+}
+
+#[test]
+fn push_post_parses_fixed_kinds_and_builds_records_request() {
+    let record = record();
+    let key = iroh::SecretKey::generate();
+    let entry = membership::sign(
+        membership::RecordBody::Removal {
+            fleet: record.body.id.clone(),
+            signer: key.public().to_string(),
+            counter: 1,
+            subject: key.public().to_string(),
+        },
+        &key,
+    );
+    let entries = vec![entry; 3];
+    let transport = Answer::new(
+        200,
+        br#"{"results":["applied","already","refused: private relay words"]}"#,
+    );
+    assert_eq!(
+        post_records(&transport, URL, &record.body.id, &entries),
+        Ok(vec![
+            RecordAnswer::Applied,
+            RecordAnswer::Already,
+            RecordAnswer::Refused
+        ])
+    );
+    let calls = transport.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(calls[0].0, RelayMethod::Post));
+    assert_eq!(
+        calls[0].1,
+        format!(
+            "https://relay.example/base/radio/v1/networks/{}/records",
+            record.body.id
+        )
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&calls[0].2).unwrap(),
+        serde_json::json!({"records": entries})
+    );
+}
+
+#[test]
+fn push_post_retries_invalid_answers_without_losing_records() {
+    for (status, body, expected) in [
+        (
+            200,
+            br#"{"results":["applied"]}"#.as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (
+            200,
+            br#"{"results":["private relay words"]}"#.as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (200, b"not json".as_slice(), Err(Fail::Unreachable)),
+        (
+            404,
+            b"private relay words".as_slice(),
+            Err(Fail::NotRegistered),
+        ),
+        (
+            429,
+            b"private relay words".as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (
+            500,
+            b"private relay words".as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (200, br#"{"results":[]}"#.as_slice(), Ok(vec![])),
+    ] {
+        assert_eq!(
+            post_records(&Answer::new(status, body), URL, &record().body.id, &[]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn push_put_maps_version_and_registration_answers() {
+    let record = record();
+    for (status, body, expected) in [
+        (
+            200,
+            br#"{"registered":true}"#.as_slice(),
+            Ok(PutAnswer::Taken),
+        ),
+        (
+            200,
+            br#"{"registered":false}"#.as_slice(),
+            Ok(PutAnswer::NotRegistered),
+        ),
+        (
+            400,
+            b"private relay words".as_slice(),
+            Ok(PutAnswer::NotNewer),
+        ),
+        (
+            404,
+            b"private relay words".as_slice(),
+            Ok(PutAnswer::NotRegistered),
+        ),
+        (
+            429,
+            b"private relay words".as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (
+            500,
+            b"private relay words".as_slice(),
+            Err(Fail::Unreachable),
+        ),
+        (200, b"not json".as_slice(), Err(Fail::Unreachable)),
+        (
+            201,
+            br#"{"registered":true}"#.as_slice(),
+            Err(Fail::Unreachable),
+        ),
+    ] {
+        let transport = Answer::new(status, body);
+        assert_eq!(put_record(&transport, URL, &record), expected);
+        let calls = transport.calls.lock().unwrap();
+        assert!(matches!(calls[0].0, RelayMethod::Put));
+        assert_eq!(
+            calls[0].1,
+            format!(
+                "https://relay.example/base/radio/v1/networks/{}",
+                record.body.id
+            )
+        );
+        assert_eq!(
+            serde_json::from_slice::<fleet::FleetRecord>(&calls[0].2).unwrap(),
+            record
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "too many records")]
+fn push_post_rejects_batches_over_the_record_cap() {
+    let record = record();
+    let key = iroh::SecretKey::generate();
+    let entry = membership::sign(
+        membership::RecordBody::Removal {
+            fleet: record.body.id.clone(),
+            signer: key.public().to_string(),
+            counter: 1,
+            subject: key.public().to_string(),
+        },
+        &key,
+    );
+    let _ = post_records(&NoSend, URL, &record.body.id, &vec![entry; 257]);
 }

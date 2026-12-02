@@ -304,7 +304,10 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
             .with_log(log)
             .start_link_now()
             .serve();
-        return Ok(());
+        // The signal thread ends the process after logging the stop.
+        loop {
+            std::thread::park();
+        }
     }
     let failed = |message| (1, format!("radio: {message}"));
     let paths = Paths::new(&home).map_err(failed)?;
