@@ -150,7 +150,7 @@ this section is how to use it.
 
 | At a glance | Value |
 | --- | --- |
-| Runs on | macOS, under the person's own login (a launch agent) |
+| Runs on | macOS, under the person's own login (a launch agent); Debian 13 Linux as a systemd user service, still being checked ([On Debian Linux](#on-debian-linux)) |
 | Socket | `~/.local/state/radio/radio.sock`; only the person's own processes can connect |
 | Framing | one connection, one line of JSON in, one line of JSON out; every request carries `"v": 1` and an `op` |
 | Room post | `body` at most 4 KiB |
@@ -223,11 +223,11 @@ what's already there:
 | `0` | done |
 | `1` | failed (the message says what's running) |
 | `2` | a bad argument (for example an uppercase app name, or a handler that isn't an executable file) |
-| `3` | no GUI session for this user |
+| `3` | no GUI session for this user (on Linux: no user service manager for this user) |
 | `4` | installed, but the older rooms were not brought in (keep your store and name it again next time) |
 
 To remove your app, run `radio uninstall --app <name>`. Radio stays while any other app still
-uses it. When the last app leaves, Radio stops and its launch agent, binaries, socket and lock
+uses it. When the last app leaves, Radio stops and its launch agent (on Linux, its user service), binaries, socket and lock
 files are removed (the socket and its lock only when no copy of Radio is still running there);
 the person's data is kept: rooms, Radio's logs and connection list, the network's records and this
 computer's key, so the computer stays in its network. To retire a computer, run
@@ -236,6 +236,31 @@ computer's key, so the computer stays in its network. To retire a computer, run
 `radio status` prints the running version, the apps that use it, and whether it answers. It exits
 `1` when nothing is installed, or when Radio is installed but doesn't answer with the
 version it recorded (stopped, or not started yet).
+
+#### On Debian Linux
+
+On Debian 13, Radio installs as a systemd user service in place of a launch agent. It builds there
+and its tests pass on x86_64; a first run under a real systemd user manager is still being checked.
+Everything else in this section is the same on Linux: the commands, the socket, the log and the files
+under `~/.local/state/radio`.
+
+- **Build it from source.** There is no ready-built Linux download yet. Install stable Rust (with
+  `rustup`) and a C compiler (`sudo apt install build-essential`), then run
+  `cargo build --release -p radio`.
+- **Install it the same way.** `radio install` writes `~/.config/systemd/user/ai.awna.radio.service`
+  and runs `systemctl --user enable --now` on it; when the last app leaves, `radio uninstall` disables
+  it and removes it. Exit `3` with `no user service manager for this user` means `systemctl --user`
+  could not reach a systemd user manager for the account: none is running, or the shell has no way to
+  reach it, as after `su`.
+- **Keep it running when nobody is logged in.** systemd starts a person's user services at their
+  first login and stops them after their last session ends. On a computer that should keep Radio
+  running with no one logged in, such as a server, run `loginctl enable-linger` once (an administrator
+  can do it for another account with `sudo loginctl enable-linger <user>`). Radio then takes
+  connections from your other computers and runs your apps' handlers with no one at the computer, and
+  every other user service of that account starts at boot too.
+- **Leave its keys out of your backups.** On a Mac, Radio keeps this computer's keys in
+  `~/.config/radio` out of Time Machine. Linux has no common way to do that, so leave that folder out
+  of your own backup: anyone holding a copy of those keys can speak as this computer.
 
 ### 3. Talk to it
 
@@ -762,12 +787,16 @@ connections: check that Radio is running first.
 
 | | Today |
 | --- | --- |
-| **Runs on** | Mac |
+| **Runs on** | Mac · Debian 13 Linux, built from source (its tests pass there; running it as a service is still being checked) |
 | **Built** | Rooms, posts and status lines · the shared install and upgrade · group discussions that any app can start, with a time limit if they want one · a ready-built download · a command for every step · a log to read when something goes wrong |
 | **Being built** | Linking your computers: pairing, files and app messages already work between computers that can reach each other; the rest is as [Across your computers](#across-your-computers-coming) describes |
 
 ## Working on Radio itself
 
-Start with [.ai/PROJECT.md](.ai/PROJECT.md). Every check runs with `bash scripts/ci-local.sh`.
+Start with [.ai/PROJECT.md](.ai/PROJECT.md). Every check runs with `bash scripts/ci-local.sh`, on macOS
+and on Debian 13. On Linux, keep the checkout under folders that only you can write: Radio refuses a
+handler or a rooms store inside a folder others can write to, so many tests fail when a folder above
+the checkout is group-writable. A `umask` of `022` keeps new folders that way, but it doesn't change
+folders that already exist.
 
 MIT licensed.
