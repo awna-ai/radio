@@ -129,8 +129,10 @@ has link 'cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked --
 
 # Relay sources, their wire helper and feature manifest select feature-enabled checks.
 for path in crates/radio-relay/src/main.rs crates/radio-link/src/relay.rs crates/radio-link/src/relay_tests.rs \
-    crates/radio-link/src/wire.rs crates/radio-link/Cargo.toml; do
+    crates/radio-link/src/wire.rs crates/radio-link/Cargo.toml \
+    crates/radio-link/src/endpoint.rs crates/radio-link/src/link.rs crates/radio-link/tests/relay_only.rs; do
     reset
+    mkdir -p "$(dirname "$repo/$path")"
     case "$path" in
         *.toml) printf '# touched\n' >> "$repo/$path" ;;
         *) printf '// touched\n' >> "$repo/$path" ;;

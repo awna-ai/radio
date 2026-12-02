@@ -16,11 +16,7 @@ use iroh::{
 
 use tokio::time::Instant;
 
-use crate::{
-    endpoint::{ALPN, GOSSIP_ALPN, JOIN_ALPN},
-    fleet_db::FleetDb,
-    link::REFUSED,
-};
+use crate::{endpoint::Alpns, fleet_db::FleetDb, link::REFUSED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -190,6 +186,7 @@ struct Live {
 }
 
 pub struct Gate {
+    pub(crate) alpns: Alpns,
     pub(crate) admission: Arc<dyn Admission>,
     pub(crate) limits: Limits,
     pub(crate) messages: Arc<crate::handler::Messages>,
@@ -351,6 +348,7 @@ impl Gate {
             .status_file()
             .map(|path| crate::status::Status::new(path, admission.clone()));
         Self {
+            alpns: Alpns::PERSONAL,
             status,
             admission,
             messages: Arc::new(crate::handler::Messages::new(handlers)),
@@ -359,6 +357,11 @@ impl Gate {
             live: Mutex::new(Vec::new()),
             files: Arc::new(Mutex::new(Files::default())),
         }
+    }
+
+    pub fn with_alpns(mut self, alpns: Alpns) -> Self {
+        self.alpns = alpns;
+        self
     }
 
     fn audited_member(&self, key: &EndpointId, standing: Standing) -> bool {
@@ -375,7 +378,7 @@ impl Gate {
     }
 
     fn member_protocol(&self, alpn: &[u8], key: &EndpointId, standing: Standing) -> bool {
-        (alpn == ALPN || alpn == GOSSIP_ALPN) && self.audited_member(key, standing)
+        (alpn == self.alpns.main || alpn == self.alpns.gossip) && self.audited_member(key, standing)
     }
 
     /// Release the admission lock before calling this, as for `close_key`.
@@ -463,8 +466,9 @@ impl Gate {
 impl EndpointHooks for Gate {
     async fn before_connect(&self, remote: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
         let standing = self.admission.standing(&remote.id);
-        if ((alpn == ALPN || alpn == GOSSIP_ALPN) && standing == Standing::Accepted)
-            || (alpn == JOIN_ALPN && standing != Standing::Refused)
+        if ((alpn == self.alpns.main || alpn == self.alpns.gossip)
+            && standing == Standing::Accepted)
+            || (alpn == self.alpns.join && standing != Standing::Refused)
         {
             BeforeConnectOutcome::Accept
         } else {
@@ -482,7 +486,7 @@ impl EndpointHooks for Gate {
         let standing = self.admission.standing(&key);
         let join = match conn.alpn() {
             alpn if self.member_protocol(alpn, &key, standing) => false,
-            JOIN_ALPN if self.join_allowed(&key, conn.side()) => true,
+            alpn if alpn == self.alpns.join && self.join_allowed(&key, conn.side()) => true,
             _ => return refuse(),
         };
         live.retain(|entry| {

@@ -2,7 +2,7 @@ use crate::{
     EndpointId, SecretKey,
     admit::{Admission, Gate, Limits, Standing},
     computer_record::ComputerRecord,
-    endpoint::{self, ALPN, GOSSIP_ALPN, JOIN_ALPN},
+    endpoint::{self, Reach},
     frame::{self, CONTROL_CAP},
     handler::{Envelope, Handlers, Messages, Ran, Reply, valid_reply},
     membership::SignedRecord,
@@ -10,7 +10,7 @@ use crate::{
     wire::{self, Answer, Hello, LINK_MAJOR, LINK_MINOR, Protocol, Request},
 };
 use iroh::{
-    Endpoint, EndpointAddr, TransportAddr,
+    Endpoint,
     endpoint::{Connection, RecvStream, SendStream},
 };
 use std::{net::SocketAddr, sync::Arc};
@@ -64,6 +64,7 @@ pub enum Event {
 pub struct Link {
     topic: Arc<crate::fleet_topic::FleetTopic>,
     endpoint: Endpoint,
+    reach: Reach,
     gate: Arc<Gate>,
     local: Local,
     messages: Arc<Messages>,
@@ -79,18 +80,63 @@ impl Link {
         local: Local,
         handlers: Arc<dyn Handlers>,
     ) -> Result<Self, &'static str> {
+        Self::bind_reach(
+            key,
+            Reach::Personal(addrs.to_vec()),
+            admission,
+            limits,
+            local,
+            handlers,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn bind_network(
+        key: SecretKey,
+        relays: &[iroh::RelayUrl],
+        direct: Option<Vec<SocketAddr>>,
+        admission: Arc<dyn Admission>,
+        limits: Limits,
+        local: Local,
+        handlers: Arc<dyn Handlers>,
+    ) -> Result<Self, &'static str> {
+        Self::bind_reach(
+            key,
+            Reach::Network {
+                relays: relays.to_vec(),
+                direct,
+            },
+            admission,
+            limits,
+            local,
+            handlers,
+        )
+        .await
+    }
+
+    async fn bind_reach(
+        key: SecretKey,
+        reach: Reach,
+        admission: Arc<dyn Admission>,
+        limits: Limits,
+        local: Local,
+        handlers: Arc<dyn Handlers>,
+    ) -> Result<Self, &'static str> {
         if !wire::member_name(&local.name) {
             return Err("the computer's name is not usable");
         }
         if !wire::hex64(&local.sha) {
             return Err("the build's hash is not usable");
         }
-        let gate = Arc::new(Gate::with_handlers(admission, limits, handlers));
+        let gate =
+            Arc::new(Gate::with_handlers(admission, limits, handlers).with_alpns(reach.alpns()));
         let messages = gate.messages.clone();
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
-        let endpoint = endpoint::bind_with_lookup(key, addrs, gate.clone(), lookup.clone()).await?;
+        let endpoint =
+            endpoint::bind_with_lookup(key, &reach, gate.clone(), lookup.clone()).await?;
         let gossip = iroh_gossip::Gossip::builder()
-            .alpn(GOSSIP_ALPN)
+            .alpn(gate.alpns.gossip)
             .max_message_size(crate::topic::TOPIC_MESSAGE_MAX)
             .spawn(endpoint.clone());
         let topic = Arc::new(crate::fleet_topic::FleetTopic::new(gossip, lookup));
@@ -101,6 +147,7 @@ impl Link {
         let peers = Peers::new(
             LinkConnector {
                 endpoint: endpoint.clone(),
+                reach: reach.clone(),
                 gate: gate.clone(),
             },
             gate.limits.clone(),
@@ -110,6 +157,7 @@ impl Link {
             topic,
             peers,
             endpoint,
+            reach,
             gate,
             local,
             messages,
@@ -150,7 +198,16 @@ impl Link {
     }
 
     pub fn addrs(&self) -> Vec<SocketAddr> {
-        self.endpoint.bound_sockets()
+        if self.reach.relay_only() {
+            Vec::new()
+        } else {
+            self.endpoint.bound_sockets()
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     pub fn serve(&self, events: mpsc::Sender<Event>) -> JoinHandle<()> {
@@ -181,13 +238,13 @@ impl Link {
                             let result = timeout(gate.limits.handshake, accepting).await;
                             drop(permit);
                             let Ok(Ok(connection)) = result else { return };
-                            if connection.alpn() == GOSSIP_ALPN {
+                            if connection.alpn() == gate.alpns.gossip {
                                 if gate.admission.standing(&connection.remote_id()) != Standing::Accepted {
                                     connection.close(REFUSED.into(), &[]);
                                     return;
                                 }
                                 let _ = gossip.handle_connection(connection).await;
-                            } else if connection.alpn() == JOIN_ALPN {
+                            } else if connection.alpn() == gate.alpns.join {
                                 let Some(deadline) = gate.join_deadline(&connection) else { return };
                                 let weak = connection.weak_handle();
                                 let permit = tokio::select! {
@@ -231,7 +288,7 @@ impl Link {
     }
 
     pub async fn dial(&self, peer: EndpointId, addrs: &[SocketAddr]) -> Result<Peer, &'static str> {
-        let connection = dial(&self.endpoint, &self.gate, peer, addrs).await?;
+        let connection = dial(&self.endpoint, &self.gate, &self.reach, peer, addrs).await?;
         Ok(Peer {
             connection,
             gate: self.gate.clone(),
@@ -268,10 +325,7 @@ impl Link {
         if self.gate.admission.standing(&id) != Standing::Accepted {
             return Err("the computer is not let in");
         }
-        if addrs.is_empty() {
-            return Err(endpoint::NO_ADDRESS);
-        }
-        let addrs = endpoint::usable(addrs)?;
+        let addrs = self.reach.peer_addrs(addrs)?;
         let (connection, guard) = self.peers.get(id, Some(addrs)).await?;
         Ok(Peer {
             connection,
@@ -317,14 +371,10 @@ impl Link {
         if self.gate.admission.standing(&peer) == Standing::Refused {
             return Err("the computer is not let in");
         }
-        if addrs.is_empty() {
-            return Err(endpoint::NO_ADDRESS);
-        }
-        let addrs = endpoint::usable(addrs)?;
-        let addr = EndpointAddr::from_parts(peer, addrs.into_iter().map(TransportAddr::Ip));
+        let addr = self.reach.peer_addr(peer, addrs)?;
         timeout(
             self.gate.limits.dial,
-            self.endpoint.connect(addr, JOIN_ALPN),
+            self.endpoint.connect(addr, self.gate.alpns.join),
         )
         .await
         .map_err(|_| "the computer could not be reached")?
@@ -367,18 +417,15 @@ impl Link {
 async fn dial(
     endpoint: &Endpoint,
     gate: &Arc<Gate>,
+    reach: &Reach,
     peer: EndpointId,
     addrs: &[SocketAddr],
 ) -> Result<Connection, &'static str> {
     if gate.admission.standing(&peer) != Standing::Accepted {
         return Err("the computer is not let in");
     }
-    if addrs.is_empty() {
-        return Err(endpoint::NO_ADDRESS);
-    }
-    let addrs = endpoint::usable(addrs)?;
-    let addr = EndpointAddr::from_parts(peer, addrs.into_iter().map(TransportAddr::Ip));
-    timeout(gate.limits.dial, endpoint.connect(addr, ALPN))
+    let addr = reach.peer_addr(peer, addrs)?;
+    timeout(gate.limits.dial, endpoint.connect(addr, gate.alpns.main))
         .await
         .map_err(|_| "the computer could not be reached")?
         .map_err(|_| "the computer could not be reached")
@@ -386,6 +433,7 @@ async fn dial(
 
 pub(crate) struct LinkConnector {
     endpoint: Endpoint,
+    reach: Reach,
     gate: Arc<Gate>,
 }
 
@@ -401,7 +449,7 @@ impl Connector for LinkConnector {
             return Err("the computer is not let in");
         }
         let addrs = addrs.unwrap_or_else(|| self.gate.admission.addrs(&id));
-        let connection = dial(&self.endpoint, &self.gate, id, &addrs).await?;
+        let connection = dial(&self.endpoint, &self.gate, &self.reach, id, &addrs).await?;
         if let Some(addr) = crate::status::direct_addr(&connection) {
             self.gate.admission.used(&id, addr);
         }

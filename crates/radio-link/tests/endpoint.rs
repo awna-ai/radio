@@ -141,3 +141,73 @@ async fn bind_without_addresses_names_the_missing_setting() {
         Some(endpoint::NO_OWN_ADDRESS)
     );
 }
+
+#[tokio::test]
+async fn network_reach_is_bounded_and_direct_addresses_are_checked() {
+    let relay: iroh::RelayUrl = "http://relay.example".parse().unwrap();
+    for (relays, direct, expected) in [
+        (vec![], None, endpoint::NO_RELAY),
+        (vec![relay.clone(); 9], None, endpoint::TOO_MANY_RELAYS),
+        (
+            vec![relay.clone()],
+            Some(vec!["127.0.0.1:7341".parse().unwrap()]),
+            endpoint::NETWORK_PORT,
+        ),
+        (vec![relay.clone()], Some(vec![]), endpoint::NO_OWN_ADDRESS),
+    ] {
+        assert_eq!(
+            endpoint::bind_network(SecretKey::generate(), &relays, direct, gate())
+                .await
+                .err(),
+            Some(expected)
+        );
+    }
+    for addrs in [
+        vec!["0.0.0.0:0"],
+        vec!["[::]:0"],
+        vec!["224.0.0.1:0"],
+        vec!["255.255.255.255:0"],
+        vec!["[ff02::1]:0"],
+        vec!["[::ffff:0.0.0.0]:0"],
+        vec!["127.0.0.1:1000", "127.0.0.2:1000"],
+        vec!["127.0.0.1:1000", "[::1]:1001"],
+        vec!["127.0.0.1:0", "0.0.0.0:0"],
+    ] {
+        assert_eq!(
+            endpoint::bind_network(
+                SecretKey::generate(),
+                std::slice::from_ref(&relay),
+                Some(
+                    addrs
+                        .into_iter()
+                        .map(|addr| addr.parse().unwrap())
+                        .collect()
+                ),
+                gate()
+            )
+            .await
+            .err(),
+            Some("the link address is not usable")
+        );
+    }
+}
+
+#[tokio::test]
+async fn network_without_direct_binds_only_loopback() {
+    let endpoint = endpoint::bind_network(
+        SecretKey::generate(),
+        &["http://relay.example".parse().unwrap()],
+        None,
+        gate(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(endpoint.bound_sockets().len(), 1);
+    assert!(
+        endpoint
+            .bound_sockets()
+            .iter()
+            .all(|addr| addr.ip() == std::net::Ipv4Addr::LOCALHOST)
+    );
+    endpoint.close().await;
+}

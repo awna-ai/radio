@@ -1,4 +1,5 @@
 use super::*;
+use crate::endpoint::{ALPN, JOIN_ALPN};
 
 #[test]
 fn defaults_bound_connections_and_deadlines() {
@@ -399,4 +400,29 @@ fn waiting_requests_pass_the_join_rule_without_open_codes() {
     drop(gate);
     drop(db);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[tokio::test]
+async fn protocol_sets_never_cross_the_gate() {
+    use crate::endpoint::Alpns;
+    let remote = EndpointAddr::from(iroh::SecretKey::generate().public());
+    for own in [Alpns::PERSONAL, Alpns::NETWORK] {
+        for standing in [Standing::Accepted, Standing::Unknown, Standing::Refused] {
+            let gate = Gate::new(Arc::new(Book(standing)), Limits::default()).with_alpns(own);
+            for set in [Alpns::PERSONAL, Alpns::NETWORK] {
+                for alpn in [set.main, set.gossip, set.join] {
+                    let member = set == own && alpn != own.join && standing == Standing::Accepted;
+                    assert_eq!(gate.member_protocol(alpn, &remote.id, standing), member);
+                    let join = set == own && alpn == own.join && standing != Standing::Refused;
+                    assert_eq!(
+                        matches!(
+                            gate.before_connect(&remote, alpn).await,
+                            BeforeConnectOutcome::Accept
+                        ),
+                        member || join
+                    );
+                }
+            }
+        }
+    }
 }

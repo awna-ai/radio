@@ -131,7 +131,10 @@ daemon endpoints and network computer-record exchange remain unbuilt. The librar
 A network record now names at most 8 relays, each an `https://` relay name by the join code’s
 rule, with no duplicates. Only the founder may change them; a recovery-signed record keeps them
 unchanged, and the personal network has none. A network's join codes carry its record's relays as hints;
-relay use remains unbuilt.
+the link library now builds a separate network endpoint with only loopback UDP sockets when direct
+connections are off. It uses only that network's relays and its three network protocols, and reports
+no IP address through the link's address list. The personal endpoint keeps its separate protocols
+and direct transport. The daemon does not start network endpoints yet; that is a later step.
 The relay gate is built, with marks per computer in the index store's `known_relays` table.
 It refuses a network code naming any unmarked relay before the personal-code parser runs.
 The gate is keyed on the relay URL, never the network's scope.
@@ -757,6 +760,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
+| The transport's path probing may tell a peer through a relay the network endpoint's loopback socket (`127.0.0.1:<port>`) | Loopback identifies nothing off this machine; the link reports no address when direct connections are off | Maintainers | Changes to the transport's probing or address reporting |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
 | Rooms bound to the personal network stay read only after it is left, and no op deletes them | A personal leave already ends that computer's fleet; the rooms are kept rather than lost. | leave step, 2026-11-23 | When the personal network gets its own forget. |
 | A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |

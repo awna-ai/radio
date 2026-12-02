@@ -1017,3 +1017,77 @@ async fn peer_fetch_requires_the_requested_key_and_a_valid_signature() {
     bounded(a.close()).await;
     bounded(b.close()).await;
 }
+
+#[tokio::test]
+async fn personal_and_network_protocols_are_isolated_on_the_wire() {
+    use radio_link::{
+        admit::Gate,
+        endpoint::{self, Alpns},
+    };
+    let key = SecretKey::generate();
+    let book = Book::new();
+    book.set(key.public(), Standing::Accepted);
+    book.set_join(true);
+    for (network, foreign) in [(true, Alpns::PERSONAL), (false, Alpns::NETWORK)] {
+        let gate = Arc::new(Gate::new(book.clone(), Limits::default()));
+        let server = if network {
+            endpoint::bind_network(
+                SecretKey::generate(),
+                &["http://relay.example".parse().unwrap()],
+                Some(vec!["127.0.0.1:0".parse().unwrap()]),
+                gate,
+            )
+            .await
+            .unwrap()
+        } else {
+            endpoint::bind(
+                SecretKey::generate(),
+                &["127.0.0.1:0".parse().unwrap()],
+                gate,
+            )
+            .await
+            .unwrap()
+        };
+        // Its own hook permits the attempted protocols, so refusal must come from the server.
+        let client = if network {
+            endpoint::bind(
+                key.clone(),
+                &["127.0.0.1:0".parse().unwrap()],
+                Arc::new(Gate::new(book.clone(), Limits::default())),
+            )
+            .await
+            .unwrap()
+        } else {
+            endpoint::bind_network(
+                key.clone(),
+                &["http://relay.example".parse().unwrap()],
+                Some(vec!["127.0.0.1:0".parse().unwrap()]),
+                Arc::new(Gate::new(book.clone(), Limits::default())),
+            )
+            .await
+            .unwrap()
+        };
+        book.set(server.id(), Standing::Accepted);
+        let acceptor = tokio::spawn({
+            let server = server.clone();
+            async move {
+                while let Some(incoming) = server.accept().await {
+                    let _ = incoming.await;
+                }
+            }
+        });
+        for alpn in [foreign.main, foreign.join, foreign.gossip] {
+            let addr = iroh::EndpointAddr::from_parts(
+                server.id(),
+                server
+                    .bound_sockets()
+                    .into_iter()
+                    .map(iroh::TransportAddr::Ip),
+            );
+            assert!(bounded(client.connect(addr, alpn)).await.is_err());
+        }
+        bounded(client.close()).await;
+        bounded(server.close()).await;
+        acceptor.await.unwrap();
+    }
+}

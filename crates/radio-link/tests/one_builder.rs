@@ -51,6 +51,19 @@ fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path)
                 "{}",
                 path.display()
             );
+            if !path.components().any(|part| part.as_os_str() == "tests")
+                && !path
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with("_tests")
+            {
+                assert!(
+                    !source.contains(concat!("insecure_", "skip_verify")),
+                    "{}: certificate verification bypass",
+                    path.display()
+                );
+            }
             if path == builder {
                 assert_eq!(
                     source.matches(concat!("Endpoint::", "builder")).count(),
@@ -61,6 +74,10 @@ fn scan(dir: &Path, builder: &Path, own: &Path, manifest: &Path, hostile: &Path)
                 for required in [
                     concat!(".max_tls_", "tickets(0)"),
                     concat!("RelayMode::", "Disabled"),
+                    concat!("RelayMode::", "Custom"),
+                    "NET_ALPN",
+                    "NET_JOIN_ALPN",
+                    "NET_GOSSIP_ALPN",
                     concat!("PortmapperConfig::", "Disabled"),
                     concat!(".clear_ip_", "transports()"),
                     ".hooks(",

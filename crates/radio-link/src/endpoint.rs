@@ -10,6 +10,84 @@ use crate::admit::{Gate, Hooks};
 pub const ALPN: &[u8] = b"radio/1";
 pub const GOSSIP_ALPN: &[u8] = b"radio-gossip/1";
 pub const JOIN_ALPN: &[u8] = b"radio-join/1";
+pub const NET_ALPN: &[u8] = b"radio-net/1";
+pub const NET_JOIN_ALPN: &[u8] = b"radio-net-join/1";
+pub const NET_GOSSIP_ALPN: &[u8] = b"radio-net-gossip/1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alpns {
+    pub main: &'static [u8],
+    pub join: &'static [u8],
+    pub gossip: &'static [u8],
+}
+
+impl Alpns {
+    pub const PERSONAL: Self = Self {
+        main: ALPN,
+        join: JOIN_ALPN,
+        gossip: GOSSIP_ALPN,
+    };
+    pub const NETWORK: Self = Self {
+        main: NET_ALPN,
+        join: NET_JOIN_ALPN,
+        gossip: NET_GOSSIP_ALPN,
+    };
+}
+
+#[derive(Clone, Debug)]
+pub enum Reach {
+    Personal(Vec<SocketAddr>),
+    Network {
+        relays: Vec<iroh::RelayUrl>,
+        direct: Option<Vec<SocketAddr>>,
+    },
+}
+
+impl Reach {
+    pub(crate) fn alpns(&self) -> Alpns {
+        match self {
+            Self::Personal(_) => Alpns::PERSONAL,
+            Self::Network { .. } => Alpns::NETWORK,
+        }
+    }
+
+    pub(crate) fn relay_only(&self) -> bool {
+        matches!(self, Self::Network { direct: None, .. })
+    }
+
+    pub(crate) fn peer_addrs(&self, addrs: &[SocketAddr]) -> Result<Vec<SocketAddr>, &'static str> {
+        if self.relay_only() {
+            return Ok(Vec::new());
+        }
+        if addrs.is_empty() {
+            return match self {
+                Self::Personal(_) => Err(NO_ADDRESS),
+                Self::Network { .. } => Ok(Vec::new()),
+            };
+        }
+        usable(addrs)
+    }
+
+    pub(crate) fn peer_addr(
+        &self,
+        peer: iroh::EndpointId,
+        addrs: &[SocketAddr],
+    ) -> Result<iroh::EndpointAddr, &'static str> {
+        let mut transports: Vec<_> = self
+            .peer_addrs(addrs)?
+            .into_iter()
+            .map(iroh::TransportAddr::Ip)
+            .collect();
+        if let Self::Network { relays, .. } = self {
+            transports.extend(relays.iter().cloned().map(iroh::TransportAddr::Relay));
+        }
+        Ok(iroh::EndpointAddr::from_parts(peer, transports))
+    }
+}
+
+pub const NO_RELAY: &str = "the network names no relay";
+pub const TOO_MANY_RELAYS: &str = "a network names at most 8 relays";
+pub const NETWORK_PORT: &str = "a network's link port must not be the personal link port";
 pub const PORT: u16 = 7341;
 pub const NO_OWN_ADDRESS: &str = "this computer has no link address";
 pub const NO_ADDRESS: &str = "no address is known for that computer";
@@ -52,22 +130,80 @@ pub async fn bind(
     addrs: &[SocketAddr],
     gate: Arc<Gate>,
 ) -> Result<iroh::Endpoint, &'static str> {
-    bind_with_lookup(key, addrs, gate, MemoryLookup::new()).await
+    bind_with_lookup(
+        key,
+        &Reach::Personal(addrs.to_vec()),
+        gate,
+        MemoryLookup::new(),
+    )
+    .await
+}
+
+pub async fn bind_network(
+    key: iroh::SecretKey,
+    relays: &[iroh::RelayUrl],
+    direct: Option<Vec<SocketAddr>>,
+    gate: Arc<Gate>,
+) -> Result<iroh::Endpoint, &'static str> {
+    bind_with_lookup(
+        key,
+        &Reach::Network {
+            relays: relays.to_vec(),
+            direct,
+        },
+        gate,
+        MemoryLookup::new(),
+    )
+    .await
 }
 
 pub(crate) async fn bind_with_lookup(
     key: iroh::SecretKey,
-    addrs: &[SocketAddr],
+    reach: &Reach,
     gate: Arc<Gate>,
     lookup: MemoryLookup,
 ) -> Result<iroh::Endpoint, &'static str> {
-    let canonical = usable(addrs)?;
+    let (canonical, relay_mode) = match reach {
+        Reach::Personal(addrs) => (usable(addrs)?, iroh::RelayMode::Disabled),
+        Reach::Network { relays, direct } => {
+            if relays.is_empty() {
+                return Err(NO_RELAY);
+            }
+            if relays.len() > 8 {
+                return Err(TOO_MANY_RELAYS);
+            }
+            let addrs = match direct {
+                None => vec![SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))],
+                Some(addrs) => {
+                    if addrs.iter().any(|addr| addr.port() == PORT) {
+                        return Err(NETWORK_PORT);
+                    }
+                    usable(addrs)?
+                }
+            };
+            (
+                addrs,
+                iroh::RelayMode::Custom(iroh::RelayMap::from_iter(relays.iter().cloned())),
+            )
+        }
+    };
+    let alpns = reach.alpns();
+    // The builder and handshake hook must always enforce the same protocol set.
+    let gate = if gate.alpns == alpns {
+        gate
+    } else {
+        Arc::new(
+            Arc::try_unwrap(gate)
+                .map_err(|_| "the link's protocols do not match")?
+                .with_alpns(alpns),
+        )
+    };
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(key)
         .alpns(vec![
-            ALPN.to_vec(),
-            JOIN_ALPN.to_vec(),
-            GOSSIP_ALPN.to_vec(),
+            alpns.main.to_vec(),
+            alpns.join.to_vec(),
+            alpns.gossip.to_vec(),
         ])
         .address_lookup(lookup)
         .transport_config(
@@ -79,7 +215,7 @@ pub(crate) async fn bind_with_lookup(
                 .build(),
         )
         .hooks(Hooks(gate))
-        .relay_mode(iroh::RelayMode::Disabled)
+        .relay_mode(relay_mode)
         .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
         .max_tls_tickets(0)
         .clear_ip_transports();
@@ -95,6 +231,50 @@ pub(crate) async fn bind_with_lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_addresses_follow_the_links_reach() {
+        let key = iroh::SecretKey::generate().public();
+        let relays: Vec<iroh::RelayUrl> = ["http://relay.example", "http://fallback.example"]
+            .into_iter()
+            .map(|url| url.parse().unwrap())
+            .collect();
+        let ips = ["127.0.0.1:9000".parse().unwrap()];
+        let relay_only = Reach::Network {
+            relays: relays.clone(),
+            direct: None,
+        };
+        let addr = relay_only
+            .peer_addr(key, &["0.0.0.0:0".parse().unwrap()])
+            .unwrap();
+        assert_eq!(
+            addr.relay_urls()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            relays.iter().cloned().collect()
+        );
+        assert_eq!(addr.ip_addrs().count(), 0);
+        assert!(relay_only.peer_addr(key, &[]).is_ok());
+        let direct = Reach::Network {
+            relays,
+            direct: Some(ips.to_vec()),
+        };
+        let addr = direct.peer_addr(key, &ips).unwrap();
+        assert_eq!(addr.ip_addrs().copied().collect::<Vec<_>>(), ips);
+        assert_eq!(addr.relay_urls().count(), 2);
+        assert!(direct.peer_addr(key, &[]).is_ok());
+        assert!(
+            direct
+                .peer_addr(key, &["0.0.0.0:0".parse().unwrap()])
+                .is_err()
+        );
+        assert_eq!(
+            Reach::Personal(ips.to_vec())
+                .peer_addr(key, &[])
+                .unwrap_err(),
+            NO_ADDRESS
+        );
+    }
 
     #[test]
     fn link_addresses_need_no_interface_scope() {

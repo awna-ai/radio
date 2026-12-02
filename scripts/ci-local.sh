@@ -76,7 +76,7 @@ if [ "$tier" = touched ]; then
         while IFS= read -r path; do
             [ -n "$path" ] || continue
             case "$path" in
-                crates/radio-relay/* | crates/radio-link/src/relay*.rs | crates/radio-link/src/wire.rs | crates/radio-link/Cargo.toml) relay=1 ;;
+                crates/radio-relay/* | crates/radio-link/src/relay*.rs | crates/radio-link/src/wire.rs | crates/radio-link/Cargo.toml | crates/radio-link/src/endpoint.rs | crates/radio-link/src/link.rs | crates/radio-link/tests/relay_only.rs) relay=1 ;;
             esac
             case "$path" in
                 crates/radio-link/*) app_alone=1 ;;
