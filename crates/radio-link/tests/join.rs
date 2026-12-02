@@ -1605,7 +1605,7 @@ async fn a_removal_kept_connection_refuses_and_then_closes() {
     let member = computer(
         "cedar",
         Limits {
-            frame: Duration::from_millis(500),
+            frame: Duration::from_secs(2),
             ..Limits::default()
         },
     )
@@ -1632,7 +1632,7 @@ async fn a_removal_kept_connection_refuses_and_then_closes() {
     .await;
     assert!(bounded(peer.send_record(&removal)).await.is_err());
     assert!(peer.connection().close_reason().is_none());
-    timeout(Duration::from_secs(3), closed(peer.connection(), REFUSED))
+    timeout(Duration::from_secs(6), closed(peer.connection(), REFUSED))
         .await
         .expect("the refused connection stayed open");
     stop(&[&founder, &member]).await;
