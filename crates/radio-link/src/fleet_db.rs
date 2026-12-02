@@ -9,6 +9,7 @@ use crate::{
         self, COMPUTERS_MAX, JoinAnswer, Known, NetworkJoinAnswer, REMOVED_MAX, RecordBody,
         SignedRecord,
     },
+    network_rule::{self, NetworkView, REMOVE_AUTH, Verdict},
     topic::Announcement,
     wire,
 };
@@ -33,7 +34,7 @@ pub const SCHEMA_VERSION: i64 = 11;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
-pub const ADMISSIONS_PER_HOUR: i64 = 1_000;
+pub use crate::network_rule::{ADMISSIONS_PER_HOUR, HELD_MAX, HELD_PER_SIGNER};
 pub const WAITING_MAX: i64 = 256;
 pub const CODES_PER_DAY: i64 = 3;
 pub const TTL_DEFAULT: u64 = 30 * 60;
@@ -203,8 +204,6 @@ pub struct Network {
 
 pub const INTRODUCTIONS_PER_DAY: i64 = 3;
 pub const DAY: f64 = 86400.0;
-pub const HELD_PER_SIGNER: i64 = 64;
-pub const HELD_MAX: i64 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -1190,7 +1189,9 @@ impl FleetDb {
         if computer.state != State::Pending || consent.is_none() {
             return Err("that computer is not waiting to join here");
         }
-        if introductions_since(&tx, &own, now - 3600.0)? >= ADMISSIONS_PER_HOUR {
+        if u64::try_from(introductions_since(&tx, &own, now - 3600.0)?).map_err(|_| READ)?
+            >= ADMISSIONS_PER_HOUR
+        {
             return Err("too many admissions this hour");
         }
         if !membership::consent_holds(
@@ -1521,40 +1522,54 @@ impl FleetDb {
         if record.signer() == node.to_string() {
             return Err("the record is this computer's own");
         }
-        let counter = i64::try_from(record.counter()).map_err(|_| WRITE)?;
-        let already: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM records WHERE signer = ?1 AND counter = ?2)",
-                params![record.signer(), counter],
-                |r| r.get(0),
-            )
-            .map_err(|_| READ)?;
-        if already {
-            return Err("the record was already seen");
-        }
-        let (applied, kind) = match &record.body {
-            RecordBody::Introduction {
-                inviter,
-                newcomer,
-                name,
-                addrs,
-                ..
-            } => (
-                if network_store(&tx)? {
-                    apply_network_introduction(
-                        &tx, &fleet, node, own_name, inviter, newcomer, name, addrs, now,
-                    )?
-                } else {
-                    apply_introduction(&tx, node, own_name, inviter, newcomer, name, addrs, now)?
-                },
-                "introduction",
-            ),
-            RecordBody::Removal {
-                signer, subject, ..
-            } => (
-                apply_removal(&tx, node, &fleet, signer, subject, now)?,
-                "removal",
-            ),
+        let (applied, kind) = if network_store(&tx)? {
+            let subject = match &record.body {
+                RecordBody::Removal { subject, .. } => Some(subject.as_str()),
+                _ => None,
+            };
+            let view = StoreNetworkView {
+                tx: &tx,
+                now,
+                node: node.to_string(),
+                subject,
+            };
+            let verdict = network_rule::check(&fleet, record, &view)?;
+            let applied = apply_network_verdict(&tx, node, own_name, record, verdict, now)?;
+            let kind = match &record.body {
+                RecordBody::Introduction { .. } => "introduction",
+                RecordBody::Removal { .. } => "removal",
+            };
+            (applied, kind)
+        } else {
+            let counter = i64::try_from(record.counter()).map_err(|_| WRITE)?;
+            let already: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM records WHERE signer = ?1 AND counter = ?2)",
+                    params![record.signer(), counter],
+                    |r| r.get(0),
+                )
+                .map_err(|_| READ)?;
+            if already {
+                return Err("the record was already seen");
+            }
+            match &record.body {
+                RecordBody::Introduction {
+                    inviter,
+                    newcomer,
+                    name,
+                    addrs,
+                    ..
+                } => (
+                    apply_introduction(&tx, node, own_name, inviter, newcomer, name, addrs, now)?,
+                    "introduction",
+                ),
+                RecordBody::Removal {
+                    signer, subject, ..
+                } => (
+                    apply_removal(&tx, node, &fleet, signer, subject, now)?,
+                    "removal",
+                ),
+            }
         };
         if applied != Applied::LeftFleet {
             seen(&tx, record.signer(), record.counter(), kind, now)?;
@@ -2288,52 +2303,155 @@ fn apply_introduction(
     )?;
     Ok(Applied::Added { pending })
 }
-#[allow(clippy::too_many_arguments)]
-fn apply_network_introduction(
+struct StoreNetworkView<'a, 'conn> {
+    tx: &'a Transaction<'conn>,
+    now: f64,
+    node: String,
+    subject: Option<&'a str>,
+}
+impl NetworkView for StoreNetworkView<'_, '_> {
+    fn seen(&self, signer: &str, counter: u64) -> Result<bool, &'static str> {
+        let counter = i64::try_from(counter).map_err(|_| WRITE)?;
+        self.tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE signer = ?1 AND counter = ?2)",
+                params![signer, counter],
+                |r| r.get(0),
+            )
+            .map_err(|_| READ)
+    }
+    fn removed(&self, key: &str) -> Result<bool, &'static str> {
+        tombstoned(self.tx, key)
+    }
+    fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
+        if key == self.node {
+            let inviter = self
+                .tx
+                .query_row("SELECT invited_by FROM local WHERE one = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|_| READ)?;
+            return Ok(Some(inviter));
+        }
+        // Pending and blocked subjects retain the store's existing removal rule.
+        // They never authorize an introduction or another computer's removal.
+        Ok(find_computer(self.tx, key)?
+            .filter(|c| c.state == State::Accepted || self.subject == Some(key))
+            .map(|c| c.invited_by))
+    }
+    fn blocked(&self, key: &str) -> Result<bool, &'static str> {
+        Ok(find_computer(self.tx, key)?.is_some_and(|c| c.state == State::Blocked))
+    }
+    fn admissions_last_hour(&self, signer: &str) -> Result<u64, &'static str> {
+        u64::try_from(introductions_since(self.tx, signer, self.now - 3600.0)?).map_err(|_| READ)
+    }
+    fn held_for(&self, subject: &str, inviter: &str) -> Result<Option<String>, &'static str> {
+        self.tx.query_row("SELECT signer FROM held WHERE subject = ?1 AND (signer = ?2 OR signer = ?1) ORDER BY signer LIMIT 1", params![subject, inviter], |r| r.get(0)).optional().map_err(|_| READ)
+    }
+    fn held_from(&self, signer: &str) -> Result<u64, &'static str> {
+        let count: i64 = self
+            .tx
+            .query_row(
+                "SELECT COUNT(*) FROM held WHERE signer = ?1",
+                [signer],
+                |r| r.get(0),
+            )
+            .map_err(|_| READ)?;
+        u64::try_from(count).map_err(|_| READ)
+    }
+    fn held_total(&self) -> Result<u64, &'static str> {
+        let count: i64 = self
+            .tx
+            .query_row("SELECT COUNT(*) FROM held", [], |r| r.get(0))
+            .map_err(|_| READ)?;
+        u64::try_from(count).map_err(|_| READ)
+    }
+}
+
+fn apply_network_verdict(
     tx: &Transaction<'_>,
-    fleet: &FleetRecord,
     node: &iroh::EndpointId,
+    own_name: &str,
+    record: &SignedRecord,
+    verdict: Verdict,
+    now: f64,
+) -> Result<Applied, &'static str> {
+    match verdict {
+        Verdict::Add { .. } | Verdict::HeldRemoval { .. } => {
+            let RecordBody::Introduction {
+                inviter,
+                newcomer,
+                name,
+                addrs,
+                ..
+            } = &record.body
+            else {
+                return Err(READ);
+            };
+            let current = find_computer(tx, newcomer)?;
+            if let Some(computer) = &current {
+                let asked: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
+                        [newcomer],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| READ)?;
+                if computer.state != State::Pending
+                    || !asked
+                    || computer.name.as_deref() != Some(name)
+                {
+                    return Err("the computer is already known");
+                }
+            }
+            if let Verdict::HeldRemoval { signer, .. } = verdict {
+                delete_computer(tx, newcomer)?;
+                store_tombstone(tx, newcomer, Some(name), &signer, now)?;
+                return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
+            }
+            apply_network_add(
+                tx,
+                own_name,
+                inviter,
+                newcomer,
+                name,
+                addrs,
+                current.is_some(),
+                now,
+            )
+        }
+        Verdict::Remove { subject, signer } | Verdict::Tombstone { subject, signer } => {
+            if subject == node.to_string() {
+                clear_fleet(tx)?;
+                return Ok(Applied::LeftFleet);
+            }
+            let name = find_computer(tx, &subject)?.and_then(|c| c.name);
+            delete_computer(tx, &subject)?;
+            store_tombstone(tx, &subject, name.as_deref(), &signer, now)?;
+            Ok(Applied::Removed(fleet::public_key(&subject).ok_or(READ)?))
+        }
+        Verdict::Hold { signer, subject } => {
+            tx.execute(
+                "INSERT INTO held VALUES (?1, ?2, ?3)",
+                params![signer, subject, now],
+            )
+            .map_err(|_| WRITE)?;
+            Ok(Applied::Held)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_network_add(
+    tx: &Transaction<'_>,
     own_name: &str,
     inviter: &str,
     newcomer: &str,
     name: &str,
     addrs: &[SocketAddr],
+    current: bool,
     now: f64,
 ) -> Result<Applied, &'static str> {
-    if inviter != fleet.body.founder && !fleet.body.admitters.iter().any(|key| key == inviter) {
-        return Err("only the founder or an admitter introduces a computer to a network");
-    }
-    find_computer(tx, inviter)?
-        .filter(|c| c.state == State::Accepted)
-        .ok_or("the inviter is not accepted here")?;
-    if introductions_since(tx, inviter, now - 3600.0)? >= ADMISSIONS_PER_HOUR {
-        return Err("too many admissions from that computer this hour");
-    }
-    if !addrs.is_empty() {
-        return Err("a network join carries no address");
-    }
-    let current = find_computer(tx, newcomer)?;
-    if newcomer == node.to_string() || tombstoned(tx, newcomer)? {
-        return Err("the computer is already known");
-    }
-    if let Some(computer) = &current {
-        let asked: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
-                [newcomer],
-                |r| r.get(0),
-            )
-            .map_err(|_| READ)?;
-        if computer.state != State::Pending || !asked || computer.name.as_deref() != Some(name) {
-            return Err("the computer is already known");
-        }
-    }
-    let held: Option<String> = tx.query_row("SELECT signer FROM held WHERE subject = ?1 AND (signer = ?2 OR signer = ?1) ORDER BY signer LIMIT 1", params![newcomer, inviter], |r| r.get(0)).optional().map_err(|_| READ)?;
-    if let Some(signer) = held {
-        delete_computer(tx, newcomer)?;
-        store_tombstone(tx, newcomer, Some(name), &signer, now)?;
-        return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
-    }
     if name == own_name {
         return Err("the name is taken here");
     }
@@ -2349,7 +2467,7 @@ fn apply_network_introduction(
         tx.execute("DELETE FROM join_requests WHERE key = ?1", [&key])
             .map_err(|_| WRITE)?;
     }
-    if current.is_some() {
+    if current {
         tx.execute(
             "UPDATE computers SET state = 'accepted', invited_by = ?2 WHERE key = ?1",
             params![newcomer, inviter],
@@ -2370,7 +2488,6 @@ fn apply_network_introduction(
     )?;
     Ok(Applied::Added { pending: false })
 }
-const REMOVE_AUTH: &str = "only its inviter or the founding member removes a computer";
 fn may_remove(
     conn: &Connection,
     fleet: &FleetRecord,
@@ -2402,15 +2519,6 @@ fn apply_removal(
         return Err("the computer was already removed");
     }
     let founder = fleet.body.founder.as_str();
-    if network_store(tx)?
-        && signer != subject
-        && ((signer != founder && !fleet.body.admitters.iter().any(|key| key == signer))
-            || tombstoned(tx, signer)?
-            || (signer != founder
-                && !find_computer(tx, signer)?.is_some_and(|c| c.state == State::Accepted)))
-    {
-        return Err(REMOVE_AUTH);
-    }
     let founder_ok = signer == founder
         && !tombstoned(tx, founder)?
         && !find_computer(tx, founder)?.is_some_and(|c| c.state == State::Blocked);
@@ -2452,13 +2560,13 @@ fn apply_removal(
             |r| r.get(0),
         )
         .map_err(|_| READ)?;
-    if from_signer >= HELD_PER_SIGNER {
+    if u64::try_from(from_signer).map_err(|_| READ)? >= HELD_PER_SIGNER {
         return Err("too many held removals from that computer");
     }
     let total: i64 = tx
         .query_row("SELECT COUNT(*) FROM held", [], |r| r.get(0))
         .map_err(|_| READ)?;
-    if total >= HELD_MAX {
+    if u64::try_from(total).map_err(|_| READ)? >= HELD_MAX {
         return Err("too many held removals");
     }
     tx.execute(
@@ -2804,6 +2912,10 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
 #[cfg(test)]
 #[path = "fleet_db_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fleet_db_network_rule_tests.rs"]
+mod network_rule_tests;
 
 fn delivery_folder_row(row: &Row<'_>) -> rusqlite::Result<DeliveryFolder> {
     Ok(DeliveryFolder {

@@ -173,7 +173,14 @@ async fn shutdown_cancels_upgrades_and_refuses_new_ones() {
             self.0.store(true, Ordering::SeqCst);
         }
     }
+    let folder = std::env::temp_dir().join(format!(
+        "radio-http-context-{}",
+        crate::fleet::new_network_id().unwrap()
+    ));
+    let registry = crate::relay::Registry::open(&folder).unwrap();
     let ctx = Ctx {
+        registry,
+        url: None,
         clients: Clients::default(),
         key_cache: KeyCache::new(iroh_relay::defaults::DEFAULT_KEY_CACHE_CAPACITY),
         access: Arc::new(Deny),
@@ -200,6 +207,7 @@ async fn shutdown_cancels_upgrades_and_refuses_new_ones() {
     assert!(cancelled.load(Ordering::SeqCst));
     assert!(!ctx.spawn_upgrade(async {}));
     ctx.shutdown_upgrades().await;
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[tokio::test]

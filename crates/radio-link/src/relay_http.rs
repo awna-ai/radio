@@ -245,6 +245,8 @@ fn route(
 }
 
 pub(crate) struct Ctx {
+    pub(crate) registry: crate::relay::Registry,
+    pub(crate) url: Option<String>,
     pub(crate) clients: Clients,
     pub(crate) key_cache: KeyCache,
     pub(crate) access: Arc<dyn DynAccessControl>,
@@ -284,11 +286,206 @@ impl Ctx {
     }
 }
 
+const REQUEST_BYTES_MAX: usize = 1_048_576;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    token: String,
+    record: crate::fleet::FleetRecord,
+    history: Vec<crate::membership::SignedRecord>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Records {
+    records: Vec<crate::membership::SignedRecord>,
+}
+
+enum NetworkPath {
+    Register,
+    Records(String),
+    Update(String),
+}
+impl NetworkPath {
+    fn parse(path: &str) -> Option<Self> {
+        if path == "/radio/v1/networks" {
+            return Some(Self::Register);
+        }
+        let tail = path.strip_prefix("/radio/v1/networks/")?;
+        if let Some(network) = tail.strip_suffix("/records") {
+            crate::wire::hex64(network).then(|| Self::Records(network.into()))
+        } else {
+            crate::wire::hex64(tail).then(|| Self::Update(tail.into()))
+        }
+    }
+    fn method(&self) -> Method {
+        match self {
+            Self::Register | Self::Records(_) => Method::POST,
+            Self::Update(_) => Method::PUT,
+        }
+    }
+}
+
+fn refusal(error: crate::relay::Refusal) -> Response<String> {
+    use crate::relay::Refusal;
+    let (status, phrase) = match error {
+        Refusal::BadRequest(phrase) => (StatusCode::BAD_REQUEST, phrase),
+        Refusal::Forbidden(phrase) => (StatusCode::FORBIDDEN, phrase),
+        Refusal::NotFound => (StatusCode::NOT_FOUND, "the network is not registered here"),
+        Refusal::Conflict => (StatusCode::CONFLICT, "the network is already registered"),
+        Refusal::Folder => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the relay folder is not usable",
+        ),
+    };
+    response(status, phrase)
+}
+
+async fn request_bytes(
+    request: http::Request<Incoming>,
+) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+    use hyper::body::Body;
+    let too_large = || (StatusCode::PAYLOAD_TOO_LARGE, "the request is too large");
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > REQUEST_BYTES_MAX as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = request.into_body();
+    let mut bytes = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let frame = frame.map_err(|_| (StatusCode::BAD_REQUEST, "not a request"))?;
+        if let Ok(data) = frame.into_data() {
+            if data.len() > REQUEST_BYTES_MAX - bytes.len() {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&data);
+        }
+    }
+    Ok(bytes)
+}
+
+fn json_response(status: StatusCode, body: serde_json::Value) -> Response<String> {
+    let mut result = response(status, &body.to_string());
+    result.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    result
+}
+
+async fn network_request(
+    request: http::Request<Incoming>,
+    ctx: Arc<Ctx>,
+    path: NetworkPath,
+) -> Response<String> {
+    let Some(url) = ctx.url.clone() else {
+        return response(StatusCode::FORBIDDEN, "this relay takes no networks");
+    };
+    if *request.method() != path.method() {
+        return response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(now) => now.as_secs(),
+        Err(_) => return refusal(crate::relay::Refusal::Folder),
+    };
+    let bytes = match request_bytes(request).await {
+        Ok(bytes) => bytes,
+        Err((status, phrase)) => return response(status, phrase),
+    };
+    let registry = ctx.registry.clone();
+    let bad = || response(StatusCode::BAD_REQUEST, "not a request");
+    match path {
+        NetworkPath::Register => {
+            let body: Registration = match serde_json::from_slice(&bytes) {
+                Ok(body) => body,
+                Err(_) => return bad(),
+            };
+            let network = body.record.body.id.clone();
+            match tokio::task::spawn_blocking(move || {
+                registry.register(&url, &body.token, &body.record, &body.history, now)
+            })
+            .await
+            {
+                Ok(Ok(members)) => json_response(
+                    StatusCode::CREATED,
+                    serde_json::json!({"network":network,"members":members}),
+                ),
+                Ok(Err(error)) => refusal(error),
+                Err(_) => refusal(crate::relay::Refusal::Folder),
+            }
+        }
+        NetworkPath::Records(network) => {
+            let body: Records = match serde_json::from_slice(&bytes) {
+                Ok(body) => body,
+                Err(_) => return bad(),
+            };
+            let clients = ctx.clients.clone();
+            match tokio::task::spawn_blocking(move || {
+                let (outcomes, removed) = registry.apply_records(&network, &body.records, now)?;
+                for endpoint in removed {
+                    clients.disconnect(endpoint, None);
+                }
+                Ok(outcomes)
+            })
+            .await
+            {
+                Ok(Ok(outcomes)) => {
+                    let results: Vec<String> = outcomes
+                        .into_iter()
+                        .map(|outcome| match outcome {
+                            crate::relay::RecordOutcome::Applied => "applied".into(),
+                            crate::relay::RecordOutcome::Already => "already".into(),
+                            crate::relay::RecordOutcome::Refused(phrase) => {
+                                format!("refused: {phrase}")
+                            }
+                        })
+                        .collect();
+                    json_response(StatusCode::OK, serde_json::json!({"results":results}))
+                }
+                Ok(Err(error)) => refusal(error),
+                Err(_) => refusal(crate::relay::Refusal::Folder),
+            }
+        }
+        NetworkPath::Update(network) => {
+            let record: crate::fleet::FleetRecord = match serde_json::from_slice(&bytes) {
+                Ok(record) => record,
+                Err(_) => return bad(),
+            };
+            let clients = ctx.clients.clone();
+            match tokio::task::spawn_blocking(move || {
+                let (registered, removed) = registry.update_record(&url, &network, &record)?;
+                for endpoint in removed {
+                    clients.disconnect(endpoint, None);
+                }
+                Ok(registered)
+            })
+            .await
+            {
+                Ok(Ok(registered)) => {
+                    json_response(StatusCode::OK, serde_json::json!({"registered":registered}))
+                }
+                Ok(Err(error)) => refusal(error),
+                Err(_) => refusal(crate::relay::Refusal::Folder),
+            }
+        }
+    }
+}
+
 async fn handle(
     mut request: http::Request<Incoming>,
     ctx: Arc<Ctx>,
     relay_listener: bool,
 ) -> Result<Response<String>, Infallible> {
+    if relay_listener && let Some(path) = NetworkPath::parse(request.uri().path()) {
+        let mut result = network_request(request, ctx, path).await;
+        security_headers(&mut result);
+        return Ok(result);
+    }
     if relay_listener && request.method() == Method::GET && request.uri().path() == RELAY_PATH {
         let on_upgrade = hyper::upgrade::on(&mut request);
         let (parts, _) = request.into_parts();
@@ -309,7 +506,8 @@ async fn handle(
                             let auth = handshake::serverside(&mut ws, client_auth_header)
                                 .await
                                 .map_err(|_| ())?;
-                            let request = ClientRequest::new(auth.client_key, version, parts);
+                            let endpoint = auth.client_key;
+                            let request = ClientRequest::new(endpoint, version, parts);
                             let guard = auth
                                 .authorize_with(&request, &ctx.access, &mut ws)
                                 .await
@@ -320,6 +518,9 @@ async fn handle(
                                 version,
                             );
                             ctx.clients.register(config, ctx.metrics.clone());
+                            if !ctx.registry.allows(&endpoint) {
+                                ctx.clients.disconnect(endpoint, None);
+                            }
                             Ok::<_, ()>(())
                         })
                         .await;
@@ -388,3 +589,7 @@ pub(crate) async fn accept_loop(
 #[cfg(test)]
 #[path = "relay_http_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_http_network_tests.rs"]
+mod network_tests;

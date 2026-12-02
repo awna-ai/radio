@@ -1,0 +1,351 @@
+use super::*;
+use crate::{
+    fleet::{self, FleetRecord},
+    membership::SignedRecord,
+    network_rule::{self, NetworkView, Verdict},
+};
+
+impl Network {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        endpoint_set(&self.members)?;
+        let members: HashSet<&str> = self.members.iter().map(String::as_str).collect();
+        if self.record.as_ref().is_some_and(|record| {
+            record.verify().is_err()
+                || (!self.members.contains(&record.body.founder)
+                    && !self.removed.contains(&record.body.founder))
+        }) || self.members.iter().any(|key| self.removed.contains(key))
+            || self
+                .removed
+                .iter()
+                .any(|key| fleet::public_key(key).is_none())
+            || self.inviters.iter().any(|(key, inviter)| {
+                !members.contains(key.as_str()) || fleet::public_key(inviter).is_none()
+            })
+            || self
+                .seen
+                .iter()
+                .any(|(key, counter)| fleet::public_key(key).is_none() || *counter == 0)
+            || self.held.iter().any(|(signer, subject)| {
+                fleet::public_key(signer).is_none() || fleet::public_key(subject).is_none()
+            })
+            || self.held.len() as u64 > network_rule::HELD_MAX
+            || self
+                .admissions
+                .iter()
+                .any(|(key, _)| fleet::public_key(key).is_none())
+        {
+            return Err(FOLDER.into());
+        }
+        Ok(())
+    }
+
+    fn bytes(&mut self, now: u64) -> Result<Vec<u8>, Refusal> {
+        self.admissions
+            .retain(|(_, at)| now.checked_sub(3600).is_none_or(|cutoff| *at > cutoff));
+        self.validate()
+            .map_err(|_| Refusal::BadRequest("too many members"))?;
+        let bytes = serde_json::to_vec(self).map_err(|_| Refusal::Folder)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Refusal::BadRequest("too many members"));
+        }
+        Ok(bytes)
+    }
+
+    fn apply(&mut self, record: &SignedRecord, verdict: Verdict, now: u64, replay: bool) {
+        match verdict {
+            Verdict::Add { newcomer, inviter } => {
+                self.members.push(newcomer.clone());
+                self.inviters.insert(newcomer, inviter.clone());
+                if !replay {
+                    self.admissions.push((inviter, now));
+                }
+            }
+            Verdict::HeldRemoval {
+                newcomer: subject, ..
+            }
+            | Verdict::Remove { subject, .. }
+            | Verdict::Tombstone { subject, .. } => {
+                self.members.retain(|key| key != &subject);
+                self.inviters.remove(&subject);
+                self.held.retain(|(_, key)| key != &subject);
+                self.removed.insert(subject);
+            }
+            Verdict::Hold { signer, subject } => {
+                self.held.insert((signer, subject));
+            }
+        }
+        self.seen
+            .insert((record.signer().to_owned(), record.counter()));
+    }
+}
+
+struct View<'a> {
+    network: &'a Network,
+    now: u64,
+    replay: bool,
+}
+impl NetworkView for View<'_> {
+    fn seen(&self, signer: &str, counter: u64) -> Result<bool, &'static str> {
+        Ok(self.network.seen.contains(&(signer.into(), counter)))
+    }
+    fn removed(&self, key: &str) -> Result<bool, &'static str> {
+        Ok(self.network.removed.contains(key))
+    }
+    fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
+        Ok(self
+            .network
+            .members
+            .iter()
+            .any(|member| member == key)
+            .then(|| {
+                if self
+                    .network
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.body.founder == key)
+                {
+                    None
+                } else {
+                    self.network.inviters.get(key).cloned()
+                }
+            }))
+    }
+    fn blocked(&self, _key: &str) -> Result<bool, &'static str> {
+        Ok(false)
+    }
+    fn admissions_last_hour(&self, signer: &str) -> Result<u64, &'static str> {
+        Ok(if self.replay {
+            0
+        } else {
+            self.network
+                .admissions
+                .iter()
+                .filter(|(key, at)| {
+                    key == signer && self.now.checked_sub(3600).is_none_or(|cutoff| *at > cutoff)
+                })
+                .count() as u64
+        })
+    }
+    fn held_for(&self, subject: &str, inviter: &str) -> Result<Option<String>, &'static str> {
+        Ok(self
+            .network
+            .held
+            .iter()
+            .find(|(signer, key)| key == subject && (signer == inviter || signer == subject))
+            .map(|(signer, _)| signer.clone()))
+    }
+    fn held_from(&self, signer: &str) -> Result<u64, &'static str> {
+        Ok(self
+            .network
+            .held
+            .iter()
+            .filter(|(key, _)| key == signer)
+            .count() as u64)
+    }
+    fn held_total(&self) -> Result<u64, &'static str> {
+        Ok(self.network.held.len() as u64)
+    }
+}
+
+impl Registry {
+    pub fn register(
+        &self,
+        url: &str,
+        token: &str,
+        record: &FleetRecord,
+        history: &[SignedRecord],
+        now: u64,
+    ) -> Result<usize, Refusal> {
+        let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
+        let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
+        record.verify().map_err(Refusal::BadRequest)?;
+        if !record.body.relays.iter().any(|relay| relay == url) {
+            return Err(Refusal::Forbidden("the record does not name this relay"));
+        }
+        let id = &record.body.id;
+        let exists = !matches!(
+            try_open_at(&self.folder, &format!("{id}.json"), libc::O_RDONLY),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if exists
+            || self
+                .state
+                .read()
+                .map_err(|_| Refusal::Folder)?
+                .networks
+                .contains_key(id)
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.live_token_locked(token, now)?;
+        if history.len() > 4096 {
+            return Err(Refusal::BadRequest("the history is too long"));
+        }
+        let mut network = Network {
+            members: vec![record.body.founder.clone()],
+            record: Some(record.clone()),
+            ..Network::default()
+        };
+        for entry in history {
+            let verdict = network_rule::check(
+                record,
+                entry,
+                &View {
+                    network: &network,
+                    now,
+                    replay: true,
+                },
+            )
+            .map_err(|_| Refusal::BadRequest("the history does not replay"))?;
+            network.apply(entry, verdict, now, true);
+        }
+        let bytes = network.bytes(now)?;
+        let members = network.members.len();
+        self.spend_token_locked(token, now).map_err(token_refusal)?;
+        self.write_file(id, &bytes).map_err(|_| Refusal::Folder)?;
+        self.replace_data(id, Some(network))?;
+        self.sync_folder().map_err(|_| Refusal::Folder)?;
+        Ok(members)
+    }
+
+    pub fn apply_records(
+        &self,
+        network: &str,
+        records: &[SignedRecord],
+        now: u64,
+    ) -> Result<(Vec<RecordOutcome>, Vec<iroh::EndpointId>), Refusal> {
+        if records.len() > 256 {
+            return Err(Refusal::BadRequest("too many records"));
+        }
+        let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
+        let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
+        let mut data = self.registered(network)?;
+        let record = data.record.clone().ok_or(Refusal::NotFound)?;
+        let mut outcomes = Vec::with_capacity(records.len());
+        let mut changed = false;
+        for entry in records {
+            match network_rule::check(
+                &record,
+                entry,
+                &View {
+                    network: &data,
+                    now,
+                    replay: false,
+                },
+            ) {
+                Ok(verdict) => {
+                    data.apply(entry, verdict, now, false);
+                    changed = true;
+                    outcomes.push(RecordOutcome::Applied);
+                }
+                Err("the record was already seen") => outcomes.push(RecordOutcome::Already),
+                Err(phrase) => outcomes.push(RecordOutcome::Refused(phrase)),
+            }
+        }
+        let gone = if changed {
+            let bytes = data.bytes(now)?;
+            self.write_file(network, &bytes)
+                .map_err(|_| Refusal::Folder)?;
+            let gone = self.replace_data(network, Some(data))?;
+            self.sync_folder().map_err(|_| Refusal::Folder)?;
+            gone
+        } else {
+            vec![]
+        };
+        Ok((outcomes, gone))
+    }
+
+    pub fn update_record(
+        &self,
+        url: &str,
+        network: &str,
+        record: &FleetRecord,
+    ) -> Result<(bool, Vec<iroh::EndpointId>), Refusal> {
+        let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
+        let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
+        let mut data = self.registered(network)?;
+        fleet::accept(data.record.as_ref(), record).map_err(Refusal::BadRequest)?;
+        let registered = record.body.relays.iter().any(|relay| relay == url);
+        let gone = if registered {
+            if data.removed.contains(&record.body.founder) {
+                return Err(Refusal::BadRequest("the record names a removed computer"));
+            }
+            if !data.members.contains(&record.body.founder) {
+                data.members.push(record.body.founder.clone());
+            }
+            data.inviters.remove(&record.body.founder);
+            data.record = Some(record.clone());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Refusal::Folder)?
+                .as_secs();
+            let bytes = data.bytes(now)?;
+            self.write_file(network, &bytes)
+                .map_err(|_| Refusal::Folder)?;
+            self.replace_data(network, Some(data))?
+        } else {
+            unlink_at(&self.folder, &format!("{network}.json")).map_err(|_| Refusal::Folder)?;
+            self.replace_data(network, None)?
+        };
+        self.sync_folder().map_err(|_| Refusal::Folder)?;
+        Ok((registered, gone))
+    }
+
+    fn registered(&self, id: &str) -> Result<Network, Refusal> {
+        self.state
+            .read()
+            .map_err(|_| Refusal::Folder)?
+            .data
+            .get(id)
+            .filter(|data| data.record.is_some())
+            .cloned()
+            .ok_or(Refusal::NotFound)
+    }
+
+    fn replace_data(
+        &self,
+        id: &str,
+        data: Option<Network>,
+    ) -> Result<Vec<iroh::EndpointId>, Refusal> {
+        let members = data
+            .as_ref()
+            .map(|data| endpoint_set(&data.members))
+            .transpose()
+            .map_err(|_| Refusal::Folder)?;
+        let mut state = self.state.write().map_err(|_| Refusal::Folder)?;
+        let before = state.networks.get(id).cloned().unwrap_or_default();
+        state.replace(id, members);
+        if let Some(data) = data {
+            state.data.insert(id.into(), data);
+        }
+        let mut gone: Vec<_> = before
+            .into_iter()
+            .filter(|key| !state.counts.contains_key(key))
+            .collect();
+        gone.sort();
+        Ok(gone)
+    }
+
+    fn live_token_locked(&self, token: &str, now: u64) -> Result<(), Refusal> {
+        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+            return Err(Refusal::Forbidden("not a live token"));
+        }
+        let tokens = self.load_tokens().map_err(|_| Refusal::Folder)?;
+        let hash = token_hash(token);
+        if !tokens
+            .tokens
+            .iter()
+            .any(|entry| entry.hash == hash && entry.expires > now)
+        {
+            return Err(Refusal::Forbidden("not a live token"));
+        }
+        Ok(())
+    }
+}
+fn token_refusal(error: String) -> Refusal {
+    if error == "not a live token" {
+        Refusal::Forbidden("not a live token")
+    } else {
+        Refusal::Folder
+    }
+}

@@ -43,9 +43,11 @@ struct State {
     networks: BTreeMap<String, HashSet<iroh::EndpointId>>,
     counts: HashMap<iroh::EndpointId, usize>,
     unreadable: BTreeSet<String>,
+    data: BTreeMap<String, Network>,
 }
 impl State {
     fn replace(&mut self, network: &str, members: Option<HashSet<iroh::EndpointId>>) {
+        self.data.remove(network);
         if let Some(old) = self.networks.remove(network) {
             for id in old {
                 let count = self
@@ -68,8 +70,7 @@ impl State {
     }
 }
 
-/// Updates apply at the next connection. Watching another process's file changes
-/// and disconnecting members removed while connected are later steps.
+/// Admission reads memory; registry changes take effect without restarting.
 #[derive(Clone, Debug)]
 pub struct Registry {
     folder: Arc<File>,
@@ -78,10 +79,22 @@ pub struct Registry {
     #[cfg(test)]
     fail_folder_sync: Arc<std::sync::atomic::AtomicBool>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Network {
     members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record: Option<crate::fleet::FleetRecord>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    removed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    seen: BTreeSet<(String, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    held: BTreeSet<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    admissions: Vec<(String, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    inviters: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -355,6 +368,10 @@ impl Registry {
         }
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
         let _folder_lock = FolderLock::acquire(&self.folder)?;
+        self.spend_token_locked(token, now)
+    }
+
+    fn spend_token_locked(&self, token: &str, now: u64) -> Result<(), String> {
         let mut tokens = self.load_tokens()?;
         let hash = token_hash(token);
         let index = tokens
@@ -428,7 +445,10 @@ impl Registry {
                 continue;
             };
             match Self::load(&folder, &name) {
-                Ok(members) => state.replace(id, Some(members)),
+                Ok(data) => {
+                    state.replace(id, Some(endpoint_set(&data.members)?));
+                    state.data.insert(id.to_owned(), data);
+                }
                 Err(_) => {
                     state.unreadable.insert(name.to_owned());
                 }
@@ -452,11 +472,19 @@ impl Registry {
         self.folder.sync_all().map_err(|_| FOLDER.into())
     }
 
-    fn load(folder: &File, name: &str) -> Result<HashSet<iroh::EndpointId>, String> {
+    fn load(folder: &File, name: &str) -> Result<Network, String> {
         let file = open_at(folder, name, libc::O_RDONLY)?;
         let bytes = private_bytes(file, MAX_BYTES)?;
         let network: Network = serde_json::from_slice(&bytes).map_err(|_| FOLDER)?;
-        endpoint_set(&network.members)
+        network.validate()?;
+        if network
+            .record
+            .as_ref()
+            .is_some_and(|record| name != format!("{}.json", record.body.id))
+        {
+            return Err(FOLDER.into());
+        }
+        Ok(network)
     }
 
     pub fn admit(&self, network: &str, members: &[String]) -> Result<(), String> {
@@ -464,10 +492,11 @@ impl Registry {
             return Err("not a network".into());
         }
         let set = endpoint_set(members)?;
-        let bytes = serde_json::to_vec(&Network {
+        let data = Network {
             members: members.to_vec(),
-        })
-        .map_err(|_| FOLDER)?;
+            ..Network::default()
+        };
+        let bytes = serde_json::to_vec(&data).map_err(|_| FOLDER)?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err("too many members".into());
         }
@@ -475,10 +504,10 @@ impl Registry {
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
         let _folder_lock = FolderLock::acquire(&self.folder)?;
         self.write_file(network, &bytes)?;
-        self.state
-            .write()
-            .map_err(|_| FOLDER)?
-            .replace(network, Some(set));
+        let mut state = self.state.write().map_err(|_| FOLDER)?;
+        state.replace(network, Some(set));
+        state.data.insert(network.to_owned(), data);
+        drop(state);
         self.sync_folder()
     }
 
@@ -745,7 +774,9 @@ async fn serve_with(
         clients,
         upgrades: Mutex::new(Some(tokio::task::JoinSet::new())),
         key_cache: iroh_relay::KeyCache::new(iroh_relay::defaults::DEFAULT_KEY_CACHE_CAPACITY),
-        access: Arc::new(RelayAccess(registry)),
+        access: Arc::new(RelayAccess(registry.clone())),
+        registry,
+        url: options.url,
         metrics: Arc::new(iroh_relay::server::Metrics::default()),
         rate: Some(rate),
         establish,
@@ -778,3 +809,24 @@ async fn serve_with(
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_register_tests.rs"]
+mod register_tests;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    BadRequest(&'static str),
+    Forbidden(&'static str),
+    NotFound,
+    Conflict,
+    Folder,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordOutcome {
+    Applied,
+    Already,
+    Refused(&'static str),
+}
+#[path = "relay_registration.rs"]
+mod registration;

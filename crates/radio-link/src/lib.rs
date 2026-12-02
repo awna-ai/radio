@@ -12,6 +12,7 @@ pub mod join;
 pub mod key;
 pub mod link;
 pub mod membership;
+pub mod network_rule;
 pub mod node;
 mod peers;
 pub use peers::{KeptPeer, KeptState};
