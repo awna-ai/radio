@@ -69,8 +69,9 @@ long=$(mktemp "$temp_dir/radio-release.XXXXXX")
 short=$(mktemp "$temp_dir/radio-release.XXXXXX")
 sed -e 's/\r$//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$terms" > "$list" || fail "no term list at $terms"
 [ -s "$list" ] || fail "no term list at $terms"
-awk 'length($0) >= 5' "$list" > "$long" || fail 'could not split the term list'
-awk 'length($0) < 5' "$list" > "$short" || fail 'could not split the term list'
+readonly whole_file_min_length=5
+awk -v min="$whole_file_min_length" 'length($0) >= min' "$list" > "$long" || fail 'could not split the term list'
+awk -v min="$whole_file_min_length" 'length($0) < min' "$list" > "$short" || fail 'could not split the term list'
 
 if [ "$publish" -eq 1 ]; then
     tools+=(gh)
@@ -167,7 +168,7 @@ crate_names=$(awk '{ printf "%s%d%s%s", (NR > 1 ? "|" : ""), length($0), (substr
 # neither list refuses the release: a section of another name, a read name carrying instructions, relocations, a load
 # command otool can't name, or a table of one that isn't listed. So does a skipped region over a read one. Bytes between
 # regions are read. Adding a region to READ only widens the scan; a move to SKIP, or out of READ, is the owner's call.
-# Long terms, paths and the account keep the whole file.
+# Long terms, paths and an account name of the same length keep the whole file.
 partition() {
     local size verdict where layout_failure="could not read the $target load commands"
     otool -l "$1" > "$work/load-commands" 2> /dev/null || fail "$layout_failure"
@@ -399,6 +400,9 @@ check_terms() {
 
 mkdir -p "$work/dist" "$work/stage"
 account=$(id -un) || fail 'could not read the account name'
+if [ "${#account}" -lt "$whole_file_min_length" ]; then
+    printf 'release: the account name is under %s characters, so the binaries are not checked for it\n' "$whole_file_min_length" >&2
+fi
 for i in 0 1; do
     target=${targets[$i]}
     arch=${arches[$i]}
@@ -430,11 +434,14 @@ for i in 0 1; do
             [ "$status" -eq 1 ] || fail "could not scan the $target binary"
         fi
     done
-    if grep -a -F -i -q -- "$account" "$bin" > /dev/null 2>&1; then
-        fail "the $target binary names this account"
-    else
-        status=$?
-        [ "$status" -eq 1 ] || fail "could not scan the $target binary"
+    # Check the account whole-file at whole_file_min_length or more, and not at all when shorter.
+    if [ "${#account}" -ge "$whole_file_min_length" ]; then
+        if grep -a -F -i -q -- "$account" "$bin" > /dev/null 2>&1; then
+            fail "the $target binary names this account"
+        else
+            status=$?
+            [ "$status" -eq 1 ] || fail "could not scan the $target binary"
+        fi
     fi
     # The copy's printable runs, tab, CR and LF counted as text; not strings -a, which skips Mach-O load commands and
     # __LINKEDIT. No runs fails closed.

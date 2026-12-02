@@ -452,7 +452,7 @@ fail() {
 new_case() {
     case_number=$1
     cases=$((cases + 1))
-    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE
+    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT
     repo="$tmp/case-$case_number"
     mkdir -p "$repo/scripts"
     rm -rf "$tmp/calls" "$tmp/server"
@@ -493,8 +493,9 @@ new_case() {
 }
 
 run() {
-    output=$(bash "$repo/scripts/release.sh" "$@" 2>&1)
+    output=$(bash "$repo/scripts/release.sh" "$@" 2> "$tmp/stderr")
     run_status=$?
+    output=$(printf '%s\n' "$output"; cat "$tmp/stderr")
     [ -z "$(find "$tmp/tmpdir" -mindepth 1 -print)" ] || fail 'temporary files not removed'
     [ "$(git -C "$repo" worktree list | wc -l)" -eq 1 ] || fail 'worktree not removed'
 }
@@ -1251,6 +1252,28 @@ if [ "$host" = Darwin ]; then
 else
     printf 'release_test: the macOS cases run only on macOS (this host is %s)\n' "$host"
 fi
+
+# Account names use the same minimum length as whole-file private terms.
+for account in qz quil; do
+    new_case "account-short-$account"
+    export STUB_UNAME="$host" STUB_ACCOUNT="$account" STUB_BINARY_TEXT="built by $account"
+    expect 0 'release: built v0.1.0' v0.1.0
+    notice='release: the account name is under 5 characters, so the binaries are not checked for it'
+    [ "$(grep -F -x -c -- "$notice" "$tmp/stderr")" -eq 1 ] || fail 'short account notice not printed once to stderr'
+done
+
+for casing in lower upper; do
+    new_case "account-boundary-$casing"
+    export STUB_UNAME="$host" STUB_ACCOUNT=quilw STUB_BINARY_TEXT='built by quilw'
+    if [ "$casing" = upper ]; then
+        export STUB_BINARY_TEXT='built by QUILW'
+    fi
+    refused 1 'names this account' v0.1.0
+    if grep -F -q 'the account name is under' "$tmp/stderr"; then
+        fail 'notice printed for a checked account'
+    fi
+done
+unset STUB_ACCOUNT
 
 # Linux uses ELF fixtures and the real archive and checksum tools.
 new_case linux-build

@@ -298,7 +298,9 @@ A tag's release carries one `radio` binary per Mac architecture (arm64 and x86_6
 clean copy of the tag, never the working tree, with the build's folder names remapped, and refuses a
 binary that still holds a folder or account name of the Mac that built it, or a private term (D3);
 `--publish` uploads them with `gh` and downloads them again to compare. The repo runs no Actions, so a
-maintainer runs it.
+maintainer runs it. Since 2026-12-01 the account name is checked only when it has five or more
+characters, the same cut as the private terms: a shorter one turns up inside ordinary words, so it is
+not checked at all (`.ai/SECURITY.md` names the gap).
 
 The binaries are signed ad hoc and not notarised. Radio is meant to ship inside an app, and
 notarisation needs every executable in it signed with a Developer ID, the hardened runtime and a

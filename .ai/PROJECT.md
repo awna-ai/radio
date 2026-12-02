@@ -120,9 +120,10 @@ killed), and carries no extended attribute over. Each point below says how it wa
    libraries, and rustc's own strip goes through `rust-objcopy`, which can fail with only a warning
    (it did on the maintainers' Mac, leaving four such paths).
 4. It refuses a binary of the wrong architecture, or one that still holds a build path, this
-   account's name or a private term, then signs each ad hoc. Terms of five or more letters are
-   matched anywhere, since Rust packs string literals with nothing between them; shorter ones only
-   as whole words, because they turn up inside the library's symbol names.
+   account's name (when it has five or more characters) or a private term, then signs each ad
+   hoc. Terms of five or more letters are matched anywhere, since Rust packs string literals with
+   nothing between them; shorter ones only as whole words, because they turn up inside the
+   library's symbol names.
 5. It packs `radio-<tag>-macos-<arch>.tar.gz` (the binary and `LICENSE`, owned by `root:wheel`, no
    macOS metadata) and `SHA256SUMS` into `target/release-dist/<tag>/`, replacing an earlier build of
    that tag only once the build has passed.
