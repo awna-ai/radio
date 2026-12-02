@@ -203,6 +203,7 @@ impl Registry {
                     now,
                     replay: true,
                 },
+                false,
             )
             .map_err(|phrase| {
                 Refusal::BadRequest(if phrase == "the signer is not accepted here" {
@@ -252,6 +253,34 @@ impl Registry {
                 vec![],
             ));
         }
+        {
+            let state = self.state.read().map_err(|_| Refusal::Folder)?;
+            let data = state
+                .data
+                .get(network)
+                .filter(|data| data.record.is_some())
+                .ok_or(Refusal::NotFound)?;
+            // Every state-changing verdict needs a member signer when it applies.
+            // The first record that could apply must therefore have a member signer
+            // before the batch; batches with one still allow introduction chains.
+            if !records
+                .iter()
+                .zip(&prechecked)
+                .any(|(entry, result)| result.is_ok() && data.members.contains(entry.signer()))
+            {
+                return Ok((
+                    prechecked
+                        .into_iter()
+                        .map(|result| {
+                            RecordOutcome::Refused(
+                                result.err().unwrap_or("the signer is not accepted here"),
+                            )
+                        })
+                        .collect(),
+                    vec![],
+                ));
+            }
+        }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
         let mut data = self.registered(network)?;
@@ -271,6 +300,7 @@ impl Registry {
                     now,
                     replay: false,
                 },
+                true,
             ) {
                 Ok(verdict) => {
                     data.apply(entry, verdict, now, false);
@@ -302,6 +332,10 @@ impl Registry {
         record: &FleetRecord,
         now: u64,
     ) -> Result<(bool, Vec<iroh::EndpointId>), Refusal> {
+        record.verify().map_err(Refusal::BadRequest)?;
+        if record.body.id != network {
+            return Err(Refusal::BadRequest("the fleet record is for another fleet"));
+        }
         let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
         let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
         let mut data = self.registered(network)?;
@@ -392,8 +426,13 @@ fn relay_check(
     record: &FleetRecord,
     entry: &SignedRecord,
     view: &View<'_>,
+    verified: bool,
 ) -> Result<Verdict, &'static str> {
-    let verdict = network_rule::check(record, entry, view)?;
+    let verdict = if verified {
+        network_rule::check_verified(record, entry, view)
+    } else {
+        network_rule::check(record, entry, view)
+    }?;
     if let Verdict::Hold { signer, .. } = &verdict
         && view.member(signer)?.is_none()
     {

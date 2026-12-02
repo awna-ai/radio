@@ -589,6 +589,68 @@ fn invalid_records_and_empty_batches_do_not_take_the_writer_lock() {
     );
 }
 
+#[test]
+fn stranger_batches_do_not_take_the_writer_lock() {
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    let stranger = iroh::SecretKey::generate();
+    let records: Vec<_> = (1..=256)
+        .map(|counter| f.removal(&stranger, &stranger, counter))
+        .collect();
+    let path = f.path.join(format!("{}.json", f.record.body.id));
+    let before = fs::read(&path).unwrap();
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.writers.lock().unwrap();
+        panic!("poison the writer lock");
+    })
+    .join();
+    assert_eq!(
+        f.registry.apply_records(&f.record.body.id, &records, 100),
+        Ok((
+            vec![RecordOutcome::Refused("the signer is not accepted here"); 256],
+            vec![]
+        ))
+    );
+    let mut forged = f.removal(&f.founder, &f.founder, 1);
+    forged.signature = "00".repeat(64);
+    let phrase = forged.verify().unwrap_err();
+    assert_eq!(
+        f.registry
+            .apply_records(&f.record.body.id, &[records[0].clone(), forged], 100),
+        Ok((
+            vec![
+                RecordOutcome::Refused("the signer is not accepted here"),
+                RecordOutcome::Refused(phrase)
+            ],
+            vec![]
+        ))
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+    let state = f.registry.state.read().unwrap();
+    let data = &state.data[&f.record.body.id];
+    assert!(data.held.is_empty());
+    assert!(data.seen.is_empty());
+}
+
+#[test]
+fn stranger_removals_do_not_reveal_tombstones() {
+    let f = Fixture::new();
+    let removed = iroh::SecretKey::generate();
+    f.register(&[f.removal(&f.founder, &removed, 1)]).unwrap();
+    let stranger = iroh::SecretKey::generate();
+    for subject in [&removed, &iroh::SecretKey::generate()] {
+        assert_eq!(
+            f.registry
+                .apply_records(&f.record.body.id, &[f.removal(&stranger, subject, 1)], 100),
+            Ok((
+                vec![RecordOutcome::Refused("the signer is not accepted here")],
+                vec![]
+            ))
+        );
+    }
+}
+
 fn proof(key: &iroh::SecretKey, url: &str, network: &str, token: &str) -> String {
     let hash = token_hash(token);
     let bytes = format!("radio relay registration 1\n{url}\n{network}\n{hash}");
@@ -877,4 +939,76 @@ fn record_updates_use_the_supplied_time_for_admission_expiry() {
             .admissions
             .is_empty()
     );
+}
+
+#[test]
+fn invalid_updates_do_not_take_the_writer_lock() {
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    let mut forged = f.record.clone();
+    forged.signature = "00".repeat(64);
+    let phrase = forged.verify().unwrap_err();
+    let mut body = f.record.body.clone();
+    body.id = fleet::new_network_id().unwrap();
+    body.version += 1;
+    let other = fleet::sign(body, Signer::Founder, &f.founder);
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.writers.lock().unwrap();
+        panic!("poison the writer lock");
+    })
+    .join();
+    assert_eq!(
+        f.registry
+            .update_record(URL, &f.record.body.id, &forged, 100),
+        Err(Refusal::BadRequest(phrase))
+    );
+    assert_eq!(
+        f.registry
+            .update_record(URL, &f.record.body.id, &other, 100),
+        Err(Refusal::BadRequest("the fleet record is for another fleet"))
+    );
+}
+
+#[test]
+fn founder_and_new_admitter_introductions_apply_in_one_batch() {
+    let mut f = Fixture::new();
+    let admitter = iroh::SecretKey::generate();
+    let newcomer = iroh::SecretKey::generate();
+    f.record.body.admitters.push(admitter.public().to_string());
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    f.register(&[]).unwrap();
+    assert_eq!(
+        f.registry.apply_records(
+            &f.record.body.id,
+            &[
+                f.intro(&f.founder, &admitter, 1),
+                f.intro(&admitter, &newcomer, 1)
+            ],
+            100,
+        ),
+        Ok((vec![RecordOutcome::Applied; 2], vec![]))
+    );
+    assert!(f.registry.allows(&admitter.public()));
+    assert!(f.registry.allows(&newcomer.public()));
+}
+
+#[test]
+fn valid_batches_for_unregistered_networks_are_not_found() {
+    for list_only in [false, true] {
+        let f = Fixture::new();
+        if list_only {
+            f.registry
+                .admit(&f.record.body.id, &[f.founder.public().to_string()])
+                .unwrap();
+        }
+        assert_eq!(
+            f.registry.apply_records(
+                &f.record.body.id,
+                &[f.removal(&f.founder, &f.founder, 1)],
+                100
+            ),
+            Err(Refusal::NotFound)
+        );
+    }
 }

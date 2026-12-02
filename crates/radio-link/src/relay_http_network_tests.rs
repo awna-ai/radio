@@ -557,3 +557,24 @@ async fn registration_proof_conflicts_and_list_only_updates_have_exact_statuses(
     );
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn valid_records_for_an_unregistered_network_answer_not_found() {
+    let temp = Temp::new();
+    let server = server(temp.registry(), Some(URL.into())).await;
+    let founder = iroh::SecretKey::generate();
+    let record = network(&founder);
+    let body = serde_json::json!({"records": [removal(&record, &founder, &founder, 1)]});
+    let result = request(
+        server.http_addr().unwrap(),
+        "POST",
+        &format!("/radio/v1/networks/{}/records", record.body.id),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(
+        (result.0, result.2.as_str()),
+        (404, "the network is not registered here")
+    );
+    server.shutdown().await.unwrap();
+}

@@ -98,6 +98,15 @@ pub fn check(
     view: &impl NetworkView,
 ) -> Result<Verdict, &'static str> {
     record.verify()?;
+    check_verified(fleet, record, view)
+}
+
+/// Checks the membership rule after the caller has verified the record's signature.
+pub fn check_verified(
+    fleet: &FleetRecord,
+    record: &SignedRecord,
+    view: &impl NetworkView,
+) -> Result<Verdict, &'static str> {
     if record.fleet() != fleet.body.id {
         return Err("the record is for another fleet");
     }
