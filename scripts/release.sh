@@ -451,11 +451,12 @@ for i in 0 1; do
         partition_elf "$bin" "$work/text-source" "$work/code"
     fi
     tr '\t\r\n' '   ' < "$work/text-source" | grep -a -o -E '[[:print:]]{4,}' > "$work/strings" 2> /dev/null || fail "could not scan the $target binary"
-    # Then the machine code's own runs, where tab, CR and LF break them; real code always has some, so none fails closed.
-    grep -a -o -E '[[:print:]]{4,}' "$work/code" >> "$work/strings" 2> /dev/null || fail "could not read the $target machine code"
-    check_terms "$bin" "$work/strings"
+    # Machine code holds no identifiers: only the whole-word check reads its runs, since splitting adds chance matches; no runs fails closed.
+    grep -a -o -E '[[:print:]]{4,}' "$work/code" > "$work/code-strings" 2> /dev/null || fail "could not read the $target machine code"
+    cat "$work/strings" "$work/code-strings" > "$work/strings-all" 2> /dev/null || fail "could not scan the $target binary"
+    check_terms "$bin" "$work/strings-all"
     normalize "$bin" > "$work/normalized" 2> /dev/null || fail "could not scan the $target binary"
-    # v0 crate hashes (Cs, 1 to 11 base-62 digits, _ before a crate of this build) are build noise: drop them before splitting words.
+    # Split only text identifiers, dropping v0 crate hashes (Cs, 1 to 11 base-62 digits, _ before a crate of this build); code splitting adds chance matches.
     # perl, since a real build's crate list is longer than macOS sed takes in one command.
     CRATE_NAMES=$crate_names perl -pe 's/Cs[0-9A-Za-z]{1,11}_(u?)($ENV{CRATE_NAMES})/ $1$2/g' < "$work/strings" 2> /dev/null | normalize > "$work/strings-normalized" 2> /dev/null || fail "could not scan the $target binary"
     check_terms "$work/normalized" "$work/strings-normalized"

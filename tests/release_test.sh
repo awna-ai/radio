@@ -1086,13 +1086,25 @@ new_case 75
 export STUB_OTOOL=codeword
 refused 1 'could not read the aarch64-apple-darwin machine code' v0.1.0
 
-# x86_64 builds a short literal in place (movabs), so its bytes sit only in machine code: still read there.
+new_case code-digit-joined
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE=$'\x035zqv\x03'
+expect 0 'release: built v0.1.0' v0.1.0
+
+new_case text-digit-joined
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_TEXT=$'\x015zqv\x02'
+refused 1 'names a private term' v0.1.0
+
+# Machine code catches a short term with a space, punctuation or a non-printable byte on each side.
 new_case 76
 printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
 export RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE='zqv: bad '
 refused 1 'names a private term' v0.1.0
 export STUB_BINARY_CODE=$'\x03callZqvNow\x03'
-refused 1 'names a private term' v0.1.0
+expect 0 'release: built v0.1.0' v0.1.0
+export STUB_BINARY_CODE=$'\x03call_zqv_now\x03'
+expect 0 'release: built v0.1.0' v0.1.0
 
 # Real machine code always has printable runs; none means the section was not read.
 new_case 77
@@ -1332,6 +1344,11 @@ refused 1 'names a private term' v0.1.0
 new_case linux-code-tabs
 printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
 export STUB_UNAME=Linux RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE=$'abcd\tzqv\tefgh'
+expect 0 'release: built v0.1.0' v0.1.0
+
+new_case linux-code-digit-joined
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export STUB_UNAME=Linux RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_BINARY_CODE='5zqv'
 expect 0 'release: built v0.1.0' v0.1.0
 
 new_case linux-code-run
