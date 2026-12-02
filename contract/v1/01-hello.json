@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 18
+      "minor": 19
     },
     "majors": [
       1
@@ -66,7 +66,12 @@
       "network_computer_accept",
       "network_computer_block",
       "network_computer_trust",
-      "network_computer_remove"
+      "network_computer_remove",
+      "network_admitter_add",
+      "network_admitter_remove",
+      "network_relay_add",
+      "network_relay_remove",
+      "network_relay_list"
     ]
   },
   "exact": false
