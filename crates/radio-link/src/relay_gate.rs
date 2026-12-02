@@ -1,6 +1,11 @@
 //! Every path that joins a network, or dials a relay a received record or code names,
-//! calls this gate first, and again for each newer record. The founder's own
-//! `network_relay_add` is not gated: she chose the relay and holds its token.
+//! must call this gate first, before every dial and again for each newer record.
+//! The gate reads only the index store's marks.
+//! The founder's own `network_relay_add` is not gated because she typed the relay
+//! and holds its token.
+//! A founder made by a recovery record inherits relays she neither chose nor holds
+//! a token for, and her store still queues pushes to them.
+//! The join slice must close that ungated push path.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +25,11 @@ pub fn canonical_relay(url: &str) -> String {
     }
 }
 
-pub fn unmarked<'a>(
+pub(crate) fn unmarked<'a>(relays: &'a [String], marked: &BTreeSet<String>) -> Vec<&'a str> {
+    unmarked_as(relays, marked, OUTSIDE_REVIEW_PASSED)
+}
+
+fn unmarked_as<'a>(
     relays: &'a [String],
     marked: &BTreeSet<String>,
     review_passed: bool,

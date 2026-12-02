@@ -60,7 +60,7 @@ on. Today Radio links the copies on your computers; rooms that span them come ne
 
 A computer can now start an internal or external network.
 A network's founder can name admitters, who can make codes that several people can use.
-Before you join a network, mark the relays it uses that you or your household run; Radio won't join one on a relay you haven't marked.
+Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
 ### How your apps work together across them
 

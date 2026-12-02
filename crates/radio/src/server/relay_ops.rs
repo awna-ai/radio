@@ -16,6 +16,15 @@ impl Server {
         known: Option<bool>,
         now: f64,
     ) -> Result<Response, String> {
+        if url.is_none() && known.is_some() {
+            return Err("known needs a url".into());
+        }
+        if url
+            .as_deref()
+            .is_some_and(|url| !radio_link::code::relay_name(url))
+        {
+            return Err("not a relay address".into());
+        }
         let mut db = self.fleet_db()?;
         let action = match (url, known) {
             (None, None) => "listed",

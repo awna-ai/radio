@@ -137,7 +137,16 @@ It refuses a network code naming any unmarked relay before the personal-code par
 The gate is keyed on the relay URL, never the network's scope.
 Its compile-time `OUTSIDE_REVIEW_PASSED` constant stays false until the outside review's own change flips it, recorded here and in `CONTRACT.md`.
 These marks identify URLs; N10's certificate-key pinning remains unbuilt.
-The later join and dialing slices must call `relay_gate` before dialing any relay a received code or record names, and on every newer record.
+Code hints are unauthenticated, so the join slice must gate the relays of the signed record it receives before storing the join or dialing any relay.
+A code with no relay hints skips today's check, so gating the signed record is what closes that entrance.
+The legacy `join` op is a second entrance and must be gated the same way once it can join a non-personal network.
+Unmarking after a join revokes nothing unless the gate runs before every dial, not only on a newer record.
+Every gate call must use the index store (`fleet.db`), whose marks are the ones this computer uses.
+The founder's `network_relay_add` is not gated because she typed the relay and holds its token.
+A founder made by a recovery record inherits relays she neither chose nor holds a token for, and her store still queues pushes to them.
+That ungated recovery-founder push path is a gap the join slice must close.
+Marks are exact strings after the root-slash rule, so `:443`, a trailing slash on a path and percent-encoding are distinct marks; this fails closed at a usability cost.
+Any same-user process on the socket can call `network_relay_known`, so a mark is only as strong as the *Local process → socket* boundary in *Trust boundaries* and the gap below about changing every mark before N15 is built.
 Tests are in `relay_gate_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
 
 Relay weights are signed by the founder, who already chooses the relays, so they add no new trust.
@@ -895,4 +904,4 @@ missing objects, and reads ref names.
 - 2026-12-01: the relay drives unbuffered TLS with pooled reads, bounded pending input and output, truncation errors and no early data; member authentication uses the signed challenge because the unbuffered connection has no exporter.
 - 2026-12-02: noq-proto 1.3.0 comes from a pinned public fork that carries a fix for a stateless reset replacing a received close reason; the supply-chain list and `tests/pins.rs` say so.
 - 2026-12-02: relay-listener registration spends a live admit token only after a verified record names the relay and its bounded history replays; signed membership changes apply live and disconnect members no network still admits, while signed-record posting remains open to anyone and needs the relay-limits work caps.
-- 2026-12-02: relay marks on this computer and the relay gate are built, with a compile-time outside-review switch and refusal of network codes naming unmarked relays before join; scoped joining and received-record dialing remain unbuilt.
+- 2026-12-02: relay marks on this computer and the relay-hint gate are built, with an index-store-only API and a compile-time outside-review switch. Scoped joining must gate signed records at both entrances and before every dial; the recovery-founder push path remains ungated. Exact spelling and the socket boundary limit relay marks.

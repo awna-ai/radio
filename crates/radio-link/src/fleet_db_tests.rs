@@ -6729,3 +6729,23 @@ fn known_relays_gate_refuses_any_unmarked_relay_and_never_writes() {
     assert_eq!(db.relay_gate(&[]), Ok(()));
     assert_eq!(db.conn.total_changes(), changes);
 }
+
+#[test]
+fn known_relays_gate_requires_exact_spelling_after_the_root_slash_rule() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    db.mark_relay("https://a.example/", 1.0).unwrap();
+    assert_eq!(db.relay_gate(&["https://a.example".into()]), Ok(()));
+    for url in [
+        "https://a.example:443/",
+        "https://a.example/x",
+        "https://a.example/x/",
+        "https://a.example/%78",
+        "https://a.example.evil.example/",
+    ] {
+        assert_eq!(db.relay_gate(&[url.into()]), Err(crate::relay_gate::REFUSED), "{url}");
+    }
+    db.mark_relay("https://a.example/x", 2.0).unwrap();
+    assert_eq!(db.relay_gate(&["https://a.example/x".into()]), Ok(()));
+    assert_eq!(db.relay_gate(&["https://a.example/x/".into()]), Err(crate::relay_gate::REFUSED));
+}

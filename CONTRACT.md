@@ -126,7 +126,7 @@ and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 `network_relay_known` lists or changes marks on this computer without network membership.
 `network_join` with a valid `rn1.` code first checks its relay hints against those marks.
-Until the outside review passes, any unmarked relay answers `a relay this network uses is not marked as yours`, without changing the index, network stores or rooms.
+Until the outside review passes, any unmarked relay answers `a relay this network uses is not marked as yours`, without writing any row to the index, network stores or rooms; opening an older index may still migrate it, as any first op does.
 When the gate passes, the code still answers `not a join code`, even when its network row already exists or is left; daemon join still parses only personal codes.
 The computer ops and daemon join still serve only the personal network; any other id answers `no such network`.
 

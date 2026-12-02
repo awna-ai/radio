@@ -7733,6 +7733,39 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbui
 }
 
 #[test]
+fn known_relay_without_url_refuses_without_opening_index() {
+    known_relay_invalid_request_keeps_index_absent(
+        serde_json::json!({"v":1,"op":"network_relay_known","known":true}),
+        "known needs a url",
+    );
+}
+
+#[test]
+fn known_relay_invalid_url_refuses_without_opening_index() {
+    for known in [false, true] {
+        known_relay_invalid_request_keeps_index_absent(
+            serde_json::json!({"v":1,"op":"network_relay_known","url":"http://relay.example","known":known}),
+            "not a relay address",
+        );
+    }
+}
+
+fn known_relay_invalid_request_keeps_index_absent(request: serde_json::Value, error: &str) {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    fs::create_dir_all(fixture.0.join("link")).unwrap();
+    let path = fixture.0.join("fleet.db");
+    assert!(!path.exists());
+    assert_eq!(server.dispatch(request).unwrap_err(), error);
+    assert!(
+        !path.exists(),
+        "refused network_relay_known created fleet.db"
+    );
+    assert!(server.fleet_db.is_none());
+    assert!(server.link.is_none());
+}
+
+#[test]
 fn known_relay_refusals_are_fixed_and_do_not_change_marks() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);

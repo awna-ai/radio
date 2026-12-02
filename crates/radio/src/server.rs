@@ -1262,15 +1262,21 @@ impl Server {
                 if let Ok(network_code) = radio_link::code::NetworkCode::parse(&code)
                     && !network_code.hints.relays.is_empty()
                 {
-                    if self.fleet_db.is_none()
-                        && !self
+                    if self.fleet_db.is_none() {
+                        let path = self
                             .fleet_db_path
-                            .as_ref()
-                            .is_some_and(|path| path.exists())
-                    {
-                        return Err(radio_link::relay_gate::REFUSED.into());
+                            .as_deref()
+                            .ok_or(radio_link::relay_gate::REFUSED)?;
+                        let db = radio_link::fleet_db::FleetDb::open_existing(path)
+                            .map_err(|_| radio_link::relay_gate::REFUSED)?;
+                        self.fleet_db = Some(Arc::new(Mutex::new(db)));
                     }
-                    self.fleet_db()?.relay_gate(&network_code.hints.relays)?;
+                    self.fleet_db
+                        .as_ref()
+                        .unwrap()
+                        .lock()
+                        .map_err(|_| "fleet.db could not be read")?
+                        .relay_gate(&network_code.hints.relays)?;
                 }
                 // Reject network codes before legacy response lookup can open the index.
                 radio_link::code::JoinCode::parse(&code)?;

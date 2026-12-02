@@ -386,6 +386,9 @@ pub fn network_store_path(fleet_db: &Path, network: &str) -> Result<PathBuf, &'s
 }
 
 impl FleetDb {
+    /// Lists marks in the index store (`fleet.db`).
+    /// Every store shares `migrate`, so a network store also has an empty `known_relays`.
+    /// Calling this on a network store reads marks nobody uses; call it only on the index store.
     pub fn known_relays(&self) -> Result<Vec<String>, &'static str> {
         self.conn
             .prepare("SELECT url FROM known_relays ORDER BY url")
@@ -393,6 +396,9 @@ impl FleetDb {
             .map_err(|_| READ)
     }
 
+    /// Adds a mark in the index store (`fleet.db`).
+    /// Every store shares `migrate`, so a network store also has an empty `known_relays`.
+    /// Calling this on a network store writes marks nobody uses; call it only on the index store.
     pub fn mark_relay(&mut self, url: &str, now: f64) -> Result<(), &'static str> {
         if !crate::code::relay_name(url) {
             return Err("not a relay address");
@@ -426,6 +432,9 @@ impl FleetDb {
         tx.commit().map_err(|_| WRITE)
     }
 
+    /// Removes a mark in the index store (`fleet.db`).
+    /// Every store shares `migrate`, so a network store also has an empty `known_relays`.
+    /// Calling this on a network store writes marks nobody uses; call it only on the index store.
     pub fn unmark_relay(&mut self, url: &str) -> Result<(), &'static str> {
         if !crate::code::relay_name(url) {
             return Err("not a relay address");
@@ -439,9 +448,12 @@ impl FleetDb {
             .map_err(|_| WRITE)
     }
 
+    /// Checks relays against marks in the index store (`fleet.db`).
+    /// Every store shares `migrate`, so a network store also has an empty `known_relays`.
+    /// Calling this on a network store reads marks nobody uses; call it only on the index store.
     pub fn relay_gate(&self, relays: &[String]) -> Result<(), &'static str> {
         let marks = self.known_relays()?.into_iter().collect();
-        if relay_gate::unmarked(relays, &marks, relay_gate::OUTSIDE_REVIEW_PASSED).is_empty() {
+        if relay_gate::unmarked(relays, &marks).is_empty() {
             Ok(())
         } else {
             Err(relay_gate::REFUSED)
