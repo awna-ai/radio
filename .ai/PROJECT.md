@@ -31,6 +31,8 @@ public, so it names no app and holds no one's data (`.ai/DECISIONS.md` D3).
 | `scripts/release.sh` | Builds a tag's release (a binary per Mac architecture, a checksum file) and, with `--publish`, uploads it (D14) | `tests/release_test.sh` (stand-ins for the toolchain and `gh`) |
 | `.ai/SECURITY.md` | The threat model | read before touching a trust boundary |
 
+The relay frames WebSocket itself over iroh-relay’s public stream seam to keep idle members small.
+
 ## Paths on a computer
 
 | What | Where |

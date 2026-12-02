@@ -23,3 +23,9 @@ pub use iroh::{EndpointId, SecretKey};
 
 #[cfg(feature = "relay")]
 pub mod relay;
+
+#[cfg(feature = "relay")]
+pub(crate) mod relay_ws;
+
+#[cfg(feature = "relay")]
+pub(crate) mod relay_http;

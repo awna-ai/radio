@@ -1,8 +1,7 @@
 //! A relay shared by networks, admitting only their registered member keys.
 use iroh_relay::server::{
-    Access, AccessControl, CertConfig, ClientRateLimit, ClientRequest,
-    DEFAULT_CERT_RELOAD_INTERVAL, QuicConfig, RelayConfig, Server, ServerConfig, TlsConfig,
-    reloading_resolver,
+    Access, AccessControl, ClientRateLimit, ClientRequest, DEFAULT_CERT_RELOAD_INTERVAL,
+    QuicConfig, Server, ServerConfig, reloading_resolver,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -457,13 +456,72 @@ fn private_tls_key(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-pub async fn serve(options: RelayOptions, registry: Registry) -> Result<Server, String> {
-    let mut relay = RelayConfig::new(options.http);
-    relay.access = Arc::new(RelayAccess(registry));
-    let mut rate = ClientRateLimit::new(NonZeroU32::new(RECEIVE_RATE).unwrap());
-    rate.max_burst_bytes = NonZeroU32::new(RECEIVE_BURST);
-    relay.limits.client_rx = Some(rate);
-    let mut config = ServerConfig::default();
+pub struct RelayServer {
+    http: SocketAddr,
+    https: Option<SocketAddr>,
+    tasks: tokio::task::JoinSet<()>,
+    ctx: Arc<crate::relay_http::Ctx>,
+    quic: Option<Server>,
+}
+
+impl std::fmt::Debug for RelayServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayServer")
+            .field("http", &self.http)
+            .field("https", &self.https)
+            .field("quic", &self.quic_addr())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RelayServer {
+    #[cfg(test)]
+    pub(crate) fn receive_limit(&self) -> Option<ClientRateLimit> {
+        self.ctx.rate
+    }
+
+    pub fn http_addr(&self) -> Option<SocketAddr> {
+        Some(self.http)
+    }
+    pub fn https_addr(&self) -> Option<SocketAddr> {
+        self.https
+    }
+    pub fn quic_addr(&self) -> Option<SocketAddr> {
+        self.quic.as_ref().and_then(Server::quic_addr)
+    }
+    pub async fn join(&mut self) {
+        if let Some(quic) = &mut self.quic {
+            tokio::select! { _ = self.tasks.join_next() => {}, _ = quic.join() => {} }
+        } else {
+            self.tasks.join_next().await;
+        }
+    }
+    pub async fn shutdown(mut self) -> Result<(), String> {
+        self.tasks.abort_all();
+        while self.tasks.join_next().await.is_some() {}
+        self.ctx.shutdown_upgrades().await;
+        self.ctx.clients.shutdown().await;
+        if let Some(quic) = self.quic {
+            quic.shutdown()
+                .await
+                .map_err(|_| "the relay could not shut down")?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn serve(options: RelayOptions, registry: Registry) -> Result<RelayServer, String> {
+    serve_with(options, registry, crate::relay_http::ESTABLISH_TIMEOUT).await
+}
+
+async fn serve_with(
+    options: RelayOptions,
+    registry: Registry,
+    establish: std::time::Duration,
+) -> Result<RelayServer, String> {
+    let mut tls_config = None;
+    let mut https_addr = None;
+    let mut quic_addr = None;
     if let Some(Tls {
         cert,
         key,
@@ -487,18 +545,78 @@ pub async fn serve(options: RelayOptions, registry: Registry) -> Result<Server, 
         )
         .await
         .map_err(|_| "the relay certificate is not usable")?;
-        relay.tls = Some(TlsConfig::new(
-            https,
-            CertConfig::Manual {
-                server_config: builder.with_cert_resolver(resolver),
-            },
-        ));
-        config.quic = quic.map(QuicConfig::new);
+        tls_config = Some(builder.with_cert_resolver(resolver));
+        https_addr = Some(https);
+        quic_addr = quic;
     }
-    config.relay = Some(relay);
-    Server::spawn(config)
+    let http = tokio::net::TcpListener::bind(options.http)
         .await
-        .map_err(|_| "the relay could not start".into())
+        .map_err(|_| "the relay could not start")?;
+    let http_addr = http.local_addr().map_err(|_| "the relay could not start")?;
+    let https = if let Some(addr) = https_addr {
+        Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|_| "the relay could not start")?,
+        )
+    } else {
+        None
+    };
+    let https_addr = https
+        .as_ref()
+        .map(|listener| listener.local_addr())
+        .transpose()
+        .map_err(|_| "the relay could not start")?;
+    let quic = if let Some(bind_addr) = quic_addr {
+        let mut config = QuicConfig::new(bind_addr);
+        config.server_config = tls_config.clone();
+        let mut server_config = ServerConfig::default();
+        server_config.relay = None;
+        server_config.quic = Some(config);
+        Some(
+            Server::spawn(server_config)
+                .await
+                .map_err(|_| "the relay could not start")?,
+        )
+    } else {
+        None
+    };
+    let clients = iroh_relay::server::clients::Clients::default();
+    let mut rate =
+        ClientRateLimit::new(NonZeroU32::new(RECEIVE_RATE).ok_or("the relay could not start")?);
+    rate.max_burst_bytes = NonZeroU32::new(RECEIVE_BURST);
+    let ctx = Arc::new(crate::relay_http::Ctx {
+        clients,
+        upgrades: Mutex::new(Some(tokio::task::JoinSet::new())),
+        key_cache: iroh_relay::KeyCache::new(iroh_relay::defaults::DEFAULT_KEY_CACHE_CAPACITY),
+        access: Arc::new(RelayAccess(registry)),
+        metrics: Arc::new(iroh_relay::server::Metrics::default()),
+        rate: Some(rate),
+        establish,
+        tls: tls_config.is_some(),
+    });
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(crate::relay_http::accept_loop(
+        http,
+        None,
+        ctx.clone(),
+        https.is_none(),
+    ));
+    if let (Some(listener), Some(config)) = (https, tls_config) {
+        tasks.spawn(crate::relay_http::accept_loop(
+            listener,
+            Some(tokio_rustls::TlsAcceptor::from(Arc::new(config))),
+            ctx.clone(),
+            true,
+        ));
+    }
+    Ok(RelayServer {
+        http: http_addr,
+        https: https_addr,
+        tasks,
+        ctx,
+        quic,
+    })
 }
 
 #[cfg(test)]

@@ -461,3 +461,249 @@ fn sweeping_an_already_missing_temp_file_is_skipped() {
     assert_eq!(unlink_at(&folder, &name), Ok(false));
     assert!(temp.registry().networks().is_empty());
 }
+
+#[tokio::test]
+async fn two_members_relay_a_datagram() {
+    use futures_lite::StreamExt;
+    use futures_sink::Sink;
+    use iroh_relay::protos::relay::{ClientToRelayMsg, Datagrams, RelayToClientMsg};
+    use std::{future::poll_fn, pin::Pin};
+
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let a = key();
+    let b = key();
+    registry
+        .admit(&net(1), &[a.public().to_string(), b.public().to_string()])
+        .unwrap();
+    let server = serve_with(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        },
+        registry,
+        Duration::from_millis(300),
+    )
+    .await
+    .unwrap();
+    let url: iroh::RelayUrl = format!("http://{}", server.http_addr().unwrap())
+        .parse()
+        .unwrap();
+    let connect = |secret| {
+        ClientBuilder::new(url.clone(), secret, iroh::dns::DnsResolver::new()).tls_client_config(
+            iroh_relay::tls::CaTlsConfig::default()
+                .client_config(Arc::new(rustls::crypto::ring::default_provider()))
+                .unwrap(),
+        )
+    };
+    let mut sender = tokio::time::timeout(Duration::from_secs(5), connect(a.clone()).connect())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut receiver = tokio::time::timeout(Duration::from_secs(5), connect(b.clone()).connect())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let payload = Datagrams::from("a relayed datagram");
+    let mut received = None;
+    // Authentication can finish just before the receiving member is registered.
+    for _ in 0..10 {
+        poll_fn(|cx| Pin::new(&mut sender).poll_ready(cx))
+            .await
+            .unwrap();
+        Pin::new(&mut sender)
+            .start_send(ClientToRelayMsg::Datagrams {
+                dst_endpoint_id: b.public(),
+                datagrams: payload.clone(),
+            })
+            .unwrap();
+        poll_fn(|cx| Pin::new(&mut sender).poll_flush(cx))
+            .await
+            .unwrap();
+        if let Ok(message) = tokio::time::timeout(Duration::from_millis(500), receiver.next()).await
+        {
+            received = Some(message.unwrap().unwrap());
+            break;
+        }
+    }
+    let RelayToClientMsg::Datagrams {
+        remote_endpoint_id,
+        datagrams,
+    } = received.expect("the datagram must arrive")
+    else {
+        panic!("the receiver got a different message");
+    };
+    assert_eq!(remote_endpoint_id, a.public());
+    assert_eq!(datagrams, payload);
+    drop((sender, receiver));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tls_relay_admits_only_registered_members() {
+    let temp = Temp::new();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    temp.write("cert.pem", cert.pem().as_bytes(), 0o644);
+    temp.write("key.pem", signing_key.serialize_pem().as_bytes(), 0o600);
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.der().clone()).unwrap();
+    let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let registry = temp.registry();
+    let member = key();
+    registry
+        .admit(&net(1), &[member.public().to_string()])
+        .unwrap();
+    let server = serve(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: Some(Tls {
+                cert: temp.0.join("cert.pem"),
+                key: temp.0.join("key.pem"),
+                https: "127.0.0.1:0".parse().unwrap(),
+                quic: None,
+            }),
+        },
+        registry,
+    )
+    .await
+    .unwrap();
+    let url: iroh::RelayUrl = format!("https://localhost:{}", server.https_addr().unwrap().port())
+        .parse()
+        .unwrap();
+    let connect = |secret| {
+        ClientBuilder::new(url.clone(), secret, iroh::dns::DnsResolver::new())
+            .tls_client_config(client_config.clone())
+    };
+    let client = tokio::time::timeout(Duration::from_secs(5), connect(member).connect())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), connect(key()).connect())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    drop(client);
+    server.shutdown().await.unwrap();
+}
+
+async fn short_establish_server(registry: Registry) -> RelayServer {
+    serve_with(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        },
+        registry,
+        Duration::from_millis(300),
+    )
+    .await
+    .unwrap()
+}
+
+fn upgrade_request() -> Vec<u8> {
+    let key = data_encoding::BASE64.encode(b"the sample nonce");
+    format!("GET /relay HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n\r\n").into_bytes()
+}
+
+async fn read_upgrade(socket: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+        headers.push(socket.read_u8().await.unwrap());
+        assert!(headers.len() < 4096);
+    }
+    assert!(headers.starts_with(b"HTTP/1.1 101 "));
+}
+
+#[tokio::test]
+async fn a_silent_http_connection_expires() {
+    use tokio::io::AsyncReadExt;
+    let temp = Temp::new();
+    let server = short_establish_server(temp.registry()).await;
+    let mut socket = tokio::net::TcpStream::connect(server.http_addr().unwrap())
+        .await
+        .unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), socket.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_silent_upgraded_connection_expires() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = Temp::new();
+    let server = short_establish_server(temp.registry()).await;
+    let mut socket = tokio::net::TcpStream::connect(server.http_addr().unwrap())
+        .await
+        .unwrap();
+    socket.write_all(&upgrade_request()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        read_upgrade(&mut socket).await;
+        // The relay may send its challenge before the authentication deadline.
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await.unwrap();
+    })
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_server_keeps_the_receive_limit() {
+    let temp = Temp::new();
+    let server = serve(
+        RelayOptions {
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        },
+        temp.registry(),
+    )
+    .await
+    .unwrap();
+    let rate = server
+        .receive_limit()
+        .expect("the receive limit must be set");
+    assert_eq!(u32::from(rate.bytes_per_second), RECEIVE_RATE);
+    assert_eq!(rate.max_burst_bytes.map(u32::from), Some(RECEIVE_BURST));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bytes_before_the_upgrade_are_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let temp = Temp::new();
+    let server = short_establish_server(temp.registry()).await;
+    let mut socket = tokio::net::TcpStream::connect(server.http_addr().unwrap())
+        .await
+        .unwrap();
+    let mut request = upgrade_request();
+    request.extend_from_slice(&[0x82, 0x80, 3, 7, 11, 13]);
+    socket.write_all(&request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        read_upgrade(&mut socket).await;
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await.unwrap();
+        assert!(
+            bytes.is_empty(),
+            "no relay challenge may follow the upgrade"
+        );
+    })
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+}

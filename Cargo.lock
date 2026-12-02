@@ -2583,9 +2583,13 @@ version = "0.3.0"
 dependencies = [
  "bytes",
  "data-encoding",
+ "futures-core",
  "futures-lite",
+ "futures-sink",
  "getrandom 0.4.3",
  "http",
+ "hyper",
+ "hyper-util",
  "iroh",
  "iroh-gossip",
  "iroh-relay",
@@ -2596,8 +2600,10 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
