@@ -457,3 +457,54 @@ fn network_lists_refuse_recovery_as_admitter_or_moderator() {
         );
     }
 }
+
+#[test]
+fn relay_lists_accept_one_and_eight_names() {
+    let (node, recovery) = keys();
+    for count in [1, 8] {
+        let mut b = body(&node, &recovery);
+        b.relays = (0..count)
+            .map(|n| format!("https://relay{n}.example"))
+            .collect();
+        assert_eq!(sign(b, Signer::Founder, &node).verify(), Ok(()));
+    }
+}
+
+#[test]
+fn relay_lists_refuse_invalid_names_duplicates_and_ninth_entry() {
+    let (node, recovery) = keys();
+    for relays in [
+        vec!["http://relay.example".into()],
+        vec!["https://192.168.1.10".into()],
+        (0..9)
+            .map(|n| format!("https://relay{n}.example"))
+            .collect(),
+        vec!["https://relay.example".into(); 2],
+    ] {
+        let mut b = body(&node, &recovery);
+        b.relays = relays;
+        assert_eq!(
+            sign(b, Signer::Founder, &node).verify(),
+            Err("not a fleet record")
+        );
+    }
+}
+
+#[test]
+fn only_the_founder_changes_relays() {
+    let (node, recovery) = keys();
+    let b = body(&node, &recovery);
+    let current = sign(b.clone(), Signer::Founder, &node);
+    let mut next = b;
+    next.version += 1;
+    next.relays.push("https://relay.example".into());
+    assert_eq!(
+        accept(Some(&current), &sign(next.clone(), Signer::Founder, &node)),
+        Ok(())
+    );
+    next.epoch += 1;
+    assert_eq!(
+        accept(Some(&current), &sign(next, Signer::Recovery, &recovery)),
+        Err("the recovery key changes only the founding member and the release key")
+    );
+}

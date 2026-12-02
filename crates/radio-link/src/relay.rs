@@ -4,6 +4,7 @@ use iroh_relay::server::{
     QuicConfig, Server, ServerConfig, reloading_resolver,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::{CStr, CString},
@@ -28,6 +29,11 @@ compile_error!("the relay registry supports macOS and Linux only");
 const FOLDER: &str = "the relay folder is not usable";
 const MAX_MEMBERS: usize = 250_000;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const TOKEN_BYTES_MAX: u64 = 64 * 1024;
+pub const TOKEN_TTL_DEFAULT: u64 = 86_400;
+pub const TOKEN_TTL_MIN: u64 = 60;
+pub const TOKEN_TTL_MAX: u64 = 604_800;
+pub const TOKENS_MAX: usize = 64;
 // Per-connection placeholders, replaced by the later caps step.
 const RECEIVE_RATE: u32 = 2 * 1024 * 1024;
 const RECEIVE_BURST: u32 = 4 * 1024 * 1024;
@@ -76,6 +82,23 @@ pub struct Registry {
 #[serde(deny_unknown_fields)]
 struct Network {
     members: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Tokens {
+    tokens: Vec<Token>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Token {
+    hash: String,
+    expires: u64,
+}
+
+fn token_hash(token: &str) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(token.as_bytes()))
 }
 
 fn endpoint_set(members: &[String]) -> Result<HashSet<iroh::EndpointId>, String> {
@@ -180,7 +203,7 @@ fn stale_temp(name: &str) -> bool {
     let Some((pid, counter)) = suffix.split_once('-') else {
         return false;
     };
-    crate::wire::hex64(network)
+    (crate::wire::hex64(network) || network == "tokens")
         && !pid.is_empty()
         && pid.bytes().all(|b| b.is_ascii_digit())
         && !counter.is_empty()
@@ -232,7 +255,11 @@ fn sweep_temp(folder: &File, name: &str) -> Result<bool, String> {
 }
 
 fn open_at(folder: &File, name: &str, flags: i32) -> Result<File, String> {
-    let name = CString::new(name).map_err(|_| FOLDER)?;
+    try_open_at(folder, name, flags).map_err(|_| FOLDER.into())
+}
+
+fn try_open_at(folder: &File, name: &str, flags: i32) -> std::io::Result<File> {
+    let name = CString::new(name)?;
     // SAFETY: folder is live and name is a terminated filename. The returned fd is owned here.
     let fd = unsafe {
         libc::openat(
@@ -243,13 +270,109 @@ fn open_at(folder: &File, name: &str, flags: i32) -> Result<File, String> {
         )
     };
     if fd < 0 {
-        return Err(FOLDER.into());
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: openat returned a new, owned descriptor.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+fn private_bytes(file: File, maximum: u64) -> Result<Vec<u8>, String> {
+    let metadata = file.metadata().map_err(|_| FOLDER)?;
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.len() > maximum
+    {
+        return Err(FOLDER.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| FOLDER)?;
+    if bytes.len() as u64 > maximum {
+        return Err(FOLDER.into());
+    }
+    Ok(bytes)
+}
+
 impl Registry {
+    pub fn mint_token(&self, ttl: u64, now: u64) -> Result<String, String> {
+        if !(TOKEN_TTL_MIN..=TOKEN_TTL_MAX).contains(&ttl) {
+            return Err("not a token lifetime".into());
+        }
+        let expires = now.checked_add(ttl).ok_or("not a token lifetime")?;
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let mut tokens = self.load_tokens()?;
+        tokens.tokens.retain(|token| token.expires > now);
+        if tokens.tokens.len() >= TOKENS_MAX {
+            return Err("too many live tokens".into());
+        }
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret).map_err(|_| "could not make a token")?;
+        let token = format!("rt1.{}", data_encoding::HEXLOWER.encode(&secret));
+        tokens.tokens.push(Token {
+            hash: token_hash(&token),
+            expires,
+        });
+        self.write_tokens(&tokens)?;
+        Ok(token)
+    }
+
+    /// Registration uses this to spend the operator's single-use admit token.
+    pub fn spend_token(&self, token: &str, now: u64) -> Result<(), String> {
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        let mut tokens = self.load_tokens()?;
+        if !token.strip_prefix("rt1.").is_some_and(crate::wire::hex64) {
+            return Err("not a live token".into());
+        }
+        let hash = token_hash(token);
+        let index = tokens
+            .tokens
+            .iter()
+            .position(|entry| entry.hash == hash && entry.expires > now)
+            .ok_or("not a live token")?;
+        tokens.tokens.remove(index);
+        tokens.tokens.retain(|entry| entry.expires > now);
+        self.write_tokens(&tokens)
+    }
+
+    pub fn live_tokens(&self, now: u64) -> Result<usize, String> {
+        let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        Ok(self
+            .load_tokens()?
+            .tokens
+            .iter()
+            .filter(|token| token.expires > now)
+            .count())
+    }
+
+    fn load_tokens(&self) -> Result<Tokens, String> {
+        let file = match try_open_at(&self.folder, "tokens.json", libc::O_RDONLY) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Tokens::default());
+            }
+            Err(_) => return Err(FOLDER.into()),
+        };
+        let bytes = private_bytes(file, TOKEN_BYTES_MAX)?;
+        let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| FOLDER)?;
+        if tokens
+            .tokens
+            .iter()
+            .any(|token| !crate::wire::hex64(&token.hash))
+        {
+            return Err(FOLDER.into());
+        }
+        Ok(tokens)
+    }
+
+    fn write_tokens(&self, tokens: &Tokens) -> Result<(), String> {
+        let bytes = serde_json::to_vec(tokens).map_err(|_| FOLDER)?;
+        self.write_file("tokens", &bytes)?;
+        self.sync_folder()
+    }
+
     pub fn open_existing(path: &Path) -> Result<Self, String> {
         Self::from_folder(private_folder(path, false)?, false)
     }
@@ -296,22 +419,7 @@ impl Registry {
 
     fn load(folder: &File, name: &str) -> Result<HashSet<iroh::EndpointId>, String> {
         let file = open_at(folder, name, libc::O_RDONLY)?;
-        let metadata = file.metadata().map_err(|_| FOLDER)?;
-        // SAFETY: geteuid has no arguments or memory preconditions.
-        if !metadata.is_file()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o7777 != 0o600
-            || metadata.len() > MAX_BYTES
-        {
-            return Err(FOLDER.into());
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| FOLDER)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(FOLDER.into());
-        }
+        let bytes = private_bytes(file, MAX_BYTES)?;
         let network: Network = serde_json::from_slice(&bytes).map_err(|_| FOLDER)?;
         endpoint_set(&network.members)
     }
@@ -330,9 +438,18 @@ impl Registry {
         }
         // Order writers across clones without making connection checks wait on disk.
         let _writer = self.writers.lock().map_err(|_| FOLDER)?;
+        self.write_file(network, &bytes)?;
+        self.state
+            .write()
+            .map_err(|_| FOLDER)?
+            .replace(network, Some(set));
+        self.sync_folder()
+    }
+
+    fn write_file(&self, stem: &str, bytes: &[u8]) -> Result<(), String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let temporary = format!(
-            ".{network}.{}-{}",
+            ".{stem}.{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
@@ -344,10 +461,10 @@ impl Registry {
         let result = (|| {
             file.set_permissions(fs::Permissions::from_mode(0o600))
                 .map_err(|_| FOLDER)?;
-            file.write_all(&bytes).map_err(|_| FOLDER)?;
+            file.write_all(bytes).map_err(|_| FOLDER)?;
             file.sync_all().map_err(|_| FOLDER)?;
             let from = CString::new(temporary.as_str()).map_err(|_| FOLDER)?;
-            let to = CString::new(format!("{network}.json")).map_err(|_| FOLDER)?;
+            let to = CString::new(format!("{stem}.json")).map_err(|_| FOLDER)?;
             // SAFETY: both names are terminated and both descriptors refer to our held directory.
             if unsafe {
                 libc::renameat(
@@ -366,11 +483,7 @@ impl Registry {
             let _ = unlink_at(&self.folder, &temporary);
             return Err(error.into());
         }
-        self.state
-            .write()
-            .map_err(|_| FOLDER)?
-            .replace(network, Some(set));
-        self.sync_folder()
+        Ok(())
     }
 
     pub fn remove(&self, network: &str) -> Result<bool, String> {
@@ -426,7 +539,13 @@ impl AccessControl for RelayAccess {
     }
 }
 
+/// Whether a URL follows the shared relay-name rule.
+pub fn relay_url(url: &str) -> bool {
+    crate::code::relay_name(url)
+}
+
 pub struct RelayOptions {
+    pub url: Option<String>,
     pub http: SocketAddr,
     pub tls: Option<Tls>,
 }

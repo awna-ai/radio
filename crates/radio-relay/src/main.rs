@@ -1,16 +1,20 @@
-use radio_link::relay::{Registry, RelayOptions, Tls, serve};
+use radio_link::relay::{
+    Registry, RelayOptions, TOKEN_TTL_DEFAULT, TOKEN_TTL_MAX, TOKEN_TTL_MIN, Tls, relay_url, serve,
+};
 use std::{
     collections::BTreeMap,
     future::Future,
     io::{self, Write},
     net::SocketAddr,
     path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--tls-cert <pem> --tls-key <pem> --https <addr> [--quic <addr>]]\n       radio-relay status [--state <folder>]";
+const USAGE: &str = "usage: radio-relay serve --http <addr> [--state <folder>] [--url <https url>] [--tls-cert <pem> --tls-key <pem> --https <addr> [--quic <addr>]]\n       radio-relay status [--state <folder>]\n       radio-relay admit [--state <folder>] [--ttl <seconds>]";
 
 enum Command {
     Status(PathBuf),
+    Admit(PathBuf, u64),
     Serve(PathBuf, RelayOptions),
 }
 
@@ -22,7 +26,14 @@ fn parse() -> Result<Command, ()> {
         let flag = flag.into_string().map_err(|_| ())?;
         if !matches!(
             flag.as_str(),
-            "--state" | "--http" | "--tls-cert" | "--tls-key" | "--https" | "--quic"
+            "--state"
+                | "--http"
+                | "--tls-cert"
+                | "--tls-key"
+                | "--https"
+                | "--quic"
+                | "--ttl"
+                | "--url"
         ) {
             return Err(());
         }
@@ -42,9 +53,36 @@ fn parse() -> Result<Command, ()> {
     if command == "status" && flags.is_empty() {
         return Ok(Command::Status(state));
     }
+    if command == "admit" {
+        let ttl = flags
+            .remove("--ttl")
+            .map(|value| {
+                let text = value.to_str().ok_or(())?;
+                if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(());
+                }
+                text.parse::<u64>().map_err(|_| ())
+            })
+            .transpose()?
+            .unwrap_or(TOKEN_TTL_DEFAULT);
+        if !flags.is_empty() || !(TOKEN_TTL_MIN..=TOKEN_TTL_MAX).contains(&ttl) {
+            return Err(());
+        }
+        return Ok(Command::Admit(state, ttl));
+    }
     if command != "serve" {
         return Err(());
     }
+    let url = flags
+        .remove("--url")
+        .map(|value| {
+            let url = value.into_string().map_err(|_| ())?;
+            if !relay_url(&url) {
+                return Err(());
+            }
+            Ok(url)
+        })
+        .transpose()?;
     let mut address = |name| -> Result<SocketAddr, ()> {
         flags
             .remove(name)
@@ -81,7 +119,7 @@ fn parse() -> Result<Command, ()> {
     if !flags.is_empty() {
         return Err(());
     }
-    Ok(Command::Serve(state, RelayOptions { http, tls }))
+    Ok(Command::Serve(state, RelayOptions { http, tls, url }))
 }
 
 async fn until_stopped<T>(
@@ -94,8 +132,20 @@ async fn until_stopped<T>(
     }
 }
 
+fn now() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| "the clock is not usable".into())
+}
+
 async fn run(command: Command) -> Result<i32, String> {
     match command {
+        Command::Admit(state, ttl) => {
+            let token = Registry::open(&state)?.mint_token(ttl, now()?)?;
+            writeln!(io::stdout().lock(), "{token}")
+                .map_err(|_| "the token could not be written")?;
+        }
         Command::Status(state) => {
             let registry = Registry::open_existing(&state)?;
             let mut stdout = io::stdout().lock();
@@ -107,11 +157,21 @@ async fn run(command: Command) -> Result<i32, String> {
             for file in &unreadable {
                 write_failed |= writeln!(stdout, "unreadable {file}").is_err();
             }
+            let tokens = registry.live_tokens(now()?);
+            write_failed |= match &tokens {
+                Ok(count) => writeln!(stdout, "tokens {count}"),
+                Err(_) => writeln!(stdout, "tokens unreadable"),
+            }
+            .is_err();
             write_failed |= stdout.flush().is_err();
             if write_failed {
                 return Err("the status could not be written".into());
             }
-            return Ok(if unreadable.is_empty() { 0 } else { 3 });
+            return Ok(if unreadable.is_empty() && tokens.is_ok() {
+                0
+            } else {
+                3
+            });
         }
         Command::Serve(state, options) => {
             let registry = Registry::open(&state)?;
@@ -130,6 +190,7 @@ async fn run(command: Command) -> Result<i32, String> {
             let mut terminate =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .map_err(|_| "signals are not usable")?;
+            let url = options.url.clone();
             let mut server = serve(options, registry).await?;
             let mut line = format!(
                 "radio-relay: serving {count} networks on {}",
@@ -140,6 +201,9 @@ async fn run(command: Command) -> Result<i32, String> {
             }
             if let Some(quic) = server.quic_addr() {
                 line.push_str(&format!(", quic {quic}"));
+            }
+            if let Some(url) = url {
+                line.push_str(&format!(", url {url}"));
             }
             let _ = writeln!(io::stdout().lock(), "{line}");
             let stop = async {

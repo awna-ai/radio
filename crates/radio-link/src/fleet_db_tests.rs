@@ -6442,3 +6442,79 @@ fn scoped_index_leave_and_forget_touch_only_the_selected_row() {
     assert_eq!(db.networks().unwrap(), vec![personal, other]);
     assert!(db.fleet().unwrap().is_some());
 }
+
+#[test]
+fn personal_join_refuses_relays_without_storing_anything() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let founder = iroh::SecretKey::generate();
+    let (code, mut view) = answer(&founder);
+    view.fleet.body.relays.push("https://relay.example".into());
+    view.fleet = fleet::sign(view.fleet.body, fleet::Signer::Founder, &founder);
+    assert_eq!(
+        db.joined(&iroh::SecretKey::generate().public(), &code, &view, 10.0),
+        Err("the personal network has no relays")
+    );
+    assert_eq!(db.fleet().unwrap(), None);
+    for table in ["computers", "networks", "local", "tombstones"] {
+        assert_eq!(
+            db.conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn personal_record_update_refuses_relays_without_changing_bytes() {
+    let temp = Temp::new();
+    let (mut db, founder) = temp.found();
+    let mut record = db.fleet().unwrap().unwrap();
+    record.body.relays.push("https://relay.example".into());
+    record = fleet::sign(record.body, fleet::Signer::Founder, &founder);
+    set_network_record(&db, &record);
+    let before: String = db
+        .conn
+        .query_row("SELECT record FROM fleet", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+            .err(),
+        Some("the personal network has no relays")
+    );
+    let after: String = db
+        .conn
+        .query_row("SELECT record FROM fleet", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn network_join_and_record_update_take_relays() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let founder = iroh::SecretKey::generate();
+    let (personal_code, mut view) = answer(&founder);
+    for known in &mut view.computers {
+        known.addrs.clear();
+    }
+    view.fleet.body.relays.push("https://relay.example".into());
+    view.fleet = fleet::sign(view.fleet.body, fleet::Signer::Founder, &founder);
+    let code = NetworkCode::new(
+        personal_code.fleet,
+        founder.public(),
+        crate::code::NetworkHints::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        db.joined_network(&iroh::SecretKey::generate().public(), &code, &view, 10.0),
+        Ok(())
+    );
+    assert_eq!(db.fleet().unwrap(), Some(view.fleet));
+    let updated = db
+        .add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        .unwrap();
+    assert_eq!(updated.body.relays, vec!["https://relay.example"]);
+}

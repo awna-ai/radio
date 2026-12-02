@@ -705,6 +705,7 @@ impl FleetDb {
             Some(id) => fleet::found_network(node, id, name)?,
             None => fleet::found(node, name)?,
         };
+        check_record_relays(&tx, &record, !personal)?;
         let parent = path.parent().ok_or("the link folder is not usable")?;
         let _folder = key::private_folder(parent).map_err(|_| "the link folder is not usable")?;
         let mut file = OpenOptions::new()
@@ -1391,6 +1392,7 @@ impl FleetDb {
                 return Err(INVALID);
             }
         }
+        check_record_relays(&tx, &answer.fleet, true)?;
         tx.execute(
             "INSERT INTO fleet VALUES (1, ?1)",
             [serde_json::to_string(&answer.fleet).map_err(|_| WRITE)?],
@@ -1425,6 +1427,7 @@ impl FleetDb {
         if load_fleet(&tx)?.is_some() {
             return Err("already in a fleet");
         }
+        check_record_relays(&tx, &answer.fleet, false)?;
         if !answer.fleet.body.admitters.is_empty()
             || !answer.fleet.body.moderators.is_empty()
             || !answer.fleet.body.links.is_empty()
@@ -1846,6 +1849,7 @@ impl FleetDb {
         body.version = body.version.checked_add(1).ok_or(WRITE)?;
         let record = fleet::sign(body, fleet::Signer::Founder, key);
         fleet::accept(Some(&current), &record)?;
+        check_record_relays(&tx, &record, false)?;
         let text = serde_json::to_string(&record).map_err(|_| WRITE)?;
         tx.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
             .map_err(|_| WRITE)?;
@@ -2471,6 +2475,17 @@ fn delete_computer(tx: &Transaction<'_>, key: &str) -> Result<(), &'static str> 
         .map_err(|_| WRITE)?;
     tx.execute("DELETE FROM announcements WHERE key = ?1", [key])
         .map_err(|_| WRITE)?;
+    Ok(())
+}
+fn check_record_relays(
+    conn: &Connection,
+    record: &FleetRecord,
+    new_network: bool,
+) -> Result<(), &'static str> {
+    // An empty store has no persisted kind; founding and joining name its kind.
+    if !new_network && !network_store(conn)? && !record.body.relays.is_empty() {
+        return Err("the personal network has no relays");
+    }
     Ok(())
 }
 fn network_store(conn: &Connection) -> Result<bool, &'static str> {

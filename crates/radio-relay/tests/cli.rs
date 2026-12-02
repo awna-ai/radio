@@ -38,7 +38,7 @@ fn status_on_an_empty_private_folder() {
     let temp = Temp::new(0o700);
     let out = run(&["status", "--state", temp.0.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, b"tokens 0\n");
     assert!(out.stderr.is_empty());
 }
 #[test]
@@ -68,7 +68,10 @@ fn status_reports_unreadable_files_and_exits_three() {
     let name = format!("{}.json", "a".repeat(64));
     fs::write(temp.0.join(&name), b"not a network").unwrap();
     let out = run(&["status", "--state", temp.0.to_str().unwrap()]);
-    assert_eq!(out.stdout, format!("unreadable {name}\n").as_bytes());
+    assert_eq!(
+        out.stdout,
+        format!("unreadable {name}\ntokens 0\n").as_bytes()
+    );
     assert_eq!(out.status.code(), Some(3));
     assert!(out.stderr.is_empty());
 }
@@ -174,6 +177,8 @@ fn serve_without_tls_warns_and_stops_on_terminate() {
                 "127.0.0.1:0",
                 "--state",
                 temp.0.to_str().unwrap(),
+                "--url",
+                "https://relay.example",
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -187,6 +192,7 @@ fn serve_without_tls_warns_and_stops_on_terminate() {
     });
     wait_for_line(&stdout, |line| {
         line.starts_with("radio-relay: serving 0 networks on 127.0.0.1:")
+            && line.ends_with(", url https://relay.example")
     });
     // SAFETY: this process owns the unreaped child, so its pid remains reserved;
     // SIGTERM requests that child's normal shutdown.
@@ -203,4 +209,63 @@ fn serve_without_tls_warns_and_stops_on_terminate() {
         assert!(Instant::now() < deadline, "the relay did not stop in time");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn admit_prints_one_token_and_status_counts_it() {
+    let temp = Temp::new(0o700);
+    let out = run(&["admit", "--state", temp.0.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let token = std::str::from_utf8(&out.stdout).unwrap();
+    assert_eq!(token.len(), 69);
+    assert!(token.starts_with("rt1."));
+    assert!(token.ends_with('\n'));
+    assert!(
+        token[4..68]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    let out = run(&["status", "--state", temp.0.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.stdout, b"tokens 1\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn admit_refuses_invalid_lifetimes_with_usage() {
+    for ttl in ["59", "604801", "abc", "-1", "+60", "18446744073709551616"] {
+        let out = run(&["admit", "--ttl", ttl]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"usage: radio-relay"));
+    }
+}
+
+#[test]
+fn serve_refuses_an_insecure_url_with_usage() {
+    let out = run(&[
+        "serve",
+        "--http",
+        "127.0.0.1:0",
+        "--url",
+        "http://x.example",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stderr.starts_with(b"usage: radio-relay"));
+}
+
+#[test]
+fn status_reports_unreadable_tokens_and_exits_three() {
+    let temp = Temp::new(0o700);
+    fs::write(temp.0.join("tokens.json"), b"bad json").unwrap();
+    fs::set_permissions(
+        temp.0.join("tokens.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let out = run(&["status", "--state", temp.0.to_str().unwrap()]);
+    assert_eq!(out.stdout, b"tokens unreadable\n");
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stderr.is_empty());
 }

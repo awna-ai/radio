@@ -138,7 +138,7 @@ impl NetworkHints {
             && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 1024)
     }
 }
-fn relay_name(relay: &str) -> bool {
+pub(crate) fn relay_name(relay: &str) -> bool {
     if relay.len() > 256 {
         return false;
     }

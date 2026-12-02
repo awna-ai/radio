@@ -276,6 +276,7 @@ fn tls(temp: &Temp, quic: bool) -> Tls {
 async fn assert_key_refused(temp: &Temp, tls: Tls) {
     let result = serve(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(tls),
         },
@@ -323,6 +324,7 @@ async fn assert_tls_serves(quic: bool) {
     let tls = tls(&temp, quic);
     let server = serve(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(tls),
         },
@@ -378,6 +380,7 @@ async fn a_live_relay_admits_only_registered_members() {
         .unwrap();
     let result = serve(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
         },
@@ -478,6 +481,7 @@ async fn two_members_relay_a_datagram() {
         .unwrap();
     let server = serve_with(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
         },
@@ -569,6 +573,7 @@ async fn two_members_relay_a_datagram_over_tls() {
         .unwrap();
     let server = serve_with(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(Tls {
                 cert: temp.0.join("cert.pem"),
@@ -662,6 +667,7 @@ async fn a_tls_relay_admits_only_registered_members() {
         .unwrap();
     let server = serve(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: Some(Tls {
                 cert: temp.0.join("cert.pem"),
@@ -698,6 +704,7 @@ async fn a_tls_relay_admits_only_registered_members() {
 async fn short_establish_server(registry: Registry) -> RelayServer {
     serve_with(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
         },
@@ -767,6 +774,7 @@ async fn the_server_keeps_the_receive_limit() {
     let temp = Temp::new();
     let server = serve(
         RelayOptions {
+            url: None,
             http: "127.0.0.1:0".parse().unwrap(),
             tls: None,
         },
@@ -805,4 +813,222 @@ async fn bytes_before_the_upgrade_are_refused() {
     .await
     .unwrap();
     server.shutdown().await.unwrap();
+}
+
+#[test]
+fn admit_tokens_are_private_and_spent_once() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let token = registry.mint_token(86_400, 100).unwrap();
+    assert!(token.starts_with("rt1.") && token.len() == 68);
+    assert!(
+        token[4..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!(registry.live_tokens(100).unwrap(), 1);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.0.join("tokens.json")).unwrap()).unwrap();
+    use sha2::Digest;
+    assert_eq!(
+        stored["tokens"][0]["hash"],
+        data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(token.as_bytes()))
+    );
+    assert_eq!(stored["tokens"][0]["expires"], 86_500);
+    for entry in fs::read_dir(&temp.0).unwrap() {
+        let bytes = fs::read(entry.unwrap().path()).unwrap();
+        assert!(
+            !bytes
+                .windows(token.len())
+                .any(|window| window == token.as_bytes())
+        );
+    }
+    assert_eq!(
+        fs::metadata(temp.0.join("tokens.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o600
+    );
+    let registry = temp.registry();
+    registry.spend_token(&token, 100).unwrap();
+    assert_eq!(
+        registry.spend_token(&token, 100).unwrap_err(),
+        "not a live token"
+    );
+    assert_eq!(registry.live_tokens(100).unwrap(), 0);
+}
+
+#[test]
+fn expired_and_unknown_admit_tokens_have_one_error() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let token = registry.mint_token(60, 100).unwrap();
+    assert_eq!(
+        registry.spend_token(&token, 160).unwrap_err(),
+        "not a live token"
+    );
+    assert_eq!(
+        registry.spend_token("wrong", 100).unwrap_err(),
+        "not a live token"
+    );
+    let unknown = format!("rt1.{}", "0".repeat(64));
+    assert_eq!(
+        registry.spend_token(&unknown, 100).unwrap_err(),
+        "not a live token"
+    );
+    registry.mint_token(60, 160).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.0.join("tokens.json")).unwrap()).unwrap();
+    assert_eq!(value["tokens"].as_array().unwrap().len(), 1);
+    assert_eq!(value["tokens"][0]["expires"], 220);
+}
+
+#[test]
+fn admit_tokens_stop_at_the_live_cap_and_expiry_frees_a_place() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    registry.mint_token(60, 100).unwrap();
+    for _ in 1..64 {
+        registry.mint_token(61, 100).unwrap();
+    }
+    assert_eq!(
+        registry.mint_token(60, 100).unwrap_err(),
+        "too many live tokens"
+    );
+    assert_eq!(registry.live_tokens(160).unwrap(), 63);
+    registry.mint_token(60, 160).unwrap();
+    assert_eq!(registry.live_tokens(160).unwrap(), 64);
+}
+
+#[test]
+fn admit_token_lifetimes_are_bounded_and_cannot_overflow() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    for ttl in [59, 604_801] {
+        assert_eq!(
+            registry.mint_token(ttl, 100).unwrap_err(),
+            "not a token lifetime"
+        );
+    }
+    assert_eq!(
+        registry.mint_token(60, u64::MAX).unwrap_err(),
+        "not a token lifetime"
+    );
+    assert!(!temp.0.join("tokens.json").exists());
+}
+
+#[tokio::test]
+async fn damaged_admit_tokens_do_not_stop_networks_or_get_overwritten() {
+    let mut registries = Vec::new();
+    for (body, mode) in [
+        (b"broken".to_vec(), 0o600),
+        (br#"{"tokens":[]}"#.to_vec(), 0o644),
+        (vec![b' '; 65_537], 0o600),
+        (br#"{"tokens":[],"extra":true}"#.to_vec(), 0o600),
+        (br#"{"tokens":[{"hash":"wrong","expires":100}]}"#.to_vec(), 0o600),
+        (br#"{"tokens":[{"hash":"0000000000000000000000000000000000000000000000000000000000000000","expires":100,"extra":true}]}"#.to_vec(), 0o600),
+    ] {
+        let temp = Temp::new();
+        let member = key().public();
+        temp.registry().admit(&net(1), &[member.to_string()]).unwrap();
+        temp.write("tokens.json", &body, mode);
+        let registry = temp.registry();
+        assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+        assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+        assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
+        assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
+        assert!(registry.allows(&member));
+        registries.push((temp, registry));
+    }
+    for (_temp, registry) in registries {
+        let server = serve(
+            RelayOptions {
+                url: None,
+                http: "127.0.0.1:0".parse().unwrap(),
+                tls: None,
+            },
+            registry,
+        )
+        .await
+        .unwrap();
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn linked_admit_tokens_are_refused_without_overwriting_the_target() {
+    let temp = Temp::new();
+    let member = key().public();
+    temp.registry()
+        .admit(&net(1), &[member.to_string()])
+        .unwrap();
+    let body = br#"{"tokens":[]}"#;
+    temp.write("target", body, 0o600);
+    symlink(temp.0.join("target"), temp.0.join("tokens.json")).unwrap();
+    let registry = temp.registry();
+    assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+    assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+    assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
+    assert_eq!(fs::read(temp.0.join("target")).unwrap(), body);
+    assert!(
+        fs::symlink_metadata(temp.0.join("tokens.json"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert!(registry.allows(&member));
+    let server = serve(
+        RelayOptions {
+            url: None,
+            http: "127.0.0.1:0".parse().unwrap(),
+            tls: None,
+        },
+        registry,
+    )
+    .await
+    .unwrap();
+    server.shutdown().await.unwrap();
+}
+
+#[test]
+fn opening_sweeps_only_regular_admit_token_temps() {
+    let temp = Temp::new();
+    temp.write(".tokens.123-456", b"partial", 0o600);
+    temp.write(".tokens.123-x", b"keep", 0o600);
+    temp.write(".other.123-456", b"keep", 0o600);
+    fs::create_dir(temp.0.join(".tokens.123-789")).unwrap();
+    symlink(temp.0.join("missing"), temp.0.join(".tokens.123-987")).unwrap();
+    Registry::open_existing(&temp.0).unwrap();
+    assert!(temp.0.join(".tokens.123-456").exists());
+    temp.registry();
+    assert!(!temp.0.join(".tokens.123-456").exists());
+    assert!(temp.0.join(".tokens.123-x").exists());
+    assert!(temp.0.join(".other.123-456").exists());
+    assert!(temp.0.join(".tokens.123-789").is_dir());
+    assert!(
+        fs::symlink_metadata(temp.0.join(".tokens.123-987"))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn another_users_admit_tokens_are_refused_when_chown_is_available() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = Temp::new();
+    let body = br#"{"tokens":[]}"#;
+    temp.write("tokens.json", body, 0o600);
+    let path = CString::new(temp.0.join("tokens.json").as_os_str().as_bytes()).unwrap();
+    // SAFETY: geteuid has no preconditions and chown reads a terminated path.
+    let changed = unsafe { libc::chown(path.as_ptr(), libc::geteuid().wrapping_add(1), !0) };
+    if changed != 0 {
+        eprintln!("skipped ownership case: chown is not permitted");
+        return;
+    }
+    let registry = temp.registry();
+    assert_eq!(registry.mint_token(60, 100).unwrap_err(), FOLDER);
+    assert_eq!(registry.spend_token("wrong", 100).unwrap_err(), FOLDER);
+    assert_eq!(registry.live_tokens(100).unwrap_err(), FOLDER);
+    assert_eq!(fs::read(temp.0.join("tokens.json")).unwrap(), body);
 }

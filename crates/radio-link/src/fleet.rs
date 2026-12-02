@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+pub const RELAYS_MAX: usize = 8;
 pub const RECORD_DOMAIN: &[u8] = b"radio fleet record 1\n";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +77,7 @@ impl FleetRecord {
             || !crate::wire::member_name(&body.name)
             || body.version == 0
             || founder == recovery
-            || !body.relays.is_empty()
+            || !valid_list(&body.relays, RELAYS_MAX, crate::code::relay_name)
             || !valid_list(&body.admitters, 64, |key| {
                 key != body.recovery && public_key(key).is_some()
             })
