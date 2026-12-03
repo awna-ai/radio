@@ -333,8 +333,10 @@ impl Server {
             return Ok(false);
         };
         if self.fleet_db.is_none()
-            && fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            && fs::symlink_metadata(path).is_err_and(|error| {
+                error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ENOTDIR)
+            })
         {
             return Ok(false);
         }
