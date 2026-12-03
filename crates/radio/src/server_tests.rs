@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":21},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":22},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5103,6 +5103,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         pending_relay: None,
         relay_changes: Arc::new(Mutex::new(relay_ops::RelayChanges::default())),
         relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
+        network_ask: Arc::new(radio_link::node::ask_network),
         relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
         relay_push_tick: Duration::from_secs(30),
         relay_push_backoff: radio_link::fleet_db::RelayBackoff::default(),
@@ -6136,7 +6137,7 @@ fn scoped_forget_file_failure_keeps_row_deleted_and_init_retries_cleanup() {
 }
 
 #[test]
-fn scoped_network_join_refuses_network_codes_as_not_a_join_code_without_writes() {
+fn scoped_network_join_without_hints_refuses_without_writes() {
     let (fixture, mut server, network) = scoped_leave_fixture();
     let code = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
@@ -6156,7 +6157,7 @@ fn scoped_network_join_refuses_network_codes_as_not_a_join_code_without_writes()
             server
                 .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
                 .unwrap_err(),
-            "not a join code"
+            "the join code has no address to dial"
         );
         assert_eq!(network_tables(&fixture.0.join("fleet.db")), index);
         assert_eq!(network_tables(&store), stored);
@@ -7658,7 +7659,7 @@ fn network_join_without_index_keeps_store_absent(with_relay: bool) {
         if with_relay {
             radio_link::relay_gate::REFUSED
         } else {
-            "not a join code"
+            "the join code has no address to dial"
         }
     );
     assert!(!path.exists(), "network_join created fleet.db");
@@ -7666,7 +7667,7 @@ fn network_join_without_index_keeps_store_absent(with_relay: bool) {
 }
 
 #[test]
-fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbuilt() {
+fn network_join_gate_refuses_unmarked_hints_without_writes_then_waits() {
     let (_founder_fixture, founder, network) = relay_fixture();
     let fake = Arc::new(RelayFake::default());
     fake.answers
@@ -7688,7 +7689,14 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbui
         vec!["https://relay.example/"]
     );
     let (fixture, joiner, own_network) = scoped_leave_fixture();
-    let mut joiner = joiner.with_relay_transport(fake.clone());
+    let asks = Arc::new(AtomicUsize::new(0));
+    let called = asks.clone();
+    let mut joiner = joiner
+        .with_relay_transport(fake.clone())
+        .with_network_ask(Arc::new(move |_, _, _, _, _, _| {
+            called.fetch_add(1, Ordering::SeqCst);
+            Ok(radio_link::join::NetworkAsk::Waiting)
+        }));
     let index_path = fixture.0.join("fleet.db");
     let store_path = radio_link::fleet_db::network_store_path(&index_path, &own_network).unwrap();
     let rooms = room_contents(&joiner);
@@ -7714,6 +7722,8 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbui
         .collect();
     after.sort();
     assert_eq!(after, files);
+    assert_eq!(asks.load(Ordering::SeqCst), 0);
+    assert!(!fixture.0.join("link/joining").exists());
     joiner
         .dispatch(
             serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example"}),
@@ -7723,9 +7733,11 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_keeps_join_unbui
     assert_eq!(
         joiner
             .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
-            .unwrap_err(),
-        "not a join code"
+            .unwrap()
+            .waiting,
+        Some(true)
     );
+    assert_eq!(asks.load(Ordering::SeqCst), 1);
     assert_eq!(network_tables(&index_path), marked);
     assert_eq!(network_tables(&store_path), stored);
     assert_eq!(room_contents(&joiner), rooms);
@@ -8127,4 +8139,456 @@ fn keep_never_touches_a_running_network_link() {
 #[test]
 fn resign_never_touches_a_running_network_link() {
     check_personal_op_leaves_network_untouched("resign");
+}
+
+struct NetworkJoinFixture {
+    _founder: Fixture,
+    db: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
+    key: radio_link::SecretKey,
+    code: radio_link::code::NetworkCode,
+}
+
+impl NetworkJoinFixture {
+    fn new() -> Self {
+        let fixture = Fixture::new();
+        let key = radio_link::SecretKey::generate();
+        let mut db = radio_link::fleet_db::FleetDb::open(&fixture.0.join("fleet.db")).unwrap();
+        let id = radio_link::fleet::new_network_id().unwrap();
+        db.found_network(&key, &id, "garden", &fixture.0.join("recovery.key"))
+            .unwrap();
+        let record = db
+            .relay_record(&key, vec!["https://relay.example/".into()], vec![1])
+            .unwrap();
+        db.store_record(&record).unwrap();
+        let (code, _) = db
+            .create_network_code(&key, None, None, Some(8), now().unwrap())
+            .unwrap();
+        Self {
+            _founder: fixture,
+            db: Arc::new(Mutex::new(db)),
+            key,
+            code,
+        }
+    }
+
+    fn joiner(&self, fixture: &Fixture) -> Server {
+        let mut server = room_network_server(fixture);
+        server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example/"})).unwrap();
+        let db = self.db.clone();
+        let founder = self.key.clone();
+        server.with_network_ask(Arc::new(move |key, relays, code, name, _sha, _limits| {
+            assert_eq!(
+                relays.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                code.hints.relays
+            );
+            let consent = radio_link::membership::consent(
+                &key,
+                &code.network,
+                &code.inviter.to_string(),
+                &name,
+                &[],
+            );
+            match db.lock().unwrap().admit_network(
+                &founder,
+                "garden",
+                code,
+                &key.public(),
+                &name,
+                &[],
+                &consent,
+                now().unwrap(),
+            )? {
+                radio_link::membership::NetworkJoinAnswer::Waiting => {
+                    Ok(radio_link::join::NetworkAsk::Waiting)
+                }
+                radio_link::membership::NetworkJoinAnswer::Admitted { view } => {
+                    Ok(radio_link::join::NetworkAsk::Admitted(Box::new(view)))
+                }
+            }
+        }))
+    }
+
+    fn ask(&self, server: &mut Server) -> Result<Response, String> {
+        server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":self.code.encode()}))
+    }
+
+    fn accept(&self) {
+        self.db
+            .lock()
+            .unwrap()
+            .admit_accept(&self.key, "test-host", now().unwrap())
+            .unwrap();
+    }
+}
+
+#[test]
+fn network_join_waits_with_one_key_then_stores_an_internal_membership() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    let id = &source.code.network;
+    let joining = fixture.0.join("link/joining").join(format!("{id}.key"));
+    let member = fixture.0.join("link/networks").join(format!("{id}.key"));
+    let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
+    let before = network_tables(&fixture.0.join("fleet.db"));
+    for _ in 0..2 {
+        let response = source.ask(&mut joiner).unwrap();
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            serde_json::json!({"ok":true,"waiting":true})
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+        assert!(joining.exists());
+        assert!(!member.exists());
+        assert!(!store.exists());
+    }
+    let waiting_key =
+        radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
+    let waiting = source.db.lock().unwrap().computers().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].key, waiting_key.public().to_string());
+    source.accept();
+    let expected = source.db.lock().unwrap().fleet().unwrap().unwrap();
+    let response = source.ask(&mut joiner).unwrap().network.unwrap();
+    assert_eq!(response.id, *id);
+    assert_eq!(response.scope, "internal");
+    assert_eq!(response.state, "member");
+    assert_eq!(response.version, Some(expected.body.version));
+    assert_eq!(response.founder, Some(expected.body.founder.clone()));
+    assert_eq!(
+        joiner.fleet_db().unwrap().network(id).unwrap().state,
+        "member"
+    );
+    assert_eq!(
+        radio_link::fleet_db::FleetDb::open_existing(&store)
+            .unwrap()
+            .fleet()
+            .unwrap(),
+        Some(expected)
+    );
+    assert_eq!(
+        radio_link::key::load_network_key(&fixture.0.join("link"), id)
+            .unwrap()
+            .public(),
+        waiting_key.public()
+    );
+    assert!(!joining.exists());
+}
+
+#[test]
+fn network_join_gates_the_signed_record_and_reuses_the_waiting_key() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    source.accept();
+    {
+        let mut db = source.db.lock().unwrap();
+        let record = db
+            .relay_record(
+                &source.key,
+                vec![
+                    "https://relay.example/".into(),
+                    "https://second.example/".into(),
+                ],
+                vec![1, 1],
+            )
+            .unwrap();
+        db.store_record(&record).unwrap();
+    }
+    let before = network_tables(&fixture.0.join("fleet.db"));
+    let joining = fixture
+        .0
+        .join("link/joining")
+        .join(format!("{}.key", source.code.network));
+    let key =
+        radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), &source.code.network)
+            .unwrap();
+    assert_eq!(
+        source.ask(&mut joiner).unwrap_err(),
+        radio_link::relay_gate::REFUSED
+    );
+    assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+    assert!(joining.exists());
+    assert!(
+        !radio_link::fleet_db::network_store_path(
+            &fixture.0.join("fleet.db"),
+            &source.code.network
+        )
+        .unwrap()
+        .exists()
+    );
+    joiner
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://second.example/"}),
+        )
+        .unwrap();
+    assert!(source.ask(&mut joiner).unwrap().network.is_some());
+    assert_eq!(
+        radio_link::key::load_network_key(&fixture.0.join("link"), &source.code.network)
+            .unwrap()
+            .public(),
+        key.public()
+    );
+}
+
+#[test]
+fn network_join_starts_the_member_link_with_the_signed_relays() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let log_path = fixture.0.join("network.log");
+    let mut joiner = source
+        .joiner(&fixture)
+        .with_log(Log::open(&log_path).unwrap());
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    source.accept();
+    assert!(source.ask(&mut joiner).unwrap().network.is_some());
+    assert_eq!(
+        joiner.network_links_for_test().running_for_test(),
+        vec![(
+            source.code.network.clone(),
+            vec!["https://relay.example/".into()]
+        )],
+        "{}",
+        fs::read_to_string(log_path).unwrap()
+    );
+}
+
+#[test]
+fn network_join_rejects_an_invalid_record_before_touching_member_files() {
+    for wrong_id in [true, false] {
+        let source = NetworkJoinFixture::new();
+        let other = NetworkJoinFixture::new();
+        let fixture = Fixture::new();
+        let mut joiner = source.joiner(&fixture);
+        assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+        source.accept();
+        let ask = joiner.network_ask.clone();
+        let other_record = other.db.lock().unwrap().fleet().unwrap().unwrap();
+        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
+            let radio_link::join::NetworkAsk::Admitted(mut view) =
+                ask(key, relays, code, name, sha, limits)?
+            else {
+                panic!("not admitted")
+            };
+            if wrong_id {
+                view.fleet = other_record.clone();
+            } else {
+                view.fleet.body.name = "changed".into();
+            }
+            Ok(radio_link::join::NetworkAsk::Admitted(view))
+        }));
+        let store = radio_link::fleet_db::network_store_path(
+            &fixture.0.join("fleet.db"),
+            &source.code.network,
+        )
+        .unwrap();
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        fs::write(&store, b"keep").unwrap();
+        let before = network_tables(&fixture.0.join("fleet.db"));
+        assert_eq!(
+            source.ask(&mut joiner).unwrap_err(),
+            "the join answer is not valid"
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+        assert_eq!(fs::read(store).unwrap(), b"keep");
+        assert!(!fixture.0.join("link/networks").exists());
+        assert!(
+            fixture
+                .0
+                .join("link/joining")
+                .join(format!("{}.key", source.code.network))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn network_join_checks_index_hints_and_name_before_asking() {
+    for case in ["member", "left", "personal", "no hints", "cap", "name"] {
+        let source = NetworkJoinFixture::new();
+        let fixture = Fixture::new();
+        let mut joiner = source
+            .joiner(&fixture)
+            .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
+        let mut code = source.code.clone();
+        let expected = match case {
+            "member" | "left" => {
+                joiner
+                    .fleet_db()
+                    .unwrap()
+                    .add_network(
+                        &code.network,
+                        "garden",
+                        radio_link::fleet_db::Scope::Internal,
+                    )
+                    .unwrap();
+                if case == "left" {
+                    joiner
+                        .fleet_db()
+                        .unwrap()
+                        .leave_network(&code.network)
+                        .unwrap();
+                    "that network was left"
+                } else {
+                    "already a member of that network"
+                }
+            }
+            "personal" => {
+                let answer = joiner
+                    .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"orchard"}))
+                    .unwrap();
+                code.network = answer.network.unwrap().id;
+                "already a member of that network"
+            }
+            "no hints" => {
+                code.hints.relays.clear();
+                "the join code has no address to dial"
+            }
+            "cap" => {
+                for _ in 0..8 {
+                    let id = radio_link::fleet::new_network_id().unwrap();
+                    joiner
+                        .fleet_db()
+                        .unwrap()
+                        .add_network(&id, "orchard", radio_link::fleet_db::Scope::Internal)
+                        .unwrap();
+                }
+                "too many networks; at most 8 besides the personal one"
+            }
+            "name" => {
+                joiner.host = "bad name".into();
+                NOT_LINK_NAME
+            }
+            _ => unreachable!(),
+        };
+        let before = network_tables(&fixture.0.join("fleet.db"));
+        assert_eq!(
+            joiner
+                .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code.encode()}))
+                .unwrap_err(),
+            expected,
+            "{case}"
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+        assert!(!fixture.0.join("link/joining").exists());
+    }
+}
+
+#[test]
+fn network_join_store_collisions_keep_the_joining_key_and_existing_files() {
+    for suffix in ["", "-wal", "-shm"] {
+        let source = NetworkJoinFixture::new();
+        let fixture = Fixture::new();
+        let mut joiner = source.joiner(&fixture);
+        assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+        source.accept();
+        let id = &source.code.network;
+        let key = radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
+        let store =
+            radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let collision = store.with_file_name(format!("{id}.db{suffix}"));
+        fs::write(&collision, b"keep").unwrap();
+        let before = network_tables(&fixture.0.join("fleet.db"));
+        assert_eq!(
+            source.ask(&mut joiner).unwrap_err(),
+            "fleet.db could not be opened"
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+        assert_eq!(fs::read(collision).unwrap(), b"keep");
+        assert_eq!(
+            radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id)
+                .unwrap()
+                .public(),
+            key.public()
+        );
+        assert!(
+            !fixture
+                .0
+                .join("link/networks")
+                .join(format!("{id}.key"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn network_join_failed_membership_write_removes_files_and_demotes_the_key() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    source.accept();
+    let id = &source.code.network;
+    let key = radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
+    let ask = joiner.network_ask.clone();
+    joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
+        let radio_link::join::NetworkAsk::Admitted(mut view) =
+            ask(key, relays, code, name, sha, limits)?
+        else {
+            panic!("not admitted")
+        };
+        view.computers.clear();
+        Ok(radio_link::join::NetworkAsk::Admitted(view))
+    }));
+    let before = network_tables(&fixture.0.join("fleet.db"));
+    assert_eq!(
+        source.ask(&mut joiner).unwrap_err(),
+        "the join answer is not valid"
+    );
+    assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+    assert_eq!(
+        radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id)
+            .unwrap()
+            .public(),
+        key.public()
+    );
+    assert!(
+        !fixture
+            .0
+            .join("link/networks")
+            .join(format!("{id}.key"))
+            .exists()
+    );
+    let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        assert!(!store.with_file_name(format!("{id}.db{suffix}")).exists());
+    }
+}
+
+#[test]
+fn network_join_index_write_failure_rolls_back_store_and_key() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    source.accept();
+    let id = &source.code.network;
+    let key = radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
+    let index = fixture.0.join("fleet.db");
+    // Force only the final index insert to fail, after the member store was written.
+    rusqlite::Connection::open(&index).unwrap().execute_batch(
+        "CREATE TRIGGER refuse_network_insert BEFORE INSERT ON networks BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    ).unwrap();
+    let before = network_tables(&index);
+    assert!(source.ask(&mut joiner).is_err());
+    assert_eq!(network_tables(&index), before);
+    assert_eq!(
+        radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id)
+            .unwrap()
+            .public(),
+        key.public()
+    );
+    assert!(
+        !fixture
+            .0
+            .join("link/networks")
+            .join(format!("{id}.key"))
+            .exists()
+    );
+    let store = radio_link::fleet_db::network_store_path(&index, id).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        assert!(!store.with_file_name(format!("{id}.db{suffix}")).exists());
+    }
 }

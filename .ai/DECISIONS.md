@@ -2,6 +2,14 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-02: D33. Joining asks through the code's relays
+
+A network join uses a one-shot link with no incoming admission, handlers or topic. Its key stays
+under `joining/`, apart from member keys, across `waiting: true` answers and relay-gate refusals.
+The code's relay hints pass the local gate before asking, and the admitted signed record's relays
+pass it before storing membership. Admission moves the key into `networks/`; a failed write puts
+it back. Joined networks start with scope `internal` and their own member link.
+
 ## 2026-12-02: D32. One running link per non-personal membership
 
 The daemon runs a separate link for each non-personal network in state `member` whose current

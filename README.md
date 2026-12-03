@@ -157,6 +157,10 @@ this section is how to use it.
 | Room post | `body` at most 4 KiB |
 | Log | `~/.local/state/radio/radio.log` ([When something goes wrong](#when-something-goes-wrong)) |
 
+To join another network, send its `rn1.` code to `network_join` after marking its relays with
+`network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
+code; this computer keeps its joining key until admission and then answers with the joined `network`.
+
 ### 1. Bundle the binary
 
 Build it with stable Rust (edition 2024):

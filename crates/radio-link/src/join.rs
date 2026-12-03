@@ -86,6 +86,13 @@ pub enum NetworkJoin {
     Joined,
 }
 
+/// A network join answer, before any local membership is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkAsk {
+    Waiting,
+    Admitted(Box<JoinAnswer>),
+}
+
 pub async fn join_network(
     link: &Link,
     key: &SecretKey,
@@ -102,6 +109,27 @@ pub async fn join_network(
     }
     if dial.is_empty() {
         return Err("the join code has no address to dial");
+    }
+    match ask_network(link, key, code, dial).await? {
+        NetworkAsk::Waiting => Ok(NetworkJoin::Waiting),
+        NetworkAsk::Admitted(view) => {
+            db.lock()
+                .map_err(|_| READ)?
+                .joined_network(&link.id(), code, &view, now)?;
+            Ok(NetworkJoin::Joined)
+        }
+    }
+}
+
+/// Exchanges a join request without writing any local membership state.
+pub async fn ask_network(
+    link: &Link,
+    key: &SecretKey,
+    code: &NetworkCode,
+    dial: &[std::net::SocketAddr],
+) -> Result<NetworkAsk, &'static str> {
+    if key.public() != link.id() {
+        return Err("the key is not this link's");
     }
     let connection = link.dial_join(code.inviter, dial).await?;
     let result = timeout(link.limits().frame, async {
@@ -139,15 +167,9 @@ pub async fn join_network(
         },
     };
     connection.close(0u32.into(), &[]);
-    let answer = answer?;
-    match answer {
-        NetworkJoinAnswer::Waiting => Ok(NetworkJoin::Waiting),
-        NetworkJoinAnswer::Admitted { view } => {
-            db.lock()
-                .map_err(|_| READ)?
-                .joined_network(&link.id(), code, &view, now)?;
-            Ok(NetworkJoin::Joined)
-        }
+    match answer? {
+        NetworkJoinAnswer::Waiting => Ok(NetworkAsk::Waiting),
+        NetworkJoinAnswer::Admitted { view } => Ok(NetworkAsk::Admitted(Box::new(view))),
     }
 }
 

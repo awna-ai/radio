@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 21
+Protocol minor: 22
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -125,10 +125,27 @@ except that leaving still succeeds when its store or key cannot be opened or its
 and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 `network_relay_known` lists or changes marks on this computer without network membership.
-`network_join` with a valid `rn1.` code first checks its relay hints against those marks.
+`network_join` with a valid `rn1.` code first checks that it names relay hints; otherwise it answers
+`the join code has no address to dial`, without writing anything. It checks those hints against this
+computer's marks in the existing index before making a key or contacting a relay.
 Until the outside review passes, any unmarked relay answers `a relay this network uses is not marked as yours`, without writing any row to the index, network stores or rooms; opening an older index may still migrate it, as any first op does.
-When the gate passes, the code still answers `not a join code`, even when its network row already exists or is left; daemon join still parses only personal codes.
-The computer ops and daemon join still serve only the personal network; any other id answers `no such network`.
+A member row or the personal network's own id answers `already a member of that network`; a left
+row answers `that network was left`. Eight non-personal rows answer
+`too many networks; at most 8 besides the personal one`. An unusable computer name answers
+`this computer's name breaks the computer-name rule; restart Radio with --name`.
+The daemon asks the inviter through only the code's gated relays, using a one-shot network link.
+An `ok` answer with `waiting: true` and no `network` means to ask again later with the same code;
+the joining key is kept on this computer, apart from member keys, under `<link>/joining/<id>.key`.
+An admitted answer must carry a valid signed record for the code's network, or it answers
+`the join answer is not valid`. The signed record's relays pass the same gate before the daemon
+stores membership. A refusal keeps the joining key so marking the relay and asking again can succeed.
+After repeating the index checks, the daemon moves the key into `<link>/networks/<id>.key`, stores
+the membership and adds an `internal` network row. A successful answer carries `network`, including
+`version` and `founder`, and starts its member link using the stored record's relays.
+A store or key collision is refused without overwriting it; a failed store or index write rolls back
+the new files and puts the joining key back. The computer ops still serve only the personal network;
+any other id answers `no such network`. The legacy `join` op and `network_join` with `rj1.` keep
+joining only the personal network.
 
 An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and at most
 2048 characters. The id and key are 64 lowercase hex characters. The secret is 32 random bytes,
@@ -138,7 +155,7 @@ base64url without padding. Hints hold at most 8 distinct relay names, each at mo
 never an empty label or a leading or trailing hyphen; the last label starts with a letter, so the host
 is never an IP address. A port is decimal 1 to 65535 without a leading zero. A path is visible ASCII without
 spaces, `?`, `#` or `@`. Userinfo and IP literals are refused. `rj1.` and `rn1.` are distinct
-formats; joining a non-personal network comes in a later minor.
+formats; a network code joins a non-personal network.
 Hints carry the network record's relays, which the founder sets with `network_relay_add` and `network_relay_remove`.
 
 Network code refusals include `not a code use count`, `only the founder or an admitter makes a code with more than one use`, `at most 3 join codes a day`, `too many open join codes`
@@ -197,7 +214,7 @@ Other phrases and refusal markings stay the same.
 | `network_relay_list` | `network` | `network` (also `relays`, `relay_weights`) | Any member reads the stored relay list; an empty list is `[]`. |
 | `network_relay_weight` | `network`, `url`, `weight` (1 to 100) | `network` (also `version`, `relays`, `relay_weights`) | The founder changes a listed relay's weight, signs and stores the next record, and queues it for the relays. The same weight succeeds with the current record and unchanged version. An unlisted URL answers `that relay is not in the network's record`. Set a weight other than 1 only once every relay and member of the network runs minor 20 or newer: an older one refuses the record, so its pushes keep failing and a removal cannot unregister there. |
 | `network_relay_known` | optional `url`, optional `known` | `known_relays: [url]` | Lists the relays marked as the person's or their household's on this computer. With `url`, absent or true `known` marks it; false unmarks it. Without `url`, `known` answers `known needs a url`. A URL must pass the relay-name rule or answers `not a relay address`; an HTTPS authority without a path gets a trailing slash, with nothing else changed. At most 64 distinct relays may be marked (`at most 64 relays are marked`); marking again keeps the first mark time, and unmarking an unmarked relay succeeds. Every success returns the full canonical list sorted ascending. This op needs the link folder, starts no link and dials nothing. |
-| `network_join` | `code` | `network` (also `version`, `founder`) | Joins as this computer's personal network, following `join`'s rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
+| `network_join` | `code` | `waiting: true` or `network` (also `version`, `founder`) | An `rn1.` code asks through its gated relays, waits or joins an internal network after gating its signed record; an `rj1.` code follows `join`'s personal-network rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
 | `network_leave` | `network` | `network`, `delivered` | Leaves any network. Personal leave follows `leave`'s rules, including when work continues in the background. For a non-personal member network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Then sets only the index row to `left`; keeps the store, keys and rooms, with rooms read only. Failure to open its store or key or sign the leave never stops it. Answers the network object as it was before leaving (`state: "member"`); `delivered` is 0 until that network has an endpoint. A second leave answers `that network was left` |
 | `network_forget` | `network` | `network` | Forgets a left non-personal network, answering its row as it was (`state: "left"`). Refuses malformed ids with `not a network`, missing rows with `no such network`, personal networks with `the personal network is never forgotten; leave it instead`, and member rows with `leave the network first`. Deletes its rooms and their messages, statuses and deliberations in one transaction, then the index row, then the key, recovery key, store and store sidecars with the orphan-file safety checks. Room contents' bytes may stay in SQLite free pages until they are reused. Forget answers success but leaves files when a networks folder or the link folder is a link, another user's or not a folder, when a file is another user's, or when a matching entry is a folder; it never deletes outside its own folders. Forget deletes `networks/<id>.recovery.key`, so a founder who forgets before moving it off the computer loses the network's recovery key. A file deletion failure answers its error after the row is gone; the next scoped `network_init` sweeps the remaining files |
 | `network_computer_list` | `network` | `network`, `computers` | Lists computers, with `computer_list`'s shape and order |
@@ -346,3 +363,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 20 adds signed canonical relay weights, weighted home and fallback computation, optional `weight` on `network_relay_add`, `network_relay_weight`, and explicit `network.relay_weights` in relay answers.
 
 - Minor 21 adds `network_relay_known` and optional `known_relays` for relay marks on this computer. The relay gate refuses a network join code with an unmarked relay until the outside review passes. Only the outside review's own change flips the compile-time switch, recorded here and in `.ai/SECURITY.md`.
+
+- Minor 22 lets `network_join` ask through an `rn1.` code's gated relays, answer `waiting: true` with a retained joining key, or store an internal membership after gating the signed record and start its network link.

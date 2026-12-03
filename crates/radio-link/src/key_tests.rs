@@ -486,3 +486,136 @@ fn network_temporary_keys_remove_only_stale_dead_writers() {
         assert_eq!(fs::read(&target).unwrap(), b"target");
     }
 }
+
+#[test]
+fn joining_key_is_private_and_reused() {
+    let temp = Temp::new();
+    let id = network_id();
+    let first = load_or_create_joining_key(&temp.0, &id).unwrap();
+    let path = temp.0.join(JOINING_DIR).join(format!("{id}.key"));
+    assert_eq!(mode(&temp.0), 0o700);
+    assert_eq!(mode(&temp.0.join(JOINING_DIR)), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(
+        first.public(),
+        load_or_create_joining_key(&temp.0, &id).unwrap().public()
+    );
+    assert!(!temp.0.join(NETWORKS_DIR).exists());
+}
+
+#[test]
+fn joining_key_promotes_to_membership_and_demotes_for_rollback() {
+    let temp = Temp::new();
+    let id = network_id();
+    let key = load_or_create_joining_key(&temp.0, &id).unwrap();
+    let joining = temp.0.join(JOINING_DIR).join(format!("{id}.key"));
+    promote_joining_key(&temp.0, &id).unwrap();
+    assert!(!joining.exists());
+    assert_eq!(mode(&temp.0.join(NETWORKS_DIR)), 0o700);
+    assert_eq!(
+        load_network_key(&temp.0, &id).unwrap().public(),
+        key.public()
+    );
+    demote_network_key(&temp.0, &id).unwrap();
+    assert!(!network_key(&temp).exists());
+    assert_eq!(
+        load_or_create_joining_key(&temp.0, &id).unwrap().public(),
+        key.public()
+    );
+}
+
+#[test]
+fn joining_key_never_overwrites_an_existing_key_in_either_direction() {
+    for promote in [true, false] {
+        let temp = Temp::new();
+        let id = network_id();
+        let joining = load_or_create_joining_key(&temp.0, &id).unwrap();
+        let member = create_network_key(&temp.0, &id).unwrap();
+        let result = if promote {
+            promote_joining_key(&temp.0, &id)
+        } else {
+            demote_network_key(&temp.0, &id)
+        };
+        assert_eq!(result, Err("the network key already exists"));
+        assert_eq!(
+            load_network_key(&temp.0, &id).unwrap().public(),
+            member.public()
+        );
+        assert_eq!(
+            load_or_create_joining_key(&temp.0, &id).unwrap().public(),
+            joining.public()
+        );
+    }
+}
+
+#[test]
+fn joining_key_refuses_a_group_readable_file_for_load_and_promotion() {
+    let temp = Temp::new();
+    let id = network_id();
+    load_or_create_joining_key(&temp.0, &id).unwrap();
+    let path = temp.0.join(JOINING_DIR).join(format!("{id}.key"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        load_or_create_joining_key(&temp.0, &id).err(),
+        Some("the link key is open to others")
+    );
+    assert_eq!(
+        promote_joining_key(&temp.0, &id),
+        Err("the link key is open to others")
+    );
+    assert_eq!(mode(&path), 0o640);
+    assert!(!network_key(&temp).exists());
+}
+
+#[test]
+fn joining_key_operations_refuse_bad_ids_before_writing() {
+    for id in ["../escape".to_owned(), "A".repeat(64), "a".repeat(63)] {
+        let temp = Temp::new();
+        assert_eq!(
+            load_or_create_joining_key(&temp.0, &id).err(),
+            Some("not a network id")
+        );
+        assert_eq!(promote_joining_key(&temp.0, &id), Err("not a network id"));
+        assert_eq!(demote_network_key(&temp.0, &id), Err("not a network id"));
+        assert!(!temp.0.exists());
+    }
+}
+
+#[test]
+fn joining_key_operations_refuse_symlinks() {
+    let temp = Temp::new();
+    let target = Temp::new();
+    let id = network_id();
+    let key = load_or_create_joining_key(&target.0, &id).unwrap();
+    let target_path = target.0.join(JOINING_DIR).join(format!("{id}.key"));
+    fs::create_dir_all(&temp.0).unwrap();
+    symlink(target.0.join(JOINING_DIR), temp.0.join(JOINING_DIR)).unwrap();
+    assert_eq!(
+        load_or_create_joining_key(&temp.0, &id).err(),
+        Some("the link folder is not usable")
+    );
+    assert_eq!(
+        promote_joining_key(&temp.0, &id),
+        Err("the link folder is not usable")
+    );
+    fs::remove_file(temp.0.join(JOINING_DIR)).unwrap();
+    fs::create_dir(temp.0.join(JOINING_DIR)).unwrap();
+    symlink(
+        &target_path,
+        temp.0.join(JOINING_DIR).join(format!("{id}.key")),
+    )
+    .unwrap();
+    assert_eq!(
+        load_or_create_joining_key(&temp.0, &id).err(),
+        Some("the link key is not a regular file")
+    );
+    assert_eq!(
+        promote_joining_key(&temp.0, &id),
+        Err("the link key is not a regular file")
+    );
+    assert_eq!(
+        load_or_create_joining_key(&target.0, &id).unwrap().public(),
+        key.public()
+    );
+    assert!(!temp.0.join(NETWORKS_DIR).exists());
+}

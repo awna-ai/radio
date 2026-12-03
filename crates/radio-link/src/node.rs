@@ -33,6 +33,67 @@ const REJOIN_MAX: Duration = Duration::from_secs(60);
 pub(crate) const WAIT: Duration = Duration::from_secs(110);
 pub const STILL_TELLING: &str = "still telling the other computers; check computer_list later";
 
+struct Closed {
+    inviter: EndpointId,
+}
+
+impl Admission for Closed {
+    fn standing(&self, _key: &EndpointId) -> crate::admit::Standing {
+        crate::admit::Standing::Refused
+    }
+
+    fn join_dial_allowed(&self, key: &EndpointId) -> bool {
+        *key == self.inviter
+    }
+
+    fn join_open(&self) -> bool {
+        false
+    }
+
+    fn fleet(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Asks to join once, without storing a membership or running a member link.
+pub fn ask_network(
+    key: SecretKey,
+    relays: &[iroh::RelayUrl],
+    code: &crate::code::NetworkCode,
+    name: String,
+    sha: String,
+    limits: Limits,
+) -> Result<join::NetworkAsk, &'static str> {
+    if relays.is_empty() {
+        return Err("the network names no relay");
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "the link could not start")?;
+    runtime.block_on(async {
+        let link = Link::bind_network(
+            key.clone(),
+            relays,
+            None,
+            Arc::new(Closed {
+                inviter: code.inviter,
+            }),
+            limits,
+            Local {
+                name,
+                sha,
+                clients: None,
+            },
+            Arc::new(crate::handler::NoHandlers),
+        )
+        .await?;
+        let answer = join::ask_network(&link, &key, code, &[]).await;
+        link.close().await;
+        answer
+    })
+}
+
 /// Call from outside the runtime, without holding the fleet store's lock.
 pub struct Node {
     runtime: Arc<Runtime>,
@@ -604,6 +665,53 @@ fn wait<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_one_shot_join_gate_allows_only_the_inviter_outbound() {
+        use crate::{
+            admit::Gate,
+            endpoint::{Alpns, NET_ALPN, NET_JOIN_ALPN},
+        };
+        use iroh::{
+            EndpointAddr,
+            endpoint::{BeforeConnectOutcome, EndpointHooks, Side},
+        };
+        let inviter = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        let admission = Arc::new(Closed { inviter });
+        assert_eq!(
+            admission.standing(&inviter),
+            crate::admit::Standing::Refused
+        );
+        assert_eq!(admission.standing(&other), crate::admit::Standing::Refused);
+        assert!(!admission.join_open());
+        assert_eq!(admission.fleet(), None);
+        let gate = Gate::new(admission, Limits::default()).with_alpns(Alpns::NETWORK);
+        assert!(!gate.join_allowed(&inviter, Side::Server));
+        assert!(!gate.join_allowed(&other, Side::Server));
+        assert!(!gate.join_allowed(&other, Side::Client));
+        assert!(gate.join_allowed(&inviter, Side::Client));
+        for (key, allowed) in [(inviter, true), (other, false)] {
+            let remote = EndpointAddr::from(key);
+            assert_eq!(
+                matches!(
+                    gate.before_connect(&remote, NET_JOIN_ALPN).await,
+                    BeforeConnectOutcome::Accept
+                ),
+                allowed,
+            );
+            assert!(matches!(
+                gate.before_connect(&remote, NET_ALPN).await,
+                BeforeConnectOutcome::Reject
+            ));
+            for alpn in [crate::endpoint::JOIN_ALPN, crate::endpoint::GOSSIP_ALPN] {
+                assert!(matches!(
+                    gate.before_connect(&remote, alpn).await,
+                    BeforeConnectOutcome::Reject
+                ));
+            }
+        }
+    }
 
     #[test]
     fn a_file_wait_uses_its_timeout_sentence() {

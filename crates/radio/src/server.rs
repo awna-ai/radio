@@ -70,6 +70,17 @@ fn failure(error: String) -> Response {
     }
 }
 
+type NetworkAsk = dyn Fn(
+        radio_link::SecretKey,
+        &[radio_link::RelayUrl],
+        &radio_link::code::NetworkCode,
+        String,
+        String,
+        radio_link::admit::Limits,
+    ) -> Result<radio_link::join::NetworkAsk, &'static str>
+    + Send
+    + Sync;
+
 /// A local socket server that owns the stores and answers pending sends on separate threads.
 pub struct Server {
     listener: UnixListener,
@@ -85,6 +96,7 @@ pub struct Server {
     pending_relay: Option<WaitingRelay>,
     relay_changes: Arc<Mutex<relay_ops::RelayChanges>>,
     relay_transport: Arc<dyn radio_link::relay_client::RelayTransport>,
+    network_ask: Arc<NetworkAsk>,
     relay_push_wake: Arc<(Mutex<bool>, Condvar)>,
     relay_push_tick: Duration,
     relay_push_backoff: radio_link::fleet_db::RelayBackoff,
@@ -138,6 +150,12 @@ impl Server {
         transport: Arc<dyn radio_link::relay_client::RelayTransport>,
     ) -> Self {
         self.relay_transport = transport;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_network_ask(mut self, ask: Arc<NetworkAsk>) -> Self {
+        self.network_ask = ask;
         self
     }
 
@@ -223,6 +241,7 @@ impl Server {
             pending_relay: None,
             relay_changes: Arc::new(Mutex::new(relay_ops::RelayChanges::default())),
             relay_transport: Arc::new(radio_link::relay_client::HttpsTransport),
+            network_ask: Arc::new(radio_link::node::ask_network),
             relay_push_wake: Arc::new((Mutex::new(false), Condvar::new())),
             relay_push_tick: Duration::from_secs(30),
             relay_push_backoff: radio_link::fleet_db::RelayBackoff::default(),
@@ -615,16 +634,22 @@ impl Server {
                     }
                     _ => None,
                 };
+                let joining = matches!(&request, Request::NetworkJoin { .. });
                 let sync = matches!(
                     &request,
                     Request::NetworkLeave { .. }
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
+                        | Request::NetworkJoin { .. }
                 );
                 let result = self
                     .network_request(request, now)
                     .map_err(|error| network_phrase(&error).to_owned());
-                if sync && result.as_ref().is_ok_and(|response| response.ok) {
+                if sync
+                    && result.as_ref().is_ok_and(|response| {
+                        response.ok && (!joining || response.network.is_some())
+                    })
+                {
                     if let Some(id) = stop {
                         self.network_links
                             .lock()
@@ -1292,26 +1317,10 @@ impl Server {
                 (None, Request::FleetInit { name })
             }
             Request::NetworkJoin { code } => {
-                if let Ok(network_code) = radio_link::code::NetworkCode::parse(&code)
-                    && !network_code.hints.relays.is_empty()
-                {
-                    if self.fleet_db.is_none() {
-                        let path = self
-                            .fleet_db_path
-                            .as_deref()
-                            .ok_or(radio_link::relay_gate::REFUSED)?;
-                        let db = radio_link::fleet_db::FleetDb::open_existing(path)
-                            .map_err(|_| radio_link::relay_gate::REFUSED)?;
-                        self.fleet_db = Some(Arc::new(Mutex::new(db)));
-                    }
-                    self.fleet_db
-                        .as_ref()
-                        .unwrap()
-                        .lock()
-                        .map_err(|_| "fleet.db could not be read")?
-                        .relay_gate(&network_code.hints.relays)?;
+                if let Ok(code) = radio_link::code::NetworkCode::parse(&code) {
+                    return self.join_scoped_network(code, now);
                 }
-                // Reject network codes before legacy response lookup can open the index.
+                // Personal codes keep the legacy join path and its response lookup.
                 radio_link::code::JoinCode::parse(&code)?;
                 (None, Request::Join { code })
             }
@@ -1531,6 +1540,130 @@ impl Server {
             network: Some(network),
             ..success()
         })
+    }
+
+    fn check_network_join(&mut self, id: &str) -> Result<(), String> {
+        use radio_link::fleet_db::{NETWORKS_OTHER_MAX, Scope};
+        let db = self.fleet_db()?;
+        let rows = db.networks()?;
+        if let Some(row) = rows.iter().find(|row| row.id == id) {
+            return Err(if row.state == "left" {
+                "that network was left"
+            } else {
+                "already a member of that network"
+            }
+            .into());
+        }
+        if db.fleet()?.is_some_and(|record| record.body.id == id) {
+            return Err("already a member of that network".into());
+        }
+        if rows
+            .iter()
+            .filter(|row| row.scope != Scope::Personal)
+            .count()
+            >= NETWORKS_OTHER_MAX
+        {
+            return Err("too many networks; at most 8 besides the personal one".into());
+        }
+        drop(db);
+        if !radio_link::wire::member_name(&self.host) {
+            return Err(NOT_LINK_NAME.into());
+        }
+        Ok(())
+    }
+
+    fn join_scoped_network(
+        &mut self,
+        code: radio_link::code::NetworkCode,
+        now: f64,
+    ) -> Result<Response, String> {
+        use radio_link::{
+            fleet_db::{FleetDb, Scope, network_store_path},
+            join::NetworkAsk,
+        };
+        if code.hints.relays.is_empty() {
+            return Err("the join code has no address to dial".into());
+        }
+        if self.fleet_db.is_none() {
+            let path = self
+                .fleet_db_path
+                .as_deref()
+                .ok_or(radio_link::relay_gate::REFUSED)?;
+            let db = FleetDb::open_existing(path).map_err(|_| radio_link::relay_gate::REFUSED)?;
+            self.fleet_db = Some(Arc::new(Mutex::new(db)));
+        }
+        self.fleet_db()?.relay_gate(&code.hints.relays)?;
+        self.check_network_join(&code.network)?;
+        let link_dir = self.link_dir.clone().ok_or("the link is not set up")?;
+        let key = radio_link::key::load_or_create_joining_key(&link_dir, &code.network)?;
+        let relays = code
+            .hints
+            .relays
+            .iter()
+            .map(|url| url.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| radio_link::relay_gate::REFUSED)?;
+        let answer = (self.network_ask)(
+            key.clone(),
+            &relays,
+            &code,
+            self.host.clone(),
+            build_hash()?.into(),
+            radio_link::admit::Limits::default(),
+        )?;
+        let NetworkAsk::Admitted(answer) = answer else {
+            return Ok(Response {
+                waiting: Some(true),
+                ..success()
+            });
+        };
+        if answer.fleet.body.id != code.network
+            || radio_link::fleet::accept(None, &answer.fleet).is_err()
+        {
+            return Err("the join answer is not valid".into());
+        }
+        self.fleet_db()?.relay_gate(&answer.fleet.body.relays)?;
+        self.check_network_join(&code.network)?;
+        let id = &code.network;
+        let index = self
+            .fleet_db_path
+            .as_deref()
+            .ok_or("the link is not set up")?;
+        let store_path = network_store_path(index, id)?;
+        let wal = store_path.with_file_name(format!("{id}.db-wal"));
+        let shm = store_path.with_file_name(format!("{id}.db-shm"));
+        let made = [store_path.clone(), wal, shm];
+        for path in &made {
+            match fs::symlink_metadata(path) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ENOTDIR) => {}
+                _ => return Err("fleet.db could not be opened".into()),
+            }
+        }
+        radio_link::key::promote_joining_key(&link_dir, id)?;
+        let result = (|| {
+            let mut store = FleetDb::open(&store_path)?;
+            store.joined_network(&key.public(), &code, &answer, now)?;
+            let mut network = network_info(self.fleet_db()?.add_network(
+                id,
+                &answer.fleet.body.name,
+                Scope::Internal,
+            )?);
+            network.version = Some(answer.fleet.body.version);
+            network.founder = Some(answer.fleet.body.founder.clone());
+            Ok(Response {
+                network: Some(network),
+                ..success()
+            })
+        })();
+        if result.is_err() {
+            for path in made {
+                let _ = fs::remove_file(path);
+            }
+            radio_link::key::demote_network_key(&link_dir, id)?;
+        }
+        result
     }
 
     fn init_scoped_network(

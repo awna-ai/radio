@@ -387,7 +387,7 @@ impl Link {
         peer: EndpointId,
         addrs: &[SocketAddr],
     ) -> Result<Connection, &'static str> {
-        if self.gate.admission.standing(&peer) == Standing::Refused {
+        if !self.gate.admission.join_dial_allowed(&peer) {
             return Err("the computer is not let in");
         }
         let addr = self.reach.peer_addr(peer, addrs)?;

@@ -24,7 +24,7 @@ pub mod sim;
 pub mod status;
 pub mod topic;
 pub mod wire;
-pub use iroh::{EndpointId, SecretKey};
+pub use iroh::{EndpointId, RelayUrl, SecretKey};
 
 #[cfg(feature = "relay")]
 pub mod relay;

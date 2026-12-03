@@ -11,6 +11,7 @@ use std::{
 
 pub const KEY_FILE: &str = "node.key";
 pub const NETWORKS_DIR: &str = "networks";
+pub const JOINING_DIR: &str = "joining";
 
 const FOLDER: &str = "the link folder is not usable";
 const MAKE: &str = "the link key could not be made";
@@ -58,6 +59,100 @@ pub fn load_network_key(link_dir: &Path, network: &str) -> Result<iroh::SecretKe
     let uid = unsafe { libc::geteuid() };
     remove_stale_temporary_keys(&dir, uid, stale_network_key_name);
     load(&dir, &format!("{network}.key"), uid)?.ok_or(READ)
+}
+
+pub fn load_or_create_joining_key(
+    link_dir: &Path,
+    network: &str,
+) -> Result<iroh::SecretKey, &'static str> {
+    if !crate::wire::hex64(network) {
+        return Err("not a network id");
+    }
+    let _link_folder = private_folder(link_dir).map_err(|_| FOLDER)?;
+    let dir = link_dir.join(JOINING_DIR);
+    let _folder = private_folder(&dir).map_err(|_| FOLDER)?;
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    remove_stale_temporary_keys(&dir, uid, stale_network_key_name);
+    let name = format!("{network}.key");
+    loop {
+        if let Some(key) = load(&dir, &name, uid)? {
+            return Ok(key);
+        }
+        if let Some(key) = create(&dir, &name)? {
+            return Ok(key);
+        }
+    }
+}
+
+pub fn promote_joining_key(link_dir: &Path, network: &str) -> Result<(), &'static str> {
+    move_network_key(link_dir, network, JOINING_DIR, NETWORKS_DIR)
+}
+
+pub fn demote_network_key(link_dir: &Path, network: &str) -> Result<(), &'static str> {
+    move_network_key(link_dir, network, NETWORKS_DIR, JOINING_DIR)
+}
+
+fn move_network_key(
+    link_dir: &Path,
+    network: &str,
+    from: &str,
+    to: &str,
+) -> Result<(), &'static str> {
+    if !crate::wire::hex64(network) {
+        return Err("not a network id");
+    }
+    let _link_folder = existing_private_folder(link_dir).map_err(|_| FOLDER)?;
+    let source_dir = link_dir.join(from);
+    let source = existing_private_folder(&source_dir).map_err(|_| FOLDER)?;
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let name = format!("{network}.key");
+    load(&source_dir, &name, uid)?.ok_or(READ)?;
+    let target_dir = link_dir.join(to);
+    let target = private_folder(&target_dir).map_err(|_| FOLDER)?;
+    let name = std::ffi::CString::new(name).map_err(|_| MAKE)?;
+    rename_key(&source, &target, &name)?;
+    let _ = source.sync_all();
+    let _ = target.sync_all();
+    Ok(())
+}
+
+fn rename_key(source: &File, target: &File, name: &std::ffi::CStr) -> Result<(), &'static str> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: both directory descriptors are live and name is NUL-terminated.
+    let result = unsafe {
+        libc::renameatx_np(
+            source.as_raw_fd(),
+            name.as_ptr(),
+            target.as_raw_fd(),
+            name.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    // SAFETY: both directory descriptors are live and name is NUL-terminated.
+    let result = unsafe {
+        libc::renameat2(
+            source.as_raw_fd(),
+            name.as_ptr(),
+            target.as_raw_fd(),
+            name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let result = {
+        let _ = (source, target, name);
+        return Err(MAKE);
+    };
+    if result == 0 {
+        Ok(())
+    } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
+        Err("the network key already exists")
+    } else {
+        Err(MAKE)
+    }
 }
 
 fn load(dir: &Path, name: &str, uid: u32) -> Result<Option<iroh::SecretKey>, &'static str> {

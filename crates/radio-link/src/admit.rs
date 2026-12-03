@@ -28,6 +28,10 @@ pub enum Standing {
 /// Never call `close_key` while holding a lock used by `standing` or `join_open`; apply the change, release the lock, then close the key.
 pub trait Admission: Send + Sync + 'static {
     fn standing(&self, key: &EndpointId) -> Standing;
+    /// An outbound join permission grants no inbound or member access.
+    fn join_dial_allowed(&self, key: &EndpointId) -> bool {
+        self.standing(key) != Standing::Refused
+    }
     fn join_open(&self) -> bool;
     fn waiting(&self, _key: &EndpointId) -> bool {
         false
@@ -373,8 +377,12 @@ impl Gate {
     }
 
     pub(crate) fn join_allowed(&self, key: &EndpointId, side: Side) -> bool {
-        self.admission.standing(key) != Standing::Refused
-            && (side == Side::Client || self.admission.join_open() || self.admission.waiting(key))
+        if side == Side::Client {
+            self.admission.join_dial_allowed(key)
+        } else {
+            self.admission.standing(key) != Standing::Refused
+                && (self.admission.join_open() || self.admission.waiting(key))
+        }
     }
 
     fn member_protocol(&self, alpn: &[u8], key: &EndpointId, standing: Standing) -> bool {
@@ -469,7 +477,7 @@ impl EndpointHooks for Gate {
         let standing = self.admission.standing(&remote.id);
         if ((alpn == self.alpns.main || Some(alpn) == self.alpns.gossip)
             && standing == Standing::Accepted)
-            || (alpn == self.alpns.join && standing != Standing::Refused)
+            || (alpn == self.alpns.join && self.admission.join_dial_allowed(&remote.id))
         {
             BeforeConnectOutcome::Accept
         } else {

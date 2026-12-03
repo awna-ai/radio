@@ -295,3 +295,115 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
     drop(node);
     runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
 }
+
+#[test]
+fn a_network_ask_refuses_no_relays_before_binding() {
+    let code = radio_link::code::NetworkCode::new(
+        "a".repeat(64),
+        SecretKey::generate().public(),
+        radio_link::code::NetworkHints::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        radio_link::node::ask_network(
+            SecretKey::generate(),
+            &[],
+            &code,
+            "orchard".into(),
+            SHA.into(),
+            Limits::default(),
+        )
+        .unwrap_err(),
+        "the network names no relay"
+    );
+}
+
+#[test]
+fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
+    use radio_link::join::NetworkAsk;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Store::new();
+    let founder = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let (code, record) = {
+        let mut db = store.db.lock().unwrap();
+        let record = db
+            .found_network(
+                &founder,
+                &network,
+                "garden",
+                &store.dir.join("recovery.key"),
+            )
+            .unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        (code, record)
+    };
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let node = Node::start_network(
+        founder.clone(),
+        std::slice::from_ref(&relay),
+        store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    let newcomer = SecretKey::generate();
+    runtime.block_on(async {
+        bounded(node.link().endpoint().online()).await;
+        for accepted in [false, true] {
+            if accepted {
+                store
+                    .db
+                    .lock()
+                    .unwrap()
+                    .admit_accept(&founder, "orchard", now)
+                    .unwrap();
+            }
+            let key = newcomer.clone();
+            let relay = relay.clone();
+            let code = code.clone();
+            let answer = bounded(tokio::task::spawn_blocking(move || {
+                radio_link::node::ask_network(
+                    key,
+                    &[relay],
+                    &code,
+                    "orchard".into(),
+                    SHA.into(),
+                    Limits::default(),
+                )
+            }))
+            .await
+            .unwrap()
+            .unwrap();
+            match (accepted, answer) {
+                (false, NetworkAsk::Waiting) => {
+                    assert_eq!(
+                        store
+                            .db
+                            .lock()
+                            .unwrap()
+                            .computer(&newcomer.public().to_string())
+                            .unwrap()
+                            .state,
+                        State::Pending
+                    );
+                }
+                (true, NetworkAsk::Admitted(view)) => assert_eq!(view.fleet, record),
+                _ => panic!("the network ask answered with the wrong admission state"),
+            }
+        }
+    });
+    drop(node);
+    runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}
