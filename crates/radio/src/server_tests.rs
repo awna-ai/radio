@@ -8816,6 +8816,46 @@ fn scoped_block_trust_remove_still_answer_no_such_network() {
 }
 
 #[test]
+fn network_scope_set_external_migrates_an_old_store() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_init","name":"orchard","scope":"internal"
+        }))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let path = server.network_store_file(&network).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE work_together; PRAGMA user_version = 15;")
+            .unwrap();
+    }
+    let answer = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_scope_set","network":network,"scope":"external"
+        }))
+        .unwrap();
+    assert!(answer.ok);
+    assert_eq!(answer.network.unwrap().scope, "external");
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap();
+    assert!(listed.ok);
+    assert!(
+        !listed
+            .networks
+            .unwrap()
+            .iter()
+            .find(|row| row.id == network)
+            .unwrap()
+            .work_together
+    );
+}
+
+#[test]
 fn network_work_together_set_on_a_one_member_internal_network() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
@@ -8847,14 +8887,28 @@ fn network_work_together_set_on_a_one_member_internal_network() {
             .unwrap()
             .work_together
     );
-    for (scope, expected) in [("external", false), ("internal", true)] {
+    for (scope, expected) in [("external", false), ("internal", false)] {
         let answer = server
             .dispatch(serde_json::json!({
                 "v":1,"op":"network_scope_set","network":network,"scope":scope
             }))
             .unwrap();
         assert_eq!(answer.network.unwrap().work_together, expected);
+        let db = server.network_store(&network).unwrap();
+        let record = db.own_work_together().unwrap().unwrap();
+        assert!(!record.body.on);
+        assert!(!db.works_together().unwrap());
     }
+    assert!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_work_together_set","network":network,"on":true
+            }))
+            .unwrap()
+            .network
+            .unwrap()
+            .work_together
+    );
     let answer = server
         .dispatch(serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":false
@@ -8879,14 +8933,25 @@ fn network_work_together_set_refusals() {
         .network
         .unwrap()
         .id;
-    server
+    assert!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_work_together_set","network":network,"on":true
+            }))
+            .unwrap()
+            .network
+            .unwrap()
+            .work_together
+    );
+    let left = server
         .dispatch(serde_json::json!({
             "v":1,"op":"network_leave","network":network
         }))
         .unwrap();
+    assert!(!left.network.unwrap().work_together);
     for (id, error) in [
         (personal, "the personal network never works together"),
-        (external, "an external network never works together"),
+        (external.clone(), "an external network never works together"),
         ("ab".repeat(32), "no such network"),
         (network, "that network was left"),
     ] {
@@ -8899,6 +8964,21 @@ fn network_work_together_set_refusals() {
             error
         );
     }
+    assert!(
+        !server
+            .network_store(&external)
+            .unwrap()
+            .works_together()
+            .unwrap()
+    );
+    assert!(
+        server
+            .network_store(&external)
+            .unwrap()
+            .own_work_together()
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -8915,6 +8995,7 @@ fn network_work_together_reads_false_when_its_store_is_missing() {
     let moved = path.with_extension("saved");
     fs::rename(&path, &moved).unwrap();
     let answer = server.dispatch(serde_json::json!({"v":1,"op":"network_list"}));
+    assert!(!path.exists());
     fs::rename(&moved, &path).unwrap();
     let info = answer
         .unwrap()
@@ -8925,4 +9006,41 @@ fn network_work_together_reads_false_when_its_store_is_missing() {
         .unwrap();
     assert!(!info.work_together);
     assert!(server.require_network(&network).unwrap().work_together);
+}
+
+#[test]
+fn network_scope_external_keeps_the_mark_when_turning_off_fails() {
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":true
+        }))
+        .unwrap();
+    let key = server
+        .link_dir
+        .as_deref()
+        .unwrap()
+        .join("networks")
+        .join(format!("{network}.key"));
+    fs::remove_file(key).unwrap();
+    assert!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_scope_set","network":network,"scope":"external"
+            }))
+            .is_err()
+    );
+    let info = server.require_network(&network).unwrap();
+    assert_eq!(info.scope, "internal");
+    assert!(info.work_together);
+    assert!(
+        server
+            .network_store_reader(&network)
+            .unwrap()
+            .own_work_together()
+            .unwrap()
+            .unwrap()
+            .body
+            .on
+    );
 }

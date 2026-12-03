@@ -72,6 +72,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         }
         ["deliveries", rest @ ..] => ("deliveries", 0, rest, &["--app", "--after", "--limit"]),
         ["network", "list", rest @ ..] => ("network_list", 0, rest, &[]),
+        ["network", "work-together", rest @ ..] => ("network_work_together_set", 2, rest, &[]),
         ["network", "scope", rest @ ..] => ("network_scope_set", 2, rest, &[]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
         ["network", "join", rest @ ..] => ("network_join", 0, rest, &[]),
@@ -254,6 +255,14 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             limit: limit()?,
         },
         "network_list" => Request::NetworkList {},
+        "network_work_together_set" => Request::NetworkWorkTogetherSet {
+            network: positionals[0].into(),
+            on: match positionals[1] {
+                "on" => true,
+                "off" => false,
+                _ => return Err(()),
+            },
+        },
         "network_scope_set" => Request::NetworkScopeSet {
             network: positionals[0].into(),
             scope: positionals[1].into(),

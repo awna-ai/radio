@@ -1875,3 +1875,19 @@ fn known_relay_commands_build_list_mark_and_unmark_requests() {
         assert!(parse(&args(&words)).is_err(), "{words:?}");
     }
 }
+
+#[test]
+fn network_work_together_accepts_only_on_or_off() {
+    for (value, on) in [("on", true), ("off", false)] {
+        assert_eq!(
+            parse(&args(&["network", "work-together", "garden", value]))
+                .unwrap()
+                .request,
+            Request::NetworkWorkTogetherSet {
+                network: "garden".into(),
+                on
+            }
+        );
+    }
+    assert!(parse(&args(&["network", "work-together", "garden", "yes"])).is_err());
+}

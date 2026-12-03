@@ -387,8 +387,9 @@ code revocation, accept, admitter changes, all three relay ops and scope changes
 network, while listing networks, computers and codes still works.
 Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and
 `work_together`. That flag is true only for an internal member network while every accepted member,
-this computer included, has signed an on record over today's member list. Changing the members
-turns it off until each signs again. It is always false for personal and external networks, and
+this computer included, has its newest record on over today's member list. A member admitted since
+then keeps it false until each member signs again with it on the list; a list that returns to one
+every member signed over counts those records again. It is always false for personal and external networks, and
 nothing is carried on it yet. Init and join also include its version and founder, and the two
 admitter ops include its version and admitters.
 
@@ -667,6 +668,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio line clear <room> <key> --as <kind>:<name>` | `status_clear` |
 | `radio network list` | `network_list` |
 | `radio network scope <network> <internal\|external>` | `network_scope_set` |
+| `radio network work-together <network> on\|off` | `network_work_together_set` |
 | `radio network init <name>` | `network_init` |
 | `radio network code create <network> [--name <name>] [--ttl <seconds>\|<n>m\|<n>h] [--uses <count>]` | `network_code_create` |
 | `radio network code list <network>` | `network_code_list` |

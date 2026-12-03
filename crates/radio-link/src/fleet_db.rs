@@ -234,7 +234,7 @@ CREATE TABLE known_relays (url TEXT PRIMARY KEY, marked REAL NOT NULL) STRICT;
 ";
 
 const SCHEMA_16: &str = "
-CREATE TABLE work_together (key TEXT PRIMARY KEY, version INTEGER NOT NULL, record TEXT NOT NULL);
+CREATE TABLE work_together (key TEXT PRIMARY KEY, version INTEGER NOT NULL, record TEXT NOT NULL) STRICT;
 ";
 
 #[derive(Debug, Clone)]
@@ -474,9 +474,36 @@ impl FleetDb {
         Self::open_with_create(path, false)
     }
 
+    /// Opens a kept store for reads only and never writes.
+    pub fn open_reader(path: &Path) -> Result<Self, &'static str> {
+        Self::open_checked(path, false, true)
+    }
+
     fn open_with_create(path: &Path, create: bool) -> Result<Self, &'static str> {
+        Self::open_checked(path, create, false)
+    }
+
+    fn open_checked(path: &Path, create: bool, reader: bool) -> Result<Self, &'static str> {
         let parent = path.parent().ok_or("the fleet folder is not usable")?;
-        let _folder = key::private_folder(parent).map_err(|_| "the fleet folder is not usable")?;
+        let _folder = if reader {
+            // Unlike private_folder, a reader must neither create nor chmod the folder.
+            let folder = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(parent)
+                .map_err(|_| "the fleet folder is not usable")?;
+            let metadata = folder.metadata().map_err(|_| OPEN)?;
+            // SAFETY: geteuid has no arguments or memory preconditions.
+            if !metadata.is_dir()
+                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.mode() & 0o077 != 0
+            {
+                return Err("the fleet folder is not usable");
+            }
+            folder
+        } else {
+            key::private_folder(parent).map_err(|_| "the fleet folder is not usable")?
+        };
         let folder = parent.canonicalize().map_err(|_| OPEN)?;
         let path = folder.join(path.file_name().ok_or(OPEN)?);
         let file = OpenOptions::new()
@@ -492,8 +519,10 @@ impl FleetDb {
         if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
             return Err(OPEN);
         }
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|_| OPEN)?;
+        if !reader {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|_| OPEN)?;
+        }
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -503,11 +532,23 @@ impl FleetDb {
         let mut conn = Connection::open_with_flags(path, flags).map_err(|_| OPEN)?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|_| READ)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|_| WRITE)?;
         conn.pragma_update(None, "trusted_schema", false)
             .map_err(|_| WRITE)?;
-        migrate(&mut conn)?;
+        if reader {
+            let version: i64 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|_| READ)?;
+            if version > SCHEMA_VERSION {
+                return Err("fleet.db is newer than this build");
+            }
+            if version < SCHEMA_VERSION {
+                return Err(READ);
+            }
+        } else {
+            conn.pragma_update(None, "journal_mode", "WAL")
+                .map_err(|_| WRITE)?;
+            migrate(&mut conn)?;
+        }
         Ok(Self { conn, folder })
     }
 
@@ -1356,6 +1397,7 @@ impl FleetDb {
     pub fn apply_work_together(
         &mut self,
         record: &WorkTogetherRecord,
+        from: &iroh::EndpointId,
     ) -> Result<bool, &'static str> {
         let tx = self
             .conn
@@ -1365,6 +1407,9 @@ impl FleetDb {
             return Err("not a network store");
         }
         record.verify()?;
+        if record.body.key != from.to_string() {
+            return Err("a record comes only from its own signer");
+        }
         if record.body.network != load_fleet(&tx)?.ok_or(READ)?.body.id {
             return Err("not this network's record");
         }
@@ -1386,6 +1431,11 @@ impl FleetDb {
         store_work_together(&tx, record)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(true)
+    }
+
+    /// Reads this computer's newest signed choice on a network store.
+    pub fn own_work_together(&self) -> Result<Option<WorkTogetherRecord>, &'static str> {
+        load_work_together(&self.conn, &work_together_own_key(&self.conn)?)
     }
 
     pub fn works_together(&self) -> Result<bool, &'static str> {
@@ -3516,7 +3566,7 @@ fn join_view(
 }
 
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
-    tx.execute_batch("DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
+    tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
     tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }

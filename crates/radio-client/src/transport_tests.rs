@@ -150,6 +150,9 @@ fn messages_wait_sixty_seconds_for_the_daemon() {
 fn scoped_network_ops_wait_for_deliveries() {
     for value in [
         json!({"op":"network_join","code":"rj1.nope"}),
+        json!({"op":"network_scope_set","network":"garden","scope":"external"}),
+        json!({"op":"network_work_together_set","network":"garden","on":true}),
+        json!({"op":"network_computer_accept","network":"garden","computer":"birch"}),
         json!({"op":"network_computer_remove","network":"garden","computer":"birch"}),
         json!({"op":"network_leave","network":"garden"}),
     ] {

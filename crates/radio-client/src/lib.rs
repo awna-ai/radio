@@ -732,8 +732,10 @@ pub struct NetworkInfo {
     /// `member` or `left`; clients treat an unknown state as not a member.
     pub state: String,
     /// True only while this computer marks the network internal, it is a member, and every
-    /// accepted member, this computer included, has signed Work together on over today's
-    /// member list. Changing members turns it off until each signs again. Nothing is carried
+    /// accepted member, this computer included, has its newest Work together record on over
+    /// today's member list. A member admitted since then keeps it false until each member signs
+    /// again with it on the list; a list that returns to one every member signed over counts
+    /// those records again. Nothing is carried
     /// on it yet; a later minor uses it for send, message, keep and apps' sections.
     /// Always false for personal and external networks; it never governs the personal network.
     pub work_together: bool,

@@ -46,6 +46,9 @@ fn answer_wait(request: &Request) -> Duration {
         | Request::Leave {}
         | Request::NetworkJoin { .. }
         | Request::NetworkComputerRemove { .. }
+        | Request::NetworkScopeSet { .. }
+        | Request::NetworkWorkTogetherSet { .. }
+        | Request::NetworkComputerAccept { .. }
         | Request::NetworkLeave { .. } => Duration::from_secs(120),
         _ => TIMEOUT,
     }

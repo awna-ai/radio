@@ -1266,7 +1266,7 @@ impl Server {
         let work_together = row.scope == radio_link::fleet_db::Scope::Internal
             && row.state == "member"
             && self
-                .network_store(&row.id)
+                .network_store_reader(&row.id)
                 .and_then(|db| db.works_together().map_err(str::to_owned))
                 .unwrap_or(false);
         radio_client::NetworkInfo {
@@ -1317,23 +1317,7 @@ impl Server {
                 if info.scope == "external" {
                     return Err("an external network never works together".into());
                 }
-                let pending = {
-                    let links = self
-                        .network_links
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    links
-                        .node(&network)
-                        .map(|node| node.set_work_together(on, now))
-                        .transpose()?
-                };
-                let delivered = if let Some(pending) = pending {
-                    pending.wait()?
-                } else {
-                    let (mut db, key) = self.network_store_and_key(&network)?;
-                    db.set_work_together(&key, on, now)?;
-                    0
-                };
+                let delivered = self.set_network_work_together(&network, on, now)?;
                 return Ok(Response {
                     network: Some(self.require_network(&network)?),
                     delivered: Some(delivered as u64),
@@ -1350,10 +1334,19 @@ impl Server {
                 });
             }
             Request::NetworkScopeSet { network, scope } => {
-                self.require_member_network(&network)?;
+                let info = self.require_member_network(&network)?;
                 let scope = radio_link::fleet_db::Scope::parse(&scope)?;
                 if scope == radio_link::fleet_db::Scope::Personal {
                     return Err("a network's scope is internal or external".into());
+                }
+                if scope == radio_link::fleet_db::Scope::External
+                    && info.scope != "personal"
+                    && self
+                        .network_store(&network)?
+                        .own_work_together()?
+                        .is_some_and(|record| record.body.on)
+                {
+                    self.set_network_work_together(&network, false, now)?;
                 }
                 let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 return Ok(Response {
@@ -1589,6 +1582,32 @@ impl Server {
         twin_answer(result, leaving, before, after)
     }
 
+    fn set_network_work_together(
+        &self,
+        network: &str,
+        on: bool,
+        now: f64,
+    ) -> Result<usize, String> {
+        let pending = {
+            let links = self
+                .network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            links
+                .node(network)
+                .map(|node| node.set_work_together(on, now))
+                .transpose()?
+        };
+        let delivered = if let Some(pending) = pending {
+            pending.wait()?
+        } else {
+            let (mut db, key) = self.network_store_and_key(network)?;
+            db.set_work_together(&key, on, now)?;
+            0
+        };
+        Ok(delivered)
+    }
+
     fn network_store_and_key(
         &self,
         id: &str,
@@ -1601,6 +1620,16 @@ impl Server {
     }
 
     fn network_store(&self, id: &str) -> Result<radio_link::fleet_db::FleetDb, String> {
+        radio_link::fleet_db::FleetDb::open_existing(&self.network_store_file(id)?)
+            .map_err(String::from)
+    }
+
+    fn network_store_reader(&self, id: &str) -> Result<radio_link::fleet_db::FleetDb, String> {
+        radio_link::fleet_db::FleetDb::open_reader(&self.network_store_file(id)?)
+            .map_err(String::from)
+    }
+
+    fn network_store_file(&self, id: &str) -> Result<std::path::PathBuf, String> {
         let path = radio_link::fleet_db::network_store_path(
             self.fleet_db_path
                 .as_deref()
@@ -1610,7 +1639,7 @@ impl Server {
         if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return Err("no such network".into());
         }
-        radio_link::fleet_db::FleetDb::open(&path).map_err(String::from)
+        Ok(path)
     }
 
     fn network_admitter_change(
