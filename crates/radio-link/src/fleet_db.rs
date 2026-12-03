@@ -644,18 +644,20 @@ impl FleetDb {
         Ok(network_rule::RelayHistory { records, history })
     }
 
-    /// Whether this joined network store became the founder through recovery.
+    /// Whether this network founder joined or holds a record past the founding epoch.
     pub fn recovery_founder(&self) -> Result<bool, &'static str> {
         if !is_founder_store(&self.conn)? {
             return Ok(false);
         }
-        self.conn
+        let joined: bool = self
+            .conn
             .query_row(
                 "SELECT invited_by IS NOT NULL FROM local WHERE one = 1",
                 [],
                 |row| row.get(0),
             )
-            .map_err(|_| READ)
+            .map_err(|_| READ)?;
+        Ok(joined || load_fleet(&self.conn)?.ok_or(READ)?.body.epoch > 0)
     }
 
     /// Snapshots the first batch for each currently named relay that is due.
@@ -1298,6 +1300,7 @@ impl FleetDb {
         computers.extend(removed);
         Ok(computers)
     }
+    /// Lists accepted network members other than self and the newcomer, without addresses.
     pub fn network_recipients(
         &self,
         own: &iroh::EndpointId,

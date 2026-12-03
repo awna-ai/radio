@@ -4,8 +4,8 @@
 //! The founder's own `network_relay_add` is not gated because she typed the relay
 //! and holds its token.
 //! A founder made by a recovery record inherits relays she neither chose nor holds
-//! a token for, and her store still queues pushes to them.
-//! The join slice must close that ungated push path.
+//! a token for. Such a founder's store still queues pushes to inherited relays, and
+//! the daemon's pusher (`relay_push::push_marked`) sends only to the ones marked here.
 
 use std::collections::BTreeSet;
 

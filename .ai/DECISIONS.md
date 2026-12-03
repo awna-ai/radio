@@ -9,7 +9,7 @@ under `joining/`, apart from member keys, across `waiting: true` answers and rel
 The code's relay hints pass the local gate before asking, and the admitted signed record's relays
 pass it before storing membership. Admission moves the key into `networks/`; a failed write tries to put
 it back, preserving the write error if rollback fails. Joined networks start with scope `internal` and their own member link.
-The ungated recovery-founder push is deferred to the next slice, which serves the computer ops on a scoped network; unmarking after a join stays open because neither reconciliation nor restart gates stored relays, and today only a founder's own `network_relay_*` ops store a newer record.
+The push is now gated in the pusher: marked relays only, with founding stores that never went through recovery ungated. Unmarking after a join stays open because neither reconciliation nor restart gates stored relays, and today only a founder's own `network_relay_*` ops store a newer record.
 
 ## 2026-12-02: D32. One running link per non-personal membership
 

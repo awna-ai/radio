@@ -3,26 +3,35 @@ use crate::{
     relay_client::{self, Fail, PushOutcome, RelayTransport},
 };
 
-/// Holds unmarked relays using marks from the index store (`fleet.db`), never a network store.
-pub fn hold_unmarked(
-    store: &mut FleetDb,
-    index: &FleetDb,
-    now: f64,
-    until: f64,
-) -> Result<usize, &'static str> {
-    if !store.recovery_founder()? {
-        return Ok(0);
-    }
-    let mut held = 0;
-    for push in store.relay_push_due(now)? {
-        if index.relay_gate(std::slice::from_ref(&push.relay)).is_err() {
-            store.relay_push_hold(&push.relay, until)?;
-            held += 1;
-        }
-    }
-    Ok(held)
+pub struct PushPass {
+    pub unregistered: usize,
+    pub held: usize,
 }
 
+/// Pushes to marked relays for a recovery founder; `index` is always the index store (`fleet.db`).
+#[allow(clippy::too_many_arguments)]
+pub fn push_marked(
+    store: &mut FleetDb,
+    index: &FleetDb,
+    network: &str,
+    transport: &dyn RelayTransport,
+    now: f64,
+    hold_until: f64,
+    jitter: &mut dyn FnMut() -> f64,
+    backoff: RelayBackoff,
+) -> Result<PushPass, &'static str> {
+    pass(
+        store,
+        Some((index, hold_until)),
+        network,
+        transport,
+        now,
+        jitter,
+        backoff,
+    )
+}
+
+/// Without an index, never pushes a recovery founder's store to any relay.
 pub fn push_once(
     store: &mut FleetDb,
     network: &str,
@@ -31,8 +40,35 @@ pub fn push_once(
     jitter: &mut dyn FnMut() -> f64,
     backoff: RelayBackoff,
 ) -> Result<usize, &'static str> {
-    let mut unregistered = 0;
+    Ok(pass(store, None, network, transport, now, jitter, backoff)?.unregistered)
+}
+
+fn pass(
+    store: &mut FleetDb,
+    gate: Option<(&FleetDb, f64)>,
+    network: &str,
+    transport: &dyn RelayTransport,
+    now: f64,
+    jitter: &mut dyn FnMut() -> f64,
+    backoff: RelayBackoff,
+) -> Result<PushPass, &'static str> {
+    let recovery = store.recovery_founder()?;
+    let mut result = PushPass {
+        unregistered: 0,
+        held: 0,
+    };
     for sent in store.relay_push_due(now)? {
+        if recovery
+            && gate.is_none_or(|(index, _)| {
+                index.relay_gate(std::slice::from_ref(&sent.relay)).is_err()
+            })
+        {
+            if let Some((_, until)) = gate {
+                store.relay_push_hold(&sent.relay, until.max(now + 1.0))?;
+            }
+            result.held += 1;
+            continue;
+        }
         let mut outcome = PushOutcome::default();
         if let Some(record) = &sent.record {
             outcome.put = Some(relay_client::put_record(transport, &sent.relay, record));
@@ -51,10 +87,10 @@ pub fn push_once(
             ));
         }
         if store.relay_push_done(&sent.relay, &sent, &outcome, now, jitter(), backoff)? {
-            unregistered += 1;
+            result.unregistered += 1;
         }
     }
-    Ok(unregistered)
+    Ok(result)
 }
 
 pub fn jitter() -> f64 {

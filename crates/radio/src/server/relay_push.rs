@@ -149,28 +149,24 @@ impl Pusher {
             return Ok(None);
         }
         let mut db = FleetDb::open_existing(&path)?;
-        if radio_link::relay_push::hold_unmarked(
+        let pass = radio_link::relay_push::push_marked(
             &mut db,
             &index,
+            id,
+            self.transport.as_ref(),
             now,
             now + self.tick.as_secs_f64(),
-        )? > 0
-        {
+            &mut radio_link::relay_push::jitter,
+            self.backoff,
+        )?;
+        if pass.held > 0 {
             self.log.event(
                 "relay",
                 "an unmarked relay is held",
                 &[("network", Field::Text(id))],
             );
         }
-        let unregistered = radio_link::relay_push::push_once(
-            &mut db,
-            id,
-            self.transport.as_ref(),
-            now,
-            &mut radio_link::relay_push::jitter,
-            self.backoff,
-        )?;
-        if unregistered > 0 {
+        if pass.unregistered > 0 {
             self.log.event(
                 "relay",
                 "a relay no longer holds the network",

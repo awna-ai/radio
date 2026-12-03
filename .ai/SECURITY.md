@@ -168,13 +168,23 @@ Unmarking after a join revokes nothing: neither member-link reconciliation nor r
 stored relays. This stays open; today only a founder's own `network_relay_*` ops store a newer record.
 Every gate call must use the index store (`fleet.db`), whose marks are the ones this computer uses.
 The founder's `network_relay_add` is not gated because she typed the relay and holds its token.
-A founder made by a recovery record pushes only to relays marked on this computer. The daemon's
-pusher holds each unmarked relay for one pusher tick at a time, sending nothing to it, until the
-person marks it. A founder who founded the network on this computer pushes to her relays ungated,
-since she typed them and held their tokens. Tests are
+A founder made by a recovery record means any founder store that joined or whose stored record's
+`body.epoch` is past the founding one. The daemon's pusher checks marks per relay on the same
+snapshot it sends from and pushes only to marked relays. It holds each unmarked relay for one
+pusher tick at a time, sending nothing to it, until the person marks it. A relay such a founder
+adds herself with `network_relay_add` is held too until she marks it: `network_relay_add` does
+not mark. Both `network_relay_add` and `network_relay_remove` still talk directly to the URL she
+typed. The hold ends for every relay once `OUTSIDE_REVIEW_PASSED` flips, because the gate then
+passes every relay. Only a founding store that has never been through recovery pushes ungated.
+Library callers using `push_once` without an index send nothing for a recovery founder and leave
+the due rows unchanged. Tests are
 `recovery_founder_is_true_only_for_a_joined_store_made_founder`,
-`relay_push_hold_moves_only_next_at`, `hold_unmarked_holds_a_recovery_founders_unmarked_relays` and
-`hold_unmarked_never_holds_a_founding_store` in `fleet_db_relay_push_tests.rs`.
+`recovery_founder_is_true_after_the_founder_is_recovered_back`, `relay_push_hold_moves_only_next_at`,
+`push_marked_holds_a_recovery_founders_unmarked_relays`, `push_marked_never_holds_a_founding_store`,
+`push_marked_skips_a_relay_made_due_again_mid_pass` and
+`push_once_never_pushes_a_recovery_founders_store` in `fleet_db_relay_push_tests.rs`, and
+`recovery_founder_push_holds_an_unmarked_relay_until_it_is_marked` in the daemon's
+`server/relay_push.rs`.
 Marks are exact strings after the root-slash rule, so `:443`, a trailing slash on a path and percent-encoding are distinct marks; this fails closed at a usability cost.
 Any same-user process on the socket can call `network_relay_known`, so a mark is only as strong as the *Local process → socket* boundary in *Trust boundaries* and the gap below about changing every mark before N15 is built.
 Tests are in `relay_gate_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
@@ -197,7 +207,8 @@ a local block is not sent and leaves the relay's member in place. A store made b
 the records applied since, and its history counts as incomplete (refused) while any accepted member
 lacks a kept introduction, a held row lacks a kept hold, or a tombstone lacks a kept removal.
 The personal store keeps none (`crates/radio-link/src/fleet_db_history_tests.rs`).
-The computer ops still serve only the personal network. Scoped leave and forget
+Computer list and accept serve non-personal networks (minor 23); block, trust and remove still
+serve only the personal network. Scoped leave and forget
 are built; scoped removals remain library only. N1 is built for room bindings, local-client
 visibility and read-only rooms after leaving (below); its network transport remains unbuilt.
 No other control N3 to N15 is built except N9 for codes and the library join exchange. Each row marked **not built**
