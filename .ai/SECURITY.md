@@ -87,8 +87,9 @@ and tab, and exclude the invisible characters that room text replaces with space
 A handler's process group, including grandchildren, and the handler's own pid are killed when the
 handler ends, at its deadline or on excess stdout; its pid stays reserved until then, so neither
 signal can reach a reused id, and the handler is reaped after.
-The audit log writes only valid app names and limits `not_member` lines to 1 per sender key and
-60 overall in any 60 seconds; other refusal reasons are not rate-limited.
+The audit log writes only valid app names and sends `not_member` lines and every refusal on a
+non-personal (network) envelope through the same limit: 1 per sender key and 60 overall in any
+60 seconds. Personal-link refusals other than `not_member` are not rate-limited.
 The shared rule and audit-name checks are tested in `crates/radio-link/src/handler.rs`, the shared
 handshake and stream audit budget with paused time in `src/admit_tests.rs`, and hostile replies at
 the sender in `tests/wire.rs::sender_rejects_hostile_reply_text`.
@@ -457,7 +458,6 @@ when applying it.
   `apply_work_together_takes_only_a_members_newer_record`,
   `apply_work_together_takes_a_record_only_from_its_signer`,
   `works_together_needs_every_member_on_over_todays_list`,
-  `a_work_together_record_reaches_the_other_member_over_the_relay`,
   `the_personal_link_refuses_a_work_together_record`,
   `network_work_together_set_on_a_one_member_internal_network`, `network_work_together_set_refusals`,
   `network_scope_external_keeps_the_mark_when_turning_off_fails`,
