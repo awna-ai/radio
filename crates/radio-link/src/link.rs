@@ -70,8 +70,12 @@ impl Together {
     }
 }
 
-fn sections_allowed(together: Option<&Together>, record: &ComputerRecord) -> bool {
-    record.body.apps.is_empty() || together.is_none_or(Together::allowed)
+fn sections_allowed(
+    rooms_only: bool,
+    together: Option<&Together>,
+    record: &ComputerRecord,
+) -> bool {
+    record.body.apps.is_empty() || (!rooms_only && together.is_none_or(Together::allowed))
 }
 
 fn envelope_scope(together: Option<&Together>) -> &'static str {
@@ -80,6 +84,8 @@ fn envelope_scope(together: Option<&Together>) -> &'static str {
 
 #[derive(Clone)]
 pub struct Local {
+    /// A shared computer's personal link: computer records carrying app sections are neither stored nor served.
+    pub rooms_only: bool,
     pub shared: Arc<crate::admit::Shared>,
     /// The store that holds delivery folders and arrivals when it is not the link's
     /// own store (a network link's is the personal store).
@@ -324,8 +330,12 @@ impl Link {
         }
     }
 
+    pub(crate) fn rooms_only(&self) -> bool {
+        self.local.rooms_only
+    }
+
     pub(crate) fn accepts_sections(&self, record: &ComputerRecord) -> bool {
-        sections_allowed(self.together.as_deref(), record)
+        sections_allowed(self.local.rooms_only, self.together.as_deref(), record)
     }
 
     pub fn configure_fleet(&self, db: Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>) {
@@ -917,11 +927,9 @@ async fn serve_stream(
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }
-                let answer = match gate
-                    .admission
-                    .computer_record(&id, &key)
-                    .filter(|record| sections_allowed(together.as_deref(), record))
-                {
+                let answer = match gate.admission.computer_record(&id, &key).filter(|record| {
+                    sections_allowed(local.rooms_only, together.as_deref(), record)
+                }) {
                     Some(record) => Answer::Computer { record },
                     None => Answer::Refused {
                         reason: "no such record".into(),
@@ -975,10 +983,7 @@ async fn serve_stream(
             }
             Request::Computer { record } => {
                 if record.verify().is_err()
-                    || (!record.body.apps.is_empty()
-                        && together
-                            .as_ref()
-                            .is_some_and(|together| !together.allowed()))
+                    || !sections_allowed(local.rooms_only, together.as_deref(), &record)
                 {
                     return Err(UNANSWERED);
                 }
@@ -1969,6 +1974,44 @@ mod message_tests;
 #[cfg(test)]
 mod together_tests {
     use super::*;
+
+    #[test]
+    fn sections_allowed_obeys_rooms_only_and_together() {
+        let key = SecretKey::generate();
+        let mut record = crate::computer_record::sign(
+            crate::computer_record::ComputerBody {
+                fleet: "a".repeat(64),
+                key: key.public().to_string(),
+                version: 1,
+                name: "garden".into(),
+                roles: vec![],
+                addrs: vec![],
+                apps: Default::default(),
+            },
+            &key,
+        );
+        for sections in [false, true] {
+            if sections {
+                record.body.apps.insert("notes".into(), "opaque".into());
+            }
+            for rooms_only in [false, true] {
+                assert_eq!(
+                    sections_allowed(rooms_only, None, &record),
+                    !sections || !rooms_only
+                );
+                for internal in [false, true] {
+                    for on in [false, true] {
+                        let together = Together::new("a".repeat(64), internal);
+                        together.on.store(on, Ordering::Release);
+                        assert_eq!(
+                            sections_allowed(rooms_only, Some(&together), &record),
+                            !sections || (!rooms_only && internal && on)
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn an_external_network_refusal_records_its_real_scope() {

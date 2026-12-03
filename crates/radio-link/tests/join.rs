@@ -75,6 +75,15 @@ async fn with_handlers(
     key: SecretKey,
     handlers: Arc<dyn Handlers>,
 ) -> Computer {
+    with_handlers_rooms_only(name, limits, key, handlers, false).await
+}
+async fn with_handlers_rooms_only(
+    name: &str,
+    limits: Limits,
+    key: SecretKey,
+    handlers: Arc<dyn Handlers>,
+    rooms_only: bool,
+) -> Computer {
     let dir = Temp::new();
     let db = Arc::new(Mutex::new(FleetDb::open(&dir.0.join("fleet.db")).unwrap()));
     let link = Arc::new(
@@ -84,6 +93,7 @@ async fn with_handlers(
             db.clone() as Arc<dyn Admission>,
             limits,
             Local {
+                rooms_only,
                 shared: Arc::default(),
                 deliveries: None,
                 name: name.into(),
@@ -591,6 +601,7 @@ async fn a_forged_record_is_reset_without_an_event() {
         a.db.clone(),
         Limits::default(),
         Local {
+            rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
@@ -956,6 +967,42 @@ async fn a_forged_computer_record_is_never_served() {
     );
     stop(&[&a, &b, &c]).await;
 }
+#[tokio::test]
+async fn rooms_only_join_keeps_addresses_but_refuses_sectioned_records() {
+    for rooms_only in [false, true] {
+        let a = computer("garden", Limits::default()).await;
+        let b = with_handlers_rooms_only(
+            "birch",
+            Limits::default(),
+            SecretKey::generate(),
+            Arc::new(radio_link::handler::NoHandlers),
+            rooms_only,
+        )
+        .await;
+        found(&a);
+        let record = resign(&a, "opaque");
+        enter(&a, &b).await;
+        assert_eq!(row(&b, a.link.id()).unwrap().addrs, a.link.addrs());
+        assert_eq!(
+            b.db.lock().unwrap().computer_record(&a.link.id()).unwrap(),
+            if rooms_only {
+                None
+            } else {
+                Some(record.clone())
+            }
+        );
+        assert_eq!(
+            join::apply_computer(&b.link, &b.db, &record),
+            if rooms_only {
+                Err("rooms_only")
+            } else {
+                Ok(())
+            }
+        );
+        stop(&[&a, &b]).await;
+    }
+}
+
 #[tokio::test]
 async fn a_newcomer_takes_the_records_its_inviter_holds() {
     let a = computer("garden", Limits::default()).await;

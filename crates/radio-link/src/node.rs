@@ -85,6 +85,7 @@ pub fn ask_network(
             }),
             limits,
             Local {
+                rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
                 name,
@@ -145,6 +146,7 @@ impl Node {
             db.clone() as Arc<dyn Admission>,
             limits.clone(),
             Local {
+                rooms_only: false,
                 shared,
                 deliveries,
                 name,

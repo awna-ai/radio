@@ -179,6 +179,7 @@ async fn hook_refuses_unknown_and_removed_keys_with_empty_reasons() {
             a_book.clone(),
             Limits::default(),
             radio_link::link::Local {
+                rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
                 name: "garden".into(),
@@ -588,6 +589,7 @@ async fn closed_key_cannot_deliver_events_after_the_channel_drains() {
         book.clone(),
         Limits::default(),
         radio_link::link::Local {
+            rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
@@ -648,6 +650,7 @@ async fn refused_key_cannot_deliver_events_after_the_channel_drains() {
         book.clone(),
         Limits::default(),
         radio_link::link::Local {
+            rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
@@ -714,6 +717,7 @@ async fn blocked_hello_events_bound_stream_tasks_and_recover_after_draining() {
             ..Limits::default()
         },
         radio_link::link::Local {
+            rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
@@ -833,6 +837,7 @@ async fn join_rechecks_the_code_before_handing_out_the_connection() {
         Arc::new(ClosingJoinBook(AtomicBool::new(true))),
         Limits::default(),
         radio_link::link::Local {
+            rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
@@ -991,6 +996,70 @@ async fn a_fetch_with_an_invalid_key_resets_only_its_stream() {
         request(peer.connection(), &Request::Heartbeat {}).await,
         Ok(Answer::Ok)
     ));
+    bounded(a.close()).await;
+    bounded(b.close()).await;
+}
+
+#[tokio::test]
+async fn rooms_only_refuses_sectioned_computer_events_and_fetches() {
+    let book = Book::new();
+    let (a, mut events) =
+        bind_key_rooms_only(SecretKey::generate(), book.clone(), Limits::default(), true).await;
+    let (b, _) = bind(Book::new(), Limits::default()).await;
+    book.set(b.id(), Standing::Accepted);
+    let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
+    let key = SecretKey::generate();
+    for sections in [true, false] {
+        let record = radio_link::computer_record::sign(
+            radio_link::computer_record::ComputerBody {
+                fleet: FLEET.into(),
+                key: key.public().to_string(),
+                version: 1,
+                name: "garden".into(),
+                roles: vec![],
+                addrs: vec![],
+                apps: if sections {
+                    [("notes".into(), "opaque".into())].into()
+                } else {
+                    Default::default()
+                },
+            },
+            &key,
+        );
+        let answer = request(
+            peer.connection(),
+            &Request::Computer {
+                record: record.clone(),
+            },
+        )
+        .await;
+        if sections {
+            assert!(answer.is_err());
+            empty(&mut events).await;
+        } else {
+            assert!(matches!(answer, Ok(Answer::Ok)));
+            match bounded(events.recv()).await.unwrap() {
+                Event::Computer {
+                    from,
+                    record: received,
+                } => {
+                    assert_eq!(from, b.id());
+                    assert_eq!(received, record);
+                }
+                other => panic!("expected computer event, got {other:?}"),
+            }
+        }
+        book.set_record(key.public(), record.clone());
+        if sections {
+            assert!(
+                matches!(request(peer.connection(), &Request::Fetch { key: key.public().to_string() }).await,
+                Ok(Answer::Refused { reason }) if reason == "no such record")
+            );
+            assert!(bounded(peer.fetch(&key.public())).await.is_err());
+        } else {
+            assert_eq!(bounded(peer.fetch(&key.public())).await, Ok(record));
+        }
+    }
     bounded(a.close()).await;
     bounded(b.close()).await;
 }

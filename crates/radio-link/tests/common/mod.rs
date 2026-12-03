@@ -95,12 +95,22 @@ pub async fn bind_key(
     book: Arc<Book>,
     limits: Limits,
 ) -> (Link, mpsc::Receiver<Event>) {
+    bind_key_rooms_only(key, book, limits, false).await
+}
+
+pub async fn bind_key_rooms_only(
+    key: SecretKey,
+    book: Arc<Book>,
+    limits: Limits,
+    rooms_only: bool,
+) -> (Link, mpsc::Receiver<Event>) {
     let link = bounded(Link::bind(
         key,
         &["127.0.0.1:0".parse().unwrap()],
         book,
         limits,
         Local {
+            rooms_only,
             shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),

@@ -427,6 +427,7 @@ impl Server {
             let key = radio_link::key::load_or_create(self.link_dir.as_deref().unwrap())?;
             let shared = self.shared_computer()?;
             let local = radio_link::link::Local {
+                rooms_only: shared,
                 shared: self.shared.clone(),
                 deliveries: None,
                 name: self.host.clone(),

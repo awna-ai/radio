@@ -9840,6 +9840,15 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
             .unwrap()
             .0;
 
+        let record = sender
+            .apply(Request::Resign {
+                app: "notes".into(),
+                section: Some("opaque".into()),
+                roles: None,
+            })
+            .unwrap();
+        assert!(record.ok);
+
         let target = Fixture::new();
         let mut receiver = Server::bind(&target.socket(), &target.db(), "birch".into())
             .unwrap()
@@ -9887,6 +9896,19 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
                 shared,
             })
             .unwrap();
+        let stored = receiver
+            .fleet_db()
+            .unwrap()
+            .computer_record(&key.public())
+            .unwrap();
+        if shared {
+            assert!(stored.is_none());
+        } else {
+            assert_eq!(
+                stored.unwrap().body.apps.get("notes").map(String::as_str),
+                Some("opaque")
+            );
+        }
         let file = source.0.join("letter");
         fs::write(&file, b"hello").unwrap();
         let worker = start(sender, 3);

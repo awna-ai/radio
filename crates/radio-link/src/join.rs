@@ -72,7 +72,10 @@ pub async fn join(
         },
     };
     connection.close(0u32.into(), &[]);
-    let answer = answer?;
+    let mut answer = answer?;
+    answer
+        .records
+        .retain(|record| link.accepts_sections(record));
     db.lock()
         .map_err(|_| READ)?
         .joined(&link.id(), code, &answer, now)?;
@@ -466,7 +469,11 @@ pub fn apply_computer(
         let mut db = db.lock().map_err(|_| READ)?;
         link.refresh_together(&db);
         if !link.accepts_sections(record) {
-            return Err("not_together");
+            return Err(if link.rooms_only() {
+                "rooms_only"
+            } else {
+                "not_together"
+            });
         }
         db.apply_computer(&link.id(), record)?;
         link.refresh_together(&db);

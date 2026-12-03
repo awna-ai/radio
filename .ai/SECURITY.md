@@ -427,9 +427,13 @@ when applying it.
   The mark is read from the index store at each check and never creates it; a store that
   exists but can't be read refuses the checked op (fails closed).
   Still owed: a second personal membership, the hostile-member test across two personal
-  networks, N15's prompt, and refusing other computers' app sections on its personal link
-  (today that link still stores and serves peers' sectioned records through `computer` and
-  `fetch`; this computer's own record carries none, since `resign` is refused).
+  networks and N15's prompt.
+  A shared computer's personal link neither stores nor serves a computer record that carries
+  app sections (by `computer`, `fetch`, gossip or a join answer); it still stores the
+  membership entries with addresses. Coverage: `sections_allowed_obeys_rooms_only_and_together`,
+  `rooms_only_refuses_sectioned_computer_events_and_fetches`,
+  `rooms_only_join_keeps_addresses_but_refuses_sectioned_records` and
+  `a_shared_computers_personal_link_takes_no_app_ops`.
 - **N9. Relay only, except the personal network.** Every endpoint but an ordinary computer's personal
   one (and a shared computer's first personal one) binds no UDP socket, with the transport's
   default sockets cleared, and reaches its peers only through the
@@ -582,7 +586,7 @@ when applying it.
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
 | A linked network → this network | posts in shared rooms | N7, checked against this computer's own marks | **not built** |
-| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link message and file refusals are built and tested; a second personal membership, the hostile-member test across two personal networks, N15's prompt and refusing peers' app sections on the personal link are still owed |
+| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link message and file refusals are built and tested; the personal link neither stores nor serves a computer record carrying app sections by `computer`, `fetch`, gossip or a join answer, and still stores membership entries with addresses (tests: `sections_allowed_obeys_rooms_only_and_together`, `rooms_only_refuses_sectioned_computer_events_and_fetches`, `rooms_only_join_keeps_addresses_but_refuses_sectioned_records`, `a_shared_computers_personal_link_takes_no_app_ops`); a second personal membership, the hostile-member test across two personal networks and N15's prompt are still owed |
 | A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files, and outgoing `send`, `message`, `keep` and `kept`; outgoing sends and messages check work together when the operation starts and again before the stream opens; a network link's kept lists drop when it stops working together or is marked external |
 
 `code_issues` keeps one issue timestamp per created network code, pruned of rows older than
