@@ -3894,10 +3894,6 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 17 {
         tx.execute_batch(SCHEMA_17).map_err(|_| WRITE)?;
-        if let Some(fleet) = load_fleet(&tx)? {
-            tx.execute("UPDATE arrivals SET network = ?1", [&fleet.body.id])
-                .map_err(|_| WRITE)?;
-        }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

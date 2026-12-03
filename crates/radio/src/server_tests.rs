@@ -5193,6 +5193,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         fleet_db: None,
         link: None,
         network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
+        shared: Arc::default(),
         link_port: radio_link::endpoint::PORT,
         // SAFETY: geteuid has no arguments or memory preconditions.
         own_uid: unsafe { libc::geteuid() },
@@ -8067,6 +8068,20 @@ fn network_links_stop_all_when_the_index_snapshot_cannot_be_read() {
 }
 
 #[test]
+fn network_links_stop_all_when_sync_config_cannot_be_built() {
+    let (_fixture, mut server, _network) = running_network_fixture();
+    server.link_dir = None;
+    assert!(server.network_sync().is_err());
+    server.sync_network_links();
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
 fn network_links_do_not_duplicate_the_personal_membership() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
@@ -9171,6 +9186,13 @@ fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
             .unwrap()
             .together_allowed()
     );
+    assert!(
+        !server
+            .network_links_for_test()
+            .together_for_test(&network)
+            .unwrap()
+            .internal()
+    );
     // Restore the stored agreement independently of this computer's scope mark.
     let (mut db, key) = server.network_store_and_key(&network).unwrap();
     db.set_work_together(&key, true, now().unwrap()).unwrap();
@@ -9185,6 +9207,13 @@ fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
             .node_for_test(&network)
             .unwrap()
             .together_allowed()
+    );
+    assert!(
+        server
+            .network_links_for_test()
+            .together_for_test(&network)
+            .unwrap()
+            .internal()
     );
     assert!(!endpoint.is_closed());
 }

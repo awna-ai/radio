@@ -167,6 +167,15 @@ async fn a_timed_out_handler_holds_slots_until_the_worker_finishes() {
 }
 #[tokio::test]
 async fn blocked_runs_limit_four_senders_and_one_per_sender_before_calling_the_hook() {
+    check_blocked_runs(false).await;
+}
+
+#[tokio::test]
+async fn shared_messages_limit_four_handler_runs_and_one_per_sender_across_links() {
+    check_blocked_runs(true).await;
+}
+
+async fn check_blocked_runs(shared: bool) {
     struct Blocked {
         release: (Mutex<bool>, std::sync::Condvar),
         runs: AtomicUsize,
@@ -205,11 +214,20 @@ async fn blocked_runs_limit_four_senders_and_one_per_sender_before_calling_the_h
         reasons: Mutex::new(Vec::new()),
     });
     let release = Release(fake.clone());
-    let messages = Arc::new(Messages::new(fake.clone()));
+    let messages = if shared {
+        let limits = crate::admit::Shared::default();
+        [
+            Arc::new(Messages::with_shared(fake.clone(), &limits)),
+            Arc::new(Messages::with_shared(fake.clone(), &limits)),
+        ]
+    } else {
+        let first = Arc::new(Messages::new(fake.clone()));
+        [first.clone(), first]
+    };
     let keys: Vec<_> = (0..5).map(|_| SecretKey::generate().public()).collect();
     let mut workers = Vec::new();
-    for key in &keys[..4] {
-        let (messages, key) = (messages.clone(), *key);
+    for (index, key) in keys[..4].iter().enumerate() {
+        let (messages, key) = (messages[index % 2].clone(), *key);
         workers.push(tokio::spawn(async move {
             run_handler(
                 &messages,
@@ -234,29 +252,34 @@ async fn blocked_runs_limit_four_senders_and_one_per_sender_before_calling_the_h
     })
     .await;
     assert!(started.is_ok(), "four handler runs must reach the hook");
-    for key in [keys[4], keys[0]] {
-        assert_eq!(
-            run_handler(
-                &messages,
-                &Envelope {
-                    network: &"a".repeat(64),
-                    scope: "personal",
-                    app: "notes",
-                    from: key,
-                    from_name: None,
-                    id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    body: "opaque"
-                },
-                std::time::Duration::from_secs(1)
-            )
-            .await,
-            Answer::Refused {
-                reason: "busy".into()
-            }
-        );
+    for state in &messages {
+        for key in [keys[4], keys[0]] {
+            assert_eq!(
+                run_handler(
+                    state,
+                    &Envelope {
+                        network: &"a".repeat(64),
+                        scope: "personal",
+                        app: "notes",
+                        from: key,
+                        from_name: None,
+                        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        body: "opaque"
+                    },
+                    std::time::Duration::from_secs(1)
+                )
+                .await,
+                Answer::Refused {
+                    reason: "busy".into()
+                }
+            );
+        }
     }
     assert_eq!(fake.runs.load(Ordering::SeqCst), 4);
-    assert_eq!(*fake.reasons.lock().unwrap(), ["busy", "busy"]);
+    assert_eq!(
+        *fake.reasons.lock().unwrap(),
+        ["busy", "busy", "busy", "busy"]
+    );
     drop(release);
     for worker in workers {
         assert!(matches!(worker.await.unwrap(), Answer::Reply { .. }));

@@ -172,6 +172,135 @@ fn delivery_reservations_bound_keys_slots_and_folder_bytes_and_drop_releases_the
     std::fs::remove_dir_all(path).unwrap();
 }
 
+#[test]
+fn shared_gates_bound_folder_reservations_and_release_them() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("shared-gate-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
+    db.set_delivery_folder("notes", &path.join("inbox"))
+        .unwrap();
+    let folder = db.delivery_folder("notes").unwrap().unwrap();
+    for index in 0..crate::wire::FOLDER_FILES - 1 {
+        std::fs::write(path.join("inbox").join(format!("{index}.txt")), []).unwrap();
+    }
+    let shared = Arc::default();
+    let first =
+        Gate::new(Arc::new(Book(Standing::Accepted)), Limits::default()).with_shared(&shared);
+    let second =
+        Gate::new(Arc::new(Book(Standing::Accepted)), Limits::default()).with_shared(&shared);
+    let key = iroh::SecretKey::generate().public();
+    let (_, held) = first.reserve_delivery(key, &folder, "one.txt", 1).unwrap();
+    assert_eq!(
+        second
+            .reserve_delivery(iroh::SecretKey::generate().public(), &folder, "two.txt", 1)
+            .err(),
+        Some(crate::wire::FULL)
+    );
+    assert_eq!(
+        second.reserve_delivery(key, &folder, "two.txt", 1).err(),
+        Some(crate::wire::BUSY)
+    );
+    drop(held);
+    assert!(second.reserve_delivery(key, &folder, "two.txt", 1).is_ok());
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn shared_gates_bound_total_deliveries_and_release_them() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("shared-gate-deliveries-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
+    db.set_delivery_folder("notes", &path.join("inbox"))
+        .unwrap();
+    let folder = db.delivery_folder("notes").unwrap().unwrap();
+    let shared = Arc::default();
+    let first =
+        Gate::new(Arc::new(Book(Standing::Accepted)), Limits::default()).with_shared(&shared);
+    let second =
+        Gate::new(Arc::new(Book(Standing::Accepted)), Limits::default()).with_shared(&shared);
+    let mut held = Vec::new();
+    for index in 0..4 {
+        let gate = if index % 2 == 0 { &first } else { &second };
+        held.push(
+            gate.reserve_delivery(
+                iroh::SecretKey::generate().public(),
+                &folder,
+                &format!("{index}.txt"),
+                1,
+            )
+            .unwrap(),
+        );
+    }
+    for gate in [&first, &second] {
+        assert_eq!(
+            gate.reserve_delivery(
+                iroh::SecretKey::generate().public(),
+                &folder,
+                "fifth.txt",
+                1
+            )
+            .err(),
+            Some(crate::wire::BUSY)
+        );
+    }
+    held.pop();
+    let smaller = Gate::new(
+        Arc::new(Book(Standing::Accepted)),
+        Limits {
+            deliveries: 1,
+            ..Limits::default()
+        },
+    )
+    .with_shared(&shared);
+    assert_eq!(
+        smaller
+            .reserve_delivery(
+                iroh::SecretKey::generate().public(),
+                &folder,
+                "small.txt",
+                1
+            )
+            .err(),
+        Some(crate::wire::BUSY)
+    );
+    assert!(
+        second
+            .reserve_delivery(
+                iroh::SecretKey::generate().public(),
+                &folder,
+                "fifth.txt",
+                1
+            )
+            .is_ok()
+    );
+    drop(held);
+    let (_, held) = smaller
+        .reserve_delivery(
+            iroh::SecretKey::generate().public(),
+            &folder,
+            "small.txt",
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        smaller
+            .reserve_delivery(
+                iroh::SecretKey::generate().public(),
+                &folder,
+                "second.txt",
+                1
+            )
+            .err(),
+        Some(crate::wire::BUSY)
+    );
+    drop(held);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn nonmembers_are_audited_once_without_another_standing_lookup() {
     struct Audit(std::sync::Mutex<Vec<String>>);

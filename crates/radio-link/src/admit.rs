@@ -189,6 +189,25 @@ struct Live {
     admitted_at: Instant,
 }
 
+/// Delivery reservations and handler limits shared by every link on this computer.
+pub struct Shared {
+    files: Arc<Mutex<Files>>,
+    deliveries: Arc<tokio::sync::Semaphore>,
+    pub(crate) handler_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) handler_senders: Arc<Mutex<HashMap<EndpointId, crate::handler::Sender>>>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            files: Arc::default(),
+            deliveries: Arc::new(tokio::sync::Semaphore::new(4)),
+            handler_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            handler_senders: Arc::default(),
+        }
+    }
+}
+
 pub struct Gate {
     pub(crate) alpns: Alpns,
     pub(crate) admission: Arc<dyn Admission>,
@@ -297,7 +316,7 @@ impl Gate {
         size: u64,
     ) -> Result<(OwnedFd, DeliveryReservation), &'static str> {
         let mut files = self.files.lock().map_err(|_| crate::wire::BUSY)?;
-        if files.keys.contains(&key) {
+        if files.keys.contains(&key) || files.keys.len() >= self.limits.deliveries {
             return Err(crate::wire::BUSY);
         }
         let permit = self
@@ -361,6 +380,16 @@ impl Gate {
             live: Mutex::new(Vec::new()),
             files: Arc::new(Mutex::new(Files::default())),
         }
+    }
+
+    pub fn with_shared(mut self, shared: &Arc<Shared>) -> Self {
+        self.files = shared.files.clone();
+        self.deliveries = shared.deliveries.clone();
+        self.messages = Arc::new(crate::handler::Messages::with_shared(
+            self.messages.handlers.clone(),
+            shared,
+        ));
+        self
     }
 
     pub fn with_alpns(mut self, alpns: Alpns) -> Self {

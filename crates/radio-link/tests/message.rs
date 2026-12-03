@@ -75,6 +75,7 @@ async fn fixture_limits(
         book.clone(),
         limits,
         Local {
+            shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),

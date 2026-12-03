@@ -3278,7 +3278,7 @@ fn migrates_schema_four_preserving_addresses() {
 }
 
 #[test]
-fn migrates_schema_sixteen_arrivals_with_personal_network_and_scope() {
+fn migrates_schema_sixteen_arrivals_without_guessing_network() {
     for has_fleet in [true, false] {
         let temp = Temp::new();
         key::private_folder(&temp.0).unwrap();
@@ -3315,17 +3315,7 @@ fn migrates_schema_sixteen_arrivals_with_personal_network_and_scope() {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .unwrap();
-        assert_eq!(
-            arrival,
-            (
-                if has_fleet {
-                    record.body.id
-                } else {
-                    String::new()
-                },
-                "personal".into()
-            )
-        );
+        assert_eq!(arrival, (String::new(), "personal".into()));
         let rows = db.arrivals("notes", 0, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "letter");

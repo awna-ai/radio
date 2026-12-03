@@ -53,13 +53,30 @@ impl Together {
         self.internal.store(internal, Ordering::Release);
     }
 
-    pub fn allowed(&self) -> bool {
-        self.internal.load(Ordering::Acquire) && self.on.load(Ordering::Acquire)
+    pub fn internal(&self) -> bool {
+        self.internal.load(Ordering::Acquire)
     }
+
+    pub fn scope(&self) -> &'static str {
+        if self.internal() {
+            "internal"
+        } else {
+            "external"
+        }
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.internal() && self.on.load(Ordering::Acquire)
+    }
+}
+
+fn envelope_scope(together: Option<&Together>) -> &'static str {
+    together.map_or("personal", Together::scope)
 }
 
 #[derive(Clone)]
 pub struct Local {
+    pub shared: Arc<crate::admit::Shared>,
     /// The store that holds delivery folders and arrivals when it is not the link's
     /// own store (a network link's is the personal store).
     // Never hold the network store's lock and the personal store's lock at the same time.
@@ -175,8 +192,11 @@ impl Link {
         if !wire::hex64(&local.sha) {
             return Err("the build's hash is not usable");
         }
-        let gate =
-            Arc::new(Gate::with_handlers(admission, limits, handlers).with_alpns(reach.alpns()));
+        let gate = Arc::new(
+            Gate::with_handlers(admission, limits, handlers)
+                .with_shared(&local.shared)
+                .with_alpns(reach.alpns()),
+        );
         let messages = gate.messages.clone();
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         let endpoint =
@@ -725,7 +745,7 @@ async fn serve_stream(
                 events,
                 (&mut send, &mut recv),
                 (app, name, size),
-                started + gate.limits.file,
+                (started + gate.limits.file, together),
             )
             .await
         } else {
@@ -805,11 +825,7 @@ async fn serve_stream(
                     .unwrap_or_default();
                 let envelope = Envelope {
                     network: &network,
-                    scope: if together.is_some() {
-                        "internal"
-                    } else {
-                        "personal"
-                    },
+                    scope: envelope_scope(together.as_deref()),
                     app: &app,
                     from,
                     from_name: from_name.as_deref(),
@@ -1022,8 +1038,9 @@ async fn receive_file(
     events: mpsc::Sender<Event>,
     stream: (&mut SendStream, &mut RecvStream),
     head: (String, String, u64),
-    deadline: Instant,
+    context: (Instant, Option<Arc<Together>>),
 ) -> Result<(), &'static str> {
+    let (deadline, together) = context;
     let (send, recv) = stream;
     let (app, name, size) = head;
     let from = connection.remote_id();
@@ -1034,25 +1051,16 @@ async fn receive_file(
         let gate = gate.clone();
         let clients = local.clients.clone();
         let deliveries = local.deliveries.clone();
+        let network = together.is_some();
         let app = app.clone();
         let name = name.clone();
         tokio::task::spawn_blocking(move || {
             if !crate::delivery::installed(clients.as_deref(), &app) {
                 return Err(wire::NO_FOLDER);
             }
-            let folder = if let Some(deliveries) = deliveries {
-                deliveries
-                    .lock()
-                    .ok()
-                    .and_then(|db| db.delivery_folder(&app).ok().flatten())
-            } else {
-                gate.admission.delivery_folder(&app)
-            };
-            if let Some(folder) = folder {
-                gate.reserve_delivery(from, &folder, &name, size)
-            } else {
-                Err(wire::NO_FOLDER)
-            }
+            let folder =
+                receive_file_folder(gate.admission.as_ref(), deliveries.as_ref(), network, &app)?;
+            gate.reserve_delivery(from, &folder, &name, size)
         })
     })
     .await
@@ -1085,18 +1093,12 @@ async fn receive_file(
     let worker = tokio::task::spawn_blocking(move || {
         let _reservation = reservation;
         let written = crate::delivery::write_open(&dir, &name, |file| {
-            use std::io::Write;
-            loop {
-                let bytes = chunks.blocking_recv().ok_or(BAD_BODY)?;
-                if bytes.is_empty() {
-                    return if serving_gate.serving(&connection) {
-                        Ok(())
-                    } else {
-                        Err(BAD_BODY)
-                    };
-                }
-                file.write_all(&bytes).map_err(|_| wire::WRITE)?;
-            }
+            receive_file_body(
+                file,
+                &mut chunks,
+                || serving_gate.serving(&connection),
+                together.as_deref(),
+            )
         });
         if written.is_ok() {
             event.send(arrival);
@@ -1121,6 +1123,46 @@ async fn receive_file(
     })
     .await
     .map_err(|_| UNANSWERED)?
+}
+
+fn receive_file_folder(
+    admission: &dyn Admission,
+    deliveries: Option<&Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>>,
+    network: bool,
+    app: &str,
+) -> Result<crate::fleet_db::DeliveryFolder, &'static str> {
+    if network && deliveries.is_none() {
+        return Err(wire::NO_FOLDER);
+    }
+    let folder = if let Some(deliveries) = deliveries {
+        deliveries
+            .lock()
+            .ok()
+            .and_then(|db| db.delivery_folder(app).ok().flatten())
+    } else {
+        admission.delivery_folder(app)
+    };
+    folder.ok_or(wire::NO_FOLDER)
+}
+
+fn receive_file_body(
+    file: &mut std::fs::File,
+    chunks: &mut mpsc::Receiver<Vec<u8>>,
+    serving: impl FnOnce() -> bool,
+    together: Option<&Together>,
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    loop {
+        let bytes = chunks.blocking_recv().ok_or(BAD_BODY)?;
+        if bytes.is_empty() {
+            return if serving() && together.is_none_or(Together::allowed) {
+                Ok(())
+            } else {
+                Err(BAD_BODY)
+            };
+        }
+        file.write_all(&bytes).map_err(|_| wire::WRITE)?;
+    }
 }
 
 async fn finish_file(
@@ -1469,6 +1511,92 @@ impl Peer {
 mod file_tests {
     use super::*;
 
+    #[test]
+    fn a_network_file_without_a_personal_store_has_no_folder() {
+        struct FolderAdmission(crate::fleet_db::DeliveryFolder);
+        impl Admission for FolderAdmission {
+            fn standing(&self, _: &EndpointId) -> Standing {
+                Standing::Accepted
+            }
+            fn join_open(&self) -> bool {
+                false
+            }
+            fn fleet(&self) -> Option<String> {
+                Some("a".repeat(64))
+            }
+            fn delivery_folder(&self, app: &str) -> Option<crate::fleet_db::DeliveryFolder> {
+                assert_eq!(app, "notes");
+                Some(self.0.clone())
+            }
+        }
+        let admission = FolderAdmission(crate::fleet_db::DeliveryFolder {
+            path: "network-folder".into(),
+            dev: 1,
+            ino: 2,
+        });
+        assert_eq!(
+            receive_file_folder(&admission, None, false, "notes"),
+            Ok(admission.0.clone())
+        );
+        assert_eq!(
+            receive_file_folder(&admission, None, true, "notes"),
+            Err(wire::NO_FOLDER)
+        );
+    }
+
+    #[test]
+    fn a_network_file_rechecks_scope_and_agreement_before_landing() {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        for scope_changes in [None, Some(false), Some(true)] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(format!(
+                    "radio-file-recheck-{}",
+                    SecretKey::generate().public()
+                ));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+            let metadata = std::fs::metadata(&path).unwrap();
+            let folder = crate::fleet_db::DeliveryFolder {
+                path: path.clone(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            };
+            let together = Together::new("a".repeat(64), true);
+            together.on.store(true, Ordering::Release);
+            assert!(together.allowed());
+            let (sender, mut chunks) = mpsc::channel(2);
+            sender.blocking_send(b"hello".to_vec()).unwrap();
+            sender.blocking_send(Vec::new()).unwrap();
+            let result = crate::delivery::write(&folder, "letter", |file| {
+                receive_file_body(
+                    file,
+                    &mut chunks,
+                    || {
+                        match scope_changes {
+                            Some(true) => together.set_internal(false),
+                            Some(false) => together.on.store(false, Ordering::Release),
+                            None => {}
+                        }
+                        true
+                    },
+                    Some(&together),
+                )
+            });
+            let entries = std::fs::read_dir(&path).unwrap().count();
+            std::fs::remove_dir_all(&path).unwrap();
+            if scope_changes.is_some() {
+                assert_eq!(result, Err(BAD_BODY));
+                assert_eq!(entries, 0);
+            } else {
+                assert_eq!(result, Ok(()));
+                assert_eq!(entries, 1);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_an_exact_body_completes_the_writer() {
         for (bytes, size, expected) in [
@@ -1767,6 +1895,38 @@ mod message_tests;
 #[cfg(test)]
 mod together_tests {
     use super::*;
+
+    #[test]
+    fn an_external_network_refusal_records_its_real_scope() {
+        struct Audit(std::sync::Mutex<Vec<String>>);
+        impl Handlers for Audit {
+            fn has_handler(&self, _: &str) -> bool {
+                false
+            }
+            fn run(&self, _: &Envelope<'_>) -> Ran {
+                panic!("a refusal ran a handler")
+            }
+            fn refused(&self, _: &EndpointId, _: Option<&str>, _: &str, _: &str) {}
+            fn refused_message(&self, envelope: &Envelope<'_>, reason: &str) {
+                assert_eq!(reason, wire::NOT_TOGETHER);
+                self.0.lock().unwrap().push(envelope.scope.into());
+            }
+        }
+        let together = Together::new("a".repeat(64), false);
+        let audit = Arc::new(Audit(std::sync::Mutex::new(Vec::new())));
+        let messages = Messages::new(audit.clone());
+        let envelope = Envelope {
+            network: &together.network,
+            scope: envelope_scope(Some(&together)),
+            app: "notes",
+            from: SecretKey::generate().public(),
+            from_name: Some("garden"),
+            id: "0123456789abcdef0123456789abcdef",
+            body: "opaque",
+        };
+        messages.refused(&envelope, wire::NOT_TOGETHER);
+        assert_eq!(*audit.0.lock().unwrap(), vec!["external"]);
+    }
 
     #[test]
     fn agreement_requires_both_internal_scope_and_current_member_consent() {

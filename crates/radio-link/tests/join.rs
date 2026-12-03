@@ -84,6 +84,7 @@ async fn with_handlers(
             db.clone() as Arc<dyn Admission>,
             limits,
             Local {
+                shared: Arc::default(),
                 deliveries: None,
                 name: name.into(),
                 sha: SHA.into(),
@@ -590,6 +591,7 @@ async fn a_forged_record_is_reset_without_an_event() {
         a.db.clone(),
         Limits::default(),
         Local {
+            shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),

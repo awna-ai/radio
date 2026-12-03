@@ -81,6 +81,7 @@ pub fn ask_network(
             }),
             limits,
             Local {
+                shared: Arc::default(),
                 deliveries: None,
                 name,
                 sha,
@@ -123,6 +124,7 @@ impl Node {
         handlers: Arc<dyn crate::handler::Handlers>,
         deliveries: Option<Arc<Mutex<FleetDb>>>,
         clients: Option<std::path::PathBuf>,
+        shared: Arc<crate::admit::Shared>,
     ) -> Result<Self, &'static str> {
         if relays.is_empty() {
             return Err("the network names no relay");
@@ -140,6 +142,7 @@ impl Node {
             db.clone() as Arc<dyn Admission>,
             limits.clone(),
             Local {
+                shared,
                 deliveries,
                 name,
                 sha,

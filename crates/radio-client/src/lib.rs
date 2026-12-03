@@ -630,12 +630,6 @@ pub struct DeliberationTrajectory {
 /// A file that arrived for the requesting app on this computer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Delivery {
-    /// The network the file arrived on, or empty for an older arrival.
-    #[serde(default)]
-    pub network: String,
-    /// The arriving link's scope: personal or internal.
-    #[serde(default)]
-    pub scope: String,
     /// The arrival id used as the next page's cursor.
     pub id: i64,
     /// The sending computer's name, or its public link id when unnamed.
@@ -648,6 +642,12 @@ pub struct Delivery {
     pub size: u64,
     /// When the arrival was recorded, in seconds since the Unix epoch.
     pub at: f64,
+    /// The network the file arrived on, or empty for an older arrival.
+    #[serde(default)]
+    pub network: String,
+    /// The arriving link's scope: personal or internal.
+    #[serde(default)]
+    pub scope: String,
 }
 
 /// A room returned by the daemon.

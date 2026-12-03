@@ -107,6 +107,7 @@ pub struct Server {
     fleet_db: Option<Arc<Mutex<radio_link::fleet_db::FleetDb>>>,
     link: Option<radio_link::node::Node>,
     network_links: Arc<Mutex<network_links::NetworkLinks>>,
+    shared: Arc<radio_link::admit::Shared>,
     link_port: u16,
     own_uid: u32,
     request_deadline: Duration,
@@ -252,6 +253,7 @@ impl Server {
             fleet_db: None,
             link: None,
             network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
+            shared: Arc::default(),
             link_port: radio_link::endpoint::PORT,
             own_uid,
             request_deadline: TIMEOUT,
@@ -357,6 +359,7 @@ impl Server {
             }
             let key = radio_link::key::load_or_create(self.link_dir.as_deref().unwrap())?;
             let local = radio_link::link::Local {
+                shared: self.shared.clone(),
                 deliveries: None,
                 name: self.host.clone(),
                 clients: self.clients_dir.clone(),

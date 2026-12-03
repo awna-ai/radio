@@ -390,7 +390,7 @@ Each answer carries a `network` object with its id, name, scope, state (`member`
 this computer included, has its newest record on over today's member list. A member admitted since
 then keeps it false until each member signs again with it on the list; a list that returns to one
 every member signed over counts those records again. It is always false for personal and external networks, and
-protocol minor 25 uses it to gate incoming app messages and app sections. Init and join also include its version and founder, and the two
+protocol minor 25 uses it to gate incoming app messages, app sections and files. Init and join also include its version and founder, and the two
 admitter ops include its version and admitters.
 
 The `network_computer_*` ops take a computer's name or id.
@@ -507,7 +507,8 @@ registration, link, computer-lookup, dial and answer phrases:
 - `the message could not be started`
 
 On protocol minor 25, an internal network that works together also takes app messages and
-computer records with app sections. Otherwise its link refuses them. Network links still refuse files.
+computer records with app sections. It also takes files into the folder the app set. Otherwise
+its link refuses these messages, sections and files.
 
 ### Keeping connections ready
 

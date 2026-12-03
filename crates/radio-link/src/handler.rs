@@ -77,7 +77,7 @@ impl Handlers for NoHandlers {
 
 pub(crate) struct Messages {
     pub(crate) handlers: Arc<dyn Handlers>,
-    senders: Mutex<HashMap<EndpointId, Sender>>,
+    senders: Arc<Mutex<HashMap<EndpointId, Sender>>>,
     slots: Arc<Semaphore>,
     not_members: Mutex<NotMembers>,
 }
@@ -105,7 +105,7 @@ impl NotMembers {
     }
 }
 
-struct Sender {
+pub(crate) struct Sender {
     seen: HashMap<String, Instant>,
     slot: Arc<Semaphore>,
 }
@@ -114,9 +114,18 @@ impl Messages {
     pub(crate) fn new(handlers: Arc<dyn Handlers>) -> Self {
         Self {
             handlers,
-            senders: Mutex::new(HashMap::new()),
+            senders: Arc::default(),
             slots: Arc::new(Semaphore::new(4)),
             not_members: Mutex::new(NotMembers::default()),
+        }
+    }
+
+    pub(crate) fn with_shared(handlers: Arc<dyn Handlers>, shared: &crate::admit::Shared) -> Self {
+        Self {
+            handlers,
+            senders: shared.handler_senders.clone(),
+            slots: shared.handler_slots.clone(),
+            not_members: Mutex::default(),
         }
     }
 
@@ -189,7 +198,9 @@ impl Messages {
     }
 
     pub(crate) fn refused(&self, envelope: &Envelope<'_>, reason: &str) -> crate::wire::Answer {
-        if reason != "not_member" || self.not_members.lock().unwrap().allow(envelope.from) {
+        if (reason != "not_member" && envelope.scope == "personal")
+            || self.not_members.lock().unwrap().allow(envelope.from)
+        {
             let app = if crate::wire::app_name(envelope.app) {
                 envelope.app
             } else {
@@ -260,6 +271,36 @@ mod tests {
         request.app = "notes";
         state.refused(&request, "clock");
         assert_eq!(audit.0.lock().unwrap()[1], "notes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn network_refusal_audits_are_limited_but_personal_refusals_are_not() {
+        struct Audit(Mutex<usize>);
+        impl Handlers for Audit {
+            fn has_handler(&self, _: &str) -> bool {
+                false
+            }
+            fn run(&self, _: &Envelope<'_>) -> Ran {
+                Ran::NoHandler
+            }
+            fn refused(&self, _: &EndpointId, _: Option<&str>, _: &str, _: &str) {
+                *self.0.lock().unwrap() += 1;
+            }
+        }
+        for scope in ["internal", "external", "personal"] {
+            let audit = Arc::new(Audit(Mutex::new(0)));
+            let state = Messages::new(audit.clone());
+            let mut request = envelope(crate::SecretKey::generate().public(), "", "");
+            request.scope = scope;
+            for _ in 0..100 {
+                state.refused(&request, "not_together");
+            }
+            let expected = if scope == "personal" { 100 } else { 1 };
+            assert_eq!(*audit.0.lock().unwrap(), expected, "scope {scope}");
+            tokio::time::advance(Duration::from_secs(60)).await;
+            state.refused(&request, "busy");
+            assert_eq!(*audit.0.lock().unwrap(), expected + 1);
+        }
     }
 
     #[test]
@@ -355,6 +396,23 @@ mod tests {
             Ok(())
         );
     }
+    #[test]
+    fn shared_messages_hold_the_sender_slot_across_links() {
+        let shared = crate::admit::Shared::default();
+        let first = Messages::with_shared(Arc::new(NoHandlers), &shared);
+        let second = Messages::with_shared(Arc::new(NoHandlers), &shared);
+        let key = crate::SecretKey::generate().public();
+        let held = first.reserve(key).unwrap();
+        assert!(matches!(second.reserve(key), Err("busy")));
+        assert!(
+            second
+                .reserve(crate::SecretKey::generate().public())
+                .is_ok()
+        );
+        drop(held);
+        assert!(second.reserve(key).is_ok());
+    }
+
     #[test]
     fn handler_slots_allow_four_senders_and_one_run_per_sender() {
         let state = Messages::new(Arc::new(NoHandlers));

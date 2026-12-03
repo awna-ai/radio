@@ -31,6 +31,14 @@ impl NetworkLinks {
     }
 
     #[cfg(test)]
+    pub(super) fn together_for_test(&self, id: &str) -> Option<&radio_link::link::Together> {
+        self.links
+            .get(id)
+            .filter(|link| link.node.running())
+            .map(|link| link.together.as_ref())
+    }
+
+    #[cfg(test)]
     pub(super) fn node_for_test(&self, id: &str) -> Option<&Node> {
         self.node(id)
     }
@@ -48,6 +56,7 @@ pub(super) struct NetworkSync {
     pub(super) handlers: Arc<dyn radio_link::handler::Handlers>,
     pub(super) deliveries: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
     pub(super) clients: Option<PathBuf>,
+    pub(super) shared: Arc<radio_link::admit::Shared>,
 }
 
 impl NetworkSync {
@@ -67,10 +76,7 @@ impl NetworkSync {
         let rows = match rows {
             Ok(rows) => rows,
             Err(error) => {
-                let ids: Vec<_> = links.links.keys().cloned().collect();
-                for id in ids {
-                    links.stop_one(&id, &self.log);
-                }
+                links.stop_all(&self.log);
                 return Err(error);
             }
         };
@@ -80,6 +86,13 @@ impl NetworkSync {
 }
 
 impl NetworkLinks {
+    fn stop_all(&mut self, log: &Log) {
+        let ids: Vec<_> = self.links.keys().cloned().collect();
+        for id in ids {
+            self.stop_one(&id, log);
+        }
+    }
+
     pub(super) fn stop_one(&mut self, id: &str, log: &Log) {
         if self.links.remove(id).is_some() {
             log.event("network", "link_stop", &[("network", Field::Text(id))]);
@@ -173,6 +186,7 @@ impl NetworkLinks {
                     config.handlers.clone(),
                     Some(config.deliveries.clone()),
                     config.clients.clone(),
+                    config.shared.clone(),
                 )
             });
             match started {
@@ -217,6 +231,7 @@ impl Server {
                 .ok_or("the link is not set up")?
                 .clone(),
             clients: self.clients_dir.clone(),
+            shared: self.shared.clone(),
         })
     }
 
@@ -225,6 +240,10 @@ impl Server {
             .network_sync()
             .and_then(|config| config.run().map_err(String::from));
         if let Err(error) = result {
+            self.network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .stop_all(&self.log);
             self.log
                 .event("network", "sync_off", &[("error", Field::Text(&error))]);
         }

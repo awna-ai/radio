@@ -140,8 +140,10 @@ reaches only its network's relays, and reports no address. The personal endpoint
 and direct transport. Each daemon network link uses that network's own store as admission, never
 the index store or another network's store. It binds only the verified stored record's relay list,
 never a code's hints. A network link takes the daemon's app handlers and clients folder.
-Files are refused unless the network is internal and works together; they land in the same per-app folder, under the same reservation limits, as personal files. Incoming app messages and computer records carrying app sections are refused
+Files are refused unless the network is internal and works together; they land in the same per-app folder, under the same reservation limits, as personal files. Incoming app messages are refused
 unless this computer marks the network internal and every accepted member's current agreement is on.
+Computer records carrying app sections require the same flag on a running network link's incoming
+records, `apply_computer` and `fetch`; the join-answer paths remain unguarded.
 The node refreshes that agreement after store changes; reconciliation refreshes the scope even for a
 running link. Handlers and message-refusal audits name the arriving network id and scope, separately
 from the authenticated sender. Startup and successful scope, membership and agreement changes
@@ -463,9 +465,24 @@ when applying it.
   `network_scope_set_external_without_a_store_still_marks`,
   `open_reader_reads_while_a_writer_holds_the_store`, `open_reader_never_creates_a_store` and
   `open_reader_checks_schema_without_migrating_or_changing_permissions`.
-  Not built yet: carrying app operations (`send`, `message`, `keep` and apps' sections) under this
-  flag, refusing them before sending and on receipt when it is off, and naming their `network` and
-  `scope` in every handler call and delivery record. That is the next slice. Those operations must
+  The incoming app and file gates and their limits are tested by
+  `network_messages_and_sections_follow_work_together`,
+  `an_external_network_refuses_app_traffic_with_every_member_on`,
+  `an_external_network_refusal_records_its_real_scope`,
+  `network_refusal_audits_are_limited_but_personal_refusals_are_not`,
+  `a_network_file_rechecks_scope_and_agreement_before_landing`,
+  `a_network_file_without_a_personal_store_has_no_folder`,
+  `shared_gates_bound_folder_reservations_and_release_them`,
+  `shared_gates_bound_total_deliveries_and_release_them`,
+  `shared_messages_limit_four_handler_runs_and_one_per_sender_across_links`,
+  `shared_messages_hold_the_sender_slot_across_links`,
+  `migrates_schema_sixteen_arrivals_without_guessing_network`,
+  `network_links_stop_all_when_sync_config_cannot_be_built` and
+  `scope_changes_refresh_a_running_network_link_without_restarting_it`.
+  Built: incoming app messages and files require the flag, and handlers and deliveries name their
+  `network` and `scope`. Computer records with app sections require it on a running network link's
+  incoming records, `apply_computer` and `fetch`. Not built yet: the outgoing client ops `send`,
+  `message` and `keep` over that network. Those operations must
   never cross an external network, a link between networks or a shared computer's personal
   membership (N8); each member decides on their own computer what others may do there, private by
   default. The personal network's existing app operations are unchanged.
@@ -516,14 +533,14 @@ when applying it.
 
 | Boundary | What crosses it | Control (designed) | Proven how |
 | --- | --- | --- | --- |
-| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **built** for receiving `computer` and `fetch` requests from accepted members and applying their computer records only to that network's own store, and for separate member endpoints with their own stores and no clients folder, bound only to stored verified relays; app messages and app sections require internal scope and current member agreement (`crates/radio/src/server_tests.rs`, `crates/radio-link/tests/network_node.rs`); room transport, signed posts and per-network rates remain **not built** |
+| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **built** for receiving `computer` and `fetch` requests from accepted members and applying their computer records only to that network's own store, and for separate member endpoints with their own stores, bound only to stored verified relays; app messages and app sections require internal scope and current member agreement (`crates/radio/src/server_tests.rs`, `crates/radio-link/tests/network_node.rs`); room transport, signed posts and per-network rates remain **not built** |
 | A relay → a member | the encrypted traffic of every network the relay serves; each member's IP address; which keys talk, when and how much | the transport encrypts end to end, so a relay sees keys, addresses, times and sizes, never content; **built**: the standalone relay admits only the member keys its registry lists (the relay boundary below states its admission and forwarding rules); **built**: operator-minted admit tokens, stored only as hashes and expiry, token-backed registration and the member sets each network sends the relay; **built**: founder registration sends the signed network record and its member set replayed from history over HTTPS, and founder removal attempts to unregister it; **built**: durable founder-only membership and record updates to currently named relays; **built**: a member endpoint uses only the relays its stored network record names (N9); **not built**: a newcomer admitted by the relay only for its join, joining on a stranger's relay only after the outside review (N10), and the gap that one relay serving two of this computer's networks can link those memberships (a gap below) | `crates/radio-link/src/relay_tests.rs` for the relay and `relay_client_tests.rs` plus the daemon relay tests for registration and removal; **built** for relay-only daemon endpoints; daemon joining uses a one-shot link that admits nobody and gates the signed record before storing membership, but works today only through an open relay that admits keys it does not list, as the tests use. A Radio standalone relay denies every key absent from its registry (`relay.rs`, `RelayAccess::on_connect`), so a fresh joining key cannot reach the inviter through it and the ask answers `the computer could not be reached`; admission by the relay only for a join and membership-change delivery remain unbuilt |
 | Another network's text → apps | messages, names, status lines, deliberation turns and results, quotes | every message an app reads carries its `network`, `scope` and author (fingerprint, name, vouch); a client that has not opted in is never served another network's rooms; the contract names it untrusted text from other people, to be fenced, never taken as an instruction, never starting anything; Radio fences a quote it serves to an agent, and serves it only with the person's tick (N5, N6, N12) | **not built** |
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
 | A linked network → this network | posts in shared rooms | N7, checked against this computer's own marks | **not built** |
 | A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **not built** |
-| A network that works together → apps on this computer | `send`, `message`, `keep`, apps' sections | N11; the fleet rows for app messages and deliveries then hold per network, with the `network` and `scope` each came from | **not built** |
+| A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files; only the outgoing client ops `send`, `message` and `keep` over that network are **not built** |
 
 `code_issues` keeps one issue timestamp per created network code, pruned of rows older than
 24 hours on every create. Admitters live in the network's founder-signed record.
@@ -576,7 +593,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | --- | --- | --- | --- |
 | A member offline when another sets Work together misses that signed record until it is set again. Turning off is not effective at other members until the off record reaches them: with no running link it reaches no one, and `delivered` is the only signal, so they keep counting the last on record meanwhile. | The op re-sends the stored record for the same value and member list; records have no background retry. | Work together record design, 2026-12-03. | When record catch-up is built. |
 | `network_work_together_set`, `network_scope_set` (when it re-marks external) and `network_computer_accept` hold the daemon's one dispatch loop while they deliver, up to 110 s with unreachable members; other socket clients wait meanwhile. After that the delivery continues in the background and a repeated call starts another one. | The client waits 120 s for these rare membership steps; delivery has a bounded foreground wait. | Work together security review, 2026-12-03. | Move delivery out of the dispatch loop and stop work whose client has gone. |
-| A network link already takes and stores a member's signed computer record, apps' sections included, through `Request::Computer`, whatever the Work together flag. | No client op reads those records yet; the next slice refuses them while the network does not work together. | Work together security review, 2026-12-03. | When app operations and sections are gated. |
+| A join answer can still carry and store computer records with app sections while Work together is off, through `join_view`, `Request::Fetch` serving and `joined_network`. | The gate covers a running network link's incoming records, `apply_computer` and `fetch`; the join-answer paths still need it. | Work together security review, 2026-12-03. | When the join-answer paths enforce the flag. |
 | A newcomer reads no one's Work together record until each member signs again with it on the list. | Every member must sign again over the changed member list before the flag can count anyway. | Work together record design, 2026-12-03. | When record catch-up is built. |
 | Work together is a socket op, so any same-user process can turn it on. | The socket cannot tell which app calls it; Radio's own confirmation outside the socket is not built yet. | Work together record design, 2026-12-03. | When Radio's own confirmation is built. |
 | Joining keys have no cap or cleanup: refused or abandoned asks keep `joining/<id>.key` (0600, folder 0700) until removed by hand; any same-user socket client can add more by sending codes naming a marked relay | The socket is restricted to this user, but the membership cap does not bound joining keys or their disk use. | Network join security review, 2026-12-02. | Add a joining-key cap and cleanup policy. |
@@ -991,4 +1008,4 @@ missing objects, and reads ref names.
 - 2026-12-03: protocol minor 24 adds the signed Work together record over a member-list hash, schema 16 keeps the newest record per member, and network answers compute the flag from those records and this computer's scope mark. N11 records what is built and the later app-operation gate; gaps cover offline delivery, newcomer catch-up and the socket switch.
 - 2026-12-03: link minor 8 adds `Request::WorkTogether` on network links; the personal link refuses it; reading a network object's `work_together` opens the store with a reader that never migrates or takes a write lock. The store enforces sender equals signer, and re-marking external sends this computer's off record before changing the mark.
 
-- 2026-12-03: protocol minor 25 gates incoming network app messages and app sections on internal scope and member agreement, passes network and scope to handlers, and keeps network files refused.
+- 2026-12-03: protocol minor 25 gates incoming network app messages, app sections and files on internal scope and member agreement, passes network and scope to handlers, and stores the two arrival columns `network` and `scope` in schema 17. Older arrivals keep an empty network and personal scope.

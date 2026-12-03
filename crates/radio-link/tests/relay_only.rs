@@ -26,6 +26,7 @@ async fn network(
         book,
         Limits::default(),
         Local {
+            shared: Arc::default(),
             deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),

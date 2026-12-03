@@ -90,6 +90,7 @@ async fn try_bind(
         book,
         limits,
         Local {
+            shared: Arc::default(),
             deliveries: None,
             name: name.into(),
             sha: SHA.into(),
