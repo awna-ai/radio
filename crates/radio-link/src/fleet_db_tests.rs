@@ -3278,6 +3278,61 @@ fn migrates_schema_four_preserving_addresses() {
 }
 
 #[test]
+fn migrates_schema_sixteen_arrivals_with_personal_network_and_scope() {
+    for has_fleet in [true, false] {
+        let temp = Temp::new();
+        key::private_folder(&temp.0).unwrap();
+        let conn = Connection::open(temp.path()).unwrap();
+        for schema in [
+            SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6, SCHEMA_7, SCHEMA_8,
+            SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12, SCHEMA_13, SCHEMA_14, SCHEMA_15, SCHEMA_16,
+        ] {
+            conn.execute_batch(schema).unwrap();
+        }
+        let record = fleet::found(&iroh::SecretKey::generate(), "garden")
+            .unwrap()
+            .0;
+        if has_fleet {
+            conn.execute(
+                "INSERT INTO fleet VALUES (1, ?1)",
+                [serde_json::to_string(&record).unwrap()],
+            )
+            .unwrap();
+        }
+        conn.execute("INSERT INTO arrivals (app, name, size, computer, key, at) VALUES ('notes', 'letter', 5, 'birch', ?1, 2.0)", ["b".repeat(64)]).unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        drop(conn);
+        let db = temp.open();
+        assert_eq!(
+            db.conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            17
+        );
+        let arrival = db
+            .conn
+            .query_row("SELECT network, scope FROM arrivals", [], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            arrival,
+            (
+                if has_fleet {
+                    record.body.id
+                } else {
+                    String::new()
+                },
+                "personal".into()
+            )
+        );
+        let rows = db.arrivals("notes", 0, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "letter");
+    }
+}
+
+#[test]
 fn delivery_folder_sets_replaces_clears_and_survives_forgetting() {
     let temp = Temp::new();
     let (mut db, _) = temp.found();
@@ -3350,15 +3405,15 @@ fn arrivals_list_in_id_order_after_cursor_and_survive_forgetting() {
     let temp = Temp::new();
     let (mut db, _) = temp.found();
     assert_eq!(
-        db.add_arrival("notes", "first.txt", 19, "birch", &"a".repeat(64), 30.0),
+        db.add_arrival("notes", "first.txt", 19, "birch", &"a".repeat(64), 30.0, "", "personal"),
         Ok(1)
     );
     assert_eq!(
-        db.add_arrival("other", "other.txt", 1, "cedar", &"a".repeat(64), 0.0),
+        db.add_arrival("other", "other.txt", 1, "cedar", &"a".repeat(64), 0.0, "", "personal"),
         Ok(2)
     );
     assert_eq!(
-        db.add_arrival("notes", "second.txt", 20, "cedar", &"a".repeat(64), 10.0),
+        db.add_arrival("notes", "second.txt", 20, "cedar", &"a".repeat(64), 10.0, "", "personal"),
         Ok(3)
     );
     assert_eq!(
@@ -3371,6 +3426,8 @@ fn arrivals_list_in_id_order_after_cursor_and_survive_forgetting() {
                 size: 19,
                 computer: "birch".into(),
                 key: "a".repeat(64),
+                network: "".into(),
+                scope: "personal".into(),
                 at: 30.0
             },
             Arrival {
@@ -3380,6 +3437,8 @@ fn arrivals_list_in_id_order_after_cursor_and_survive_forgetting() {
                 size: 20,
                 computer: "cedar".into(),
                 key: "a".repeat(64),
+                network: "".into(),
+                scope: "personal".into(),
                 at: 10.0
             },
         ]
@@ -3403,7 +3462,7 @@ fn arrivals_clamp_page_limit() {
     let temp = Temp::new();
     let mut db = temp.open();
     for _ in 0..501 {
-        db.add_arrival("notes", "note.txt", 1, "birch", &"a".repeat(64), 0.0)
+        db.add_arrival("notes", "note.txt", 1, "birch", &"a".repeat(64), 0.0, "", "personal")
             .unwrap();
     }
     assert_eq!(db.arrivals("notes", 0, 0).unwrap().len(), 1);
@@ -3414,10 +3473,10 @@ fn arrivals_clamp_page_limit() {
 fn arrivals_keep_ten_thousand_per_app() {
     let temp = Temp::new();
     let mut db = temp.open();
-    db.add_arrival("other", "kept.txt", 1, "cedar", &"a".repeat(64), 0.0)
+    db.add_arrival("other", "kept.txt", 1, "cedar", &"a".repeat(64), 0.0, "", "personal")
         .unwrap();
     for _ in 0..10_005 {
-        db.add_arrival("notes", "note.txt", 1, "birch", &"a".repeat(64), 0.0)
+        db.add_arrival("notes", "note.txt", 1, "birch", &"a".repeat(64), 0.0, "", "personal")
             .unwrap();
     }
     let first = db.arrivals("notes", 0, 1).unwrap();
@@ -3971,7 +4030,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5070,7 +5129,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5098,7 +5157,7 @@ fn schema_10_migrates_to_the_current_version() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -6676,7 +6735,7 @@ fn known_relays_schema_fourteen_migrates_with_no_marks() {
         db.conn
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        16
+        SCHEMA_VERSION
     );
     assert!(db.known_relays().unwrap().is_empty());
 }
@@ -6790,11 +6849,11 @@ fn set_work_together_signs_over_todays_members_and_resends_unchanged() {
 fn schema_sixteen_migrates_work_together_from_fifteen() {
     let temp = Temp::new();
     let db = temp.open();
-    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 16);
-    db.conn.execute_batch("DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+    db.conn.execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 16);
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM work_together", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert!(db.conn.query_row("SELECT strict FROM pragma_table_list WHERE name = 'work_together'", [], |r| r.get::<_, bool>(0)).unwrap());
 
@@ -6962,7 +7021,7 @@ fn open_reader_checks_schema_without_migrating_or_changing_permissions() {
     assert_eq!(mode(&temp.path()), 0o640);
     let after = fs::metadata(&temp.0).unwrap();
     assert_eq!((before.ctime(), before.ctime_nsec()), (after.ctime(), after.ctime_nsec()));
-    for (version, error) in [(15, READ), (17, "fleet.db is newer than this build")] {
+    for (version, error) in [(SCHEMA_VERSION - 1, READ), (SCHEMA_VERSION + 1, "fleet.db is newer than this build")] {
         db.conn.pragma_update(None, "user_version", version).unwrap();
         assert_eq!(FleetDb::open_reader(&temp.path()).err(), Some(error));
         assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), version);

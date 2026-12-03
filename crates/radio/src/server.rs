@@ -357,6 +357,7 @@ impl Server {
             }
             let key = radio_link::key::load_or_create(self.link_dir.as_deref().unwrap())?;
             let local = radio_link::link::Local {
+                deliveries: None,
                 name: self.host.clone(),
                 clients: self.clients_dir.clone(),
                 sha: build_hash()?.to_owned(),
@@ -803,6 +804,8 @@ impl Server {
                             name: row.name,
                             size: row.size,
                             at: row.at,
+                            network: row.network,
+                            scope: row.scope,
                         })
                         .collect(),
                 );

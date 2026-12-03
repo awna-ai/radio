@@ -32,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -237,6 +237,11 @@ const SCHEMA_16: &str = "
 CREATE TABLE work_together (key TEXT PRIMARY KEY, version INTEGER NOT NULL, record TEXT NOT NULL) STRICT;
 ";
 
+const SCHEMA_17: &str = "
+ALTER TABLE arrivals ADD COLUMN network TEXT NOT NULL DEFAULT '';
+ALTER TABLE arrivals ADD COLUMN scope TEXT NOT NULL DEFAULT 'personal';
+";
+
 #[derive(Debug, Clone)]
 pub struct RelayPush {
     pub relay: String,
@@ -367,6 +372,8 @@ pub struct DeliveryFolder {
 pub struct Arrival {
     pub id: i64,
     pub app: String,
+    pub network: String,
+    pub scope: String,
     pub name: String,
     pub size: u64,
     pub computer: String,
@@ -1084,6 +1091,7 @@ impl FleetDb {
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(|_| READ)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn add_arrival(
         &mut self,
         app: &str,
@@ -1092,20 +1100,24 @@ impl FleetDb {
         computer: &str,
         key: &str,
         at: f64,
+        network: &str,
+        scope: &str,
     ) -> Result<i64, &'static str> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         tx.execute(
-            "INSERT INTO arrivals (app, name, size, computer, key, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO arrivals (app, name, size, computer, key, at, network, scope) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 app,
                 name,
                 i64::try_from(size).map_err(|_| WRITE)?,
                 computer,
                 key,
-                at
+                at,
+                network,
+                scope
             ],
         )
         .map_err(|_| WRITE)?;
@@ -1120,7 +1132,7 @@ impl FleetDb {
         after: i64,
         limit: usize,
     ) -> Result<Vec<Arrival>, &'static str> {
-        let mut stmt = self.conn.prepare("SELECT id, app, name, size, computer, key, at FROM arrivals WHERE app = ?1 AND id > ?2 ORDER BY id LIMIT ?3").map_err(|_| READ)?;
+        let mut stmt = self.conn.prepare("SELECT id, app, name, size, computer, key, at, network, scope FROM arrivals WHERE app = ?1 AND id > ?2 ORDER BY id LIMIT ?3").map_err(|_| READ)?;
         stmt.query_map(params![app, after, limit.clamp(1, 500) as i64], |row| {
             Ok(Arrival {
                 id: row.get(0)?,
@@ -1131,6 +1143,8 @@ impl FleetDb {
                 computer: row.get(4)?,
                 key: row.get(5)?,
                 at: row.get(6)?,
+                network: row.get(7)?,
+                scope: row.get(8)?,
             })
         })
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
@@ -3820,7 +3834,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=15 => {}
+        3..=16 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3877,6 +3891,13 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 16 {
         tx.execute_batch(SCHEMA_16).map_err(|_| WRITE)?;
+    }
+    if version < 17 {
+        tx.execute_batch(SCHEMA_17).map_err(|_| WRITE)?;
+        if let Some(fleet) = load_fleet(&tx)? {
+            tx.execute("UPDATE arrivals SET network = ?1", [&fleet.body.id])
+                .map_err(|_| WRITE)?;
+        }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

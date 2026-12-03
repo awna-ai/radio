@@ -139,8 +139,8 @@ connections are off. It speaks only `radio-net/1` and `radio-net-join/1`, runs n
 reaches only its network's relays, and reports no address. The personal endpoint keeps its separate protocols
 and direct transport. Each daemon network link uses that network's own store as admission, never
 the index store or another network's store. It binds only the verified stored record's relay list,
-never a code's hints. A network link takes the daemon's app handlers, but no clients folder:
-files remain refused. Incoming app messages and computer records carrying app sections are refused
+never a code's hints. A network link takes the daemon's app handlers and clients folder.
+Files are refused unless the network is internal and works together; they land in the same per-app folder, under the same reservation limits, as personal files. Incoming app messages and computer records carrying app sections are refused
 unless this computer marks the network internal and every accepted member's current agreement is on.
 The node refreshes that agreement after store changes; reconciliation refreshes the scope even for a
 running link. Handlers and message-refusal audits name the arriving network id and scope, separately

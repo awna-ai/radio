@@ -12,6 +12,7 @@ pub const REPLAY: &str = "replay";
 pub const TOO_BIG: &str = "too_big";
 pub const HANDLER_TIMEOUT: &str = "handler_timeout";
 pub const BAD_REPLY: &str = "bad_reply";
+pub const NOT_TOGETHER: &str = "not_together";
 pub const NO_FOLDER: &str = "no_folder";
 pub const EXISTS: &str = "exists";
 pub const BUSY: &str = "busy";

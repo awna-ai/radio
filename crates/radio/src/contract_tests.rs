@@ -42,8 +42,12 @@ fn link_replay_major_one_contract() {
             value
         })
         .collect();
+    let (deliveries, fixtures): (Vec<_>, Vec<_>) = fixtures
+        .into_iter()
+        .zip(paths)
+        .partition(|(_, path)| path.file_name().unwrap() == "90-deliveries.json");
     let (work_together, fixtures): (Vec<_>, Vec<_>) =
-        fixtures.into_iter().zip(paths).partition(|(_, path)| {
+        fixtures.into_iter().partition(|(_, path)| {
             matches!(
                 path.file_name().unwrap().to_str().unwrap(),
                 "88-network_work_together_set.json" | "89-network_work_together_set_refused.json"
@@ -77,6 +81,9 @@ fn link_replay_major_one_contract() {
             name.to_owned()
         }
     });
+    for fixture in deliveries {
+        replay_contract(vec![fixture]);
+    }
     for fixture in work_together {
         replay_contract(vec![fixture]);
     }
@@ -126,6 +133,34 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
             }))
             .unwrap();
         network_id = Some(answer.network.unwrap().id);
+    }
+    if fixtures
+        .first()
+        .is_some_and(|(fixture, _)| fixture["request"]["op"] == "deliveries")
+    {
+        server.dispatch(serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1.0.0","members":[]})).unwrap();
+        let mut db = server.fleet_db().unwrap();
+        let network = db
+            .found(
+                &radio_link::SecretKey::generate(),
+                "garden",
+                &temp.0.join(".config/radio"),
+            )
+            .unwrap()
+            .0
+            .body
+            .id;
+        db.add_arrival(
+            "notes",
+            "letter",
+            5,
+            "birch",
+            &"b".repeat(64),
+            2.0,
+            &network,
+            "personal",
+        )
+        .unwrap();
     }
     let connections = fixtures.len();
     let worker = thread::spawn(move || {

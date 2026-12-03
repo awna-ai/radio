@@ -179,6 +179,7 @@ async fn hook_refuses_unknown_and_removed_keys_with_empty_reasons() {
             a_book.clone(),
             Limits::default(),
             radio_link::link::Local {
+                deliveries: None,
                 name: "garden".into(),
                 sha: SHA.into(),
                 clients: None,
@@ -586,6 +587,7 @@ async fn closed_key_cannot_deliver_events_after_the_channel_drains() {
         book.clone(),
         Limits::default(),
         radio_link::link::Local {
+            deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),
             clients: None,
@@ -644,6 +646,7 @@ async fn refused_key_cannot_deliver_events_after_the_channel_drains() {
         book.clone(),
         Limits::default(),
         radio_link::link::Local {
+            deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),
             clients: None,
@@ -708,6 +711,7 @@ async fn blocked_hello_events_bound_stream_tasks_and_recover_after_draining() {
             ..Limits::default()
         },
         radio_link::link::Local {
+            deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),
             clients: None,
@@ -825,6 +829,7 @@ async fn join_rechecks_the_code_before_handing_out_the_connection() {
         Arc::new(ClosingJoinBook(AtomicBool::new(true))),
         Limits::default(),
         radio_link::link::Local {
+            deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),
             clients: None,

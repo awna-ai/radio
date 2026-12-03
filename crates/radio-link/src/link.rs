@@ -60,6 +60,10 @@ impl Together {
 
 #[derive(Clone)]
 pub struct Local {
+    /// The store that holds delivery folders and arrivals when it is not the link's
+    /// own store (a network link's is the personal store).
+    // Never hold the network store's lock and the personal store's lock at the same time.
+    pub deliveries: Option<Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>>,
     pub name: String,
     pub sha: String,
     pub clients: Option<std::path::PathBuf>,
@@ -214,6 +218,16 @@ impl Link {
             Reach::Personal(_) => false,
             Reach::Network { .. } => true,
         }
+    }
+
+    pub(crate) fn together_network(&self) -> Option<&str> {
+        self.together
+            .as_ref()
+            .map(|together| together.network.as_str())
+    }
+
+    pub(crate) fn deliveries(&self) -> Option<&Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>> {
+        self.local.deliveries.as_ref()
     }
 
     pub fn together_allowed(&self) -> bool {
@@ -693,7 +707,17 @@ async fn serve_stream(
         size,
     } = request
     {
-        let result = if wire::valid_file(&to, &app, &name, size, &id) {
+        let result = if together
+            .as_ref()
+            .is_some_and(|together| !together.allowed())
+        {
+            timeout(
+                gate.limits.frame,
+                refuse_file(&mut send, wire::NOT_TOGETHER),
+            )
+            .await
+            .unwrap_or(Err(UNANSWERED))
+        } else if wire::valid_file(&to, &app, &name, size, &id) {
             receive_file(
                 &connection,
                 &gate,
@@ -813,7 +837,7 @@ async fn serve_stream(
                     .as_ref()
                     .is_some_and(|together| !together.allowed())
                 {
-                    messages.refused(&envelope, "not_together")
+                    messages.refused(&envelope, wire::NOT_TOGETHER)
                 } else {
                     match messages.check(&envelope, sent, now, Instant::now()) {
                         Err("bad_frame") => {
@@ -984,7 +1008,7 @@ fn message_refusal(reason: &str) -> &'static str {
         wire::NO_HANDLER => "that app takes no messages on that computer",
         wire::BUSY => "that computer is busy; try again",
         wire::CLOCK => "the clocks on the two computers differ by more than 2 minutes",
-        wire::REPLAY | wire::TOO_BIG | "not_together" => "that computer refused the message",
+        wire::REPLAY | wire::TOO_BIG | wire::NOT_TOGETHER => "that computer refused the message",
         wire::HANDLER_TIMEOUT => "that app's handler did not finish in time",
         wire::BAD_REPLY => "that app's handler gave an unusable reply",
         _ => UNANSWERED,
@@ -1009,12 +1033,22 @@ async fn receive_file(
     let reservation = timeout_at(deadline, {
         let gate = gate.clone();
         let clients = local.clients.clone();
+        let deliveries = local.deliveries.clone();
         let app = app.clone();
         let name = name.clone();
         tokio::task::spawn_blocking(move || {
             if !crate::delivery::installed(clients.as_deref(), &app) {
-                Err(wire::NO_FOLDER)
-            } else if let Some(folder) = gate.admission.delivery_folder(&app) {
+                return Err(wire::NO_FOLDER);
+            }
+            let folder = if let Some(deliveries) = deliveries {
+                deliveries
+                    .lock()
+                    .ok()
+                    .and_then(|db| db.delivery_folder(&app).ok().flatten())
+            } else {
+                gate.admission.delivery_folder(&app)
+            };
+            if let Some(folder) = folder {
                 gate.reserve_delivery(from, &folder, &name, size)
             } else {
                 Err(wire::NO_FOLDER)
@@ -1214,6 +1248,7 @@ where
 
 fn file_refusal(reason: &str) -> &'static str {
     match reason {
+        wire::NOT_TOGETHER => "that computer refused the file",
         wire::NO_FOLDER => "that app takes no files on that computer",
         wire::EXISTS => "a file with that name is already there",
         wire::BUSY => "that computer is busy; try again",
@@ -1710,6 +1745,7 @@ mod file_tests {
     #[test]
     fn refusal_sentences_are_exact() {
         for (reason, expected) in [
+            (wire::NOT_TOGETHER, "that computer refused the file"),
             ("no_folder", "that app takes no files on that computer"),
             ("exists", "a file with that name is already there"),
             ("busy", "that computer is busy; try again"),

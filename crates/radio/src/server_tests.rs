@@ -2828,6 +2828,18 @@ fn deliveries_check_limits_and_page_only_the_registered_apps_arrivals() {
         .with_link_dir(fixture.0.join("link"))
         .with_fleet_db(fixture.0.join("fleet.db"));
     register_notes(&mut server);
+    let network = server
+        .fleet_db()
+        .unwrap()
+        .found(
+            &radio_link::SecretKey::generate(),
+            "garden",
+            &fixture.0.join("link"),
+        )
+        .unwrap()
+        .0
+        .body
+        .id;
     for limit in [0, 501, u32::MAX] {
         assert_eq!(
             server
@@ -2852,7 +2864,16 @@ fn deliveries_check_limits_and_page_only_the_registered_apps_arrivals() {
         server
             .fleet_db()
             .unwrap()
-            .add_arrival(app, name, 5, "birch", &"b".repeat(64), at)
+            .add_arrival(
+                app,
+                name,
+                5,
+                "birch",
+                &"b".repeat(64),
+                at,
+                &network,
+                "personal",
+            )
             .unwrap();
     }
     let rows = |server: &mut Server, fields: serde_json::Value| {
@@ -2866,8 +2887,8 @@ fn deliveries_check_limits_and_page_only_the_registered_apps_arrivals() {
     assert_eq!(
         rows(&mut server, serde_json::json!({})),
         serde_json::json!([
-            {"id":1,"computer":"birch","key":"b".repeat(64),"name":"first","size":5,"at":2.0},
-            {"id":3,"computer":"birch","key":"b".repeat(64),"name":"second","size":5,"at":0.0},
+            {"id":1,"computer":"birch","key":"b".repeat(64),"name":"first","size":5,"at":2.0,"network":network,"scope":"personal"},
+            {"id":3,"computer":"birch","key":"b".repeat(64),"name":"second","size":5,"at":0.0,"network":network,"scope":"personal"},
         ])
     );
     assert_eq!(
@@ -2889,7 +2910,16 @@ fn deliveries_check_limits_and_page_only_the_registered_apps_arrivals() {
         server
             .fleet_db()
             .unwrap()
-            .add_arrival("notes", "later", 1, "birch", &"b".repeat(64), 3.0)
+            .add_arrival(
+                "notes",
+                "later",
+                1,
+                "birch",
+                &"b".repeat(64),
+                3.0,
+                &network,
+                "personal",
+            )
             .unwrap();
     }
     assert_eq!(
@@ -4781,7 +4811,10 @@ fn scoped_network_init_removes_only_unindexed_files() {
             removed.push(path);
             let path = dir.join(format!("{kept}{suffix}"));
             fs::write(&path, b"keep").unwrap();
-            preserved.push(path);
+            // SQLite manages an opened store's WAL and SHM files on close.
+            if suffix != ".db-wal" && suffix != ".db-shm" {
+                preserved.push(path);
+            }
         }
         for name in [
             format!("{}.key", "A".repeat(64)),
@@ -8014,7 +8047,7 @@ fn network_links_stop_on_leave_when_the_index_snapshot_is_missing() {
 
 #[test]
 fn network_links_stop_all_when_the_index_snapshot_cannot_be_read() {
-    let (fixture, server, _network) = running_network_fixture();
+    let (fixture, mut server, _network) = running_network_fixture();
     let mut sync = server.network_sync().unwrap();
     for path in [fixture.0.join("missing.db"), fixture.0.join("broken.db")] {
         if path.ends_with("broken.db") {
@@ -8897,7 +8930,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TABLE work_together; PRAGMA user_version = 15;")
+        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = server

@@ -1,0 +1,23 @@
+{
+  "request": {
+    "v": 1,
+    "op": "deliveries",
+    "app": "notes"
+  },
+  "response": {
+    "ok": true,
+    "deliveries": [
+      {
+        "id": 1,
+        "computer": "birch",
+        "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "letter",
+        "size": 5,
+        "at": 2.0,
+        "network": "<string>",
+        "scope": "personal"
+      }
+    ]
+  },
+  "exact": false
+}

@@ -90,6 +90,7 @@ async fn try_bind(
         book,
         limits,
         Local {
+            deliveries: None,
             name: name.into(),
             sha: SHA.into(),
             clients: None,

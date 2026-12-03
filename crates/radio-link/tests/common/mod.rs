@@ -101,6 +101,7 @@ pub async fn bind_key(
         book,
         limits,
         Local {
+            deliveries: None,
             name: "garden".into(),
             sha: SHA.into(),
             clients: None,

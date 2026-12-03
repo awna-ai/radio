@@ -46,6 +46,8 @@ pub(super) struct NetworkSync {
     pub(super) sha: String,
     pub(super) log: Log,
     pub(super) handlers: Arc<dyn radio_link::handler::Handlers>,
+    pub(super) deliveries: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
+    pub(super) clients: Option<PathBuf>,
 }
 
 impl NetworkSync {
@@ -169,6 +171,8 @@ impl NetworkLinks {
                     radio_link::admit::Limits::default(),
                     together.clone(),
                     config.handlers.clone(),
+                    Some(config.deliveries.clone()),
+                    config.clients.clone(),
                 )
             });
             match started {
@@ -197,7 +201,8 @@ impl NetworkLinks {
 }
 
 impl Server {
-    pub(super) fn network_sync(&self) -> Result<NetworkSync, String> {
+    pub(super) fn network_sync(&mut self) -> Result<NetworkSync, String> {
+        drop(self.fleet_db()?);
         Ok(NetworkSync {
             links: self.network_links.clone(),
             link_dir: self.link_dir.clone().ok_or("the link is not set up")?,
@@ -206,10 +211,16 @@ impl Server {
             sha: build_hash()?.into(),
             log: self.log.clone(),
             handlers: self.handlers.clone(),
+            deliveries: self
+                .fleet_db
+                .as_ref()
+                .ok_or("the link is not set up")?
+                .clone(),
+            clients: self.clients_dir.clone(),
         })
     }
 
-    pub(super) fn sync_network_links(&self) {
+    pub(super) fn sync_network_links(&mut self) {
         let result = self
             .network_sync()
             .and_then(|config| config.run().map_err(String::from));

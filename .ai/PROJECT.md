@@ -19,7 +19,7 @@ public, so it names no app and holds no one's data (`.ai/DECISIONS.md` D3).
 | Path | What | Test |
 | --- | --- | --- |
 | `CONTRACT.md` | The socket contract: framing, versions, members, the ops of each major | `crates/radio-client/tests/`, `contract/v1/` |
-| `contract/v1/` | One fixture per op of major 1 but the four file ops (`CONTRACT.md`), replayed against a real daemon and through the client's types | `crates/radio/src/contract_tests.rs`, `crates/radio-client/tests/fixtures.rs` |
+| `contract/v1/` | One fixture per op of major 1 but the three file ops (`CONTRACT.md`), replayed against a real daemon and through the client's types | `crates/radio/src/contract_tests.rs`, `crates/radio-client/tests/fixtures.rs` |
 | `crates/radio-client/` | The client side of the contract: its numbers, its types, one request function | `crates/radio-client/tests/` |
 | `crates/radio-rooms/` | The rooms store (SQLite, the daemon its one writer): rooms, messages, status lines, registered members, the one-time import of an older store | `crates/radio-rooms/src/store_tests.rs` |
 | `crates/radio-panels/` | The deliberation protocol: posts and their blocks, rounds, distances, the result and its rendering; no I/O. The daemon serves it as the deliberation ops (`crates/radio/src/deliberation.rs`) | `crates/radio-panels/tests/` (the 66 fixtures, the reference probes, `rename.rs`) |

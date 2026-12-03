@@ -451,7 +451,11 @@ Your app can send a file to itself on another computer of the network.
 | Receiving | **`delivery_folder_set`** | Your app, installed there, asks for a folder: an absolute path that does not exist yet, which Radio makes for it, mode 0700. |
 | Receiving | **`delivery_folder_clear`** | Stops taking files and leaves the folder as it is. |
 | Sending | **`send`** | Takes the other computer's name or id, the absolute path of a regular file, and the name it should land as. Answers with `size` once the file is written there. |
-| Receiving | **`deliveries`** | Lists what arrived for your app (which computer sent it, its key, the name, the size and when), oldest first, in pages after an `id`. |
+| Receiving | **`deliveries`** | Lists what arrived for your app (which computer sent it, its key, the name, the size, when, and the network and scope), oldest first, in pages after an `id`. |
+
+An internal network takes files only while every accepted member agrees to work together.
+They land in the same folder your app set for personal files; each delivery names its `network`
+and its `scope` (`personal` or `internal`).
 
 | Limit | Value |
 | --- | --- |

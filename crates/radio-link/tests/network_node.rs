@@ -53,6 +53,8 @@ fn a_network_node_refuses_no_relays_before_binding() {
             Limits::default(),
             Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
             Arc::new(radio_link::handler::NoHandlers),
+            None,
+            None,
         )
         .err(),
         Some("the network names no relay")
@@ -146,6 +148,8 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -156,6 +160,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
             founder_store.db.clone(),
             Limits::default(),
             Local {
+                deliveries: None,
                 name: "garden".into(),
                 sha: SHA.into(),
                 clients: None,
@@ -233,6 +238,8 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     assert!(node.running());
@@ -247,6 +254,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
             common::Book::new(),
             Limits::default(),
             Local {
+                deliveries: None,
                 name: "orchard".into(),
                 sha: SHA.into(),
                 clients: None,
@@ -366,6 +374,8 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     let newcomer = SecretKey::generate();
@@ -448,6 +458,8 @@ fn a_node_accept_refuses_before_sending() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     let start = Instant::now();
@@ -565,6 +577,8 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -576,6 +590,8 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -672,6 +688,19 @@ fn network_messages_and_sections_follow_work_together() {
         .unwrap();
     let founder_store = Store::new();
     let member_store = Store::new();
+    let personal_store = Store::new();
+    let folder = personal_store.dir.join("received");
+    personal_store
+        .db
+        .lock()
+        .unwrap()
+        .set_delivery_folder("notes", &folder)
+        .unwrap();
+    let clients = personal_store.dir.join("clients");
+    fs::create_dir(&clients).unwrap();
+    fs::write(clients.join("notes.json"), b"installed").unwrap();
+    let file_source = personal_store.dir.join("letter");
+    fs::write(&file_source, b"hello").unwrap();
     let founder = SecretKey::generate();
     let member = SecretKey::generate();
     let network = radio_link::fleet::new_network_id().unwrap();
@@ -747,6 +776,8 @@ fn network_messages_and_sections_follow_work_together() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         audit.clone(),
+        Some(personal_store.db.clone()),
+        Some(clients),
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -758,6 +789,8 @@ fn network_messages_and_sections_follow_work_together() {
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -773,6 +806,21 @@ fn network_messages_and_sections_follow_work_together() {
             radio_link::wire::Answer::Refused {
                 reason: "not_together".into()
             }
+        );
+        assert_eq!(
+            bounded(peer.send_file("notes", "letter", fs::File::open(&file_source).unwrap(), 5))
+                .await,
+            Err("that computer refused the file")
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(
+            personal_store
+                .db
+                .lock()
+                .unwrap()
+                .arrivals("notes", 0, 10)
+                .unwrap()
+                .is_empty()
         );
         assert!(audit.runs.lock().unwrap().is_empty());
         assert_eq!(*audit.refusals.lock().unwrap(), vec!["not_together"]);
@@ -846,6 +894,26 @@ fn network_messages_and_sections_follow_work_together() {
             assert_eq!(delivered, 1);
             if index == 0 {
                 assert_eq!(
+                    bounded(peer.send_file(
+                        "notes",
+                        "letter",
+                        fs::File::open(&file_source).unwrap(),
+                        5
+                    ))
+                    .await,
+                    Err("that computer refused the file")
+                );
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+                assert!(
+                    personal_store
+                        .db
+                        .lock()
+                        .unwrap()
+                        .arrivals("notes", 0, 10)
+                        .unwrap()
+                        .is_empty()
+                );
+                assert_eq!(
                     app_answer(&peer).await,
                     radio_link::wire::Answer::Refused {
                         reason: "not_together".into()
@@ -874,6 +942,39 @@ fn network_messages_and_sections_follow_work_together() {
         assert_eq!(
             *audit.runs.lock().unwrap(),
             vec![(network.clone(), "internal".into())]
+        );
+        bounded(peer.send_file("notes", "letter", fs::File::open(&file_source).unwrap(), 5))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(folder.join("letter")).unwrap(), b"hello");
+        bounded(async {
+            loop {
+                let rows = personal_store
+                    .db
+                    .lock()
+                    .unwrap()
+                    .arrivals("notes", 0, 10)
+                    .unwrap();
+                if !rows.is_empty() {
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].network, network);
+                    assert_eq!(rows[0].scope, "internal");
+                    assert_eq!(rows[0].computer, "orchard");
+                    assert_eq!(rows[0].key, member.public().to_string());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            founder_store
+                .db
+                .lock()
+                .unwrap()
+                .arrivals("notes", 0, 10)
+                .unwrap()
+                .is_empty()
         );
         bounded(peer.send_computer(&section)).await.unwrap();
         wait_record(&founder_store, &member.public(), &section).await;

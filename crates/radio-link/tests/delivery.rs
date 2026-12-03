@@ -53,6 +53,7 @@ impl Computer {
             &["127.0.0.1:0".parse().unwrap()],
             db.clone(),
             Local {
+                deliveries: None,
                 name: name.into(),
                 sha: SHA.into(),
                 clients: Some(dir.join("clients")),

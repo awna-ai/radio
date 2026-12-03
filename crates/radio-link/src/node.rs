@@ -81,6 +81,7 @@ pub fn ask_network(
             }),
             limits,
             Local {
+                deliveries: None,
                 name,
                 sha,
                 clients: None,
@@ -120,6 +121,8 @@ impl Node {
         limits: Limits,
         together: Arc<Together>,
         handlers: Arc<dyn crate::handler::Handlers>,
+        deliveries: Option<Arc<Mutex<FleetDb>>>,
+        clients: Option<std::path::PathBuf>,
     ) -> Result<Self, &'static str> {
         if relays.is_empty() {
             return Err("the network names no relay");
@@ -137,9 +140,10 @@ impl Node {
             db.clone() as Arc<dyn Admission>,
             limits.clone(),
             Local {
+                deliveries,
                 name,
                 sha,
-                clients: None,
+                clients,
             },
             handlers,
             together,
@@ -713,11 +717,20 @@ async fn drive(
                     link.refresh_together_from(&db);
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
-                    if let Ok(mut db) = db.lock() {
-                        let computer = db.computer(&from.to_string()).ok()
-                            .and_then(|computer| computer.name)
-                            .unwrap_or_else(|| from.to_string());
-                        let _ = db.add_arrival(&app, &name, size, &computer, &from.to_string(), now());
+                    let key = from.to_string();
+                    if let Some(network) = link.together_network() {
+                        let computer = db.lock().ok().and_then(|db| db.computer(&key).ok())
+                            .and_then(|computer| computer.name).unwrap_or_else(|| key.clone());
+                        if let Some(deliveries) = link.deliveries()
+                            && let Ok(mut db) = deliveries.lock()
+                        {
+                            let _ = db.add_arrival(&app, &name, size, &computer, &key, now(), network, "internal");
+                        }
+                    } else if let Ok(mut db) = db.lock() {
+                        let computer = db.computer(&key).ok()
+                            .and_then(|computer| computer.name).unwrap_or_else(|| key.clone());
+                        let network = db.fleet().ok().flatten().map(|record| record.body.id).unwrap_or_default();
+                        let _ = db.add_arrival(&app, &name, size, &computer, &key, now(), &network, "personal");
                     }
                 }
                 Some(_) => {},
