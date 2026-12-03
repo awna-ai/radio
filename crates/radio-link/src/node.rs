@@ -48,6 +48,39 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn start_network(
+        key: SecretKey,
+        relays: &[iroh::RelayUrl],
+        db: Arc<Mutex<FleetDb>>,
+        name: String,
+        sha: String,
+        limits: Limits,
+    ) -> Result<Self, &'static str> {
+        if relays.is_empty() {
+            return Err("the network names no relay");
+        }
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| "the link could not start")?,
+        );
+        let link = Arc::new(runtime.block_on(Link::bind_network(
+            key.clone(),
+            relays,
+            None,
+            db.clone() as Arc<dyn Admission>,
+            limits.clone(),
+            Local {
+                name,
+                sha,
+                clients: None,
+            },
+            Arc::new(crate::handler::NoHandlers),
+        ))?);
+        Ok(Self::drive_link(runtime, link, key, db, limits, false))
+    }
+
     pub fn start(
         key: SecretKey,
         addrs: &[SocketAddr],
@@ -72,6 +105,17 @@ impl Node {
         ))?);
         link.configure_fleet(db.clone());
         let _ = runtime.block_on(link.sync_topic());
+        Ok(Self::drive_link(runtime, link, key, db, limits, true))
+    }
+
+    fn drive_link(
+        runtime: Arc<Runtime>,
+        link: Arc<Link>,
+        key: SecretKey,
+        db: Arc<Mutex<FleetDb>>,
+        limits: Limits,
+        topics: bool,
+    ) -> Self {
         let (stop, stopped) = oneshot::channel();
         let (publish, records) = watch::channel::<Option<ComputerRecord>>(None);
         let ended = Arc::new(AtomicBool::new(false));
@@ -85,13 +129,13 @@ impl Node {
                 driver_key,
                 driver_db,
                 stopped,
-                records,
+                topics.then_some(records),
                 driver_ended.clone(),
                 driver_published,
             ));
             driver_ended.store(true, Ordering::Release);
         });
-        Ok(Self {
+        Self {
             runtime,
             link,
             key,
@@ -102,7 +146,7 @@ impl Node {
             ended,
             stop: Some(stop),
             driver: Some(driver),
-        })
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -419,58 +463,60 @@ async fn drive(
     key: SecretKey,
     db: Arc<Mutex<FleetDb>>,
     mut stop: oneshot::Receiver<()>,
-    mut records: watch::Receiver<Option<ComputerRecord>>,
+    records: Option<watch::Receiver<Option<ComputerRecord>>>,
     ended: Arc<AtomicBool>,
     published: Arc<AtomicU64>,
 ) {
     let (sender, mut events) = mpsc::channel(64);
     let server = link.serve(sender);
     let mut joins = JoinSet::new();
-    let rejoin_link = link.clone();
-    joins.spawn(async move {
-        let mut wait = REJOIN_FIRST;
-        loop {
-            tokio::time::sleep(wait).await;
-            if rejoin_link.topic_neighbors().is_empty() {
-                let _ = rejoin_link.sync_topic().await;
-                wait = (wait * 2).min(REJOIN_MAX);
-            } else {
-                wait = REJOIN_FIRST;
-            }
-        }
-    });
-    let (publisher_link, publisher_key) = (link.clone(), key.clone());
-    joins.spawn(async move {
-        let mut announcer = crate::topic::Announcer::new();
-        loop {
-            let current = now();
-            if let Some(record) = announcer.due(current) {
-                let announcement = crate::topic::announce(&record, &publisher_key);
-                let _ = publisher_link
-                    .broadcast(&crate::topic::TopicMessage::Announcement(announcement))
-                    .await;
-            }
-            let delay = announcer
-                .next_due(now())
-                .map(|due| Duration::from_secs_f64((due - now()).max(0.0)));
-            tokio::select! {
-                changed = records.changed() => {
-                    if changed.is_err() { break; }
-                    let record = records.borrow_and_update().clone();
-                    if let Some(record) = record {
-                        published.fetch_add(1, Ordering::Relaxed);
-                        announcer.changed(record);
-                    }
+    if let Some(mut records) = records {
+        let rejoin_link = link.clone();
+        joins.spawn(async move {
+            let mut wait = REJOIN_FIRST;
+            loop {
+                tokio::time::sleep(wait).await;
+                if rejoin_link.topic_neighbors().is_empty() {
+                    let _ = rejoin_link.sync_topic().await;
+                    wait = (wait * 2).min(REJOIN_MAX);
+                } else {
+                    wait = REJOIN_FIRST;
                 }
-                _ = async {
-                    match delay {
-                        Some(delay) => tokio::time::sleep(delay).await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
             }
-        }
-    });
+        });
+        let (publisher_link, publisher_key) = (link.clone(), key.clone());
+        joins.spawn(async move {
+            let mut announcer = crate::topic::Announcer::new();
+            loop {
+                let current = now();
+                if let Some(record) = announcer.due(current) {
+                    let announcement = crate::topic::announce(&record, &publisher_key);
+                    let _ = publisher_link
+                        .broadcast(&crate::topic::TopicMessage::Announcement(announcement))
+                        .await;
+                }
+                let delay = announcer
+                    .next_due(now())
+                    .map(|due| Duration::from_secs_f64((due - now()).max(0.0)));
+                tokio::select! {
+                    changed = records.changed() => {
+                        if changed.is_err() { break; }
+                        let record = records.borrow_and_update().clone();
+                        if let Some(record) = record {
+                            published.fetch_add(1, Ordering::Relaxed);
+                            announcer.changed(record);
+                        }
+                    }
+                    _ = async {
+                        match delay {
+                            Some(delay) => tokio::time::sleep(delay).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
+            }
+        });
+    }
     let stopped = loop {
         tokio::select! {
             _ = &mut stop => break true,

@@ -1,3 +1,4 @@
+mod network_links;
 mod relay_ops;
 mod relay_push;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
@@ -93,6 +94,7 @@ pub struct Server {
     fleet_db_path: Option<PathBuf>,
     fleet_db: Option<Arc<Mutex<radio_link::fleet_db::FleetDb>>>,
     link: Option<radio_link::node::Node>,
+    network_links: Arc<Mutex<network_links::NetworkLinks>>,
     link_port: u16,
     own_uid: u32,
     request_deadline: Duration,
@@ -117,6 +119,11 @@ fn build_hash() -> Result<&'static str, String> {
 }
 
 impl Server {
+    #[cfg(test)]
+    fn network_links_for_test(&self) -> std::sync::MutexGuard<'_, network_links::NetworkLinks> {
+        self.network_links.lock().unwrap()
+    }
+
     /// Sets the event log used by this server.
     pub fn with_log(mut self, log: Log) -> Self {
         self.log = log;
@@ -223,6 +230,7 @@ impl Server {
             fleet_db_path: None,
             fleet_db: None,
             link: None,
+            network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
             link_port: radio_link::endpoint::PORT,
             own_uid,
             request_deadline: TIMEOUT,
@@ -302,6 +310,7 @@ impl Server {
             radio_link::delivery::sweep(&mut db, clients.as_deref());
         }
         let _ = self.start_link();
+        self.sync_network_links();
         self
     }
 
@@ -598,9 +607,24 @@ impl Server {
             | Request::NetworkComputerBlock { .. }
             | Request::NetworkComputerTrust { .. }
             | Request::NetworkComputerRemove { .. }) => {
-                return self
+                let sync = matches!(
+                    &request,
+                    Request::NetworkInit { .. }
+                        | Request::NetworkLeave { .. }
+                        | Request::NetworkForget { .. }
+                        | Request::NetworkRelayRemove { .. }
+                        | Request::NetworkRelayWeight { .. }
+                        | Request::NetworkAdmitterAdd { .. }
+                        | Request::NetworkAdmitterRemove { .. }
+                        | Request::NetworkScopeSet { .. }
+                );
+                let result = self
                     .network_request(request, now)
                     .map_err(|error| network_phrase(&error).to_owned());
+                if sync && result.as_ref().is_ok_and(|response| response.ok) {
+                    self.sync_network_links();
+                }
+                return result;
             }
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
@@ -1379,8 +1403,8 @@ impl Server {
                 let info = self.require_member_network(&network)?;
                 if info.scope != "personal" {
                     let _guard = self.relay_guard(&network, false)?;
-                    // Scoped networks have no endpoint yet. Signing is best effort; the
-                    // retained store and key are not required to leave the local index.
+                    // Signing is best effort; the retained store and key are not
+                    // required to leave the local index.
                     if let Ok((mut db, key)) = self.network_store_and_key(&network) {
                         let _ = db.leave(&key, now);
                     }

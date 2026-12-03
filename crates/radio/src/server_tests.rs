@@ -5112,6 +5112,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         fleet_db_path: Some(fixture.0.join("fleet.db")),
         fleet_db: None,
         link: None,
+        network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
         link_port: radio_link::endpoint::PORT,
         // SAFETY: geteuid has no arguments or memory preconditions.
         own_uid: unsafe { libc::geteuid() },
@@ -7793,4 +7794,244 @@ fn known_relay_refusals_are_fixed_and_do_not_change_marks() {
     assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":"https://overflow.example"})).unwrap_err(), "at most 64 relays are marked");
     assert_eq!(network_tables(&path), before);
     assert!(server.link.is_none());
+}
+
+fn running_network_fixture() -> (Fixture, Server, String) {
+    let (fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().push_back(Ok((201, vec![])));
+    let mut server = server.with_relay_transport(fake);
+    assert!(
+        finish_relay(&mut server, relay_add_request(&network))
+            .unwrap()
+            .ok
+    );
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network.clone(), vec!["https://relay.example/".into()])]
+    );
+    (fixture, server, network)
+}
+
+#[test]
+fn network_links_require_a_relay_in_the_stored_record() {
+    let (_fixture, server, _network) = relay_fixture();
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
+fn network_links_start_after_relay_registration_with_the_network_key() {
+    let (fixture, server, network) = running_network_fixture();
+    let key = radio_link::key::load_network_key(&fixture.0.join("link"), &network).unwrap();
+    let personal = radio_link::key::load_or_create(&fixture.0.join("link")).unwrap();
+    let links = server.network_links_for_test();
+    let node = links.node_for_test(&network).unwrap();
+    assert!(node.running());
+    assert_eq!(node.id(), key.public());
+    assert_ne!(node.id(), personal.public());
+    assert!(node.addrs().is_empty());
+    assert!(
+        server.link.is_none(),
+        "a network link needs no personal address"
+    );
+}
+
+#[test]
+fn network_links_restart_from_the_stored_memberships_without_a_request() {
+    let (fixture, server, network) = running_network_fixture();
+    drop(server);
+    let server = room_network_server(&fixture).start_link_now();
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network, vec!["https://relay.example/".into()])]
+    );
+    assert!(server.link.is_none());
+}
+
+#[test]
+fn network_links_rebind_after_relay_removal_and_stop_when_none_remain() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().extend([
+        Ok((201, vec![])),
+        Ok((200, br#"{"registered":false}"#.to_vec())),
+        Ok((200, br#"{"registered":false}"#.to_vec())),
+    ]);
+    server = server.with_relay_transport(fake);
+    let mut second = relay_add_request(&network);
+    second["url"] = "https://b.example/".into();
+    assert!(finish_relay(&mut server, second).unwrap().ok);
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into(), "https://b.example/".into()]
+        )]
+    );
+    assert!(finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://b.example/"})).unwrap().ok);
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network.clone(), vec!["https://relay.example/".into()])]
+    );
+    assert!(finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap().ok);
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
+fn network_links_stop_on_leave_and_stay_stopped_after_forgetting() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    let left = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(left.delivered, Some(0));
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+            .unwrap()
+            .ok
+    );
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
+fn network_links_do_not_duplicate_the_personal_membership() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+            .unwrap()
+            .ok
+    );
+    let server = server.start_link_now();
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+fn check_personal_op_leaves_network_untouched(op: &str) {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    register_notes(&mut server);
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+            .unwrap()
+            .ok
+    );
+    let mut value = serde_json::json!({"v":1,"op":op,"app":"notes"});
+    match op {
+        "send" => {
+            value["computer"] = "birch".into();
+            value["name"] = "letter.txt".into();
+            let path = fixture.0.join("letter.txt");
+            fs::write(&path, b"hello").unwrap();
+            value["file"] = path.to_string_lossy().into_owned().into();
+        }
+        "message" => {
+            value["computer"] = "birch".into();
+            value["body"] = "hello".into();
+        }
+        "keep" => value["computers"] = serde_json::json!(["birch"]),
+        "resign" => value["section"] = "ready".into(),
+        _ => unreachable!(),
+    }
+    let expected = server
+        .dispatch(value.clone())
+        .map(|answer| serde_json::to_value(answer).unwrap());
+    if op == "resign" {
+        assert!(expected.as_ref().unwrap()["ok"].as_bool().unwrap());
+    } else {
+        assert_eq!(
+            expected.as_ref().unwrap_err(),
+            radio_link::endpoint::NO_OWN_ADDRESS
+        );
+    }
+    let network = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().push_back(Ok((201, vec![])));
+    server = server.with_relay_transport(fake);
+    assert!(
+        finish_relay(&mut server, relay_add_request(&network))
+            .unwrap()
+            .ok
+    );
+    let before = server.network_links_for_test().running_for_test();
+    assert_eq!(
+        before,
+        vec![(network.clone(), vec!["https://relay.example/".into()])]
+    );
+    assert_eq!(
+        server
+            .dispatch(value)
+            .map(|answer| serde_json::to_value(answer).unwrap()),
+        expected
+    );
+    assert_eq!(server.network_links_for_test().running_for_test(), before);
+    let links = server.network_links_for_test();
+    let node = links.node_for_test(&network).unwrap();
+    assert!(node.running());
+    assert_eq!(node.link().live_connections(), 0);
+    assert!(node.kept("notes").is_empty());
+    if op == "resign" {
+        assert!(
+            server
+                .network_store(&network)
+                .unwrap()
+                .computer_records()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn send_never_touches_a_running_network_link() {
+    check_personal_op_leaves_network_untouched("send");
+}
+
+#[test]
+fn message_never_touches_a_running_network_link() {
+    check_personal_op_leaves_network_untouched("message");
+}
+
+#[test]
+fn keep_never_touches_a_running_network_link() {
+    check_personal_op_leaves_network_untouched("keep");
+}
+
+#[test]
+fn resign_never_touches_a_running_network_link() {
+    check_personal_op_leaves_network_untouched("resign");
 }

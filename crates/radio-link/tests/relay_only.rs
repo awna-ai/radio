@@ -67,13 +67,8 @@ fn watch(connection: Connection) -> tokio::task::JoinHandle<()> {
 
 #[tokio::test]
 async fn network_links_use_only_their_relays_and_publish_no_ip() {
-    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
-    let mut config = ServerConfig::default();
-    config.relay = Some(RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0)));
-    let server = bounded(Server::spawn(config)).await.unwrap();
-    let relay: iroh::RelayUrl = format!("http://{}", server.http_addr().unwrap())
-        .parse()
-        .unwrap();
+    let server = test_relay().await;
+    let relay = test_relay_url(&server);
     let a_book = Book::new();
     let b_book = Book::new();
     let (a, mut a_events) = network(std::slice::from_ref(&relay), a_book.clone()).await;

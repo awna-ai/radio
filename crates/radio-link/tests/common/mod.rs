@@ -184,3 +184,18 @@ pub async fn raw_bind(book: Arc<Book>, limits: Limits) -> Raw {
         .unwrap(),
     }
 }
+
+#[cfg(feature = "relay")]
+pub async fn test_relay() -> iroh_relay::server::Server {
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0)));
+    bounded(Server::spawn(config)).await.unwrap()
+}
+
+#[cfg(feature = "relay")]
+pub fn test_relay_url(server: &iroh_relay::server::Server) -> iroh::RelayUrl {
+    format!("http://{}", server.http_addr().unwrap())
+        .parse()
+        .unwrap()
+}

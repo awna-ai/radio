@@ -121,12 +121,13 @@ networks are built and tested in the store (`crates/radio-link/src/fleet_db_test
 row follows the fleet. `network_init` with `internal` or `external` scope now makes a network with
 its own key (`networks/<id>.key`) and recovery file (`networks/<id>.recovery.key`) in the link
 folder, and store (`networks/<id>.db`) beside `fleet.db`. N2 is built for keys and stores, tested in
-`key_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`; endpoints are the next
-step. `network_scope_set` re-marks any non-personal network in the index; the personal network's
+`key_tests.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`; the daemon now starts
+one link per non-personal membership in state `member` whose current stored record names a relay.
+`network_scope_set` re-marks any non-personal network in the index; the personal network's
 scope stays fixed. `network_list` lists every network in the index. The code ops now serve each network's own store,
 using `rn1.` codes for non-personal networks without starting an endpoint or making network traffic.
 These codes carry only HTTPS relay names whose last label starts with a lowercase letter, never an IP address: N9 is built for codes and the library join exchange, while
-daemon endpoints and network computer-record exchange remain unbuilt. The library join exchange is described below. Tests are in `code_tests.rs`,
+daemon joining and network computer-record exchange remain unbuilt. The library join exchange is described below. Tests are in `code_tests.rs`,
 `tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
 A network record now names at most 8 relays, each an `https://` relay name by the join code’s
 rule, with no duplicates. Only the founder may change them; a recovery-signed record keeps them
@@ -134,7 +135,12 @@ unchanged, and the personal network has none. A network's join codes carry its r
 the link library now builds a separate network endpoint with no UDP socket when direct
 connections are off. It speaks only `radio-net/1` and `radio-net-join/1`, runs no gossip yet,
 reaches only its network's relays, and reports no address. The personal endpoint keeps its separate protocols
-and direct transport. The daemon does not start network endpoints yet; that is a later step.
+and direct transport. Each daemon network link uses that network's own store as admission, never
+the index store or another network's store. It binds only the verified stored record's relay list,
+never a code's hints, and takes neither app handlers nor a clients folder. Startup and successful
+membership or record changes reconcile the links, including relay-add completion before its answer.
+A changed relay list or stopped node is rebound, and leaving, forgetting or losing every relay stops
+it. Tests are in `crates/radio/src/server_tests.rs` and `crates/radio-link/tests/network_node.rs`.
 The relay gate is built, with marks per computer in the index store's `known_relays` table.
 It refuses a network code naming any unmarked relay before the personal-code parser runs.
 The gate is keyed on the relay URL, never the network's scope.
@@ -207,7 +213,7 @@ inside signed computer records. A network code cannot bypass waiting by being se
 code. A re-ask spends no code use and needs no live code: it waits again, or returns the accepted
 view whole. A waiting newcomer keeps no state. A first request is refused before spending a use
 when the store already holds 256 pending join requests; accepted requests do not count toward that
-cap. The daemon's network join endpoint is a later step.
+cap. The daemon runs the network join endpoint, but its outgoing network join op is a later step.
 
 The store kind is inferred from the file: a record and no `networks` row identifies a network
 store. `add_network`, `accept` and `trust` refuse a network store with `not a personal fleet` and
@@ -273,7 +279,8 @@ when applying it.
 - **N2. A key and an endpoint per membership.** `node.key` is only an ordinary computer's personal
   identity, and a shared computer's first personal one. Every other membership has its own key and
   its own endpoint and UDP socket (the transport's endpoint has exactly one id). Separate keys and
-  stores are built; endpoints remain unbuilt. Test: the peers of
+  stores are built; the daemon now runs a separate relay-only endpoint for each non-personal
+  member network whose stored record names a relay, using its own key and admission store. Test: the peers of
   two networks see two different keys, and nothing either network is served names the other network
   or this computer's personal key, except a quote the person brought in (N6, a gap below).
 - **N3. Peers act only inside their own network.** A computer of network A reaches only A's rooms on
@@ -384,7 +391,7 @@ when applying it.
   discovery. HTTPS latency probes stay on: with address discovery off, they are the only way to
   find a home relay, over TLS to the network's own relays. The minimal settings above did not
   foresee this need. The record and code parsers enforce `https://`; the endpoint itself takes
-  the relays it is given, so the daemon step must pass only the verified record's relays.
+  the relays it is given, and the daemon passes only the verified stored record's relays.
   The library test uses a plain-HTTP relay on loopback; a routable HTTPS relay run is still owed.
 - **N10. A stranger's relay waits for the outside review.** The person marks a relay as theirs or
   their household's, on their own computer; the mark pins the key of the relay's TLS certificate
@@ -457,8 +464,8 @@ when applying it.
 
 | Boundary | What crosses it | Control (designed) | Proven how |
 | --- | --- | --- | --- |
-| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **not built** |
-| A relay → a member | the encrypted traffic of every network the relay serves; each member's IP address; which keys talk, when and how much | the transport encrypts end to end, so a relay sees keys, addresses, times and sizes, never content; **built**: the standalone relay admits only the member keys its registry lists (the relay boundary below states its admission and forwarding rules); **built**: operator-minted admit tokens, stored only as hashes and expiry, token-backed registration and the member sets each network sends the relay; **built**: founder registration sends the signed network record and its member set replayed from history over HTTPS, and founder removal attempts to unregister it; **built**: durable founder-only membership and record updates to currently named relays; **not built**: a newcomer admitted only for its join, a member using only the relays its network's record names (N9), joining on a stranger's relay only after the outside review (N10), and the gap that one relay serving two of this computer's networks can link those memberships (a gap below) | `crates/radio-link/src/relay_tests.rs` for the relay and `relay_client_tests.rs` plus the daemon relay tests for registration and removal; **not built** for member transport: the app uses no relay yet (the endpoint row) |
+| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **built** for separate member endpoints with their own stores, no app handlers and no clients folder, bound only to stored verified relays (`crates/radio/src/server_tests.rs`, `crates/radio-link/tests/network_node.rs`); room transport, signed posts and per-network rates remain **not built** |
+| A relay → a member | the encrypted traffic of every network the relay serves; each member's IP address; which keys talk, when and how much | the transport encrypts end to end, so a relay sees keys, addresses, times and sizes, never content; **built**: the standalone relay admits only the member keys its registry lists (the relay boundary below states its admission and forwarding rules); **built**: operator-minted admit tokens, stored only as hashes and expiry, token-backed registration and the member sets each network sends the relay; **built**: founder registration sends the signed network record and its member set replayed from history over HTTPS, and founder removal attempts to unregister it; **built**: durable founder-only membership and record updates to currently named relays; **built**: a member endpoint uses only the relays its stored network record names (N9); **not built**: a newcomer admitted by the relay only for its join, joining on a stranger's relay only after the outside review (N10), and the gap that one relay serving two of this computer's networks can link those memberships (a gap below) | `crates/radio-link/src/relay_tests.rs` for the relay and `relay_client_tests.rs` plus the daemon relay tests for registration and removal; **built** for relay-only daemon endpoints; daemon joining and membership-change delivery remain unbuilt |
 | Another network's text → apps | messages, names, status lines, deliberation turns and results, quotes | every message an app reads carries its `network`, `scope` and author (fingerprint, name, vouch); a client that has not opted in is never served another network's rooms; the contract names it untrusted text from other people, to be fenced, never taken as an instruction, never starting anything; Radio fences a quote it serves to an agent, and serves it only with the person's tick (N5, N6, N12) | **not built** |
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
@@ -493,7 +500,7 @@ when applying it.
 
 Leaving a scoped network now keeps its store, keys and rooms, marks its index row `left` and
 leaves its rooms read only. It signs a leave with its network key in that network's store where it can;
-the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later.
+the leave is not sent to other members yet, and it is not kept to be sent later.
 An unreadable store or key does not stop the leave. Forgetting then deletes its rooms and their
 contents from the store (their bytes may stay in free pages until SQLite reuses them), and then its
 index row; then the orphan sweep deletes the files of every network with no index row, this one's
@@ -501,9 +508,8 @@ key, recovery key, store and sidecars included, in the order the folders list th
 ownership and path checks and never deletes outside its own folders. Forget answers success but
 leaves the files when a networks folder or the link folder is a link, another user's or not a folder,
 when a file is another user's, or when a matching entry is a folder.
-A failure after deleting the row is repaired by the next scoped init. Closing a network endpoint,
-dropping held posts and sending its leave to
-other members wait for network endpoints. Moderator removal and re-marking an external network
+A failure after deleting the row is repaired by the next scoped init. Leaving closes its network
+endpoint. Dropping held posts and sending its leave to other members remain unbuilt. Moderator removal and re-marking an external network
 internal with held posts remain designed: those posts stay held until the person approves or
 declines each. Neither leaving nor forgetting recalls what other members already hold.
 
@@ -516,7 +522,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | A store made before schema 14 knows only its current network record, so a history whose records were applied under an older record still refuses. | Such a network re-founds before registering on a new relay. | Registration replay design. | When old network records can be recovered. |
 | A pre-schema-14 store does not retain its own public key. After recovery, migration cannot establish which founder it belongs to. | Migration records the original founder only at epoch zero; other unknown local identities give no relay history or push. | Registration replay design. | When an existing local key can be supplied to migration. |
 | A newly named founder's store can lack introductions from before it joined. | Its history still answers incomplete; registration does not backfill introductions. | Registration replay design. | When membership catch-up carries complete history. |
-| A member's own leave reaches relays only once the founder's store has it. | Networks have no endpoints yet; only the founder's store sends updates to relays. | Relay update design. | When network endpoints carry membership changes. |
+| A member's own leave reaches relays only once the founder's store has it. | Network leave transport remains unbuilt; only the founder's store sends updates to relays. | Relay update design. | When network endpoints carry membership changes. |
 | A relay that answers 404 no longer holds the network; its queued changes are dropped and each later change is dropped the same way, until the founder removes it and adds it again (logged, network id only). | Only a new relay registration can restore a network the relay does not hold. | Relay update design. | When automatic reconciliation is added. |
 | A record a relay keeps refusing, or a whole batch it rejects (any answer but 200 and 404), is retried for as long as that relay is named, with retries backing off to at most every 10 minutes. A batch of 256 records a relay refuses for good would hold back every later record for that relay. | Refusal may be temporary, including a leave received before its introduction. The outbox, bounded by one row per named relay and kept record, keeps the record. | Relay update design. | When permanent refusal handling is designed. |
 | Retry times are wall-clock, so a clock set back delays queued changes by that much. | Retry times survive restarts in the network store. | Relay update design. | When retry timing is revisited. |
@@ -524,8 +530,8 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | A removal whose relay is unreachable leaves the network registered there until a later removal reaches it | The local signed record is changed first and never rolled back; `relay_told: false` makes the missed notification visible. Removing that unlisted URL again signs and stores the current body two versions ahead, leaves relays unchanged, then sends it to unregister there; adding it again needs a new token. | Relay removal design. | When automatic retry is added. |
 | Leaving or forgetting a founder's network with relays tells no relay, so the relay keeps the member set; changes still queued when the founder leaves are never sent. | A removal must reach the relay before the leave, or its operator must drop the network. | Relay leave design. | When leave notifications are built. |
 | In the newcomer's own store, `local.invited_by` is the code's issuer, while every other store records the accepter. The accepter's removal applies everywhere but in the newcomer's own store, where only the founder's, or the issuer's while it is an admitter, does. | The accepted view carries no introduction. | leave step, 2026-11-23 | when the view or the removal transport changes |
-| A left network keeps its key, unexpired codes and accepted list; leaving revokes no code. | Leaving retains the store for read-only access until the person forgets the network; network endpoints are not built yet. | leave step, 2026-11-23 | the endpoint step, which must refuse every op of a left network |
-| Self-signed leaves from unknown keys (64 a signer) can fill the held-removal cap (1,024) once network stores receive records. | Self-signed leaves can arrive before their subject is known; network endpoints are not built yet. | leave step, 2026-11-23 | the endpoint step |
+| A left network keeps its key, unexpired codes and accepted list; leaving revokes no code. | Leaving retains the store for read-only access until the person forgets the network; its network endpoint is stopped. | leave step, 2026-11-23 | the endpoint step, which must refuse every op of a left network |
+| Self-signed leaves from unknown keys (64 a signer) can fill the held-removal cap (1,024) once network stores receive records. | Self-signed leaves can arrive before their subject is known; network endpoints now receive records. | leave step, 2026-11-23 | the endpoint step |
 | A removed admitter can keep making multi-use codes against its own stale record, and the founder cannot revoke codes in that computer's store; a stale record still lets it accept there until it learns the new record; any same-user client can drive admitter ops (N15) | The accepter and every receiver check the signer against their own newest record, but no network-store record refresh exists yet. | Network join review, 2026-11-21. | Revisit when network records are refreshed; when N15 is built, confirm the person's steps outside the socket. |
 | An ordinary computer's codes let a newcomer ask but never get in. | Its pending request is not forwarded to an admitter. | Network join model, 2026-11-21. | Revisit when requests reach admitters. |
 | The admitter rate is fixed at 1,000 an hour, rather than a record field. | Both accepter and receiver enforce the same fixed budget. | Network join model, 2026-11-21. | Revisit when the record carries `admitter_rate`. |
@@ -769,7 +775,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 | --- | --- | --- | --- |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
 | Rooms bound to the personal network stay read only after it is left, and no op deletes them | A personal leave already ends that computer's fleet; the rooms are kept rather than lost. | leave step, 2026-11-23 | When the personal network gets its own forget. |
-| A scoped network's leave reaches no other member until it has an endpoint, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |
+| A scoped network's leave is not sent to other members yet, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave is not sent to other members yet, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |
 | An accepted member can grow memory inside iroh-gossip 0.101 that Radio does not bound: peer data it keeps for its membership views is left behind on most of the paths that drop a peer, the addresses it shares for a key are merged with no cap, and each message it sends is cached for 30 seconds and its id kept for 90; it can also replay or re-encode other members' valid records, each of which takes the fleet store's write transaction before it is refused as already seen | only accepted members reach the topic (the gate on `radio-gossip/1`), announcements are kept at most one per sender key per five minutes, records from a signer that is not an accepted member, and announcements from a computer not on this computer's list, are dropped before the store, and the person can block or remove the member, which closes its connections | gossip security review, 2026-11-20 | when the hostile gossip doubles measure a flood or an eclipse, or iroh-gossip bounds these itself |
 | An introduction that travels only on the fleet topic is lost where the receiver lagged, or where the sender had no topic neighbour when it broadcast | the newcomer stays unknown to that computer until it next hears of it; no trust is granted by the loss | gossip security review, 2026-11-20 | when catch-up digests are built |
 | Two runs that take over one stale lock at the same moment can both run the check | the pushes are leased, so the refs stay consistent: the later one reports covered or refuses | full-check review, 2026-11-18 | if runs are ever started side by side; then a lock the kernel frees (flock) |

@@ -2,6 +2,16 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-02: D32. One running link per non-personal membership
+
+The daemon runs a separate link for each non-personal network in state `member` whose current
+stored record names a relay. Its key and admission store belong only to that network, and it binds
+only the verified record's relays, in their stored order. Startup and successful membership or
+record changes reconcile all links; a relay-add worker reconciles after storing its record and
+before answering. A changed relay list or stopped node is rebound; leaving, forgetting or an empty
+relay list stops it. Network links run no gossip, app handlers or clients folder yet. Personal app
+operations and computer-record signing keep using only the personal link and store.
+
 ## 2026-11-20: D31. One fixed port per direct endpoint (amends D22)
 
 An ordinary computer's personal endpoint, and a shared computer's first personal one, keep UDP 7341

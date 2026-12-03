@@ -132,6 +132,7 @@ impl Server {
             network,
             transport: self.relay_transport.clone(),
             _guard: self.relay_guard(id, true)?,
+            sync: self.network_sync()?,
             change: RelayChange::Add {
                 token,
                 history,
@@ -218,6 +219,7 @@ impl Server {
             network,
             transport: self.relay_transport.clone(),
             _guard: guard,
+            sync: self.network_sync()?,
             change: RelayChange::Remove,
         });
         Ok(success())
@@ -253,6 +255,7 @@ pub(super) struct WaitingRelay {
     network: NetworkInfo,
     transport: Arc<dyn RelayTransport>,
     change: RelayChange,
+    sync: network_links::NetworkSync,
     _guard: RelayGuard,
 }
 
@@ -278,6 +281,17 @@ impl WaitingRelay {
                 }
                 let mut db = FleetDb::open(path)?;
                 db.store_record(&self.record)?;
+                drop(db);
+                if let Err(error) = self.sync.run() {
+                    self.sync.log.event(
+                        "network",
+                        "link_off",
+                        &[
+                            ("network", Field::Text(&self.network.id)),
+                            ("error", Field::Text(error)),
+                        ],
+                    );
+                }
                 None
             }
             RelayChange::Remove => Some(matches!(

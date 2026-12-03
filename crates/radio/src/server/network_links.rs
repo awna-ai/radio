@@ -1,0 +1,179 @@
+use super::*;
+use radio_link::{fleet_db::Network, node::Node};
+use std::collections::HashMap;
+
+struct RunningLink {
+    node: Node,
+    relays: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct NetworkLinks {
+    links: HashMap<String, RunningLink>,
+}
+
+impl NetworkLinks {
+    #[cfg(test)]
+    pub(super) fn running_for_test(&self) -> Vec<(String, Vec<String>)> {
+        self.links
+            .iter()
+            .filter(|(_, link)| link.node.running())
+            .map(|(id, link)| (id.clone(), link.relays.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn node_for_test(&self, id: &str) -> Option<&Node> {
+        self.links.get(id).map(|link| &link.node)
+    }
+}
+
+/// Owned inputs shared with a relay worker, without any of the server's store locks.
+#[derive(Clone)]
+pub(super) struct NetworkSync {
+    pub(super) links: Arc<Mutex<NetworkLinks>>,
+    pub(super) link_dir: PathBuf,
+    pub(super) index_path: PathBuf,
+    pub(super) host: String,
+    pub(super) sha: String,
+    pub(super) log: Log,
+}
+
+impl NetworkSync {
+    pub(super) fn run(&self) -> Result<(), &'static str> {
+        // Serialize the index snapshot with reconciliation, so a worker cannot
+        // restart a link from rows read before a completed leave or forget.
+        let mut links = self
+            .links
+            .lock()
+            .map_err(|_| "the network links are busy")?;
+        let rows = radio_link::fleet_db::FleetDb::open(&self.index_path)?.networks()?;
+        links.sync(&rows, self);
+        Ok(())
+    }
+}
+
+impl NetworkLinks {
+    fn stop(&mut self, id: &str, log: &Log) {
+        if self.links.remove(id).is_some() {
+            log.event("network", "link_stop", &[("network", Field::Text(id))]);
+        }
+    }
+
+    fn off(&mut self, id: &str, error: &str, log: &Log) {
+        self.stop(id, log);
+        log.event(
+            "network",
+            "link_off",
+            &[("network", Field::Text(id)), ("error", Field::Text(error))],
+        );
+    }
+
+    fn sync(&mut self, rows: &[Network], config: &NetworkSync) {
+        use radio_link::fleet_db::{FleetDb, Scope, network_store_path};
+        let eligible: HashSet<_> = rows
+            .iter()
+            .filter(|row| row.scope != Scope::Personal && row.state == "member")
+            .map(|row| row.id.as_str())
+            .collect();
+        let stopped: Vec<_> = self
+            .links
+            .keys()
+            .filter(|id| !eligible.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in stopped {
+            self.stop(&id, &config.log);
+        }
+        for row in rows.iter().filter(|row| eligible.contains(row.id.as_str())) {
+            let id = &row.id;
+            let stored = (|| {
+                let path = network_store_path(&config.index_path, id)?;
+                let db = FleetDb::open(&path)?;
+                let record = db.fleet()?.ok_or("the network has no record")?;
+                Ok::<_, &'static str>((db, record.body.relays))
+            })();
+            let (db, relays) = match stored {
+                Ok(stored) => stored,
+                Err(error) => {
+                    self.off(id, error, &config.log);
+                    continue;
+                }
+            };
+            if relays.is_empty() {
+                self.stop(id, &config.log);
+                continue;
+            }
+            if !radio_link::wire::member_name(&config.host) {
+                self.off(id, NOT_LINK_NAME, &config.log);
+                continue;
+            }
+            let parsed = match relays
+                .iter()
+                .map(|relay| relay.parse())
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    self.off(id, "not a relay address", &config.log);
+                    continue;
+                }
+            };
+            if self
+                .links
+                .get(id)
+                .is_some_and(|link| link.relays == relays && link.node.running())
+            {
+                continue;
+            }
+            self.stop(id, &config.log);
+            let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
+                Node::start_network(
+                    key,
+                    &parsed,
+                    Arc::new(Mutex::new(db)),
+                    config.host.clone(),
+                    config.sha.clone(),
+                    radio_link::admit::Limits::default(),
+                )
+            });
+            match started {
+                Ok(node) => {
+                    config.log.event(
+                        "network",
+                        "link_start",
+                        &[
+                            ("network", Field::Text(id)),
+                            ("relays", Field::Number(relays.len() as u64)),
+                        ],
+                    );
+                    self.links.insert(id.clone(), RunningLink { node, relays });
+                }
+                Err(error) => self.off(id, error, &config.log),
+            }
+        }
+    }
+}
+
+impl Server {
+    pub(super) fn network_sync(&self) -> Result<NetworkSync, String> {
+        Ok(NetworkSync {
+            links: self.network_links.clone(),
+            link_dir: self.link_dir.clone().ok_or("the link is not set up")?,
+            index_path: self.fleet_db_path.clone().ok_or("the link is not set up")?,
+            host: self.host.clone(),
+            sha: build_hash()?.into(),
+            log: self.log.clone(),
+        })
+    }
+
+    pub(super) fn sync_network_links(&self) {
+        let result = self
+            .network_sync()
+            .and_then(|config| config.run().map_err(String::from));
+        if let Err(error) = result {
+            self.log
+                .event("network", "sync_off", &[("error", Field::Text(&error))]);
+        }
+    }
+}

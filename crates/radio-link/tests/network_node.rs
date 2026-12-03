@@ -1,0 +1,169 @@
+#![cfg(feature = "relay")]
+mod common;
+
+use common::{SHA, bounded};
+use radio_link::{
+    SecretKey,
+    admit::Limits,
+    fleet_db::{FleetDb, State},
+    node::Node,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct Store {
+    db: Arc<Mutex<FleetDb>>,
+    dir: PathBuf,
+}
+
+impl Store {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "radio-network-node-{}-{}",
+            std::process::id(),
+            SecretKey::generate().public()
+        ));
+        Self {
+            db: Arc::new(Mutex::new(FleetDb::open(&dir.join("fleet.db")).unwrap())),
+            dir,
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_network_node_refuses_no_relays_before_binding() {
+    let store = Store::new();
+    assert_eq!(
+        Node::start_network(
+            SecretKey::generate(),
+            &[],
+            store.db.clone(),
+            "garden".into(),
+            SHA.into(),
+            Limits::default(),
+        )
+        .err(),
+        Some("the network names no relay")
+    );
+}
+
+#[test]
+fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
+    use radio_link::{
+        frame::{self, CONTROL_CAP, RECORD_CAP},
+        handler::NoHandlers,
+        link::{Link, Local},
+        membership::{self, NetworkJoinAnswer},
+        wire::JoinRequest,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Store::new();
+    let founder = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let (code, _) = {
+        let mut db = store.db.lock().unwrap();
+        db.found_network(
+            &founder,
+            &network,
+            "garden",
+            &store.dir.join("recovery.key"),
+        )
+        .unwrap();
+        db.create_network_code(&founder, None, None, None, now)
+            .unwrap()
+    };
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let node = Node::start_network(
+        founder.clone(),
+        std::slice::from_ref(&relay),
+        store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(node.running());
+    assert!(node.addrs().is_empty());
+    assert!(node.link().endpoint().bound_sockets().is_empty());
+    let newcomer = SecretKey::generate();
+    runtime.block_on(async {
+        let link = bounded(Link::bind_network(
+            newcomer.clone(),
+            &[relay],
+            None,
+            common::Book::new(),
+            Limits::default(),
+            Local {
+                name: "orchard".into(),
+                sha: SHA.into(),
+                clients: None,
+            },
+            Arc::new(NoHandlers),
+        ))
+        .await
+        .unwrap();
+        bounded(node.link().endpoint().online()).await;
+        bounded(link.endpoint().online()).await;
+        let connection = bounded(link.dial_join(node.id(), &[])).await.unwrap();
+        assert_eq!(connection.alpn(), radio_link::endpoint::NET_JOIN_ALPN);
+        assert!(
+            connection
+                .paths()
+                .iter()
+                .all(|path| matches!(path.remote_addr(), iroh::TransportAddr::Relay(_)))
+        );
+        let (mut send, mut recv) = bounded(connection.open_bi()).await.unwrap();
+        bounded(frame::write(
+            &mut send,
+            &JoinRequest {
+                code: code.encode(),
+                consent: membership::consent(
+                    &newcomer,
+                    &network,
+                    &founder.public().to_string(),
+                    "orchard",
+                    &[],
+                ),
+                name: "orchard".into(),
+                addrs: vec![],
+            },
+            CONTROL_CAP,
+        ))
+        .await
+        .unwrap();
+        send.finish().unwrap();
+        let answer: NetworkJoinAnswer = bounded(frame::read(&mut recv, RECORD_CAP)).await.unwrap();
+        assert!(matches!(answer, NetworkJoinAnswer::Waiting));
+        let waiting = store
+            .db
+            .lock()
+            .unwrap()
+            .computer(&newcomer.public().to_string())
+            .unwrap();
+        assert_eq!(waiting.state, State::Pending);
+        assert_eq!(waiting.name.as_deref(), Some("orchard"));
+        assert!(waiting.addrs.is_empty());
+        connection.close(0u32.into(), &[]);
+        bounded(link.close()).await;
+    });
+    drop(node);
+    runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}
