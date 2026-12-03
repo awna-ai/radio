@@ -8029,18 +8029,15 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
             value["computer"] = unknown.clone().into();
             value["body"] = "hello".into();
         }
-        "keep" => value["computers"] = serde_json::json!(["test-host"]),
+        "keep" => value["computers"] = serde_json::json!([unknown.clone()]),
         "resign" => value["section"] = "ready".into(),
         _ => unreachable!(),
     }
     let expected = server
         .dispatch(value.clone())
         .map(|answer| serde_json::to_value(answer).unwrap());
-    if matches!(op, "resign" | "keep") {
+    if op == "resign" {
         assert!(expected.as_ref().unwrap()["ok"].as_bool().unwrap());
-        if op == "keep" {
-            assert!(!server.link.as_ref().unwrap().kept("notes").is_empty());
-        }
     } else {
         assert_eq!(expected.as_ref().unwrap_err(), "no such computer");
     }
@@ -8052,7 +8049,7 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
         .network
         .unwrap()
         .id;
-    if matches!(op, "send" | "message") {
+    if matches!(op, "send" | "message" | "keep") {
         let (mut db, founder) = server.network_store_and_key(&network).unwrap();
         let (code, _) = db
             .create_network_code(&founder, None, None, None, now().unwrap())
@@ -8093,15 +8090,7 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
     let actual = server
         .dispatch(value)
         .map(|answer| serde_json::to_value(answer).unwrap());
-    if op == "keep" {
-        // The personal keeper's live state may change between the two requests.
-        assert!(actual.unwrap()["ok"].as_bool().unwrap());
-        let kept = server.link.as_ref().unwrap().kept("notes");
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].id, server.link.as_ref().unwrap().id());
-    } else {
-        assert_eq!(actual, expected);
-    }
+    assert_eq!(actual, expected);
     assert_eq!(server.network_links_for_test().running_for_test(), before);
     let links = server.network_links_for_test();
     let node = links.node_for_test(&network).unwrap();
