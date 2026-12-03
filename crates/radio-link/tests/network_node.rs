@@ -809,6 +809,7 @@ fn network_app_traffic(internal: bool) {
         Arc::default(),
     )
     .unwrap();
+    let member_together = Arc::new(radio_link::link::Together::new(network.clone(), true));
     let member_node = Arc::new(
         Node::start_network(
             member.clone(),
@@ -817,7 +818,7 @@ fn network_app_traffic(internal: bool) {
             "orchard".into(),
             SHA.into(),
             Limits::default(),
-            Arc::new(radio_link::link::Together::new(network.clone(), true)),
+            member_together.clone(),
             Arc::new(radio_link::handler::NoHandlers),
             None,
             None,
@@ -998,6 +999,20 @@ fn network_app_traffic(internal: bool) {
         if !internal {
             assert!(!founder_node.together_allowed());
             assert_eq!(
+                founder_node.start_message("orchard", "notes", "hi").err(),
+                Some(radio_link::node::NOT_TOGETHER)
+            );
+            assert_eq!(
+                founder_node
+                    .start_send("orchard", "notes", "letter", &file_source)
+                    .err(),
+                Some(radio_link::node::NOT_TOGETHER)
+            );
+            assert_eq!(
+                founder_node.keep("notes", &["orchard".into()]).err(),
+                Some(radio_link::node::NOT_TOGETHER)
+            );
+            assert_eq!(
                 app_answer(&peer).await,
                 radio_link::wire::Answer::Refused {
                     reason: "not_together".into(),
@@ -1048,6 +1063,35 @@ fn network_app_traffic(internal: bool) {
             );
             return;
         }
+        member_node.keep("notes", &["garden".into()]).unwrap();
+        assert_eq!(member_node.kept("notes")[0].name.as_deref(), Some("garden"));
+        let pending_send = member_node
+            .start_send("garden", "notes", "paused", &file_source)
+            .unwrap();
+        let pending_message = member_node.start_message("garden", "notes", "hi").unwrap();
+        member_together.set_internal(false);
+        member_node.refresh_together();
+        assert!(member_node.kept("notes").is_empty());
+        assert!(member_node.keep("notes", &[]).unwrap().is_empty());
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(move || pending_send.wait()))
+                .await
+                .unwrap(),
+            Err(radio_link::node::NOT_TOGETHER)
+        );
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(move || pending_message.wait()))
+                .await
+                .unwrap()
+                .err(),
+            Some(radio_link::node::NOT_TOGETHER)
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert!(audit.runs.lock().unwrap().is_empty());
+        member_together.set_internal(true);
+        member_node.refresh_together();
+        member_node.keep("notes", &["garden".into()]).unwrap();
+        assert_eq!(member_node.kept("notes")[0].name.as_deref(), Some("garden"));
         let sender = member_node.clone();
         let reply = bounded(tokio::task::spawn_blocking(move || {
             sender.message("garden", "notes", "hi")
@@ -1148,6 +1192,8 @@ fn network_app_traffic(internal: bool) {
         wait_record(&founder_store, &member.public(), &section).await;
         let pending = member_node.set_work_together(false, now + 1.0).unwrap();
         assert!(!member_node.together_allowed());
+        assert!(member_node.kept("notes").is_empty());
+        assert!(member_node.keep("notes", &[]).unwrap().is_empty());
         bounded(tokio::task::spawn_blocking(move || pending.wait()))
             .await
             .unwrap()

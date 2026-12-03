@@ -200,18 +200,7 @@ impl<C: Connector> Peers<C> {
             state.apps.insert(app.into(), ids);
         }
         let union: HashSet<_> = state.apps.values().flatten().copied().collect();
-        let removed: Vec<_> = state
-            .keepers
-            .keys()
-            .filter(|id| !union.contains(*id))
-            .copied()
-            .collect();
-        for id in removed {
-            state.keepers.remove(&id);
-            if let Some(entry) = state.conns.get(&id) {
-                entry.activity.lock().unwrap().last_used = Instant::now();
-            }
-        }
+        Self::release_unkept(&mut state, &union);
         for id in union {
             if state.keepers.contains_key(&id) {
                 continue;
@@ -244,17 +233,44 @@ impl<C: Connector> Peers<C> {
         }
         self.changed.send_replace(());
     }
+    pub(crate) fn release_all(self: &Arc<Self>) {
+        let mut state = self.state.lock().unwrap();
+        state.apps.clear();
+        Self::release_unkept(&mut state, &HashSet::new());
+        self.changed.send_replace(());
+    }
+
+    fn release_unkept(state: &mut State<C::Conn>, union: &HashSet<EndpointId>) {
+        let removed: Vec<_> = state
+            .keepers
+            .keys()
+            .filter(|id| !union.contains(*id))
+            .copied()
+            .collect();
+        for id in removed {
+            state.keepers.remove(&id);
+            if let Some(entry) = state.conns.get(&id) {
+                entry.activity.lock().unwrap().last_used = Instant::now();
+            }
+        }
+    }
+
     pub(crate) fn kept(&self, app: &str) -> Vec<KeptPeer> {
-        let state = self.state.lock().unwrap();
-        state
-            .apps
-            .get(app)
-            .into_iter()
-            .flatten()
-            .map(|id| KeptPeer {
-                id: *id,
-                name: self.connector.name(id),
-                state: state.keepers[id].state,
+        let kept: Vec<_> = {
+            let state = self.state.lock().unwrap();
+            state
+                .apps
+                .get(app)
+                .into_iter()
+                .flatten()
+                .map(|id| (*id, state.keepers[id].state))
+                .collect()
+        };
+        kept.into_iter()
+            .map(|(id, state)| KeptPeer {
+                id,
+                name: self.connector.name(&id),
+                state,
             })
             .collect()
     }

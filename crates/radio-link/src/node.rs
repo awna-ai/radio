@@ -343,9 +343,7 @@ impl Node {
         name: &str,
         path: &Path,
     ) -> Result<PendingSend, &'static str> {
-        if self.link.reaches_network() && !self.together_allowed() {
-            return Err(NOT_TOGETHER);
-        }
+        self.link.check_app_together()?;
         let (file, size) = open_file(name, path)?;
         let computer = self
             .db
@@ -394,9 +392,7 @@ impl Node {
         app: &str,
         body: &str,
     ) -> Result<PendingMessage, &'static str> {
-        if self.link.reaches_network() && !self.together_allowed() {
-            return Err(NOT_TOGETHER);
-        }
+        self.link.check_app_together()?;
         let computer = self
             .db
             .lock()
@@ -440,8 +436,8 @@ impl Node {
         app: &str,
         computers: &[String],
     ) -> Result<Vec<crate::KeptPeer>, &'static str> {
-        if self.link.reaches_network() && !self.together_allowed() {
-            return Err(NOT_TOGETHER);
+        if !computers.is_empty() {
+            self.link.check_app_together()?;
         }
         if !self.running() {
             return Err("the link stopped");
@@ -544,6 +540,7 @@ impl PendingMessage {
         self.runtime.spawn(async move {
             let result = async {
                 let peer = self.link.peer(self.id, &self.addrs).await?;
+                self.link.check_app_together()?;
                 peer.send_app(&self.app, &self.body).await
             }
             .await;
@@ -615,6 +612,7 @@ impl PendingSend {
         self.runtime.spawn(async move {
             let result = async {
                 let peer = self.link.peer(self.id, &self.addrs).await?;
+                self.link.check_app_together()?;
                 peer.send_file(&self.app, &self.name, self.file, self.size)
                     .await?;
                 Ok(self.size)

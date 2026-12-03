@@ -9280,7 +9280,7 @@ fn app_network_refusals_never_start_the_personal_link() {
 
 #[test]
 fn app_network_keep_uses_only_the_running_network_link() {
-    let (_fixture, mut server, network) = running_network_fixture();
+    let (fixture, mut server, network) = running_network_fixture();
     server
         .dispatch(
             serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
@@ -9291,6 +9291,18 @@ fn app_network_keep_uses_only_the_running_network_link() {
             serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
         )
         .unwrap();
+    let source = fixture.0.join("letter");
+    fs::write(&source, b"hello").unwrap();
+    assert!(source.is_absolute());
+    for request in [
+        serde_json::json!({"v":1,"op":"message","app":"notes","network":network,"computer":"missing","body":"hi"}),
+        serde_json::json!({"v":1,"op":"send","app":"notes","network":network,"computer":"missing","name":"letter","file":source}),
+    ] {
+        assert_eq!(server.dispatch(request).unwrap_err(), "no such computer");
+        assert!(server.link.is_none());
+        assert!(server.pending_send.is_none());
+        assert!(server.pending_message.is_none());
+    }
     for op in ["keep", "kept"] {
         let mut request = serde_json::json!({"v":1,"op":op,"app":"notes","network":network});
         if op == "keep" {

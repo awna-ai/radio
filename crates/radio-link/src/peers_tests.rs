@@ -25,6 +25,7 @@ struct Fake {
     pause_connect: AtomicBool,
     resume_connect: Notify,
     conns: Mutex<Vec<Conn>>,
+    name_lock_probe: Mutex<Option<std::sync::Weak<Peers<Arc<Fake>>>>>,
 }
 impl Connector for Arc<Fake> {
     type Conn = Conn;
@@ -73,6 +74,18 @@ impl Connector for Arc<Fake> {
         close(conn);
     }
     fn name(&self, _: &EndpointId) -> Option<String> {
+        if let Some(pool) = self
+            .name_lock_probe
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|pool| pool.upgrade())
+        {
+            assert!(
+                pool.state.try_lock().is_ok(),
+                "name lookup holds the peer lock"
+            );
+        }
         Some("birch".into())
     }
 }
@@ -383,4 +396,48 @@ async fn an_on_demand_redial_wakes_the_keeper_when_it_removes_a_closed_connectio
     assert!(pending.await.is_ok());
     settle().await;
     assert_eq!(state(&pool), KeptState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn releasing_all_apps_stops_keepers_and_restarts_connection_idle_time() {
+    let (pool, fake, id) = setup();
+    let other = crate::SecretKey::generate().public();
+    pool.keep("notes", vec![id, other]);
+    pool.keep("garden", vec![id]);
+    settle().await;
+    assert_eq!(pool.kept("notes").len(), 2);
+    assert_eq!(pool.kept("garden").len(), 1);
+    advance(700).await;
+    pool.release_all();
+    assert!(pool.kept("notes").is_empty());
+    assert!(pool.kept("garden").is_empty());
+    assert!(pool.state.lock().unwrap().keepers.is_empty());
+    let beats = fake.beats.load(Ordering::SeqCst);
+    let connects = fake.connects.load(Ordering::SeqCst);
+    advance(599).await;
+    assert_eq!(fake.beats.load(Ordering::SeqCst), beats);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), connects);
+    assert!(
+        fake.conns
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|conn| fake.is_live(conn))
+    );
+    advance(2).await;
+    assert!(
+        fake.conns
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|conn| !fake.is_live(conn))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn kept_names_are_read_without_holding_the_peer_lock() {
+    let (pool, fake, id) = setup();
+    *fake.name_lock_probe.lock().unwrap() = Some(Arc::downgrade(&pool));
+    pool.keep("notes", vec![id]);
+    assert_eq!(pool.kept("notes")[0].name.as_deref(), Some("birch"));
 }

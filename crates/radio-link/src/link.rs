@@ -256,11 +256,22 @@ impl Link {
             .is_some_and(|together| together.allowed())
     }
 
+    pub(crate) fn check_app_together(&self) -> Result<(), &'static str> {
+        if self.reaches_network() && !self.together_allowed() {
+            Err(crate::node::NOT_TOGETHER)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) fn refresh_together(&self, db: &crate::fleet_db::FleetDb) {
         if let Some(together) = &self.together {
             together
                 .on
                 .store(db.works_together().unwrap_or(false), Ordering::Release);
+            if !self.together_allowed() {
+                self.peers.release_all();
+            }
         }
     }
 
@@ -273,6 +284,7 @@ impl Link {
             Err(_) => {
                 if let Some(together) = &self.together {
                     together.on.store(false, Ordering::Release);
+                    self.peers.release_all();
                 }
             }
         }
