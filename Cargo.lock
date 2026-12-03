@@ -200,6 +200,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "awna-launch"
+version = "0.2.0"
+source = "git+https://github.com/awna-ai/kit?rev=76b089fe9debbc3e31b660b94b9f6c8727a5a2df#76b089fe9debbc3e31b660b94b9f6c8727a5a2df"
+
+[[package]]
 name = "backon"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2557,6 +2562,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 name = "radio"
 version = "0.3.0"
 dependencies = [
+ "awna-launch",
  "libc",
  "radio-client",
  "radio-link",

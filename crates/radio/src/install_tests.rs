@@ -1,6 +1,10 @@
 use super::*;
 use crate::log::utc;
+use awna_launch::{
+    Launchctl, Manager, ManagerError, ResolveError, State as ServiceState, Systemctl,
+};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -26,6 +30,7 @@ type BootstrapCallback = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct State {
     loaded: Option<PathBuf>,
+    service_state: Option<Result<ServiceState, ManagerError>>,
     on_bootstrap: BTreeMap<String, BootstrapCallback>,
     calls: Vec<Vec<String>>,
     fail_bootstrap: BTreeSet<String>,
@@ -58,109 +63,141 @@ fn binary_version(binary: &Path) -> String {
         .into()
 }
 
-impl Launchd for Fake {
-    fn run(&self, args: &[&str]) -> Result<bool, String> {
-        if args[0] != "print" || args[1].ends_with(LABEL) {
-            assert_eq!(
-                self.in_flight.load(Ordering::SeqCst),
-                0,
-                "a launchd call overlapped bootstrap"
-            );
-        }
-        let mut state = self.state.lock().unwrap();
-        state
+impl Fake {
+    fn record(&self, call: &[&str]) {
+        assert_eq!(
+            self.in_flight.load(Ordering::SeqCst),
+            0,
+            "a manager call overlapped load"
+        );
+        self.state
+            .lock()
+            .unwrap()
             .calls
-            .push(args.iter().map(|s| s.to_string()).collect());
-        Ok(match args {
-            ["print", domain] if !domain.ends_with(LABEL) => !state.no_gui,
-            ["print", _] => state.loaded.is_some(),
-            ["bootout", _] => {
-                if !state.stuck {
-                    state.loaded = None;
-                }
-                true
-            }
-            ["bootstrap", _, path] => {
-                let text = fs::read_to_string(path).unwrap();
-                let text = if text.starts_with("[Unit]\n") {
-                    let binary = text
-                        .lines()
-                        .find_map(|line| line.strip_prefix("ExecStart="))
-                        .unwrap()
-                        .strip_suffix(" serve")
-                        .unwrap();
-                    let log = text
-                        .lines()
-                        .find_map(|line| line.strip_prefix("StandardOutput=append:"))
-                        .unwrap();
-                    plist(Path::new(binary), Path::new(log))
-                } else {
-                    text
-                };
-                let escaped = text
-                    .split("<array>")
-                    .nth(1)
-                    .unwrap()
-                    .split("<string>")
-                    .nth(1)
-                    .unwrap()
-                    .split("</string>")
-                    .next()
-                    .unwrap();
-                let binary = PathBuf::from(
-                    escaped
-                        .replace("&apos;", "'")
-                        .replace("&quot;", "\"")
-                        .replace("&gt;", ">")
-                        .replace("&lt;", "<")
-                        .replace("&amp;", "&"),
-                );
-                let log = text
-                    .split("<key>StandardOutPath</key>")
-                    .nth(1)
-                    .unwrap()
-                    .split("<string>")
-                    .nth(1)
-                    .unwrap()
-                    .split("</string>")
-                    .next()
-                    .unwrap()
-                    .replace("&apos;", "'")
-                    .replace("&quot;", "\"")
-                    .replace("&gt;", ">")
-                    .replace("&lt;", "<")
-                    .replace("&amp;", "&");
-                assert_eq!(
-                    mode(Path::new(&log)),
-                    0o600,
-                    "the private log must exist before bootstrap"
-                );
-                state.bootstrap_attempts += 1;
-                if state.fail_bootstrap.contains(&binary_version(&binary))
-                    || state.bootstrap_attempts <= state.fail_attempts
-                {
-                    return Ok(false);
-                }
-                let callback = state.on_bootstrap.get(&binary_version(&binary)).cloned();
-                let delay = state.delay;
-                drop(state);
-                assert_eq!(self.in_flight.fetch_add(1, Ordering::SeqCst), 0);
-                if delay {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                if let Some(callback) = callback {
-                    callback();
-                }
-                self.state.lock().unwrap().loaded = Some(binary);
-                assert_eq!(self.in_flight.fetch_sub(1, Ordering::SeqCst), 1);
-                true
-            }
-            ["kickstart", "-k", _] => {
-                state.quiet_until_kickstart = false;
-                state.loaded.is_some() && !state.failed_kickstart
-            }
-            _ => panic!("unexpected launchd arguments"),
+            .push(call.iter().map(|s| s.to_string()).collect());
+    }
+}
+
+impl Manager for Fake {
+    fn uid(&self) -> u32 {
+        uid()
+    }
+    fn platform(&self) -> awna_launch::Platform {
+        awna_launch::Platform::MacOs
+    }
+    fn session_ok(&self) -> Result<bool, ManagerError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(vec!["session_ok".into()]);
+        Ok(!self.state.lock().unwrap().no_gui)
+    }
+    fn state(&self, label: &str) -> Result<ServiceState, ManagerError> {
+        self.record(&["state", label]);
+        let state = self.state.lock().unwrap();
+        if let Some(result) = &state.service_state {
+            return result.clone();
+        }
+        Ok(if state.loaded.is_some() {
+            ServiceState::Running { pid: None }
+        } else {
+            ServiceState::NotLoaded
         })
+    }
+    fn disabled(&self, _: &str) -> Result<bool, ManagerError> {
+        panic!("the installer must not query disabled state yet")
+    }
+    fn unload(&self, label: &str) -> Result<bool, ManagerError> {
+        self.record(&["unload", label]);
+        let mut state = self.state.lock().unwrap();
+        if !state.stuck {
+            state.loaded = None;
+        }
+        Ok(true)
+    }
+    fn restart(&self, label: &str) -> Result<bool, ManagerError> {
+        self.record(&["restart", label]);
+        let mut state = self.state.lock().unwrap();
+        state.quiet_until_kickstart = false;
+        Ok(state.loaded.is_some() && !state.failed_kickstart)
+    }
+    fn load(&self, path: &Path) -> Result<bool, ManagerError> {
+        self.record(&["load", path.to_str().unwrap()]);
+        let mut state = self.state.lock().unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        let text = if text.starts_with("[Unit]\n") {
+            let binary = text
+                .lines()
+                .find_map(|line| line.strip_prefix("ExecStart="))
+                .unwrap()
+                .strip_suffix(" serve")
+                .unwrap();
+            let log = text
+                .lines()
+                .find_map(|line| line.strip_prefix("StandardOutput=append:"))
+                .unwrap();
+            plist(Path::new(binary), Path::new(log))
+        } else {
+            text
+        };
+        let escaped = text
+            .split("<array>")
+            .nth(1)
+            .unwrap()
+            .split("<string>")
+            .nth(1)
+            .unwrap()
+            .split("</string>")
+            .next()
+            .unwrap();
+        let binary = PathBuf::from(
+            escaped
+                .replace("&apos;", "'")
+                .replace("&quot;", "\"")
+                .replace("&gt;", ">")
+                .replace("&lt;", "<")
+                .replace("&amp;", "&"),
+        );
+        let log = text
+            .split("<key>StandardOutPath</key>")
+            .nth(1)
+            .unwrap()
+            .split("<string>")
+            .nth(1)
+            .unwrap()
+            .split("</string>")
+            .next()
+            .unwrap()
+            .replace("&apos;", "'")
+            .replace("&quot;", "\"")
+            .replace("&gt;", ">")
+            .replace("&lt;", "<")
+            .replace("&amp;", "&");
+        assert_eq!(
+            mode(Path::new(&log)),
+            0o600,
+            "the private log must exist before bootstrap"
+        );
+        state.bootstrap_attempts += 1;
+        if state.fail_bootstrap.contains(&binary_version(&binary))
+            || state.bootstrap_attempts <= state.fail_attempts
+        {
+            return Ok(false);
+        }
+        let callback = state.on_bootstrap.get(&binary_version(&binary)).cloned();
+        let delay = state.delay;
+        drop(state);
+        assert_eq!(self.in_flight.fetch_add(1, Ordering::SeqCst), 0);
+        if delay {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(callback) = callback {
+            callback();
+        }
+        self.state.lock().unwrap().loaded = Some(binary);
+        assert_eq!(self.in_flight.fetch_sub(1, Ordering::SeqCst), 1);
+        Ok(true)
     }
 }
 
@@ -224,7 +261,7 @@ impl Fixture {
         fs::write(&source, format!("radio {version}")).unwrap();
         Installer {
             paths: self.paths(),
-            launchd: &self.fake,
+            manager: &self.fake,
             probe: &self.fake,
             timing: Timing {
                 lock_wait: Duration::from_secs(2),
@@ -412,10 +449,7 @@ fn a_held_lock_times_out_after_only_the_gui_check() {
         "another install did not finish in time",
     );
     assert!(start.elapsed() >= i.timing.lock_wait);
-    assert_eq!(
-        f.calls(),
-        vec![vec!["print".to_owned(), format!("gui/{}", uid())]]
-    );
+    assert_eq!(f.calls(), vec![vec!["session_ok".to_owned()]]);
 }
 
 #[test]
@@ -434,7 +468,11 @@ fn an_older_build_never_replaces_a_newer_one() {
     assert_eq!(fs::read(f.paths().record).unwrap(), record);
     assert_eq!(fs::read(f.paths().agent).unwrap(), agent);
     assert!(!f.paths().binary("1.0.0").exists());
-    assert!(f.calls().iter().all(|c| c[0] == "print"));
+    assert!(
+        f.calls()
+            .iter()
+            .all(|c| matches!(c[0].as_str(), "session_ok" | "state"))
+    );
     assert!(f.paths().clients.join("gardenapp.json").is_file());
     assert_eq!(
         f.last_log_line(),
@@ -605,12 +643,63 @@ fn a_quiet_daemon_is_kickstarted_once() {
     f.clear_calls();
     f.fake.state.lock().unwrap().quiet_until_kickstart = true;
     f.install("1.0.0", "gardenapp");
-    assert_eq!(f.calls().iter().filter(|c| c[0] == "kickstart").count(), 1);
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "restart").count(), 1);
     assert!(
         f.calls()
             .iter()
-            .all(|c| !matches!(c[0].as_str(), "bootout" | "bootstrap"))
+            .all(|c| !matches!(c[0].as_str(), "unload" | "load"))
     );
+}
+
+#[test]
+fn an_idle_loaded_daemon_is_restarted() {
+    let f = Fixture::new();
+    f.installer("1.2.3").install(&f.args("kiteapp"), 1).unwrap();
+    f.clear_calls();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.quiet_until_kickstart = true;
+        state.service_state = Some(Ok(ServiceState::Idle));
+    }
+    f.installer("1.2.3").install(&f.args("kiteapp"), 2).unwrap();
+    assert_eq!(
+        f.calls(),
+        vec![
+            vec!["session_ok".to_owned()],
+            vec!["state".to_owned(), LABEL.to_owned()],
+            vec!["restart".to_owned(), LABEL.to_owned()],
+        ]
+    );
+}
+
+#[test]
+fn a_manager_state_error_keeps_the_fixed_quiet_answer() {
+    let f = Fixture::new();
+    f.installer("1.2.3").install(&f.args("kiteapp"), 1).unwrap();
+    f.clear_calls();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.quiet_until_kickstart = true;
+        state.service_state = Some(Err(ManagerError::Failed {
+            verb: "show",
+            code: Some(1),
+            stderr: "private manager output".into(),
+        }));
+    }
+    error(
+        f.installer("1.2.3").install(&f.args("kiteapp"), 2),
+        1,
+        QUIET,
+    );
+    assert_eq!(
+        f.calls(),
+        vec![
+            vec!["session_ok".to_owned()],
+            vec!["state".to_owned(), LABEL.to_owned()],
+        ]
+    );
+    let log = fs::read_to_string(f.paths().log).unwrap();
+    assert!(!log.contains("private manager output"));
 }
 
 #[test]
@@ -622,7 +711,7 @@ fn an_unloaded_daemon_is_bootstrapped_again() {
     fs::remove_file(f.paths().agent).unwrap();
     f.install("1.0.0", "gardenapp");
     assert_installed(&f, "2.0.0");
-    assert_eq!(f.calls().iter().filter(|c| c[0] == "bootstrap").count(), 1);
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "load").count(), 1);
 }
 
 #[test]
@@ -1025,24 +1114,27 @@ fn versions_are_exact_ascii_triples() {
 #[test]
 fn launchctl_resolve_refuses_another_home_and_takes_a_fake() {
     let f = Fixture::new();
-    assert_eq!(Launchctl::resolve(&f.home, None).err(), Some("HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in".into()));
-    assert_eq!(
-        Launchctl::resolve(&f.home, Some(OsString::new())).err(),
-        Launchctl::resolve(&f.home, None).err()
-    );
+    let own_home = account_home().unwrap();
+    for stand_in in [None, Some(std::ffi::OsStr::new(""))] {
+        assert_eq!(
+            Launchctl::resolve(stand_in, &f.home, &own_home, uid()).unwrap_err(),
+            ResolveError::ForeignHome
+        );
+    }
     let program = f.home.join("fake-launchctl");
     fs::write(
         &program,
-        b"#!/bin/sh\n[ \"$1\" = print ] && [ \"$2\" = garden ]\n",
+        b"#!/bin/sh\n[ \"$1\" = print ] && [ \"$2\" = gui/123 ]\n",
     )
     .unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let fake = Launchctl::resolve(&f.home, Some(program.into_os_string())).unwrap();
-    assert!(fake.run(&["print", "garden"]).unwrap());
-    assert!(!fake.run(&["other"]).unwrap());
+    let fake = Launchctl::resolve(Some(program.as_os_str()), &f.home, &own_home, 123).unwrap();
+    assert!(fake.session_ok().unwrap());
+    assert!(!fake.restart(LABEL).unwrap());
+    let missing_path = f.home.join("missing");
     let missing =
-        Launchctl::resolve(&f.home, Some(f.home.join("missing").into_os_string())).unwrap();
-    assert_eq!(missing.run(&[]), Err("launchctl could not be run".into()));
+        Launchctl::resolve(Some(missing_path.as_os_str()), &f.home, &own_home, uid()).unwrap();
+    assert!(matches!(missing.session_ok(), Err(ManagerError::Spawn(_))));
 }
 
 #[test]
@@ -1166,7 +1258,7 @@ fn lock_and_log_links_are_refused_without_changing_their_targets() {
         assert_eq!(fs::read(f.home.join("handler")).unwrap(), b"handler");
         assert_eq!(mode(&f.home.join("handler")), 0o700);
         assert!(!f.paths().record.exists());
-        assert!(f.calls().iter().all(|call| call[0] != "bootstrap"));
+        assert!(f.calls().iter().all(|call| call[0] != "load"));
     }
 }
 
@@ -1206,11 +1298,11 @@ fn bootstrap_retries_and_bootout_waits_are_bounded() {
         1,
         "the upgrade failed, and the version before it did not start again",
     );
-    assert!(f.calls().iter().all(|call| call[0] != "bootstrap"));
+    assert!(f.calls().iter().all(|call| call[0] != "load"));
     assert_eq!(
         f.calls()
             .iter()
-            .filter(|call| call[0] == "print" && call[1].ends_with(LABEL))
+            .filter(|call| call[0] == "state" && call[1].ends_with(LABEL))
             .count(),
         6
     );
@@ -1588,7 +1680,11 @@ fn a_newer_record_with_a_missing_or_changed_binary_refuses_older_installs() {
         assert_eq!(fs::read(&p.agent).unwrap(), agent);
         assert!(!p.binary("1.0.0").exists());
         assert!(!p.clients.join("gardenapp.json").exists());
-        assert!(f.calls().iter().all(|c| c[0] == "print"));
+        assert!(
+            f.calls()
+                .iter()
+                .all(|c| matches!(c[0].as_str(), "session_ok" | "state"))
+        );
     }
 }
 
@@ -1694,7 +1790,9 @@ fn a_busy_daemon_is_given_the_whole_wait_before_kickstart() {
     f.fake.state.lock().unwrap().quiet_calls = 2;
     f.install("1.0.0", "gardenapp");
     assert!(
-        f.calls().iter().all(|c| c[0] == "print"),
+        f.calls()
+            .iter()
+            .all(|c| matches!(c[0].as_str(), "session_ok" | "state")),
         "a busy daemon was restarted"
     );
     assert_installed(&f, "2.0.0");
@@ -1991,99 +2089,100 @@ fn systemctl_program(home: &Path) -> Systemctl {
     let program = home.join("fake-systemctl");
     fs::write(
         &program,
-        b"#!/bin/sh\ndir=$(dirname \"$0\")\nprintf '%s\\n' \"$*\" >> \"$dir/calls\"\nexit \"$(cat \"$dir/exit\")\"\n",
-    ).unwrap();
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls"
+cat "$dir/output"
+exit "$(cat "$dir/exit")"
+"#,
+    )
+    .unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(home.join("exit"), b"0").unwrap();
     fs::write(home.join("calls"), b"").unwrap();
-    Systemctl { program }
+    fs::write(
+        home.join("output"),
+        "LoadState=loaded\nActiveState=active\nMainPID=42\nUnitFileState=enabled\n",
+    )
+    .unwrap();
+    Systemctl::new(program, uid())
 }
 
 #[test]
-fn systemctl_translates_each_launchctl_call() {
+fn systemctl_sends_each_manager_verb() {
     let f = Fixture::new();
-    let systemctl = systemctl_program(&f.home);
-    for (call, expected) in [
-        (vec!["print", "gui/123"], "--user show-environment\n"),
-        (
-            vec!["print", "gui/123/ai.awna.radio"],
-            "--user is-active --quiet ai.awna.radio.service\n",
-        ),
-        (
-            vec!["kickstart", "-k", "gui/123/ai.awna.radio"],
+    let manager = systemctl_program(&f.home);
+    let path = f.home.join(UNIT);
+    assert_eq!(manager.session_ok(), Ok(true));
+    assert_eq!(
+        manager.state(LABEL),
+        Ok(ServiceState::Running { pid: Some(42) })
+    );
+    assert_eq!(manager.restart(LABEL), Ok(true));
+    assert_eq!(manager.unload(LABEL), Ok(true));
+    assert_eq!(manager.load(&path), Ok(true));
+    assert_eq!(
+        fs::read_to_string(f.home.join("calls")).unwrap(),
+        concat!(
+            "--user show-environment\n",
+            "--user show ai.awna.radio.service --property=LoadState,ActiveState,MainPID,UnitFileState\n",
             "--user restart ai.awna.radio.service\n",
-        ),
-        (
-            vec!["bootout", "gui/123/ai.awna.radio"],
             "--user disable --now ai.awna.radio.service\n",
-        ),
-        (
-            vec!["bootstrap", "gui/123", "ignored"],
             "--user daemon-reload\n--user enable --now ai.awna.radio.service\n",
-        ),
-    ] {
-        fs::write(f.home.join("calls"), b"").unwrap();
-        assert_eq!(systemctl.run(&call), Ok(true));
-        assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), expected);
-    }
+        )
+    );
     fs::write(f.home.join("exit"), b"1").unwrap();
     fs::write(f.home.join("calls"), b"").unwrap();
-    assert_eq!(
-        systemctl.run(&["bootstrap", "gui/123", "ignored"]),
-        Ok(false)
-    );
+    assert_eq!(manager.load(&path), Ok(false));
     assert_eq!(
         fs::read_to_string(f.home.join("calls")).unwrap(),
         "--user daemon-reload\n"
     );
-    assert_eq!(systemctl.run(&["print", "gui/123"]), Ok(false));
-    let missing = Systemctl {
-        program: f.home.join("missing"),
-    };
-    assert_eq!(
-        missing.run(&["print", "gui/123"]),
-        Err("systemctl could not be run".into())
-    );
+    assert_eq!(manager.session_ok(), Ok(false));
+    let missing = Systemctl::new(f.home.join("missing"), uid());
+    assert!(matches!(missing.session_ok(), Err(ManagerError::Spawn(_))));
 }
 
 #[test]
-fn systemctl_refuses_a_call_it_does_not_know() {
+fn systemctl_refuses_invalid_labels_and_paths_without_running() {
     let f = Fixture::new();
-    let systemctl = systemctl_program(&f.home);
-    for call in [
-        vec!["list"],
-        vec!["print"],
-        vec!["bootout", "gui/123"],
-        vec!["kickstart", "-k", "gui/123"],
-        vec!["bootstrap", "gui/123/ai.awna.radio", "ignored"],
-        vec!["print", "gui/123", "extra"],
-    ] {
-        assert_eq!(
-            systemctl.run(&call),
-            Err("systemctl could not be run".into())
-        );
-        assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), "");
+    let manager = systemctl_program(&f.home);
+    for label in ["", "gui/123", "bad label"] {
+        assert_eq!(manager.state(label), Err(ManagerError::BadLabel));
+        assert_eq!(manager.unload(label), Err(ManagerError::BadLabel));
+        assert_eq!(manager.restart(label), Err(ManagerError::BadLabel));
     }
+    assert_eq!(
+        manager.load(Path::new("relative.service")),
+        Err(ManagerError::BadPath)
+    );
+    assert_eq!(fs::read_to_string(f.home.join("calls")).unwrap(), "");
 }
 
 #[test]
 fn systemctl_resolve_refuses_another_home_and_takes_a_fake() {
     let f = Fixture::new();
-    let refusal = "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in";
-    for fake in [None, Some(OsString::new())] {
+    let own_home = account_home().unwrap();
+    for stand_in in [None, Some(std::ffi::OsStr::new(""))] {
         assert_eq!(
-            Systemctl::resolve(&f.home, fake).err(),
-            Some(refusal.into())
+            Systemctl::resolve(stand_in, &f.home, &own_home, uid()).unwrap_err(),
+            ResolveError::ForeignHome
         );
     }
     let stand_in = systemctl_program(&f.home);
-    let resolved =
-        Systemctl::resolve(&f.home, Some(stand_in.program.clone().into_os_string())).unwrap();
-    assert_eq!(resolved.program, stand_in.program);
-    assert_eq!(resolved.run(&["print", "gui/123"]), Ok(true));
-    let own_home = account_home().unwrap();
+    let resolved = Systemctl::resolve(
+        Some(stand_in.program().as_os_str()),
+        &f.home,
+        &own_home,
+        uid(),
+    )
+    .unwrap();
+    assert_eq!(resolved.program(), stand_in.program());
+    assert_eq!(resolved.session_ok(), Ok(true));
     assert_eq!(
-        Systemctl::resolve(&own_home, None).unwrap().program,
+        Systemctl::resolve(None, &own_home, &own_home, uid())
+            .unwrap()
+            .program(),
         Path::new("/usr/bin/systemctl")
     );
 }
@@ -2245,11 +2344,10 @@ fn systemd_install_without_a_session_names_the_service_manager() {
 #[test]
 fn systemd_install_when_the_service_manager_cannot_run() {
     let f = systemd_fixture();
-    let missing =
-        Systemctl::resolve(&f.home, Some(f.home.join("missing").into_os_string())).unwrap();
+    let missing = Systemctl::new(f.home.join("missing"), uid());
     let mut installer = f.installer("1.2.3");
     installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
-    installer.launchd = &missing;
+    installer.manager = &missing;
     error(
         installer.install(&f.args("kiteapp"), 1),
         1,

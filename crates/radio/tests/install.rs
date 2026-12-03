@@ -60,7 +60,8 @@ case "$1" in
         [ "$#" -eq 2 ] || exit 64
         if domain "$2"; then exit 0; fi
         target "$2" || exit 64
-        live
+        live || exit 1
+        printf '\tstate = running\n\tpid = %s\n' "$(cat "$pidfile")"
         ;;
     bootout)
         [ "$#" -eq 2 ] && target "$2" || exit 64
@@ -108,7 +109,13 @@ start() {
 }
 case "$*" in
     '--user show-environment'|'--user daemon-reload') exit 0 ;;
-    '--user is-active --quiet ai.awna.radio.service') live ;;
+    '--user show ai.awna.radio.service --property=LoadState,ActiveState,MainPID,UnitFileState')
+        if live; then
+            printf 'LoadState=loaded\nActiveState=active\nMainPID=%s\nUnitFileState=enabled\n' "$(cat "$pidfile")"
+        else
+            printf 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nUnitFileState=disabled\n'
+        fi
+        ;;
     '--user enable --now ai.awna.radio.service') start ;;
     '--user restart ai.awna.radio.service') stop; start ;;
     '--user disable --now ai.awna.radio.service') stop ;;
@@ -622,6 +629,37 @@ fn a_temp_home_without_a_stand_in_never_reaches_launchctl() {
     assert_output(&output(command), 1, "", SERVICE_MANAGER.3);
     assert!(!f.state().exists());
     assert!(!f.service_log().exists());
+}
+
+#[test]
+fn stand_in_paths_must_be_absolute_and_differ_from_the_system_manager() {
+    let f = Fixture::new();
+    #[cfg(target_os = "macos")]
+    let system = "/bin/launchctl";
+    #[cfg(target_os = "linux")]
+    let system = "/usr/bin/systemctl";
+    let alias = f.home.join("system-manager");
+    std::os::unix::fs::symlink(system, &alias).unwrap();
+    for (stand_in, answer) in [
+        (
+            Path::new("relative-manager"),
+            "radio: The stand-in path must be absolute\n",
+        ),
+        (
+            Path::new(system),
+            "radio: The stand-in must differ from the system service manager\n",
+        ),
+        (
+            alias.as_path(),
+            "radio: The stand-in must differ from the system service manager\n",
+        ),
+    ] {
+        let mut command = f.install_command("gardenapp");
+        command.env(SERVICE_MANAGER.1, stand_in);
+        assert_output(&output(command), 1, "", answer);
+        assert!(!f.state().exists());
+        assert!(!f.service_log().exists());
+    }
 }
 
 #[test]

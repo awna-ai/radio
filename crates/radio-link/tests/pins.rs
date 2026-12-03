@@ -3,6 +3,8 @@ const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 /// noq-proto comes from the fork that carries the draining-reset fix (`.ai/SECURITY.md`, supply chain).
 const NOQ_PROTO_SOURCE: &str = "git+https://github.com/awna-ai/noq?rev=29acfe80c030770b83ce693df0f8572a918c8d63#29acfe80c030770b83ce693df0f8572a918c8d63";
 
+const AWNA_LAUNCH_SOURCE: &str = "git+https://github.com/awna-ai/kit?rev=76b089fe9debbc3e31b660b94b9f6c8727a5a2df#76b089fe9debbc3e31b660b94b9f6c8727a5a2df";
+
 fn packages(lock: &str) -> Vec<(&str, &str, Option<&str>, Option<&str>)> {
     lock.split("[[package]]")
         .skip(1)
@@ -54,6 +56,16 @@ fn transport_versions_and_features_are_pinned() {
         [Some(NOQ_PROTO_SOURCE)],
         "noq-proto comes from the fork"
     );
+    let sources: Vec<_> = packages
+        .iter()
+        .filter(|(name, _, _, _)| *name == "awna-launch")
+        .map(|(_, _, source, _)| *source)
+        .collect();
+    assert_eq!(
+        sources,
+        [Some(AWNA_LAUNCH_SOURCE)],
+        "awna-launch comes from the pinned kit"
+    );
     for name in [
         "iroh",
         "iroh-base",
@@ -76,8 +88,8 @@ fn transport_versions_and_features_are_pinned() {
         .collect();
     assert_eq!(
         names,
-        ["noq-proto"],
-        "only noq-proto comes from outside crates.io"
+        ["awna-launch", "noq-proto"],
+        "only awna-launch and noq-proto come from outside crates.io"
     );
     let versions: Vec<_> = packages
         .iter()

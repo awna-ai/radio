@@ -1,10 +1,10 @@
-//! The per-user install handshake, with launchd and socket probes supplied by the caller.
+//! The per-user install handshake, with service managers and socket probes supplied by the caller.
 use crate::log::{Field, append};
 use radio_link::wire::app_name;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::{CStr, OsString},
+    ffi::CStr,
     fs,
     io::{Read, Write},
     os::{
@@ -12,7 +12,6 @@ use std::{
         unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +19,8 @@ use std::{
 const FILES: &str = "the install files could not be written";
 const FRESH_FAILED: &str = "Radio did not start, so nothing is installed";
 const QUIET: &str = "the installed Radio does not answer";
-const OTHER_HOME: &str = "HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in";
+/// Refusal when a real launch agent would use another account home.
+pub const OTHER_HOME: &str = "HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in";
 
 /// The per-user launch agent label.
 pub const LABEL: &str = "ai.awna.radio";
@@ -110,103 +110,10 @@ impl Paths {
     }
 }
 
-/// Runs launchd commands without exposing process handling to the installer.
-pub trait Launchd {
-    /// Runs fixed launchctl arguments and reports whether the command succeeded.
-    fn run(&self, args: &[&str]) -> Result<bool, String>;
-}
-
 /// Checks whether the daemon answers on its socket.
 pub trait Probe {
     /// Returns the answering daemon version, or no answer.
     fn hello(&self, socket: &Path) -> Option<String>;
-}
-
-/// The real launchctl command or an explicitly supplied stand-in.
-pub struct Launchctl {
-    program: PathBuf,
-}
-
-impl Launchctl {
-    /// Selects a stand-in, or real launchctl only for this account's own home.
-    pub fn resolve(home: &Path, fake: Option<OsString>) -> Result<Self, String> {
-        if let Some(program) = fake.filter(|value| !value.is_empty()) {
-            return Ok(Self {
-                program: program.into(),
-            });
-        }
-        if account_home().as_deref() != Some(home) {
-            return Err(OTHER_HOME.into());
-        }
-        Ok(Self {
-            program: "/bin/launchctl".into(),
-        })
-    }
-}
-
-impl Launchd for Launchctl {
-    fn run(&self, args: &[&str]) -> Result<bool, String> {
-        Command::new(&self.program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .map_err(|_| "launchctl could not be run".into())
-    }
-}
-
-/// The real systemctl command or an explicitly supplied stand-in.
-pub struct Systemctl {
-    program: PathBuf,
-}
-
-impl Systemctl {
-    /// Selects a stand-in, or real systemctl only for this account's own home.
-    pub fn resolve(home: &Path, fake: Option<OsString>) -> Result<Self, String> {
-        if let Some(program) = fake.filter(|value| !value.is_empty()) {
-            return Ok(Self {
-                program: program.into(),
-            });
-        }
-        if account_home().as_deref() != Some(home) {
-            return Err("HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in".into());
-        }
-        Ok(Self {
-            program: "/usr/bin/systemctl".into(),
-        })
-    }
-}
-
-impl Launchd for Systemctl {
-    fn run(&self, args: &[&str]) -> Result<bool, String> {
-        let run = |args: &[&str]| {
-            Command::new(&self.program)
-                .arg("--user")
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .map_err(|_| "systemctl could not be run".to_owned())
-        };
-        let target = |value: &str| value.ends_with(&format!("/{LABEL}"));
-        match args {
-            ["print", value] if target(value) => run(&["is-active", "--quiet", UNIT]),
-            ["print", _] => run(&["show-environment"]),
-            ["kickstart", "-k", value] if target(value) => run(&["restart", UNIT]),
-            ["bootout", value] if target(value) => run(&["disable", "--now", UNIT]),
-            ["bootstrap", domain, _] if !target(domain) => {
-                if !run(&["daemon-reload"])? {
-                    return Ok(false);
-                }
-                run(&["enable", "--now", UNIT])
-            }
-            _ => Err("systemctl could not be run".into()),
-        }
-    }
 }
 
 /// Probes the daemon through the public hello request.
@@ -254,12 +161,12 @@ impl Timing {
     };
 }
 
-/// Coordinates a per-user install using supplied launchd and probe adapters.
+/// Coordinates a per-user install using supplied manager and probe adapters.
 pub struct Installer<'a> {
     /// The account's install locations.
     pub paths: Paths,
     /// The adapter used to start and stop the launch agent.
-    pub launchd: &'a dyn Launchd,
+    pub manager: &'a dyn awna_launch::Manager,
     /// The adapter used to verify the daemon version.
     pub probe: &'a dyn Probe,
     /// The wait and retry limits for this operation.
@@ -268,7 +175,7 @@ pub struct Installer<'a> {
     pub version: String,
     /// The canonical path of the binary being offered for installation.
     pub source: PathBuf,
-    /// The account uid used for launchd targets and handler ownership checks.
+    /// The account uid used for handler ownership checks.
     pub uid: u32,
 }
 
@@ -366,7 +273,8 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(result)
 }
 
-fn account_home() -> Option<PathBuf> {
+/// Reads the account home from the password database rather than the environment.
+pub fn account_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: sysconf and geteuid have no pointer preconditions.
     let suggested = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
@@ -936,7 +844,6 @@ impl Installer<'_> {
                 Failure::new(2, "the install path cannot be written into a systemd unit")
             })?;
         }
-        let domain = self.domain();
         let (command_failed, no_session) = match self.paths.platform {
             Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),
             Platform::Systemd => (
@@ -945,8 +852,8 @@ impl Installer<'_> {
             ),
         };
         if !self
-            .launchd
-            .run(&["print", &domain])
+            .manager
+            .session_ok()
             .map_err(|_| Failure::new(1, command_failed))?
         {
             return Err(Failure::new(3, no_session));
@@ -1034,13 +941,12 @@ impl Installer<'_> {
             }
             Some(record) if parse_version(&record.version).is_some_and(|old| old >= version) => {
                 if !self.wait_hello(&record.version) {
-                    let target = self.target();
-                    let started = match self.launchd.run(&["print", &target]) {
-                        Ok(true) => {
-                            let _ = self.launchd.run(&["kickstart", "-k", &target]);
+                    let started = match self.manager.state(LABEL) {
+                        Ok(awna_launch::State::Running { .. } | awna_launch::State::Idle) => {
+                            let _ = self.manager.restart(LABEL);
                             true
                         }
-                        Ok(false) => {
+                        Ok(awna_launch::State::NotLoaded) => {
                             self.write_agent(&record.version)
                                 .and_then(|()| self.create_log())
                                 .is_ok()
@@ -1189,14 +1095,6 @@ impl Installer<'_> {
         })
     }
 
-    fn domain(&self) -> String {
-        format!("gui/{}", self.uid)
-    }
-
-    fn target(&self) -> String {
-        format!("{}/{LABEL}", self.domain())
-    }
-
     fn new_record(
         &self,
         args: &InstallArgs,
@@ -1292,10 +1190,9 @@ impl Installer<'_> {
     }
 
     fn bootout(&self) -> bool {
-        let target = self.target();
-        let _ = self.launchd.run(&["bootout", &target]);
+        let _ = self.manager.unload(LABEL);
         for check in 0..self.timing.bootout_checks {
-            if matches!(self.launchd.run(&["print", &target]), Ok(false)) {
+            if matches!(self.manager.state(LABEL), Ok(awna_launch::State::NotLoaded)) {
                 return true;
             }
             if check + 1 < self.timing.bootout_checks {
@@ -1306,12 +1203,8 @@ impl Installer<'_> {
     }
 
     fn bootstrap(&self) -> bool {
-        let domain = self.domain();
-        let Some(path) = self.paths.agent.to_str() else {
-            return false;
-        };
         for attempt in 0..self.timing.bootstrap_tries {
-            if matches!(self.launchd.run(&["bootstrap", &domain, path]), Ok(true)) {
+            if matches!(self.manager.load(&self.paths.agent), Ok(true)) {
                 return true;
             }
             if attempt + 1 < self.timing.bootstrap_tries {

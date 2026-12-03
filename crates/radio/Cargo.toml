@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Radio's daemon"
 
 [dependencies]
+# awna-launch-v0.2.0
+awna-launch = { git = "https://github.com/awna-ai/kit", rev = "76b089fe9debbc3e31b660b94b9f6c8727a5a2df" }
 radio-client = { path = "../radio-client" }
 radio-link = { path = "../radio-link" }
 radio-panels = { path = "../radio-panels" }

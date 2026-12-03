@@ -1,6 +1,5 @@
 use radio::install::{
-    self, InstallArgs, Installed, Installer, Launchctl, Paths, RoomsOutcome, SocketProbe,
-    Systemctl, Timing, Uninstalled,
+    self, InstallArgs, Installed, Installer, Paths, RoomsOutcome, SocketProbe, Timing, Uninstalled,
 };
 use radio::log::{Field, Log};
 use std::{
@@ -316,26 +315,52 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
         print!("{}", install::render(&status));
         std::process::exit(if status.ok { 0 } else { 1 });
     }
-    let launchd: Box<dyn install::Launchd> = match install::HOST {
-        install::Platform::Launchd => {
-            Box::new(Launchctl::resolve(&home, env::var_os("RADIO_LAUNCHCTL")).map_err(failed)?)
-        }
+    let foreign_home = match install::HOST {
+        install::Platform::Launchd => install::OTHER_HOME,
         install::Platform::Systemd => {
-            Box::new(Systemctl::resolve(&home, env::var_os("RADIO_SYSTEMCTL")).map_err(failed)?)
+            "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in"
         }
+    };
+    let account_home = install::account_home().ok_or_else(|| failed(foreign_home.into()))?;
+    // SAFETY: getuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::getuid() };
+    let resolve_failed = |error| {
+        failed(match error {
+            awna_launch::ResolveError::ForeignHome => foreign_home.into(),
+            error => error.to_string(),
+        })
+    };
+    let manager: Box<dyn awna_launch::Manager> = match install::HOST {
+        install::Platform::Launchd => Box::new(
+            awna_launch::Launchctl::resolve(
+                env::var_os("RADIO_LAUNCHCTL").as_deref(),
+                &home,
+                &account_home,
+                uid,
+            )
+            .map_err(resolve_failed)?,
+        ),
+        install::Platform::Systemd => Box::new(
+            awna_launch::Systemctl::resolve(
+                env::var_os("RADIO_SYSTEMCTL").as_deref(),
+                &home,
+                &account_home,
+                uid,
+            )
+            .map_err(resolve_failed)?,
+        ),
     };
     let source = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|_| failed("this binary's path could not be read".into()))?;
     let installer = Installer {
         paths,
-        launchd: launchd.as_ref(),
+        manager: manager.as_ref(),
         probe: &SocketProbe,
         timing: Timing::REAL,
         version: env!("CARGO_PKG_VERSION").into(),
         source,
-        // SAFETY: geteuid has no arguments or memory preconditions.
-        uid: unsafe { libc::geteuid() },
+        uid,
     };
     let failure = |error: install::Failure| (error.code, format!("radio: {}", error.message));
     match command {
