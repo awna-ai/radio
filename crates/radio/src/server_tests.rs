@@ -8816,6 +8816,30 @@ fn scoped_block_trust_remove_still_answer_no_such_network() {
 }
 
 #[test]
+fn network_scope_set_external_without_a_store_still_marks() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "b".repeat(64);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_network(&network, "birch", radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    let path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    assert!(!path.exists());
+    let answer = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_scope_set","network":network,"scope":"external"
+        }))
+        .unwrap();
+    assert!(answer.ok);
+    assert_eq!(answer.network.unwrap().scope, "external");
+    assert_eq!(server.require_network(&network).unwrap().scope, "external");
+    assert!(!path.exists());
+}
+
+#[test]
 fn network_scope_set_external_migrates_an_old_store() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
