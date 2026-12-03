@@ -53,6 +53,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Computer { record } => record.verify().is_ok(),
                 Request::Record { record } => record.verify().is_ok(),
                 Request::WorkTogether { record } => record.verify().is_ok(),
+                Request::Network { record } => record.verify().is_ok(),
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
@@ -345,6 +346,14 @@ mod tests {
         ] {
             assert_eq!(network_code(&data), 0);
         }
+    }
+    #[test]
+    fn network_frames_count_only_verified_records() {
+        let (mut record, _) = fleet::found(&node(), "garden").unwrap();
+        let encoded = |record| framed(serde_json::to_vec(&Request::Network { record }).unwrap());
+        assert_eq!(frame(&encoded(record.clone())), 1);
+        record.body.version += 1;
+        assert_eq!(frame(&encoded(record)), 0);
     }
     #[test]
     fn decoded_values_with_failed_checks_do_not_count() {

@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 8);
+    assert_eq!(LINK_MINOR, 9);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 8);
+    assert_eq!(LINK_MINOR, 9);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 8);
+    assert_eq!(LINK_MINOR, 9);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 8);
+    assert_eq!(LINK_MINOR, 9);
 }
 
 #[test]
@@ -401,4 +401,21 @@ fn work_together_requests_round_trip() {
     let parsed = serde_json::from_value::<Request>(value.clone());
     assert!(parsed.is_ok(), "{parsed:?}");
     assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), value);
+}
+
+#[test]
+fn network_record_round_trips_and_refuses_unknown_fields() {
+    let (record, _) = crate::fleet::found(&crate::SecretKey::generate(), "garden").unwrap();
+    let value = json!({"type": "network", "record": record});
+    let request: Request = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+    for location in [vec![], vec!["record"], vec!["record", "body"]] {
+        let mut extra = value.clone();
+        let mut object = &mut extra;
+        for part in location {
+            object = &mut object[part];
+        }
+        object["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
 }

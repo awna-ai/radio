@@ -18,6 +18,27 @@ pub(super) struct NetworkLinks {
 
 impl NetworkLinks {
     #[cfg(test)]
+    pub(super) fn insert_for_test(
+        &mut self,
+        id: String,
+        node: Node,
+        relays: Vec<String>,
+        weights: Vec<u16>,
+        together: Arc<radio_link::link::Together>,
+    ) {
+        self.links.insert(
+            id,
+            RunningLink {
+                node,
+                relays,
+                weights,
+                direct: None,
+                together,
+            },
+        );
+    }
+
+    #[cfg(test)]
     pub(super) fn running_for_test(&self) -> Vec<(String, Vec<String>, Vec<u16>)> {
         self.links
             .iter()
@@ -71,6 +92,47 @@ pub(super) struct NetworkSync {
 }
 
 impl NetworkSync {
+    pub(super) fn record_hook(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let Self {
+            links,
+            link_dir,
+            index_path,
+            host,
+            sha,
+            log,
+            handlers,
+            deliveries,
+            clients,
+            shared,
+        } = self.clone();
+        let links = Arc::downgrade(&links);
+        Arc::new(move || {
+            let Some(links) = links.upgrade() else {
+                return;
+            };
+            let sync = NetworkSync {
+                links,
+                link_dir: link_dir.clone(),
+                index_path: index_path.clone(),
+                host: host.clone(),
+                sha: sha.clone(),
+                log: log.clone(),
+                handlers: handlers.clone(),
+                deliveries: deliveries.clone(),
+                clients: clients.clone(),
+                shared: shared.clone(),
+            };
+            let _ = std::thread::Builder::new()
+                .name("radio-network-rebind".into())
+                .spawn(move || {
+                    if let Err(error) = sync.run() {
+                        sync.log
+                            .event("network", "sync_off", &[("error", Field::Text(error))]);
+                    }
+                });
+        })
+    }
+
     pub(super) fn run(&self) -> Result<(), &'static str> {
         // Serialize the index snapshot with reconciliation, so a worker cannot
         // restart a link from rows read before a completed leave or forget.
@@ -209,6 +271,7 @@ impl NetworkLinks {
                     Some(config.deliveries.clone()),
                     config.clients.clone(),
                     config.shared.clone(),
+                    Some(config.record_hook()),
                 )
             });
             match started {
@@ -289,4 +352,32 @@ impl Server {
                 .event("network", "sync_off", &[("error", Field::Text(&error))]);
         }
     }
+}
+
+/// Push through the current link, releasing its lock before waiting or rebinding.
+pub(super) fn push_network_record(
+    links: &Arc<Mutex<NetworkLinks>>,
+    id: &str,
+    record: &radio_link::fleet::FleetRecord,
+    log: &Log,
+) {
+    let pending = {
+        let links = links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(node) = links.node(id) else {
+            return;
+        };
+        node.push_network_record(record.clone())
+    };
+    let result = pending.and_then(|pending| pending.wait());
+    let mut fields = vec![
+        ("network", Field::Text(id)),
+        ("version", Field::Number(record.body.version)),
+    ];
+    match result {
+        Ok(delivered) => fields.push(("delivered", Field::Number(delivered as u64))),
+        Err(error) => fields.push(("error", Field::Text(error))),
+    }
+    log.event("network", "record_push", &fields);
 }

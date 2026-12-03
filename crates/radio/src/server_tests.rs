@@ -10026,3 +10026,368 @@ fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
         vec![(network, vec!["https://relay.example/".into()], vec![])]
     );
 }
+
+// Build the standalone relay once; the daemon itself never enables the server feature.
+fn record_test_relay_binary() -> &'static PathBuf {
+    static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BINARY.get_or_init(|| {
+        let output = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "-j",
+                "2",
+                "--locked",
+                "-p",
+                "radio-relay",
+                "--message-format=json",
+            ])
+            .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).ok()?;
+                (value["target"]["name"] == "radio-relay")
+                    .then(|| value["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .next_back()
+            .expect("the relay binary was built")
+    })
+}
+
+struct RecordTestRelay(std::process::Child);
+
+impl RecordTestRelay {
+    fn start(folder: &std::path::Path, address: SocketAddr) -> Self {
+        let mut child = Self(
+            std::process::Command::new(record_test_relay_binary())
+                .args(["serve", "--state"])
+                .arg(folder)
+                .args(["--http", &address.to_string()])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = child.0.stdout.take().unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let reader = thread::spawn(move || {
+            let line = BufReader::new(stdout).lines().next().unwrap().unwrap();
+            let _ = sender.send(line);
+        });
+        let line = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the relay did not start in ten seconds");
+        assert!(line.ends_with(&address.to_string()), "{line}");
+        reader.join().unwrap();
+        child
+    }
+}
+
+impl Drop for RecordTestRelay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// The record names HTTPS relays; initial nodes use the loopback HTTP transports below.
+// Reconciliation uses the stored URLs, so pushing after rebinding cannot reach the old nodes.
+struct RecordPushFixture {
+    founder: Server,
+    member: Server,
+    network: String,
+    member_key: radio_link::SecretKey,
+    weight_url: String,
+    _founder_dir: Fixture,
+    _member_dir: Fixture,
+    _relays: Vec<RecordTestRelay>,
+}
+
+impl RecordPushFixture {
+    fn new() -> Self {
+        use radio_link::{
+            fleet_db::{FleetDb, Scope, network_store_path},
+            membership::{self, NetworkJoinAnswer},
+        };
+        let (founder_dir, mut founder, network) = relay_fixture();
+        founder.log = Log::open(&founder_dir.0.join("record.log")).unwrap();
+        let member_dir = Fixture::new();
+        let mut member = room_network_server(&member_dir);
+        let (mut db, founder_key) = founder.network_store_and_key(&network).unwrap();
+        record_test_relay_binary();
+        let listeners: Vec<_> = (0..2)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let addresses: Vec<_> = listeners
+            .iter()
+            .map(|listener| listener.local_addr().unwrap())
+            .collect();
+        let transports: Vec<_> = addresses
+            .iter()
+            .map(|addr| format!("http://{addr}/"))
+            .collect();
+        let relays = transports
+            .iter()
+            .map(|url| url.replace("http://127.0.0.1:", "https://localhost:"))
+            .collect::<Vec<_>>();
+        // Choose a member whose home moves when the other relay gets weight 100.
+        let member_key = (0..1000)
+            .find_map(|_| {
+                let key_path = member_dir
+                    .0
+                    .join("link/networks")
+                    .join(format!("{network}.key"));
+                let _ = fs::remove_file(key_path);
+                let key = radio_link::key::create_network_key(&member_dir.0.join("link"), &network)
+                    .unwrap();
+                let before =
+                    radio_link::home_relay::home_relays_of(&key.public(), &relays, &[]).unwrap();
+                let other = usize::from(before.home == relays[0]);
+                let mut weights = vec![1, 1];
+                weights[other] = 100;
+                let after =
+                    radio_link::home_relay::home_relays_of(&key.public(), &relays, &weights)
+                        .unwrap();
+                (before.home != after.home).then_some((key, other))
+            })
+            .expect("a member whose home moves");
+        let (member_key, changed_index) = member_key;
+        let weight_url = relays[changed_index].clone();
+        let record = db
+            .relay_record(&founder_key, relays.clone(), vec![])
+            .unwrap();
+        db.store_record(&record).unwrap();
+        let time = now().unwrap();
+        let (code, _) = db
+            .create_network_code(&founder_key, None, None, None, time)
+            .unwrap();
+        let consent = membership::consent(
+            &member_key,
+            &network,
+            &founder_key.public().to_string(),
+            "orchard",
+            &[],
+        );
+        db.admit_network(
+            &founder_key,
+            "garden",
+            &code,
+            &member_key.public(),
+            "orchard",
+            &[],
+            &consent,
+            time,
+        )
+        .unwrap();
+        db.admit_accept(&founder_key, "orchard", time).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = db
+            .admit_network(
+                &founder_key,
+                "garden",
+                &code,
+                &member_key.public(),
+                "orchard",
+                &[],
+                &consent,
+                time,
+            )
+            .unwrap()
+        else {
+            panic!("member was not admitted")
+        };
+        member
+            .fleet_db()
+            .unwrap()
+            .add_network(&network, "orchard", Scope::Internal)
+            .unwrap();
+        let member_path = network_store_path(&member_dir.0.join("fleet.db"), &network).unwrap();
+        FleetDb::open(&member_path)
+            .unwrap()
+            .joined_network(&member_key.public(), &code, &view, time)
+            .unwrap();
+        let relay_folder = founder_dir.0.join("test-relays");
+        fs::create_dir_all(&relay_folder).unwrap();
+        fs::set_permissions(&relay_folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let registry_path = relay_folder.join(format!("{network}.json"));
+        fs::write(&registry_path, serde_json::to_vec(&serde_json::json!({"members":[founder_key.public().to_string(), member_key.public().to_string()]})).unwrap()).unwrap();
+        fs::set_permissions(registry_path, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(listeners);
+        let relays_processes = addresses
+            .into_iter()
+            .map(|address| RecordTestRelay::start(&relay_folder, address))
+            .collect();
+        drop(db);
+        for (server, key) in [
+            (&mut founder, founder_key),
+            (&mut member, member_key.clone()),
+        ] {
+            let sync = server.network_sync().unwrap();
+            let path = network_store_path(&sync.index_path, &network).unwrap();
+            let together = Arc::new(radio_link::link::Together::new(network.clone(), true));
+            let node = radio_link::node::Node::start_network(
+                key,
+                radio_link::endpoint::NetworkRelays::new(&transports, &[]).unwrap(),
+                None,
+                Arc::new(Mutex::new(FleetDb::open_existing(&path).unwrap())),
+                sync.host.clone(),
+                sync.sha.clone(),
+                radio_link::admit::Limits::default(),
+                together.clone(),
+                sync.handlers.clone(),
+                Some(sync.deliveries.clone()),
+                sync.clients.clone(),
+                sync.shared.clone(),
+                Some(sync.record_hook()),
+            )
+            .unwrap();
+            server.network_links.lock().unwrap().insert_for_test(
+                network.clone(),
+                node,
+                relays.clone(),
+                vec![],
+                together,
+            );
+        }
+        Self {
+            founder,
+            member,
+            network,
+            member_key,
+            weight_url,
+            _founder_dir: founder_dir,
+            _member_dir: member_dir,
+            _relays: relays_processes,
+        }
+    }
+
+    fn wait_for(&self, check: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !check() {
+            assert!(
+                Instant::now() < deadline,
+                "the member did not catch up within 20 seconds"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for RecordPushFixture {
+    fn drop(&mut self) {
+        self.founder
+            .network_links
+            .lock()
+            .unwrap()
+            .stop_one(&self.network, &self.founder.log);
+        self.member
+            .network_links
+            .lock()
+            .unwrap()
+            .stop_one(&self.network, &self.member.log);
+    }
+}
+
+#[test]
+fn pushed_weight_changes_rebind_the_members_network_link() {
+    let mut fixture = RecordPushFixture::new();
+    let (db, _) = fixture
+        .member
+        .network_store_and_key(&fixture.network)
+        .unwrap();
+    let before = db.fleet().unwrap().unwrap();
+    drop(db);
+    fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":fixture.network,"url":fixture.weight_url,"weight":100})).unwrap();
+    let (db, _) = fixture
+        .founder
+        .network_store_and_key(&fixture.network)
+        .unwrap();
+    let after = db.fleet().unwrap().unwrap();
+    drop(db);
+    assert_ne!(
+        radio_link::home_relay::home_relays(&fixture.member_key.public(), &before.body)
+            .unwrap()
+            .home,
+        radio_link::home_relay::home_relays(&fixture.member_key.public(), &after.body)
+            .unwrap()
+            .home
+    );
+    fixture.wait_for(|| {
+        fixture.member.network_links_for_test().running_for_test()
+            == vec![(
+                fixture.network.clone(),
+                after.body.relays.clone(),
+                after.body.relay_weights.clone(),
+            )]
+    });
+    let log = fs::read_to_string(fixture._founder_dir.0.join("record.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("record_push") && line.contains("delivered=1")),
+        "{log}"
+    );
+}
+
+#[test]
+fn pushed_admitter_changes_reach_the_members_store() {
+    let mut fixture = RecordPushFixture::new();
+    fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_admitter_add","network":fixture.network,"computer":fixture.member_key.public().to_string()})).unwrap();
+    fixture.wait_for(|| {
+        let (db, _) = fixture
+            .member
+            .network_store_and_key(&fixture.network)
+            .unwrap();
+        db.fleet()
+            .unwrap()
+            .unwrap()
+            .body
+            .admitters
+            .contains(&fixture.member_key.public().to_string())
+    });
+}
+
+#[test]
+fn record_changes_without_a_running_link_do_not_log_a_push() {
+    let (fixture, mut server, network) = relay_fixture();
+    server.log = Log::open(&fixture.0.join("record.log")).unwrap();
+    let key = radio_link::SecretKey::generate().public().to_string();
+    assert!(server.dispatch(serde_json::json!({"v":1,"op":"network_admitter_add","network":network,"computer":key})).unwrap().ok);
+    assert!(
+        !fs::read_to_string(fixture.0.join("record.log"))
+            .unwrap()
+            .contains("record_push")
+    );
+}
+
+#[test]
+fn the_network_record_hook_does_not_keep_links_alive() {
+    let fixture = Fixture::new();
+    let links = Arc::new(Mutex::new(network_links::NetworkLinks::default()));
+    let weak = Arc::downgrade(&links);
+    let config = network_links::NetworkSync {
+        links,
+        link_dir: fixture.0.join("link"),
+        index_path: fixture.0.join("fleet.db"),
+        host: "garden".into(),
+        sha: "a".repeat(64),
+        log: Log::none(),
+        handlers: Arc::new(radio_link::handler::NoHandlers),
+        deliveries: Arc::new(Mutex::new(
+            radio_link::fleet_db::FleetDb::open(&fixture.0.join("fleet.db")).unwrap(),
+        )),
+        clients: None,
+        shared: Arc::default(),
+    };
+    let hook = config.record_hook();
+    drop(config);
+    assert!(weak.upgrade().is_none());
+    hook();
+}

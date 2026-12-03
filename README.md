@@ -458,6 +458,9 @@ section per app.
 - Link minor 7 speaks gossip. A peer at minor 6 still links and hears removals and leaves directly,
   but hears introductions and announcements only after upgrading or through the catch-up a later
   step adds.
+- Link minor 9 carries a network's changed record from its founder to the other members, who check
+  it and move their link to the homes it names; a member at minor 8 keeps its old record until a
+  later step catches it up.
 
 ### Sending files
 

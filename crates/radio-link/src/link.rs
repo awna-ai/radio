@@ -102,6 +102,10 @@ pub enum Event {
         from: EndpointId,
         record: ComputerRecord,
     },
+    Network {
+        from: EndpointId,
+        record: crate::fleet::FleetRecord,
+    },
     WorkTogether {
         from: EndpointId,
         record: crate::work_together::WorkTogetherRecord,
@@ -943,6 +947,19 @@ async fn serve_stream(
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::Network { record } => {
+                if matches!(reach, Reach::Personal(_)) || record.verify().is_err() {
+                    return Err(UNANSWERED);
+                }
+                let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
+                if !gate.serving(&connection) {
+                    drop(permit);
+                    return gate.refuse(&connection);
+                }
+                permit.send(Event::Network { from, record });
+                frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::WorkTogether { record } => {
                 if matches!(reach, Reach::Personal(_)) || record.verify().is_err() {
                     return Err(UNANSWERED);
@@ -1482,6 +1499,21 @@ impl Peer {
     pub async fn send_computer(&self, record: &ComputerRecord) -> Result<(), &'static str> {
         match self
             .request(&Request::Computer {
+                record: record.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            _ => Err(UNANSWERED),
+        }
+    }
+
+    pub async fn send_network(
+        &self,
+        record: &crate::fleet::FleetRecord,
+    ) -> Result<(), &'static str> {
+        match self
+            .request(&Request::Network {
                 record: record.clone(),
             })
             .await?

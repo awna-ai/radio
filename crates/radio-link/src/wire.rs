@@ -8,7 +8,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 8 also covers a network link's `not_together` refusal and its withheld sectioned
 /// records, which need no new minor: the refusal and a withheld fetch use the existing
 /// `Refused` answer, and a join answer simply carries fewer records.
-pub const LINK_MINOR: u32 = 8;
+/// Minor 9 adds `Request::Network` on network links: the founder pushes a changed network record; an
+/// older member resets it, so it keeps its record until the catch-up.
+pub const LINK_MINOR: u32 = 9;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -76,6 +78,9 @@ pub enum Request {
         body: String,
         id: String,
         sent: u64,
+    },
+    Network {
+        record: crate::fleet::FleetRecord,
     },
     WorkTogether {
         record: crate::work_together::WorkTogetherRecord,

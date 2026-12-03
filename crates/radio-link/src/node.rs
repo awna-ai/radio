@@ -130,6 +130,7 @@ impl Node {
         deliveries: Option<Arc<Mutex<FleetDb>>>,
         clients: Option<std::path::PathBuf>,
         shared: Arc<crate::admit::Shared>,
+        on_record: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -153,7 +154,9 @@ impl Node {
             handlers,
             together,
         ))?);
-        Ok(Self::drive_link(runtime, link, key, db, limits, false))
+        Ok(Self::drive_link(
+            runtime, link, key, db, limits, false, on_record,
+        ))
     }
 
     pub fn start(
@@ -180,7 +183,7 @@ impl Node {
         ))?);
         link.configure_fleet(db.clone());
         let _ = runtime.block_on(link.sync_topic());
-        Ok(Self::drive_link(runtime, link, key, db, limits, true))
+        Ok(Self::drive_link(runtime, link, key, db, limits, true, None))
     }
 
     fn drive_link(
@@ -190,6 +193,7 @@ impl Node {
         db: Arc<Mutex<FleetDb>>,
         limits: Limits,
         topics: bool,
+        on_record: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         link.refresh_together_from(&db);
         let (stop, stopped) = oneshot::channel();
@@ -208,6 +212,7 @@ impl Node {
                 topics.then_some(records),
                 driver_ended.clone(),
                 driver_published,
+                on_record,
             ));
             driver_ended.store(true, Ordering::Release);
         });
@@ -290,6 +295,26 @@ impl Node {
             runtime: self.runtime.handle().clone(),
             link: self.link.clone(),
             record,
+            to,
+        })
+    }
+
+    pub fn push_network_record(
+        &self,
+        record: crate::fleet::FleetRecord,
+    ) -> Result<PendingNetworkRecord, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_peers(&self.link.id())?;
+        Ok(PendingNetworkRecord {
+            record,
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
             to,
         })
     }
@@ -581,6 +606,44 @@ impl PendingAccept {
     }
 }
 
+pub struct PendingNetworkRecord {
+    record: crate::fleet::FleetRecord,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingNetworkRecord {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let mut sends = JoinSet::new();
+            let mut delivered = 0;
+            for (key, addrs) in self.to {
+                // Drain before spawning so no more than eight sends (or tasks) are live.
+                if sends.len() == 8 && matches!(sends.join_next().await, Some(Ok(true))) {
+                    delivered += 1;
+                }
+                let link = self.link.clone();
+                let record = self.record.clone();
+                sends.spawn(async move {
+                    match link.peer(key, &addrs).await {
+                        Ok(peer) => peer.send_network(&record).await.is_ok(),
+                        Err(_) => false,
+                    }
+                });
+            }
+            while let Some(result) = sends.join_next().await {
+                if matches!(result, Ok(true)) {
+                    delivered += 1;
+                }
+            }
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
 pub struct PendingWorkTogether {
     pub record: crate::work_together::WorkTogetherRecord,
     runtime: tokio::runtime::Handle,
@@ -647,6 +710,7 @@ impl Drop for Node {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     link: Arc<Link>,
     key: SecretKey,
@@ -655,6 +719,7 @@ async fn drive(
     records: Option<watch::Receiver<Option<ComputerRecord>>>,
     ended: Arc<AtomicBool>,
     published: Arc<AtomicU64>,
+    on_record: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let (sender, mut events) = mpsc::channel(64);
     let server = link.serve(sender);
@@ -729,6 +794,21 @@ async fn drive(
                 Some(Event::Computer { record, .. }) => {
                     let _ = join::apply_computer(&link, &db, &record);
                     link.refresh_together_from(&db);
+                }
+                Some(Event::Network { record, .. }) => {
+                    let stored = if let Ok(mut db) = db.lock() {
+                        if db.store_record(&record).is_ok() {
+                            link.refresh_together(&db);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if stored && let Some(hook) = &on_record {
+                        hook();
+                    }
                 }
                 Some(Event::WorkTogether { from, record }) => {
                     if record.body.key == from.to_string()

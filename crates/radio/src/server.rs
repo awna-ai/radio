@@ -1900,6 +1900,8 @@ impl Server {
         } else {
             db.remove_admitter(&key, computer)?
         };
+        drop(db);
+        network_links::push_network_record(&self.network_links, id, &record, &self.log);
         network.version = Some(record.body.version);
         network.admitters = Some(record.body.admitters);
         Ok(Response {

@@ -139,6 +139,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -232,6 +233,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     assert!(node.running());
@@ -371,6 +373,7 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     let newcomer = SecretKey::generate();
@@ -457,6 +460,7 @@ fn a_node_accept_refuses_before_sending() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     let start = Instant::now();
@@ -578,6 +582,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -593,6 +598,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -800,6 +806,7 @@ fn network_app_traffic(internal: bool) {
         Some(personal_store.db.clone()),
         Some(clients),
         Arc::default(),
+        None,
     )
     .unwrap();
     let member_together = Arc::new(radio_link::link::Together::new(network.clone(), true));
@@ -817,6 +824,7 @@ fn network_app_traffic(internal: bool) {
             None,
             None,
             Arc::default(),
+            None,
         )
         .unwrap(),
     );
@@ -1351,9 +1359,214 @@ fn a_direct_network_node_reports_its_fixed_address() {
         None,
         None,
         Arc::default(),
+        None,
     )
     .unwrap();
     assert_eq!(node.addrs(), vec![addr]);
     drop(node);
     runtime.block_on(bounded(server.shutdown())).unwrap();
+}
+
+#[test]
+fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
+    use radio_link::{
+        fleet,
+        membership::{self, NetworkJoinAnswer},
+    };
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let relay_server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&relay_server);
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let network = fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let original = {
+        let mut db = founder_store.db.lock().unwrap();
+        db.found_network(
+            &founder,
+            &network,
+            "garden",
+            &founder_store.dir.join("recovery.key"),
+        )
+        .unwrap();
+        let record = db
+            .relay_record(&founder, vec!["https://relay.example/".into()], vec![])
+            .unwrap();
+        db.store_record(&record).unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        let consent = membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "orchard",
+            &[],
+        );
+        db.admit_network(
+            &founder,
+            "garden",
+            &code,
+            &member.public(),
+            "orchard",
+            &[],
+            &consent,
+            now,
+        )
+        .unwrap();
+        db.admit_accept(&founder, "orchard", now).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = db
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("member was not admitted")
+        };
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .joined_network(&member.public(), &code, &view, now)
+            .unwrap();
+        record
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls = calls.clone();
+    let hook_store = member_store.db.clone();
+    let member_node = Node::start_network(
+        member.clone(),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
+        None,
+        member_store.db.clone(),
+        "orchard".into(),
+        SHA.into(),
+        Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
+        Arc::default(),
+        Some(Arc::new(move || {
+            // The store lock must be released before invoking the hook.
+            assert!(hook_store.try_lock().is_ok());
+            hook_calls.fetch_add(1, Ordering::SeqCst);
+        })),
+    )
+    .unwrap();
+    let founder_node = Node::start_network(
+        founder.clone(),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
+        None,
+        founder_store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+        Arc::new(radio_link::link::Together::new(network, true)),
+        Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
+        Arc::default(),
+        None,
+    )
+    .unwrap();
+    runtime.block_on(async {
+        bounded(member_node.link().endpoint().online()).await;
+        bounded(founder_node.link().endpoint().online()).await;
+        let changed = {
+            let mut db = founder_store.db.lock().unwrap();
+            let record = db
+                .relay_record(&founder, original.body.relays, vec![7])
+                .unwrap();
+            db.store_record(&record).unwrap();
+            record
+        };
+        let pending = founder_node.push_network_record(changed.clone()).unwrap();
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(move || pending.wait()))
+                .await
+                .unwrap(),
+            Ok(1)
+        );
+        bounded(async {
+            while calls.load(Ordering::SeqCst) != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(
+            member_store.db.lock().unwrap().fleet().unwrap(),
+            Some(changed.clone())
+        );
+        let pending = founder_node.push_network_record(changed.clone()).unwrap();
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(move || pending.wait()))
+                .await
+                .unwrap(),
+            Ok(1)
+        );
+        let peer = bounded(founder_node.link().peer(member.public(), &[]))
+            .await
+            .unwrap();
+        let (foreign, _) = fleet::found(&founder, "orchard").unwrap();
+        bounded(peer.send_network(&foreign)).await.unwrap();
+        let mut forged = changed.clone();
+        forged.body.version += 1;
+        assert!(bounded(peer.send_network(&forged)).await.is_err());
+        // Allow queued equal/foreign records to reach the driver before checking no hook ran.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            member_store.db.lock().unwrap().fleet().unwrap(),
+            Some(changed)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    });
+    drop(founder_node);
+    drop(member_node);
+    runtime.block_on(bounded(relay_server.shutdown())).unwrap();
+}
+
+#[test]
+fn personal_links_refuse_network_records_without_queuing_them() {
+    use radio_link::admit::Standing;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let left_book = common::Book::new();
+        let right_book = common::Book::new();
+        let (left, _left_events) = common::bind(left_book.clone(), Limits::default()).await;
+        let (right, mut right_events) = common::bind(right_book.clone(), Limits::default()).await;
+        left_book.set(right.id(), Standing::Accepted);
+        right_book.set(left.id(), Standing::Accepted);
+        let peer = bounded(left.peer(right.id(), &right.addrs()))
+            .await
+            .unwrap();
+        while right_events.try_recv().is_ok() {}
+        let (record, _) = radio_link::fleet::found(&SecretKey::generate(), "garden").unwrap();
+        assert!(bounded(peer.send_network(&record)).await.is_err());
+        common::empty(&mut right_events).await;
+        left.close().await;
+        right.close().await;
+    });
 }
