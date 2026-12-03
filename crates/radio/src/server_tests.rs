@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::{FileTypeExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -8006,6 +8006,13 @@ fn network_links_rebind_after_relay_removal_and_stop_when_none_remain() {
     let mut second = relay_add_request(&network);
     second["url"] = "https://b.example/".into();
     assert!(finish_relay(&mut server, second).unwrap().ok);
+    wait_for_record_push(|| {
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .iter()
+            .any(|(_, relays, _)| relays.len() == 2)
+    });
     assert_eq!(
         server.network_links_for_test().running_for_test(),
         vec![(
@@ -8015,6 +8022,13 @@ fn network_links_rebind_after_relay_removal_and_stop_when_none_remain() {
         )]
     );
     assert!(finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://b.example/"})).unwrap().ok);
+    wait_for_record_push(|| {
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .iter()
+            .any(|(_, relays, _)| relays.len() == 1)
+    });
     assert_eq!(
         server.network_links_for_test().running_for_test(),
         vec![(
@@ -9987,6 +10001,7 @@ fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
         .endpoint()
         .clone();
     server.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":7})).unwrap();
+    wait_for_record_push(|| endpoint.is_closed());
     assert_eq!(
         server.network_links_for_test().running_for_test(),
         vec![(
@@ -10020,6 +10035,7 @@ fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
         )]
     );
     server.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":1})).unwrap();
+    wait_for_record_push(|| endpoint.is_closed());
     assert!(endpoint.is_closed());
     assert_eq!(
         server.network_links_for_test().running_for_test(),
@@ -10031,7 +10047,14 @@ fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
 fn record_test_relay_binary() -> &'static PathBuf {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BINARY.get_or_init(|| {
-        let output = std::process::Command::new(env!("CARGO"))
+        let build_dir = Fixture::new();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&build_dir.0)
+            .unwrap();
+        let stdout_path = build_dir.0.join("build.stdout");
+        let stderr_path = build_dir.0.join("build.stderr");
+        let mut child = std::process::Command::new(env!("CARGO"))
             .args([
                 "build",
                 "-j",
@@ -10042,8 +10065,27 @@ fn record_test_relay_binary() -> &'static PathBuf {
                 "--message-format=json",
             ])
             .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .output()
+            .stdout(fs::File::create(&stdout_path).unwrap())
+            .stderr(fs::File::create(&stderr_path).unwrap())
+            .spawn()
             .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the relay build did not finish within 600 seconds");
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let output = std::process::Output {
+            status,
+            stdout: fs::read(stdout_path).unwrap(),
+            stderr: fs::read(stderr_path).unwrap(),
+        };
         assert!(
             output.status.success(),
             "{}",
@@ -10114,6 +10156,10 @@ struct RecordPushFixture {
 
 impl RecordPushFixture {
     fn new() -> Self {
+        Self::with_relay_count(2)
+    }
+
+    fn with_relay_count(relay_count: usize) -> Self {
         use radio_link::{
             fleet_db::{FleetDb, Scope, network_store_path},
             membership::{self, NetworkJoinAnswer},
@@ -10124,7 +10170,7 @@ impl RecordPushFixture {
         let mut member = room_network_server(&member_dir);
         let (mut db, founder_key) = founder.network_store_and_key(&network).unwrap();
         record_test_relay_binary();
-        let listeners: Vec<_> = (0..2)
+        let listeners: Vec<_> = (0..relay_count)
             .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
             .collect();
         let addresses: Vec<_> = listeners
@@ -10149,6 +10195,9 @@ impl RecordPushFixture {
                 let _ = fs::remove_file(key_path);
                 let key = radio_link::key::create_network_key(&member_dir.0.join("link"), &network)
                     .unwrap();
+                if relay_count == 1 {
+                    return Some((key, 0));
+                }
                 let before =
                     radio_link::home_relay::home_relays_of(&key.public(), &relays, &[]).unwrap();
                 let other = usize::from(before.home == relays[0]);
@@ -10270,14 +10319,7 @@ impl RecordPushFixture {
     }
 
     fn wait_for(&self, check: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !check() {
-            assert!(
-                Instant::now() < deadline,
-                "the member did not catch up within 20 seconds"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        wait_for_record_push(check);
     }
 }
 
@@ -10328,12 +10370,12 @@ fn pushed_weight_changes_rebind_the_members_network_link() {
                 after.body.relay_weights.clone(),
             )]
     });
-    let log = fs::read_to_string(fixture._founder_dir.0.join("record.log")).unwrap();
-    assert!(
-        log.lines()
-            .any(|line| line.contains("record_push") && line.contains("delivered=1")),
-        "{log}"
-    );
+    fixture.wait_for(|| {
+        fs::read_to_string(fixture._founder_dir.0.join("record.log"))
+            .unwrap()
+            .lines()
+            .any(|line| line.contains("record_push") && line.contains("delivered=1"))
+    });
 }
 
 #[test]
@@ -10387,7 +10429,163 @@ fn the_network_record_hook_does_not_keep_links_alive() {
         shared: Arc::default(),
     };
     let hook = config.record_hook();
+    hook();
     drop(config);
     assert!(weak.upgrade().is_none());
     hook();
+}
+
+#[test]
+fn pushed_relay_removal_reaches_the_members_store() {
+    let mut fixture = RecordPushFixture::new();
+    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_relay_remove","network":fixture.network,"url":fixture.weight_url})).unwrap().ok);
+    fixture.wait_for(|| {
+        let (db, _) = fixture
+            .member
+            .network_store_and_key(&fixture.network)
+            .unwrap();
+        db.fleet().unwrap().unwrap().body.relays.len() == 1
+    });
+    fixture.wait_for(|| {
+        fs::read_to_string(fixture._founder_dir.0.join("record.log"))
+            .unwrap()
+            .lines()
+            .any(|line| line.contains("record_push") && line.contains("delivered=1"))
+    });
+}
+
+#[test]
+fn pushed_admitter_removal_reaches_the_members_store() {
+    let mut fixture = RecordPushFixture::new();
+    let computer = fixture.member_key.public().to_string();
+    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_admitter_add","network":fixture.network,"computer":computer})).unwrap().ok);
+    fixture.wait_for(|| {
+        let (db, _) = fixture
+            .member
+            .network_store_and_key(&fixture.network)
+            .unwrap();
+        db.fleet()
+            .unwrap()
+            .unwrap()
+            .body
+            .admitters
+            .contains(&computer)
+    });
+    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_admitter_remove","network":fixture.network,"computer":computer})).unwrap().ok);
+    fixture.wait_for(|| {
+        let (db, _) = fixture
+            .member
+            .network_store_and_key(&fixture.network)
+            .unwrap();
+        !db.fleet()
+            .unwrap()
+            .unwrap()
+            .body
+            .admitters
+            .contains(&computer)
+    });
+}
+
+#[test]
+fn the_last_relay_removal_is_not_pushed() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_relay_remove","network":fixture.network,"url":fixture.weight_url})).unwrap().ok);
+    let (db, _) = fixture
+        .founder
+        .network_store_and_key(&fixture.network)
+        .unwrap();
+    assert!(db.fleet().unwrap().unwrap().body.relays.is_empty());
+    // A rejected push would log synchronously; an accepted push logs before releasing its count.
+    fixture.wait_for(|| {
+        !fixture
+            .founder
+            .network_links_for_test()
+            .pushing_for_test(&fixture.network)
+    });
+    let (db, _) = fixture
+        .member
+        .network_store_and_key(&fixture.network)
+        .unwrap();
+    assert_eq!(
+        db.fleet().unwrap().unwrap().body.relays,
+        vec![fixture.weight_url.clone()]
+    );
+    assert!(
+        !fs::read_to_string(fixture._founder_dir.0.join("record.log"))
+            .unwrap()
+            .contains("record_push")
+    );
+}
+
+#[test]
+fn a_pushing_network_defers_rebinding_until_the_push_ends() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    server
+        .network_links_for_test()
+        .set_pushing_for_test(&network, 1);
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    let record = db
+        .relay_record(&key, vec!["https://relay.example/".into()], vec![7])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    drop(db);
+    server.sync_network_links();
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![]
+        )]
+    );
+    server
+        .network_links_for_test()
+        .set_pushing_for_test(&network, 0);
+    server.sync_network_links();
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network, vec!["https://relay.example/".into()], vec![7])]
+    );
+}
+
+#[test]
+fn the_network_record_hook_waits_and_coalesces() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server.log = Log::open(&fixture.0.join("record.log")).unwrap();
+    let mut sync = server.network_sync().unwrap();
+    sync.index_path = fixture.0.join("missing.db");
+    let hook = sync.record_hook();
+    hook();
+    hook();
+    thread::sleep(Duration::from_millis(100));
+    let read = || fs::read_to_string(fixture.0.join("record.log")).unwrap();
+    assert!(
+        !read().contains("sync_off"),
+        "the hook must wait before rebinding"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read().contains("sync_off") {
+        assert!(Instant::now() < deadline, "the hook did not reconcile");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        read()
+            .lines()
+            .filter(|line| line.contains("sync_off"))
+            .count(),
+        1
+    );
+}
+
+fn wait_for_record_push(check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(
+            Instant::now() < deadline,
+            "the record change did not finish within 20 seconds"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }

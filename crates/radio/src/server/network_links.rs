@@ -1,7 +1,9 @@
 use super::*;
-use radio_link::{fleet_db::Network, node::Node};
+use radio_link::{fleet::FleetRecord, fleet_db::Network, node::Node};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+
+const REBIND_GRACE: Duration = Duration::from_secs(2);
 
 struct RunningLink {
     node: Node,
@@ -14,9 +16,24 @@ struct RunningLink {
 #[derive(Default)]
 pub(super) struct NetworkLinks {
     links: HashMap<String, RunningLink>,
+    pushing: HashMap<String, usize>,
 }
 
 impl NetworkLinks {
+    #[cfg(test)]
+    pub(super) fn set_pushing_for_test(&mut self, id: &str, count: usize) {
+        if count == 0 {
+            self.pushing.remove(id);
+        } else {
+            self.pushing.insert(id.into(), count);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pushing_for_test(&self, id: &str) -> bool {
+        self.pushing.get(id).copied().unwrap_or(0) > 0
+    }
+
     #[cfg(test)]
     pub(super) fn insert_for_test(
         &mut self,
@@ -106,30 +123,51 @@ impl NetworkSync {
             shared,
         } = self.clone();
         let links = Arc::downgrade(&links);
+        let scheduled = Arc::new(AtomicBool::new(false));
         Arc::new(move || {
-            let Some(links) = links.upgrade() else {
+            if scheduled.swap(true, Ordering::AcqRel) {
                 return;
-            };
-            let sync = NetworkSync {
-                links,
-                link_dir: link_dir.clone(),
-                index_path: index_path.clone(),
-                host: host.clone(),
-                sha: sha.clone(),
-                log: log.clone(),
-                handlers: handlers.clone(),
-                deliveries: deliveries.clone(),
-                clients: clients.clone(),
-                shared: shared.clone(),
-            };
-            let _ = std::thread::Builder::new()
+            }
+            let scheduled_thread = scheduled.clone();
+            let links = links.clone();
+            let link_dir = link_dir.clone();
+            let index_path = index_path.clone();
+            let host = host.clone();
+            let sha = sha.clone();
+            let log = log.clone();
+            let handlers = handlers.clone();
+            let deliveries = deliveries.clone();
+            let clients = clients.clone();
+            let shared = shared.clone();
+            if std::thread::Builder::new()
                 .name("radio-network-rebind".into())
                 .spawn(move || {
+                    std::thread::sleep(REBIND_GRACE);
+                    scheduled_thread.store(false, Ordering::Release);
+                    let Some(links) = links.upgrade() else {
+                        return;
+                    };
+                    let sync = NetworkSync {
+                        links,
+                        link_dir,
+                        index_path,
+                        host,
+                        sha,
+                        log,
+                        handlers,
+                        deliveries,
+                        clients,
+                        shared,
+                    };
                     if let Err(error) = sync.run() {
                         sync.log
                             .event("network", "sync_off", &[("error", Field::Text(error))]);
                     }
-                });
+                })
+                .is_err()
+            {
+                scheduled.store(false, Ordering::Release);
+            }
         })
     }
 
@@ -209,6 +247,14 @@ impl NetworkLinks {
                         .map(|ip| SocketAddr::new(*ip, port))
                         .collect()
                 });
+            if let Some(link) = self.links.get(id) {
+                link.together
+                    .set_internal(row.scope == Scope::Internal && row.state == "member");
+                link.node.refresh_together();
+                if self.pushing.get(id).copied().unwrap_or(0) > 0 && link.node.running() {
+                    continue;
+                }
+            }
             let stored = (|| {
                 let path = network_store_path(&config.index_path, id)?;
                 if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
@@ -240,17 +286,13 @@ impl NetworkLinks {
                     continue;
                 }
             };
-            if let Some(link) = self.links.get(id) {
-                link.together
-                    .set_internal(row.scope == Scope::Internal && row.state == "member");
-                link.node.refresh_together();
-                if link.relays == relays
-                    && link.weights == weights
-                    && link.direct == direct
-                    && link.node.running()
-                {
-                    continue;
-                }
+            if let Some(link) = self.links.get(id)
+                && link.relays == relays
+                && link.weights == weights
+                && link.direct == direct
+                && link.node.running()
+            {
+                continue;
             }
             self.stop_one(id, &config.log);
             let together = Arc::new(radio_link::link::Together::new(
@@ -354,30 +396,85 @@ impl Server {
     }
 }
 
-/// Push through the current link, releasing its lock before waiting or rebinding.
-pub(super) fn push_network_record(
-    links: &Arc<Mutex<NetworkLinks>>,
-    id: &str,
-    record: &radio_link::fleet::FleetRecord,
-    log: &Log,
-) {
+/// Start a push on the current link and defer its rebind until the wait ends.
+pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRecord) {
+    if record.body.relays.is_empty() {
+        return;
+    }
     let pending = {
-        let links = links
+        let mut links = sync
+            .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(node) = links.node(id) else {
             return;
         };
-        node.push_network_record(record.clone())
+        match node.push_network_record(record.clone()) {
+            Ok(pending) => {
+                *links.pushing.entry(id.into()).or_default() += 1;
+                pending
+            }
+            Err(error) => {
+                sync.log.event(
+                    "network",
+                    "record_push",
+                    &[
+                        ("network", Field::Text(id)),
+                        ("version", Field::Number(record.body.version)),
+                        ("error", Field::Text(error)),
+                    ],
+                );
+                return;
+            }
+        }
     };
-    let result = pending.and_then(|pending| pending.wait());
-    let mut fields = vec![
-        ("network", Field::Text(id)),
-        ("version", Field::Number(record.body.version)),
-    ];
-    match result {
-        Ok(delivered) => fields.push(("delivered", Field::Number(delivered as u64))),
-        Err(error) => fields.push(("error", Field::Text(error))),
+    let worker_sync = sync.clone();
+    let worker_id = id.to_owned();
+    let version = record.body.version;
+    if std::thread::Builder::new()
+        .name("radio-network-push".into())
+        .spawn(move || {
+            let result = pending.wait();
+            let mut fields = vec![
+                ("network", Field::Text(&worker_id)),
+                ("version", Field::Number(version)),
+            ];
+            match result {
+                Ok(delivered) => fields.push(("delivered", Field::Number(delivered as u64))),
+                Err(error) => fields.push(("error", Field::Text(error))),
+            }
+            worker_sync.log.event("network", "record_push", &fields);
+            finish_network_push(&worker_sync, &worker_id);
+            if let Err(error) = worker_sync.run() {
+                worker_sync
+                    .log
+                    .event("network", "sync_off", &[("error", Field::Text(error))]);
+            }
+        })
+        .is_err()
+    {
+        finish_network_push(sync, id);
+        sync.log.event(
+            "network",
+            "record_push",
+            &[
+                ("network", Field::Text(id)),
+                ("version", Field::Number(version)),
+                ("error", Field::Text("the push could not be started")),
+            ],
+        );
     }
-    log.event("network", "record_push", &fields);
+}
+
+fn finish_network_push(sync: &NetworkSync, id: &str) {
+    let mut links = sync
+        .links
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(count) = links.pushing.get_mut(id) {
+        *count -= 1;
+        if *count == 0 {
+            links.pushing.remove(id);
+        }
+    }
 }

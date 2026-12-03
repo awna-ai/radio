@@ -187,7 +187,7 @@ impl Server {
         };
         drop(db);
         if changed {
-            network_links::push_network_record(&self.network_links, id, &record, &self.log);
+            network_links::start_network_push(&self.network_sync()?, id, &record);
             self.sync_network_links();
         }
         network.version = Some(record.body.version);
@@ -229,7 +229,7 @@ impl Server {
         let sync = self.network_sync()?;
         db.store_record(&record)?;
         drop(db);
-        network_links::push_network_record(&self.network_links, id, &record, &self.log);
+        network_links::start_network_push(&sync, id, &record);
         self.pending_relay = Some(WaitingRelay {
             url,
             record,
@@ -299,12 +299,7 @@ impl WaitingRelay {
                 let mut db = FleetDb::open(path)?;
                 db.store_record(&self.record)?;
                 drop(db);
-                network_links::push_network_record(
-                    &self.sync.links,
-                    &self.record.body.id,
-                    &self.record,
-                    &self.sync.log,
-                );
+                network_links::start_network_push(&self.sync, &self.record.body.id, &self.record);
                 if let Err(error) = self.sync.run() {
                     self.sync
                         .log
