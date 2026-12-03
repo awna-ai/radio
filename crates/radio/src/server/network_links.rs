@@ -46,8 +46,11 @@ impl NetworkSync {
         let mut links = self
             .links
             .lock()
-            .map_err(|_| "the network links are busy")?;
-        let rows = radio_link::fleet_db::FleetDb::open(&self.index_path)?.networks()?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !fs::symlink_metadata(&self.index_path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err("no such network");
+        }
+        let rows = radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?.networks()?;
         links.sync(&rows, self);
         Ok(())
     }
@@ -89,7 +92,10 @@ impl NetworkLinks {
             let id = &row.id;
             let stored = (|| {
                 let path = network_store_path(&config.index_path, id)?;
-                let db = FleetDb::open(&path)?;
+                if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+                    return Err("no such network");
+                }
+                let db = FleetDb::open_existing(&path)?;
                 let record = db.fleet()?.ok_or("the network has no record")?;
                 Ok::<_, &'static str>((db, record.body.relays))
             })();

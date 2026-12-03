@@ -138,9 +138,11 @@ reaches only its network's relays, and reports no address. The personal endpoint
 and direct transport. Each daemon network link uses that network's own store as admission, never
 the index store or another network's store. It binds only the verified stored record's relay list,
 never a code's hints, and takes neither app handlers nor a clients folder. Startup and successful
-membership or record changes reconcile the links, including relay-add completion before its answer.
-A changed relay list or stopped node is rebound, and leaving, forgetting or losing every relay stops
-it. Tests are in `crates/radio/src/server_tests.rs` and `crates/radio-link/tests/network_node.rs`.
+leave, forget and relay removal reconcile the links, including relay-add completion before its answer.
+A changed relay list or stopped node is rebound when the network is still eligible. A local leave or
+forget stops its link at once; a removal of this computer that arrives over the link ends that link.
+A daemon restart never starts a link for a network that is not `member` or whose record names no relay.
+Tests are in `crates/radio/src/server_tests.rs` and `crates/radio-link/tests/network_node.rs`.
 The relay gate is built, with marks per computer in the index store's `known_relays` table.
 It refuses a network code naming any unmarked relay before the personal-code parser runs.
 The gate is keyed on the relay URL, never the network's scope.
@@ -508,8 +510,10 @@ key, recovery key, store and sidecars included, in the order the folders list th
 ownership and path checks and never deletes outside its own folders. Forget answers success but
 leaves the files when a networks folder or the link folder is a link, another user's or not a folder,
 when a file is another user's, or when a matching entry is a folder.
-A failure after deleting the row is repaired by the next scoped init. Leaving closes its network
-endpoint. Dropping held posts and sending its leave to other members remain unbuilt. Moderator removal and re-marking an external network
+A failure after deleting the row is repaired by the next scoped init. A local leave or forget stops
+its network link at once; a removal of this computer that arrives over the link ends that link.
+A daemon restart never starts a link for a network that is not `member` or whose record names no relay.
+Dropping held posts and sending its leave to other members remain unbuilt. Moderator removal and re-marking an external network
 internal with held posts remain designed: those posts stay held until the person approves or
 declines each. Neither leaving nor forgetting recalls what other members already hold.
 

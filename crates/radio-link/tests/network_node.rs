@@ -58,6 +58,134 @@ fn a_network_node_refuses_no_relays_before_binding() {
 }
 
 #[test]
+fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
+    use radio_link::{
+        handler::NoHandlers,
+        link::{Link, Local},
+        membership::{self, NetworkJoinAnswer},
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    {
+        let mut db = founder_store.db.lock().unwrap();
+        db.found_network(
+            &founder,
+            &network,
+            "garden",
+            &founder_store.dir.join("recovery.key"),
+        )
+        .unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        let consent = membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "orchard",
+            &[],
+        );
+        assert!(matches!(
+            db.admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap(),
+            NetworkJoinAnswer::Waiting
+        ));
+        db.admit_accept(&founder, "orchard", now).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = db
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("the member was not admitted");
+        };
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .joined_network(&member.public(), &code, &view, now)
+            .unwrap();
+    }
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let node = Node::start_network(
+        member.clone(),
+        std::slice::from_ref(&relay),
+        member_store.db.clone(),
+        "orchard".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        let link = bounded(Link::bind_network(
+            founder.clone(),
+            &[relay],
+            None,
+            founder_store.db.clone(),
+            Limits::default(),
+            Local {
+                name: "garden".into(),
+                sha: SHA.into(),
+                clients: None,
+            },
+            Arc::new(NoHandlers),
+        ))
+        .await
+        .unwrap();
+        bounded(node.link().endpoint().online()).await;
+        bounded(link.endpoint().online()).await;
+        let peer = bounded(link.dial(node.id(), &[])).await.unwrap();
+        let removal = founder_store
+            .db
+            .lock()
+            .unwrap()
+            .remove(&founder, &member.public().to_string(), now)
+            .unwrap()
+            .0;
+        bounded(peer.send_record(&removal)).await.unwrap();
+        bounded(async {
+            while node.running() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(member_store.db.lock().unwrap().fleet().unwrap().is_none());
+        bounded(peer.connection().closed()).await;
+        bounded(link.close()).await;
+    });
+    drop(node);
+    runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}
+
+#[test]
 fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
     use radio_link::{
         frame::{self, CONTROL_CAP, RECORD_CAP},

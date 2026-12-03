@@ -212,6 +212,7 @@ impl Server {
             // A registration whose answer was lost may hold the next version already.
             db.bumped_record(&key, 2)?
         };
+        let sync = self.network_sync()?;
         db.store_record(&record)?;
         self.pending_relay = Some(WaitingRelay {
             url,
@@ -219,7 +220,7 @@ impl Server {
             network,
             transport: self.relay_transport.clone(),
             _guard: guard,
-            sync: self.network_sync()?,
+            sync,
             change: RelayChange::Remove,
         });
         Ok(success())

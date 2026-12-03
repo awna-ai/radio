@@ -121,7 +121,9 @@ fn build_hash() -> Result<&'static str, String> {
 impl Server {
     #[cfg(test)]
     fn network_links_for_test(&self) -> std::sync::MutexGuard<'_, network_links::NetworkLinks> {
-        self.network_links.lock().unwrap()
+        self.network_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Sets the event log used by this server.
@@ -609,14 +611,9 @@ impl Server {
             | Request::NetworkComputerRemove { .. }) => {
                 let sync = matches!(
                     &request,
-                    Request::NetworkInit { .. }
-                        | Request::NetworkLeave { .. }
+                    Request::NetworkLeave { .. }
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
-                        | Request::NetworkRelayWeight { .. }
-                        | Request::NetworkAdmitterAdd { .. }
-                        | Request::NetworkAdmitterRemove { .. }
-                        | Request::NetworkScopeSet { .. }
                 );
                 let result = self
                     .network_request(request, now)

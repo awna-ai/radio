@@ -470,6 +470,7 @@ async fn drive(
     let (sender, mut events) = mpsc::channel(64);
     let server = link.serve(sender);
     let mut joins = JoinSet::new();
+    let topics = records.is_some();
     if let Some(mut records) = records {
         let rejoin_link = link.clone();
         joins.spawn(async move {
@@ -530,7 +531,10 @@ async fn drive(
                     });
                 }
                 Some(Event::Record { record, connection, .. }) => {
-                    let _ = join::apply_arrived(&link, &db, &record, now(), &connection);
+                    let applied = join::apply_arrived(&link, &db, &record, now(), &connection);
+                    if !topics && matches!(applied, Ok(crate::fleet_db::Applied::LeftFleet)) {
+                        break true;
+                    }
                 }
                 Some(Event::Computer { record, .. }) => {
                     let _ = join::apply_computer(&link, &db, &record);

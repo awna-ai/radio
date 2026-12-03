@@ -7825,6 +7825,27 @@ fn network_links_require_a_relay_in_the_stored_record() {
 }
 
 #[test]
+fn network_links_do_not_create_a_missing_member_store_on_startup() {
+    let (fixture, mut server, network) = relay_fixture();
+    let index_path = fixture.0.join("fleet.db");
+    let path = radio_link::fleet_db::network_store_path(&index_path, &network).unwrap();
+    assert_eq!(
+        server.fleet_db().unwrap().networks().unwrap()[0].state,
+        "member"
+    );
+    drop(server);
+    fs::remove_file(&path).unwrap();
+    let server = room_network_server(&fixture).start_link_now();
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+    assert!(!path.exists(), "daemon startup created the missing store");
+}
+
+#[test]
 fn network_links_start_after_relay_registration_with_the_network_key() {
     let (fixture, server, network) = running_network_fixture();
     let key = radio_link::key::load_network_key(&fixture.0.join("link"), &network).unwrap();
