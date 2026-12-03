@@ -209,6 +209,13 @@ impl Link {
         })
     }
 
+    pub(crate) fn reaches_network(&self) -> bool {
+        match &self.reach {
+            Reach::Personal(_) => false,
+            Reach::Network { .. } => true,
+        }
+    }
+
     pub fn together_allowed(&self) -> bool {
         self.together
             .as_ref()

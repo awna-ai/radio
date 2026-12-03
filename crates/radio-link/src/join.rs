@@ -427,7 +427,11 @@ pub async fn fetch(link: &Link, db: &Mutex<FleetDb>, key: &crate::EndpointId) ->
         let Ok(Some(_)) = db.fetch_wanted(key) else {
             return false;
         };
-        let Ok(recipients) = db.recipients(&link.id()) else {
+        let Ok(recipients) = (if link.reaches_network() {
+            db.network_peers(&link.id())
+        } else {
+            db.recipients(&link.id())
+        }) else {
             return false;
         };
         recipients

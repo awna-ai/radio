@@ -807,6 +807,22 @@ fn network_messages_and_sections_follow_work_together() {
             ))
             .await
         );
+        let source = bounded(founder_node.link().dial(member_node.id(), &[]))
+            .await
+            .unwrap();
+        let fetched = bounded(source.fetch(&member.public())).await.unwrap();
+        assert_eq!(
+            (
+                founder_store
+                    .db
+                    .lock()
+                    .unwrap()
+                    .computer_record(&member.public())
+                    .unwrap(),
+                fetched
+            ),
+            (Some(plain.clone()), section.clone())
+        );
         assert!(bounded(peer.send_computer(&section)).await.is_err());
         assert_eq!(
             radio_link::join::apply_computer(founder_node.link(), &founder_store.db, &section),
