@@ -6922,6 +6922,10 @@ fn open_reader_never_creates_a_store() {
     assert!(FleetDb::open_reader(&temp.path()).is_err());
     assert!(!temp.path().exists());
     assert!(!temp.0.exists());
+    fs::create_dir(&temp.0).unwrap();
+    fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(FleetDb::open_reader(&temp.path()).is_err());
+    assert!(!temp.path().exists());
 }
 
 #[test]
@@ -6950,7 +6954,11 @@ fn open_reader_checks_schema_without_migrating_or_changing_permissions() {
     let db = temp.open();
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o640)).unwrap();
     let before = fs::metadata(&temp.0).unwrap();
-    assert!(FleetDb::open_reader(&temp.path()).is_ok());
+    let reader = FleetDb::open_reader(&temp.path()).unwrap();
+    assert_eq!(
+        reader.conn.execute_batch("CREATE TABLE reader_write (value INTEGER)").unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly)
+    );
     assert_eq!(mode(&temp.path()), 0o640);
     let after = fs::metadata(&temp.0).unwrap();
     assert_eq!((before.ctime(), before.ctime_nsec()), (after.ctime(), after.ctime_nsec()));

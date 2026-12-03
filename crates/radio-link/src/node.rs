@@ -686,7 +686,8 @@ async fn drive(
                     let _ = join::apply_computer(&link, &db, &record);
                 }
                 Some(Event::WorkTogether { from, record }) => {
-                    if let Ok(mut db) = db.lock()
+                    if record.body.key == from.to_string()
+                        && let Ok(mut db) = db.lock()
                     {
                         let _ = db.apply_work_together(&record, &from);
                     }

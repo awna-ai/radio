@@ -406,8 +406,9 @@ computer-name rule doesn't listen and answers `this computer's name breaks the c
 restart Radio with --name`.
 
 **Waiting on the others.** A non-personal leave returns at once. `network_join` with an `rj1.` code,
-`network_computer_remove` and a personal `network_leave` wait for the other computers, up to
-10 seconds for each one that can't be reached:
+`network_computer_remove`, a personal `network_leave`, `network_work_together_set`,
+`network_computer_accept` and `network_scope_set` when re-marking a network external wait for the
+other computers, up to 10 seconds for each one that can't be reached:
 
 - `radio-client` waits up to 2 minutes for them.
 - Past 110 seconds, Radio answers `still telling the other computers; check network_computer_list later`

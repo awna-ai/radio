@@ -535,6 +535,8 @@ impl FleetDb {
         conn.pragma_update(None, "trusted_schema", false)
             .map_err(|_| WRITE)?;
         if reader {
+            conn.pragma_update(None, "query_only", true)
+                .map_err(|_| READ)?;
             let version: i64 = conn
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .map_err(|_| READ)?;

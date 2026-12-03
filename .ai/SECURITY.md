@@ -444,14 +444,20 @@ when applying it.
   member signs again with it on the list; a list that returns to one every member signed over
   counts those records again. Personal and external networks always read false. A network link takes records only from
   their own authenticated signer; the personal link refuses them. The network record stays the
-  founder's. Tests: `a_signed_record_verifies_and_a_changed_one_does_not`, `members_hash_ignores_order`,
+  founder's. Re-marking external sends this computer's off record first.
+  Tests: `a_signed_record_verifies_and_a_changed_one_does_not`, `members_hash_ignores_order`,
   `set_work_together_signs_over_todays_members_and_resends_unchanged`,
   `apply_work_together_takes_only_a_members_newer_record`,
   `apply_work_together_takes_a_record_only_from_its_signer`,
   `works_together_needs_every_member_on_over_todays_list`,
   `a_work_together_record_reaches_the_other_member_over_the_relay`,
   `the_personal_link_refuses_a_work_together_record`,
-  `network_work_together_set_on_a_one_member_internal_network` and `network_work_together_set_refusals`.
+  `network_work_together_set_on_a_one_member_internal_network`, `network_work_together_set_refusals`,
+  `network_scope_external_keeps_the_mark_when_turning_off_fails`,
+  `network_scope_set_external_migrates_an_old_store`,
+  `network_scope_set_external_without_a_store_still_marks`,
+  `open_reader_reads_while_a_writer_holds_the_store`, `open_reader_never_creates_a_store` and
+  `open_reader_checks_schema_without_migrating_or_changing_permissions`.
   Not built yet: carrying app operations (`send`, `message`, `keep` and apps' sections) under this
   flag, refusing them before sending and on receipt when it is off, and naming their `network` and
   `scope` in every handler call and delivery record. That is the next slice. Those operations must
@@ -564,7 +570,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
 | A member offline when another sets Work together misses that signed record until it is set again. Turning off is not effective at other members until the off record reaches them: with no running link it reaches no one, and `delivered` is the only signal, so they keep counting the last on record meanwhile. | The op re-sends the stored record for the same value and member list; records have no background retry. | Work together record design, 2026-12-03. | When record catch-up is built. |
-| `network_work_together_set`, `network_scope_set` (when it re-marks external) and `network_computer_accept` hold the daemon's one dispatch loop while they deliver, up to 110 s with unreachable members; other socket clients wait meanwhile. After that the delivery continues in the background and a repeated call starts another one. | Both clients wait 120 s for these rare membership steps; delivery has a bounded foreground wait. | Work together security review, 2026-12-03. | Move delivery out of the dispatch loop and stop work whose client has gone. |
+| `network_work_together_set`, `network_scope_set` (when it re-marks external) and `network_computer_accept` hold the daemon's one dispatch loop while they deliver, up to 110 s with unreachable members; other socket clients wait meanwhile. After that the delivery continues in the background and a repeated call starts another one. | The client waits 120 s for these rare membership steps; delivery has a bounded foreground wait. | Work together security review, 2026-12-03. | Move delivery out of the dispatch loop and stop work whose client has gone. |
 | A network link already takes and stores a member's signed computer record, apps' sections included, through `Request::Computer`, whatever the Work together flag. | No client op reads those records yet; the next slice refuses them while the network does not work together. | Work together security review, 2026-12-03. | When app operations and sections are gated. |
 | A newcomer reads no one's Work together record until each member signs again with it on the list. | Every member must sign again over the changed member list before the flag can count anyway. | Work together record design, 2026-12-03. | When record catch-up is built. |
 | Work together is a socket op, so any same-user process can turn it on. | The socket cannot tell which app calls it; Radio's own confirmation outside the socket is not built yet. | Work together record design, 2026-12-03. | When Radio's own confirmation is built. |
@@ -978,5 +984,4 @@ missing objects, and reads ref names.
 - 2026-12-02: relay caps bound per-network members and byte rate, live connections per endpoint and sockets per address (IPv6 by /64). Removing a member disconnects it even while another network admits it; old network files keep the previous member ceiling. The gap records shared-budget fairness, connect-time budgets, missing global socket caps and limit changes, and folder-only status.
 - 2026-12-03: protocol minor 23 lists a non-personal network's own computers and sends a waiting newcomer's signed introduction over its running network link at acceptance. Delivery is counted but never retried, and a network without a running link sends nothing. Recovery founders' queued relay pushes are held for one pusher tick at a time until this computer marks each relay; founding stores remain ungated.
 - 2026-12-03: protocol minor 24 adds the signed Work together record over a member-list hash, schema 16 keeps the newest record per member, and network answers compute the flag from those records and this computer's scope mark. N11 records what is built and the later app-operation gate; gaps cover offline delivery, newcomer catch-up and the socket switch.
-
-- 2026-12-03: link minor 8 adds `Request::WorkTogether` on network links; the personal link refuses it. Store reads avoid migration and write locks, the store enforces sender equals signer, and re-marking external sends this computer's off record before changing the mark.
+- 2026-12-03: link minor 8 adds `Request::WorkTogether` on network links; the personal link refuses it; reading a network object's `work_together` opens the store with a reader that never migrates or takes a write lock. The store enforces sender equals signer, and re-marking external sends this computer's off record before changing the mark.

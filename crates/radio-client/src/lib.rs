@@ -328,6 +328,7 @@ pub enum Request {
     NetworkList {},
     /// Marks any non-personal network in the index internal or external; unknown ids answer
     /// `no such network`. Leaving or removing a scoped network comes in a later minor.
+    /// Re-marking external first turns this computer's Work together record off.
     NetworkScopeSet { network: String, scope: String },
     /// Makes the personal network by default, or an internal or external network with its own
     /// key, store and recovery file when scope is supplied (protocol minor 15).

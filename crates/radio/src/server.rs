@@ -1339,21 +1339,15 @@ impl Server {
                 if scope == radio_link::fleet_db::Scope::Personal {
                     return Err("a network's scope is internal or external".into());
                 }
-                if scope == radio_link::fleet_db::Scope::External && info.scope != "personal" {
-                    let path = radio_link::fleet_db::network_store_path(
-                        self.fleet_db_path
-                            .as_deref()
-                            .ok_or("the link is not set up")?,
-                        &network,
-                    )?;
-                    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
-                        && self
-                            .network_store(&network)?
-                            .own_work_together()?
-                            .is_some_and(|record| record.body.on)
-                    {
-                        self.set_network_work_together(&network, false, now)?;
-                    }
+                if scope == radio_link::fleet_db::Scope::External
+                    && info.scope != "personal"
+                    && self.network_store_file(&network).is_ok()
+                    && self
+                        .network_store(&network)?
+                        .own_work_together()?
+                        .is_some_and(|record| record.body.on)
+                {
+                    self.set_network_work_together(&network, false, now)?;
                 }
                 let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 return Ok(Response {
