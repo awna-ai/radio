@@ -9917,3 +9917,28 @@ fn a_network_code_join_checks_the_mark_after_the_relay_gate() {
         "this computer is shared; join with --shared"
     );
 }
+
+#[test]
+fn reading_the_shared_mark_never_makes_fleet_db_and_fails_closed() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let index = fixture.0.join("fleet.db");
+    assert!(!index.exists());
+    server.apply(post_to_own_room(&server)).unwrap();
+    assert!(!index.exists(), "a post made fleet.db");
+
+    fs::write(&index, b"not a database").unwrap();
+    assert!(server.apply(post_to_own_room(&server)).is_err());
+}
+
+fn post_to_own_room(server: &Server) -> Request {
+    Request::Post {
+        networks: false,
+        room: server.host.clone(),
+        author: Member {
+            kind: "human".into(),
+            name: "sam".into(),
+        },
+        body: "hello".into(),
+    }
+}

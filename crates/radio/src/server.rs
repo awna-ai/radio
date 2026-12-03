@@ -332,7 +332,10 @@ impl Server {
         let Some(path) = self.fleet_db_path.as_deref() else {
             return Ok(false);
         };
-        if self.fleet_db.is_none() && !path.exists() {
+        if self.fleet_db.is_none()
+            && fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
             return Ok(false);
         }
         Ok(self.fleet_db()?.shared_computer()?)
