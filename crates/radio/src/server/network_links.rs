@@ -224,8 +224,7 @@ impl NetworkLinks {
                                 Field::Text(
                                     &node
                                         .home_relay()
-                                        .expect("a member link has a home relay")
-                                        .to_string(),
+                                        .map_or(String::new(), |url| url.to_string()),
                                 ),
                             ),
                             (

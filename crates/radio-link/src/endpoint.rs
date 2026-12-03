@@ -36,6 +36,8 @@ impl Alpns {
 
 pub const HOME_LOST_AFTER: Duration = Duration::from_secs(10);
 pub const HOME_PROBE_EVERY: Duration = Duration::from_secs(30);
+pub const HOME_STABLE: Duration = Duration::from_secs(300);
+pub const RELAY_TWICE: &str = "a relay is named twice";
 pub const RELAY_WEIGHTS: &str = "the relay weights do not match the relays";
 
 #[derive(Clone, Debug)]
@@ -59,8 +61,13 @@ impl NetworkRelays {
         let parsed = urls
             .iter()
             .map(|url| url.parse())
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<iroh::RelayUrl>, _>>()
             .map_err(|_| "not a relay address")?;
+        for (index, url) in parsed.iter().enumerate() {
+            if parsed[..index].contains(url) {
+                return Err(RELAY_TWICE);
+            }
+        }
         if !weights.is_empty()
             && (weights.len() != urls.len()
                 || weights.iter().any(|weight| !(1..=100).contains(weight)))
@@ -398,6 +405,26 @@ mod tests {
                 .unwrap_err(),
             NO_ADDRESS
         );
+    }
+
+    #[test]
+    fn network_relays_refuse_equivalent_urls() {
+        let variants = [
+            "https://relay.example",
+            "https://relay.example/",
+            "https://relay.example:443",
+        ];
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            let urls = [variants[a].to_owned(), variants[b].to_owned()];
+            assert_eq!(NetworkRelays::new(&urls, &[]).unwrap_err(), RELAY_TWICE);
+            assert_eq!(NetworkRelays::unpinned(&urls).unwrap_err(), RELAY_TWICE);
+        }
+        let urls = [
+            "https://relay.example".to_owned(),
+            "https://fallback.example".to_owned(),
+        ];
+        assert!(NetworkRelays::new(&urls, &[]).is_ok());
+        assert!(NetworkRelays::unpinned(&urls).is_ok());
     }
 
     #[test]
