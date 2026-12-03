@@ -13,10 +13,11 @@ use std::{
 
 /// The maximum regular log file size before the daemon truncates it.
 pub const LOG_MAX_BYTES: u64 = 1 << 20;
-/// A quoted text value or an unsigned number in a log line.
+/// A quoted text value, unsigned number or boolean in a log line.
 pub enum Field<'a> {
     Text(&'a str),
     Number(u64),
+    Bool(bool),
 }
 
 /// Formats whole seconds since the Unix epoch as a UTC timestamp.
@@ -49,6 +50,9 @@ pub fn line(secs: u64, source: &str, event: &str, fields: &[(&str, Field)]) -> S
         match value {
             Field::Text(value) => {
                 let _ = write!(text, " {key}={value:?}");
+            }
+            Field::Bool(value) => {
+                let _ = write!(text, " {key}={value}");
             }
             Field::Number(value) => {
                 let _ = write!(text, " {key}={value}");

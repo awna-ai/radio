@@ -66,6 +66,10 @@ install logic every app calls with the `radio` binary it bundles (D6, D9):
    the daemon will ever run for that app.
 6. `--rooms` names an older rooms store to bring in, once per path.
 
+A turned-off service (disabled in launchd, masked in systemd) is never started or upgraded by an
+install: a first install still places the files, the rest change nothing, and the answer says it is
+off. A failed query installs as before.
+
 Exit codes and what each case prints are in the README, *For app developers* → *Install it*. `radio uninstall --app
 <name>` removes a client; the last one out stops the daemon and removes the agent, the binaries,
 `install.json`, `install.lock`, and the socket and its lock (only when no daemon still holds that lock,

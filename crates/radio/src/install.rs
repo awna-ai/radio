@@ -218,6 +218,8 @@ pub enum RoomsOutcome {
 pub struct InstallOutcome {
     /// Whether the daemon was installed, upgraded or kept.
     pub installed: Installed,
+    /// The service manager has turned Radio off, so it was not started or upgraded.
+    pub off: bool,
     /// The import result, when a source store was supplied.
     pub rooms: Option<RoomsOutcome>,
     /// An invalid install record required a fresh installation.
@@ -772,33 +774,33 @@ impl Installer<'_> {
             "unknown"
         };
         match &result {
-            Ok(outcome) => match &outcome.installed {
-                Installed::Fresh { version } => append(
-                    &self.paths.log,
-                    "install",
-                    "installed",
-                    &[("version", Field::Text(version)), ("app", Field::Text(app))],
-                ),
-                Installed::Upgraded { from, to } => append(
-                    &self.paths.log,
-                    "install",
-                    "upgraded",
-                    &[
-                        ("from", Field::Text(from)),
-                        ("to", Field::Text(to)),
-                        ("app", Field::Text(app)),
-                    ],
-                ),
-                Installed::Kept { installed } => append(
-                    &self.paths.log,
-                    "install",
-                    "kept",
-                    &[
-                        ("installed", Field::Text(installed)),
-                        ("app", Field::Text(app)),
-                    ],
-                ),
-            },
+            Ok(outcome) => {
+                let (event, mut fields) = match &outcome.installed {
+                    Installed::Fresh { version } => (
+                        "installed",
+                        vec![("version", Field::Text(version)), ("app", Field::Text(app))],
+                    ),
+                    Installed::Upgraded { from, to } => (
+                        "upgraded",
+                        vec![
+                            ("from", Field::Text(from)),
+                            ("to", Field::Text(to)),
+                            ("app", Field::Text(app)),
+                        ],
+                    ),
+                    Installed::Kept { installed } => (
+                        "kept",
+                        vec![
+                            ("installed", Field::Text(installed)),
+                            ("app", Field::Text(app)),
+                        ],
+                    ),
+                };
+                if outcome.off {
+                    fields.push(("off", Field::Bool(true)));
+                }
+                append(&self.paths.log, "install", event, &fields);
+            }
             Err(failure) => append(
                 &self.paths.log,
                 "install",
@@ -852,6 +854,7 @@ impl Installer<'_> {
                 "the installed Radio is newer than this copy and its binary is missing or changed",
             ));
         }
+        let mut off = false;
         let installed = match read.record.filter(|_| !read.binary_changed) {
             None => {
                 match fs::read_dir(&self.paths.binaries) {
@@ -892,12 +895,13 @@ impl Installer<'_> {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
                     Err(_) => return Err(Failure::new(1, FILES)),
                 };
+                off = self.manager.disabled(LABEL).unwrap_or(false);
                 let result = self
                     .place_binary(&self.source, &self.version)
                     .and_then(|sha| {
                         self.write_agent(&self.version)?;
                         self.create_log()?;
-                        self.restart(&self.version)
+                        (off || self.restart(&self.version))
                             .then_some(sha)
                             .ok_or(FRESH_FAILED.into())
                     });
@@ -919,7 +923,10 @@ impl Installer<'_> {
                 }
             }
             Some(record) if parse_version(&record.version).is_some_and(|old| old >= version) => {
-                if !self.wait_hello(&record.version) {
+                if !self.wait_hello(&record.version) && {
+                    off = self.manager.disabled(LABEL).unwrap_or(false);
+                    !off
+                } {
                     let started = match self.manager.state(LABEL) {
                         Ok(awna_launch::State::Running { .. } | awna_launch::State::Idle) => {
                             let _ = self.manager.restart(LABEL);
@@ -937,6 +944,16 @@ impl Installer<'_> {
                         return Err(Failure::new(1, QUIET));
                     }
                 }
+                Installed::Kept {
+                    installed: record.version,
+                }
+            }
+            Some(record)
+                if {
+                    off = self.manager.disabled(LABEL).unwrap_or(false);
+                    off
+                } =>
+            {
                 Installed::Kept {
                     installed: record.version,
                 }
@@ -1068,6 +1085,7 @@ impl Installer<'_> {
         });
         Ok(InstallOutcome {
             installed,
+            off,
             rooms,
             record_unreadable: read.record_unreadable,
             binary_changed: read.binary_changed,

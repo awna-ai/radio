@@ -31,6 +31,7 @@ type BootstrapCallback = Arc<dyn Fn() + Send + Sync>;
 struct State {
     loaded: Option<PathBuf>,
     service_state: Option<Result<ServiceState, ManagerError>>,
+    disabled: Option<Result<bool, ManagerError>>,
     on_bootstrap: BTreeMap<String, BootstrapCallback>,
     calls: Vec<Vec<String>>,
     fail_bootstrap: BTreeSet<String>,
@@ -105,8 +106,14 @@ impl Manager for Fake {
             ServiceState::NotLoaded
         })
     }
-    fn disabled(&self, _: &str) -> Result<bool, ManagerError> {
-        panic!("the installer must not query disabled state yet")
+    fn disabled(&self, label: &str) -> Result<bool, ManagerError> {
+        self.record(&["disabled", label]);
+        self.state
+            .lock()
+            .unwrap()
+            .disabled
+            .clone()
+            .unwrap_or(Ok(false))
     }
     fn unload(&self, label: &str) -> Result<bool, ManagerError> {
         self.record(&["unload", label]);
@@ -671,6 +678,7 @@ fn an_idle_loaded_daemon_is_restarted() {
         f.calls(),
         vec![
             vec!["session_ok".to_owned()],
+            vec!["disabled".to_owned(), LABEL.to_owned()],
             vec!["state".to_owned(), LABEL.to_owned()],
             vec!["restart".to_owned(), LABEL.to_owned()],
         ]
@@ -700,6 +708,7 @@ fn a_manager_state_error_keeps_the_fixed_quiet_answer() {
         f.calls(),
         vec![
             vec!["session_ok".to_owned()],
+            vec!["disabled".to_owned(), LABEL.to_owned()],
             vec!["state".to_owned(), LABEL.to_owned()],
         ]
     );
@@ -2453,4 +2462,175 @@ fn a_launchd_install_with_an_unwritable_path_touches_nothing() {
     assert!(!installer.paths.record.exists());
     assert!(!installer.paths.agent.exists());
     assert!(!installer.paths.lock.exists());
+}
+
+#[test]
+fn a_turned_off_first_install_places_files_without_starting() {
+    let f = Fixture::new();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = f.install("1.0.0", "kiteapp");
+    assert!(f.calls().iter().all(|call| call[0] != "load"));
+    assert!(out.off);
+    assert_eq!(
+        out.installed,
+        Installed::Fresh {
+            version: "1.0.0".into()
+        }
+    );
+    let p = f.paths();
+    assert_eq!(fs::read(p.binary("1.0.0")).unwrap(), b"radio 1.0.0");
+    assert_eq!(
+        fs::read_to_string(&p.agent).unwrap(),
+        agent_text(&p.binary("1.0.0"), &p.log, Platform::Launchd).unwrap()
+    );
+    assert_eq!(mode(&p.log), 0o600);
+    assert_eq!(f.record()["version"], "1.0.0");
+    assert!(p.clients.join("kiteapp.json").is_file());
+    assert_eq!(
+        f.calls()
+            .iter()
+            .filter(|call| call[0] == "disabled")
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.last_log_line(),
+        "install installed version=\"1.0.0\" app=\"kiteapp\" off=true"
+    );
+}
+
+#[test]
+fn a_turned_off_upgrade_replaces_nothing() {
+    let f = Fixture::new();
+    f.install("1.0.0", "kiteapp");
+    let p = f.paths();
+    let record = fs::read(&p.record).unwrap();
+    let unit = fs::read(&p.agent).unwrap();
+    let old_binary = fs::read(p.binary("1.0.0")).unwrap();
+    let snapshot = p.state.join("rooms.db.before-upgrade");
+    fs::write(&snapshot, b"untouched snapshot").unwrap();
+    let older = p.binaries.join("0.9.0");
+    fs::create_dir(&older).unwrap();
+    f.clear_calls();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = f.install("2.0.0", "gardenapp");
+    assert!(
+        f.calls()
+            .iter()
+            .all(|call| !matches!(call[0].as_str(), "unload" | "load"))
+    );
+    assert_eq!(
+        out.installed,
+        Installed::Kept {
+            installed: "1.0.0".into()
+        }
+    );
+    assert!(out.off);
+    assert!(!p.binaries.join("2.0.0").exists());
+    assert_eq!(fs::read(&p.record).unwrap(), record);
+    assert_eq!(fs::read(&p.agent).unwrap(), unit);
+    assert_eq!(fs::read(p.binary("1.0.0")).unwrap(), old_binary);
+    assert_eq!(fs::read(snapshot).unwrap(), b"untouched snapshot");
+    assert!(older.is_dir());
+    assert!(p.clients.join("gardenapp.json").is_file());
+    assert_eq!(
+        f.calls(),
+        vec![
+            vec!["session_ok".to_owned()],
+            vec!["disabled".to_owned(), LABEL.to_owned()]
+        ]
+    );
+    assert_eq!(
+        f.last_log_line(),
+        "install kept installed=\"1.0.0\" app=\"gardenapp\" off=true"
+    );
+}
+
+#[test]
+fn a_turned_off_quiet_daemon_is_not_restarted() {
+    let f = Fixture::new();
+    f.install("1.0.0", "kiteapp");
+    f.clear_calls();
+    f.quiet(&["1.0.0"]);
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = f.install("1.0.0", "gardenapp");
+    assert!(
+        f.calls()
+            .iter()
+            .all(|call| !matches!(call[0].as_str(), "restart" | "load"))
+    );
+    assert_eq!(
+        out.installed,
+        Installed::Kept {
+            installed: "1.0.0".into()
+        }
+    );
+    assert!(out.off);
+    assert_eq!(
+        f.calls(),
+        vec![
+            vec!["session_ok".to_owned()],
+            vec!["disabled".to_owned(), LABEL.to_owned()]
+        ]
+    );
+    assert!(f.paths().clients.join("gardenapp.json").is_file());
+    assert_eq!(
+        f.last_log_line(),
+        "install kept installed=\"1.0.0\" app=\"gardenapp\" off=true"
+    );
+}
+
+#[test]
+fn an_answering_daemon_is_kept_without_asking_disabled() {
+    let f = Fixture::new();
+    f.install("1.0.0", "kiteapp");
+    f.clear_calls();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = f.install("1.0.0", "gardenapp");
+    assert_eq!(
+        out.installed,
+        Installed::Kept {
+            installed: "1.0.0".into()
+        }
+    );
+    assert!(!out.off);
+    assert_eq!(f.calls(), vec![vec!["session_ok".to_owned()]]);
+}
+
+#[test]
+fn a_failed_disabled_query_installs_as_before() {
+    let f = Fixture::new();
+    f.install("1.0.0", "kiteapp");
+    f.clear_calls();
+    f.fake.state.lock().unwrap().disabled = Some(Err(ManagerError::Failed {
+        verb: "print-disabled",
+        code: Some(1),
+        stderr: "private manager output".into(),
+    }));
+    let out = f.install("2.0.0", "gardenapp");
+    assert_eq!(
+        out.installed,
+        Installed::Upgraded {
+            from: "1.0.0".into(),
+            to: "2.0.0".into()
+        }
+    );
+    assert!(!out.off);
+    assert_installed(&f, "2.0.0");
+    assert_eq!(
+        f.calls()
+            .iter()
+            .filter(|call| call[0] == "disabled")
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.last_log_line(),
+        "install upgraded from=\"1.0.0\" to=\"2.0.0\" app=\"gardenapp\""
+    );
+    assert!(
+        !fs::read_to_string(f.paths().log)
+            .unwrap()
+            .contains("private manager output")
+    );
 }

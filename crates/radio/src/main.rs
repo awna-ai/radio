@@ -123,6 +123,9 @@ fn print_install(outcome: install::InstallOutcome, app: &str) -> Result<(), (i32
             println!("radio {installed} is already installed; {app} is now a client");
         }
     }
+    if outcome.off {
+        println!("radio is turned off on this computer, so it was not started or upgraded");
+    }
     match outcome.rooms {
         Some(RoomsOutcome::Imported(report)) => println!(
             "rooms imported: {} added, {} merged, {} messages, {} status lines, {} skipped",

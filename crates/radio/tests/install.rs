@@ -63,6 +63,12 @@ case "$1" in
         live || exit 1
         printf '\tstate = running\n\tpid = %s\n' "$(cat "$pidfile")"
         ;;
+    print-disabled)
+        [ "$#" -eq 2 ] && domain "$2" || exit 64
+        if [ -f "$HOME/turned-off" ]; then
+            printf '\t"ai.awna.radio" => disabled\n'
+        fi
+        ;;
     bootout)
         [ "$#" -eq 2 ] && target "$2" || exit 64
         stop
@@ -110,7 +116,9 @@ start() {
 case "$*" in
     '--user show-environment'|'--user daemon-reload') exit 0 ;;
     '--user show ai.awna.radio.service --property=LoadState,ActiveState,MainPID,UnitFileState')
-        if live; then
+        if [ -f "$HOME/turned-off" ]; then
+            printf 'LoadState=masked\nActiveState=inactive\nMainPID=0\nUnitFileState=masked\n'
+        elif live; then
             printf 'LoadState=loaded\nActiveState=active\nMainPID=%s\nUnitFileState=enabled\n' "$(cat "$pidfile")"
         else
             printf 'LoadState=not-found\nActiveState=inactive\nMainPID=0\nUnitFileState=disabled\n'
@@ -687,4 +695,32 @@ fn status_never_resolves_or_runs_launchctl() {
     }
     assert!(!f.state().exists());
     assert!(!f.service_log().exists());
+}
+
+#[test]
+fn a_turned_off_install_prints_the_usual_line_and_explanation() {
+    let f = Fixture::new();
+    fs::write(f.home.join("turned-off"), b"").unwrap();
+    let off = "radio is turned off on this computer, so it was not started or upgraded\n";
+    assert_output(
+        &f.install("kiteapp"),
+        0,
+        &format!("radio {VERSION} installed for kiteapp\n{off}"),
+        "",
+    );
+    assert_output(
+        &f.install("gardenapp"),
+        0,
+        &format!("radio {VERSION} is already installed; gardenapp is now a client\n{off}"),
+        "",
+    );
+    assert!(f.pid().is_none());
+    assert!(f.agent().is_file());
+    assert!(f.state().join("clients/gardenapp.json").is_file());
+    assert!(
+        !fs::read_to_string(f.service_log())
+            .unwrap()
+            .lines()
+            .any(changes_service)
+    );
 }
