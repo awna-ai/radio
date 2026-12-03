@@ -312,66 +312,44 @@ pub fn account_home() -> Option<PathBuf> {
     }
 }
 
-fn xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+fn agent_unit(binary: &str, log: &Path) -> awna_launch::Unit {
+    let mut unit = awna_launch::Unit::new(
+        LABEL,
+        vec![binary.into(), "serve".into()],
+        awna_launch::Run::KeepAlive,
+    );
+    unit.logs = awna_launch::Logs::both(log);
+    unit.kind = Some(awna_launch::Kind::Background);
+    unit.umask = Some(0o077);
+    unit
 }
 
-/// Renders a user unit with binary and log paths.
-pub fn systemd_unit(binary: &Path, log: &Path) -> Result<String, String> {
-    let refuse = "the install path cannot be written into a systemd unit";
-    let plain = |path: &Path| {
-        path.to_str().is_some_and(|text| {
-            text.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'+')
-            })
-        })
+/// Renders the service file, refusing paths the selected platform cannot hold.
+pub fn agent_text(binary: &Path, log: &Path, platform: Platform) -> Result<String, String> {
+    let (kit_platform, refuse) = match platform {
+        Platform::Launchd => (
+            awna_launch::Platform::MacOs,
+            "the install path cannot be written into a launch agent",
+        ),
+        Platform::Systemd => (
+            awna_launch::Platform::Linux,
+            "the install path cannot be written into a systemd unit",
+        ),
     };
-    if !plain(binary) || !plain(log) {
-        return Err(refuse.into());
+    if platform == Platform::Systemd {
+        let plain = |path: &Path| {
+            path.to_str().is_some_and(|text| {
+                text.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'+')
+                })
+            })
+        };
+        if !plain(binary) || !plain(log) {
+            return Err(refuse.into());
+        }
     }
     let binary = binary.to_str().ok_or(refuse)?;
-    let log = log.to_str().ok_or(refuse)?;
-    Ok(format!(
-        "[Unit]\nDescription=Radio\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStart={binary} serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n"
-    ))
-}
-
-/// Renders the launch agent plist with escaped binary and log paths.
-pub fn plist(binary: &Path, log: &Path) -> String {
-    let binary = xml(&binary.to_string_lossy());
-    let log = xml(&log.to_string_lossy());
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>ai.awna.radio</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>{binary}</string>
-		<string>serve</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
-	<key>ProcessType</key>
-	<string>Background</string>
-	<key>Umask</key>
-	<integer>63</integer>
-	<key>StandardOutPath</key>
-	<string>{log}</string>
-	<key>StandardErrorPath</key>
-	<string>{log}</string>
-</dict>
-</plist>
-"#
-    )
+    awna_launch::render(&agent_unit(binary, log), kit_platform).map_err(|_| refuse.into())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -839,11 +817,12 @@ impl Installer<'_> {
         let handler = validate(args, &self.paths, self.uid)?;
         let version = parse_version(&self.version)
             .ok_or_else(|| Failure::new(1, "this build has no valid version"))?;
-        if self.paths.platform == Platform::Systemd {
-            systemd_unit(&self.paths.binary(&self.version), &self.paths.log).map_err(|_| {
-                Failure::new(2, "the install path cannot be written into a systemd unit")
-            })?;
-        }
+        agent_text(
+            &self.paths.binary(&self.version),
+            &self.paths.log,
+            self.paths.platform,
+        )
+        .map_err(|message| Failure::new(2, &message))?;
         let (command_failed, no_session) = match self.paths.platform {
             Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),
             Platform::Systemd => (
@@ -1166,10 +1145,7 @@ impl Installer<'_> {
             .agent
             .with_file_name(format!(".{name}.{}.tmp", std::process::id()));
         let binary = self.paths.binary(version);
-        let text = match self.paths.platform {
-            Platform::Launchd => plist(&binary, &self.paths.log),
-            Platform::Systemd => systemd_unit(&binary, &self.paths.log).map_err(|_| FILES)?,
-        };
+        let text = agent_text(&binary, &self.paths.log, self.paths.platform).map_err(|_| FILES)?;
         atomic_write(&self.paths.agent, &temp, text.as_bytes(), 0o644)
     }
 

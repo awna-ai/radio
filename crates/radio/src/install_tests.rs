@@ -137,7 +137,7 @@ impl Manager for Fake {
                 .lines()
                 .find_map(|line| line.strip_prefix("StandardOutput=append:"))
                 .unwrap();
-            plist(Path::new(binary), Path::new(log))
+            agent_text(Path::new(binary), Path::new(log), Platform::Launchd).unwrap()
         } else {
             text
         };
@@ -507,7 +507,12 @@ fn rollback_case(bootstrap: bool, quiet: bool, rollback_fails: bool) {
     assert!(!f.paths().binary("2.0.0").parent().unwrap().exists());
     assert_eq!(
         fs::read_to_string(f.paths().agent).unwrap(),
-        plist(&f.paths().binary("1.0.0"), &f.paths().log)
+        agent_text(
+            &f.paths().binary("1.0.0"),
+            &f.paths().log,
+            Platform::Launchd
+        )
+        .unwrap()
     );
     if !rollback_fails {
         assert_installed(&f, "1.0.0");
@@ -569,7 +574,7 @@ fn a_fresh_install_places_writes_and_starts() {
     );
     assert_eq!(
         fs::read_to_string(&p.agent).unwrap(),
-        plist(&p.binary("1.0.0"), &p.log)
+        agent_text(&p.binary("1.0.0"), &p.log, Platform::Launchd).unwrap()
     );
     let client: Value =
         serde_json::from_slice(&fs::read(p.clients.join("kiteapp.json")).unwrap()).unwrap();
@@ -1175,7 +1180,7 @@ fn plist_escapes_xml_and_lints() {
     let f = Fixture::new();
     let binary = f.home.join("a&<>'\"/radio");
     let log = f.home.join("a&log");
-    let text = plist(&binary, &log);
+    let text = agent_text(&binary, &log, Platform::Launchd).unwrap();
     assert!(text.contains("a&amp;&lt;&gt;&apos;&quot;/radio"));
     assert!(text.contains("a&amp;log"));
     assert!(text.contains("\t<integer>63</integer>"));
@@ -2024,19 +2029,49 @@ fn a_failed_install_logs_the_valid_app() {
 }
 
 #[test]
-fn systemd_unit_renders_binary_and_log() {
+fn the_agent_text_is_the_kits_rendering_of_radios_unit() {
+    let binary = Path::new("/home/wren/radio");
+    let log = Path::new("/home/wren/radio.log");
+    let expected = awna_launch::Unit {
+        label: LABEL.into(),
+        argv: vec![binary.to_str().unwrap().into(), "serve".into()],
+        run: awna_launch::Run::KeepAlive,
+        logs: awna_launch::Logs::both(log),
+        env: BTreeMap::new(),
+        workdir: None,
+        nice: None,
+        low_io: false,
+        kind: Some(awna_launch::Kind::Background),
+        umask: Some(0o077),
+        exit_timeout: None,
+    };
+    for (platform, kit_platform) in [
+        (Platform::Launchd, awna_launch::Platform::MacOs),
+        (Platform::Systemd, awna_launch::Platform::Linux),
+    ] {
+        assert_eq!(
+            agent_text(binary, log, platform).unwrap(),
+            awna_launch::render(&expected, kit_platform).unwrap(),
+            "{platform:?}",
+        );
+    }
+}
+
+#[test]
+fn agent_text_renders_the_systemd_unit() {
     assert_eq!(
-        systemd_unit(
+        agent_text(
             Path::new("/home/wren/.local/libexec/radio/1.2.3/radio"),
             Path::new("/home/wren/.local/state/radio/radio.log"),
+            Platform::Systemd,
         )
         .unwrap(),
-        "[Unit]\nDescription=Radio\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStart=/home/wren/.local/libexec/radio/1.2.3/radio serve\nRestart=always\nRestartSec=1\nUMask=0077\nStandardOutput=append:/home/wren/.local/state/radio/radio.log\nStandardError=append:/home/wren/.local/state/radio/radio.log\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=ai.awna.radio\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\nExecStart=/home/wren/.local/libexec/radio/1.2.3/radio serve\nRestart=always\nRestartSec=1\nStandardOutput=append:/home/wren/.local/state/radio/radio.log\nStandardError=append:/home/wren/.local/state/radio/radio.log\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
     );
 }
 
 #[test]
-fn systemd_unit_refuses_paths_it_cannot_hold() {
+fn agent_text_refuses_paths_a_systemd_unit_cannot_hold() {
     let plain = Path::new("/home/wren/radio");
     let non_utf8 = PathBuf::from(OsString::from_vec(b"/home/wren/\xff".to_vec()));
     let refusal = "the install path cannot be written into a systemd unit";
@@ -2046,15 +2081,40 @@ fn systemd_unit_refuses_paths_it_cannot_hold() {
         ));
         let allowed = byte.is_ascii_alphanumeric() || b"/._-+".contains(&byte);
         for (binary, log) in [(path.as_path(), plain), (plain, path.as_path())] {
-            let result = systemd_unit(binary, log);
+            let result = agent_text(binary, log, Platform::Systemd);
             assert_eq!(result.is_ok(), allowed, "byte {byte}");
             assert_eq!(result.err().as_deref(), (!allowed).then_some(refusal));
         }
     }
     for (binary, log) in [(non_utf8.as_path(), plain), (plain, non_utf8.as_path())] {
-        assert_eq!(systemd_unit(binary, log).unwrap_err(), refusal);
+        assert_eq!(
+            agent_text(binary, log, Platform::Systemd).unwrap_err(),
+            refusal
+        );
     }
-    assert!(systemd_unit(Path::new("/A-Z_a.z+0/1"), plain).is_ok());
+    assert!(agent_text(Path::new("/A-Z_a.z+0/1"), plain, Platform::Systemd).is_ok());
+}
+
+#[test]
+fn agent_text_refuses_paths_a_launch_agent_cannot_hold() {
+    let plain = Path::new("/home/wren/radio");
+    let refusal = "the install path cannot be written into a launch agent";
+    for path in [
+        PathBuf::from("/home/wren/a\nb"),
+        PathBuf::from("/home/wren/a\u{7f}b"),
+        PathBuf::from(OsString::from_vec(b"/home/wren/\xff".to_vec())),
+    ] {
+        for (binary, log) in [(path.as_path(), plain), (plain, path.as_path())] {
+            assert_eq!(
+                agent_text(binary, log, Platform::Launchd).unwrap_err(),
+                refusal
+            );
+        }
+    }
+    let escaped = Path::new("/home/wren/a&<>'\" b");
+    for (binary, log) in [(escaped, plain), (plain, escaped)] {
+        assert!(agent_text(binary, log, Platform::Launchd).is_ok());
+    }
 }
 
 #[test]
@@ -2217,7 +2277,7 @@ fn systemd_fresh_install_writes_the_unit() {
     ));
     assert_eq!(
         fs::read_to_string(&p.agent).unwrap(),
-        systemd_unit(&p.binary("1.2.3"), &p.log).unwrap()
+        agent_text(&p.binary("1.2.3"), &p.log, Platform::Systemd).unwrap()
     );
     assert_eq!(mode(&p.agent), 0o644);
     assert!(!stale.exists());
@@ -2289,7 +2349,12 @@ fn systemd_install_with_folder_link(name: &str, target_mode: Option<u32>, allowe
         };
         assert_eq!(
             fs::read_to_string(target.join(suffix).join(UNIT)).unwrap(),
-            systemd_unit(&installer.paths.binary("1.2.3"), &installer.paths.log).unwrap()
+            agent_text(
+                &installer.paths.binary("1.2.3"),
+                &installer.paths.log,
+                Platform::Systemd
+            )
+            .unwrap()
         );
     } else {
         error(result, 1, FILES);
@@ -2369,4 +2434,23 @@ fn systemd_install_refuses_a_space_before_copying() {
         "the install path cannot be written into a systemd unit",
     );
     assert!(!installer.paths.binaries.exists());
+}
+
+#[test]
+fn a_launchd_install_with_an_unwritable_path_touches_nothing() {
+    let mut f = Fixture::new();
+    let home = f.home.with_extension("wren\nhome");
+    fs::rename(&f.home, &home).unwrap();
+    f.home = home;
+    let mut installer = f.installer("1.2.3");
+    installer.paths = Paths::for_platform(&f.home, Platform::Launchd).unwrap();
+    error(
+        installer.install(&f.args("kiteapp"), 1),
+        2,
+        "the install path cannot be written into a launch agent",
+    );
+    assert!(!installer.paths.binaries.exists());
+    assert!(!installer.paths.record.exists());
+    assert!(!installer.paths.agent.exists());
+    assert!(!installer.paths.lock.exists());
 }
