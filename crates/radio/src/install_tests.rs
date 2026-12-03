@@ -2518,6 +2518,45 @@ fn a_turned_off_first_install_keeps_older_version_folders() {
 }
 
 #[test]
+fn a_turned_off_first_install_beside_a_loaded_daemon_can_be_turned_on_later() {
+    let f = Fixture::new();
+    f.install("0.9.0", "kiteapp");
+    let p = f.paths();
+    fs::write(&p.record, b"damaged record").unwrap();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.disabled = Some(Ok(true));
+        state.calls.clear();
+    }
+    assert_eq!(f.fake.hello(&p.socket).as_deref(), Some("0.9.0"));
+    let out = f.install("1.0.0", "kiteapp");
+    assert_eq!(
+        out.installed,
+        Installed::Fresh {
+            version: "1.0.0".into()
+        }
+    );
+    assert!(out.off);
+    assert!(!p.record.exists());
+    assert!(
+        f.calls()
+            .iter()
+            .all(|call| !matches!(call[0].as_str(), "load" | "unload"))
+    );
+    f.fake.state.lock().unwrap().disabled = Some(Ok(false));
+    let out = f.install("1.0.0", "kiteapp");
+    assert_eq!(
+        out.installed,
+        Installed::Fresh {
+            version: "1.0.0".into()
+        }
+    );
+    assert!(!out.off);
+    assert_eq!(f.fake.state.lock().unwrap().loaded, Some(p.binary("1.0.0")));
+    assert_eq!(f.fake.hello(&p.socket).as_deref(), Some("1.0.0"));
+}
+
+#[test]
 fn a_turned_off_first_install_places_files_without_starting() {
     let f = Fixture::new();
     f.fake.state.lock().unwrap().disabled = Some(Ok(true));
@@ -2547,6 +2586,42 @@ fn a_turned_off_first_install_places_files_without_starting() {
         f.last_log_line(),
         "install installed version=\"1.0.0\" app=\"kiteapp\" off=true"
     );
+}
+
+#[test]
+fn a_turned_off_first_install_does_not_import_rooms() {
+    for had_store in [false, true] {
+        let f = Fixture::new();
+        let p = f.paths();
+        let source = f.home.join("old.db");
+        rusqlite::Connection::open(&source)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (2);
+                CREATE TABLE rooms (id TEXT, home TEXT, title TEXT, created REAL); INSERT INTO rooms VALUES ('porch','node-a','Porch',1);
+                CREATE TABLE messages (room TEXT, seq INTEGER, author_host TEXT, author_kind TEXT, author TEXT, body TEXT, sent_at REAL, delivered_at REAL, kind TEXT);
+                CREATE TABLE room_status (room TEXT, key TEXT, line TEXT, set_by_kind TEXT, set_by TEXT, set_at REAL, expires_at REAL);",
+            )
+            .unwrap();
+        if had_store {
+            fs::create_dir_all(&p.state).unwrap();
+            fs::copy(&source, &p.rooms).unwrap();
+        }
+        let before = fs::read(&p.rooms).ok();
+        f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+        let mut args = f.args("kiteapp");
+        args.rooms = Some(source);
+        let out = f.installer("1.0.0").install(&args, 1).unwrap();
+        assert_eq!(
+            out.rooms,
+            Some(RoomsOutcome::Failed(
+                "radio is turned off; install again after it is turned on".into()
+            ))
+        );
+        assert_eq!(fs::read(&p.rooms).ok(), before);
+        assert!(out.off);
+        assert!(matches!(out.installed, Installed::Fresh { .. }));
+    }
 }
 
 #[test]

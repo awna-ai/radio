@@ -855,7 +855,6 @@ impl Installer<'_> {
             ));
         }
         let mut off = false;
-        let mut held_upgrade = false;
         let installed = match read.record.filter(|_| !read.binary_changed) {
             None => {
                 match fs::read_dir(&self.paths.binaries) {
@@ -897,6 +896,8 @@ impl Installer<'_> {
                     Err(_) => return Err(Failure::new(1, FILES)),
                 };
                 off = self.manager.disabled(LABEL).unwrap_or(false);
+                let record_safe =
+                    !off || matches!(self.manager.state(LABEL), Ok(awna_launch::State::NotLoaded));
                 let result = self
                     .place_binary(&self.source, &self.version)
                     .and_then(|sha| {
@@ -916,7 +917,12 @@ impl Installer<'_> {
                     }
                 };
                 let record = self.new_record(args, now, sha256, None);
-                if write_json(&self.paths.record, &record).is_err() {
+                let recorded = if record_safe {
+                    write_json(&self.paths.record, &record).map_err(|_| FILES.to_owned())
+                } else {
+                    remove_file(&self.paths.record)
+                };
+                if recorded.is_err() {
                     self.clean_fresh(created, off)?;
                     return Err(Failure::new(1, FRESH_FAILED));
                 }
@@ -959,7 +965,6 @@ impl Installer<'_> {
                     off
                 } =>
             {
-                held_upgrade = true;
                 Installed::Kept {
                     installed: record.version,
                 }
@@ -1081,7 +1086,7 @@ impl Installer<'_> {
             },
         )?;
         let rooms = args.rooms.as_ref().map(|source| {
-            if held_upgrade {
+            if off {
                 return RoomsOutcome::Failed(
                     "radio is turned off; install again after it is turned on".into(),
                 );
