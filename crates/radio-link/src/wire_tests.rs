@@ -383,3 +383,22 @@ fn computer_answer_round_trips_and_refuses_unknown_fields() {
     extra["extra"] = json!(true);
     assert!(serde_json::from_value::<Answer>(extra).is_err());
 }
+
+#[test]
+fn work_together_requests_round_trip() {
+    let key = iroh::SecretKey::generate();
+    let record = crate::work_together::sign(
+        crate::work_together::WorkTogetherBody {
+            network: "a".repeat(64),
+            key: key.public().to_string(),
+            version: 1,
+            on: true,
+            members: "b".repeat(64),
+        },
+        &key,
+    );
+    let value = json!({"type": "work_together", "record": record});
+    let parsed = serde_json::from_value::<Request>(value.clone());
+    assert!(parsed.is_ok(), "{parsed:?}");
+    assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), value);
+}

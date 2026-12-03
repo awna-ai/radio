@@ -71,6 +71,9 @@ pub enum Request {
         id: String,
         sent: u64,
     },
+    WorkTogether {
+        record: crate::work_together::WorkTogetherRecord,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

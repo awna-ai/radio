@@ -607,7 +607,8 @@ impl Server {
             | Request::ComputerTrust { .. }) => {
                 return self.fleet_request(request, now);
             }
-            request @ (Request::NetworkList { .. }
+            request @ (Request::NetworkWorkTogetherSet { .. }
+            | Request::NetworkList { .. }
             | Request::NetworkScopeSet { .. }
             | Request::NetworkInit { .. }
             | Request::NetworkCodeCreate { .. }
@@ -1261,8 +1262,30 @@ impl Server {
         Ok(response)
     }
 
+    fn network_info(&self, row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo {
+        let work_together = row.scope == radio_link::fleet_db::Scope::Internal
+            && row.state == "member"
+            && self
+                .network_store(&row.id)
+                .and_then(|db| db.works_together().map_err(str::to_owned))
+                .unwrap_or(false);
+        radio_client::NetworkInfo {
+            id: row.id,
+            name: row.name,
+            scope: row.scope.as_str().into(),
+            state: row.state.into(),
+            work_together,
+            version: None,
+            founder: None,
+            admitters: None,
+            relays: None,
+            relay_weights: None,
+        }
+    }
+
     fn require_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
-        Ok(network_info(self.fleet_db()?.network(id)?))
+        let row = self.fleet_db()?.network(id)?;
+        Ok(self.network_info(row))
     }
 
     fn require_member_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
@@ -1281,20 +1304,48 @@ impl Server {
         if network.id != id {
             return Err("no such network".into());
         }
-        Ok(network_info(network))
+        Ok(self.network_info(network))
     }
 
     fn network_request(&mut self, request: Request, now: f64) -> Result<Response, String> {
         let (id, legacy) = match request {
+            Request::NetworkWorkTogetherSet { network, on } => {
+                let info = self.require_member_network(&network)?;
+                if info.scope == "personal" {
+                    return Err("the personal network never works together".into());
+                }
+                if info.scope == "external" {
+                    return Err("an external network never works together".into());
+                }
+                let pending = {
+                    let links = self
+                        .network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    links
+                        .node(&network)
+                        .map(|node| node.set_work_together(on, now))
+                        .transpose()?
+                };
+                let delivered = if let Some(pending) = pending {
+                    pending.wait()?
+                } else {
+                    let (mut db, key) = self.network_store_and_key(&network)?;
+                    db.set_work_together(&key, on, now)?;
+                    0
+                };
+                return Ok(Response {
+                    network: Some(self.require_network(&network)?),
+                    delivered: Some(delivered as u64),
+                    ..success()
+                });
+            }
             Request::NetworkList {} => {
                 return Ok(Response {
-                    networks: Some(
-                        self.fleet_db()?
-                            .networks()?
-                            .into_iter()
-                            .map(network_info)
-                            .collect(),
-                    ),
+                    networks: Some({
+                        let rows = self.fleet_db()?.networks()?;
+                        rows.into_iter().map(|row| self.network_info(row)).collect()
+                    }),
                     ..success()
                 });
             }
@@ -1304,10 +1355,9 @@ impl Server {
                 if scope == radio_link::fleet_db::Scope::Personal {
                     return Err("a network's scope is internal or external".into());
                 }
+                let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 return Ok(Response {
-                    network: Some(network_info(
-                        self.fleet_db()?.set_network_scope(&network, scope)?,
-                    )),
+                    network: Some(self.network_info(row)),
                     ..success()
                 });
             }
@@ -1430,6 +1480,8 @@ impl Server {
                         let _ = db.leave(&key, now);
                     }
                     self.fleet_db()?.leave_network(&network)?;
+                    let mut info = info;
+                    info.work_together = self.require_network(&network)?.work_together;
                     return Ok(Response {
                         network: Some(info),
                         delivered: Some(0),
@@ -1501,7 +1553,7 @@ impl Server {
                         (row, 0)
                     };
                     return Ok(Response {
-                        network: Some(info),
+                        network: Some(self.require_network(&network)?),
                         computer: Some(computer(row)),
                         delivered: Some(delivered as u64),
                         ..success()
@@ -1532,7 +1584,7 @@ impl Server {
             self.fleet_db()
                 .ok()
                 .and_then(|db| db.personal_network().ok().flatten())
-                .map(network_info)
+                .map(|row| self.network_info(row))
         };
         twin_answer(result, leaving, before, after)
     }
@@ -1706,11 +1758,10 @@ impl Server {
         let result = (|| {
             let mut store = FleetDb::open(&store_path)?;
             store.joined_network(&key.public(), &code, &answer, now)?;
-            let mut network = network_info(self.fleet_db()?.add_network(
-                id,
-                &answer.fleet.body.name,
-                Scope::Internal,
-            )?);
+            let row = self
+                .fleet_db()?
+                .add_network(id, &answer.fleet.body.name, Scope::Internal)?;
+            let mut network = self.network_info(row);
             network.version = Some(answer.fleet.body.version);
             network.founder = Some(answer.fleet.body.founder.clone());
             Ok(Response {
@@ -1789,7 +1840,8 @@ impl Server {
             made.extend([store_path.clone(), wal, shm, recovery_path.clone()]);
             let mut store = FleetDb::open(&store_path)?;
             let record = store.found_network(&key, &id, name, &recovery_path)?;
-            let mut network = network_info(self.fleet_db()?.add_network(&id, name, scope)?);
+            let row = self.fleet_db()?.add_network(&id, name, scope)?;
+            let mut network = self.network_info(row);
             network.version = Some(record.body.version);
             network.founder = Some(record.body.founder);
             Ok(Response {
@@ -2120,21 +2172,6 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
         )
     };
     (result == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(credentials.uid)
-}
-
-fn network_info(row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo {
-    radio_client::NetworkInfo {
-        id: row.id,
-        name: row.name,
-        scope: row.scope.as_str().into(),
-        state: row.state.into(),
-        work_together: row.work_together,
-        version: None,
-        founder: None,
-        admitters: None,
-        relays: None,
-        relay_weights: None,
-    }
 }
 
 /// A twin's answer: the old op's result, with the network it acted on.

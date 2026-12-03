@@ -3971,7 +3971,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5070,7 +5070,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5098,7 +5098,7 @@ fn schema_10_migrates_to_the_current_version() {
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn
-        .execute_batch("DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -6676,7 +6676,7 @@ fn known_relays_schema_fourteen_migrates_with_no_marks() {
         db.conn
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        15
+        16
     );
     assert!(db.known_relays().unwrap().is_empty());
 }
@@ -6748,4 +6748,146 @@ fn known_relays_gate_requires_exact_spelling_after_the_root_slash_rule() {
     db.mark_relay("https://a.example/x", 2.0).unwrap();
     assert_eq!(db.relay_gate(&["https://a.example/x".into()]), Ok(()));
     assert_eq!(db.relay_gate(&["https://a.example/x/".into()]), Err(crate::relay_gate::REFUSED));
+}
+
+
+#[test]
+fn set_work_together_signs_over_todays_members_and_resends_unchanged() {
+    use crate::work_together::members_hash;
+    let temp = Temp::new();
+    let (mut db, own) = network_store(&temp);
+    assert_eq!(db.network_members(), Ok(vec![own.public().to_string()]));
+    let (first, changed) = db.set_work_together(&own, true, 10.0).unwrap();
+    assert!(changed);
+    assert_eq!(first.verify(), Ok(()));
+    assert_eq!(first.body.network, "a".repeat(64));
+    assert_eq!(first.body.key, own.public().to_string());
+    assert_eq!(first.body.version, 10000);
+    assert_eq!(first.body.members, members_hash(&[own.public().to_string()]));
+    assert!(first.body.on);
+    assert_eq!(db.set_work_together(&own, true, 20.0), Ok((first.clone(), false)));
+    let peer = pending_network(&mut db, &own);
+    assert_eq!(db.network_members().unwrap().len(), 1);
+    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    let mut members = vec![own.public().to_string(), peer.public().to_string()];
+    members.sort();
+    assert_eq!(db.network_members(), Ok(members.clone()));
+    let (next, changed) = db.set_work_together(&own, true, 1.0).unwrap();
+    assert!(changed);
+    assert_eq!(next.body.version, 10001);
+    assert_eq!(next.body.members, members_hash(&members));
+    assert_ne!(next.body.members, first.body.members);
+    assert_eq!(db.set_work_together(&peer, false, 20.0), Err("that is not this computer's key"));
+    assert_eq!(temp.open().set_work_together(&own, true, 20.0), Ok((next, false)));
+    let other = Temp::new();
+    let mut personal = other.open();
+    personal.found(&own, "garden", &other.link()).unwrap();
+    assert_eq!(personal.network_members(), Err("not a network store"));
+    assert_eq!(personal.set_work_together(&own, true, 10.0), Err("not a network store"));
+}
+
+#[test]
+fn schema_sixteen_migrates_work_together_from_fifteen() {
+    let temp = Temp::new();
+    let db = temp.open();
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 16);
+    db.conn.execute_batch("DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 16);
+    assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM work_together", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn apply_work_together_takes_only_a_members_newer_record() {
+    use crate::work_together::{self, WorkTogetherBody};
+    let temp = Temp::new();
+    let (mut db, own) = network_store(&temp);
+    let peer = pending_network(&mut db, &own);
+    let body = WorkTogetherBody {
+        network: "a".repeat(64), key: peer.public().to_string(), version: 2,
+        on: true, members: "b".repeat(64),
+    };
+    let record = work_together::sign(body.clone(), &peer);
+    assert_eq!(db.apply_work_together(&record), Err("not a member"));
+    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    assert_eq!(db.apply_work_together(&record), Ok(true));
+    assert_eq!(db.apply_work_together(&record), Ok(false));
+    let mut older = body.clone();
+    older.version = 1;
+    older.on = false;
+    assert_eq!(db.apply_work_together(&work_together::sign(older, &peer)), Ok(false));
+    assert_eq!(load_work_together(&db.conn, &body.key).unwrap(), Some(record.clone()));
+    let mut newer = body.clone();
+    newer.version = 3;
+    newer.on = false;
+    let newer = work_together::sign(newer, &peer);
+    assert_eq!(db.apply_work_together(&newer), Ok(true));
+    assert_eq!(load_work_together(&db.conn, &body.key).unwrap(), Some(newer.clone()));
+    let mut wrong_network = body.clone();
+    wrong_network.network = "c".repeat(64);
+    assert_eq!(db.apply_work_together(&work_together::sign(wrong_network, &peer)), Err("not this network's record"));
+    let mut own_body = body.clone();
+    own_body.key = own.public().to_string();
+    assert_eq!(db.apply_work_together(&work_together::sign(own_body, &own)), Err("that is this computer's own record"));
+    let mut bad = record.clone();
+    bad.signature = "0".repeat(128);
+    assert_eq!(db.apply_work_together(&bad), Err("not a work together record"));
+    assert_eq!(load_work_together(&db.conn, &body.key).unwrap(), Some(newer));
+    db.block("cedar").unwrap();
+    assert_eq!(db.apply_work_together(&record), Err("not a member"));
+    let other = Temp::new();
+    assert_eq!(other.open().apply_work_together(&record), Err("not a network store"));
+}
+
+#[test]
+fn works_together_needs_every_member_on_over_todays_list() {
+    use crate::work_together::{self, WorkTogetherBody};
+    fn remote(db: &mut FleetDb, key: &iroh::SecretKey, on: bool, version: u64) {
+        let record = work_together::sign(WorkTogetherBody {
+            network: "a".repeat(64), key: key.public().to_string(), version, on,
+            members: work_together::members_hash(&db.network_members().unwrap()),
+        }, key);
+        assert_eq!(db.apply_work_together(&record), Ok(true));
+    }
+    let temp = Temp::new();
+    let (mut db, own) = network_store(&temp);
+    assert_eq!(db.works_together(), Ok(false));
+    db.set_work_together(&own, true, 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(true));
+    let peer = pending_network(&mut db, &own);
+    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    db.set_work_together(&own, false, 10.0).unwrap();
+    remote(&mut db, &peer, false, 1);
+    assert_eq!(db.works_together(), Ok(false));
+    db.set_work_together(&own, true, 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    remote(&mut db, &peer, true, 2);
+    assert_eq!(db.works_together(), Ok(true));
+    let third = iroh::SecretKey::generate();
+    let (code, _) = db.create_network_code(&own, None, None, None, 10.0).unwrap();
+    network_ask(&mut db, &own, &code, &third, "maple").unwrap();
+    db.admit_accept(&own, "maple", 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    remote(&mut db, &third, true, 1);
+    db.set_work_together(&own, true, 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    remote(&mut db, &peer, true, 3);
+    assert_eq!(db.works_together(), Ok(true));
+    db.remove(&own, "maple", 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    db.set_work_together(&own, true, 10.0).unwrap();
+    assert_eq!(db.works_together(), Ok(false));
+    remote(&mut db, &peer, true, 4);
+    assert_eq!(db.works_together(), Ok(true));
+    let stored = load_work_together(&db.conn, &peer.public().to_string()).unwrap().unwrap();
+    let mut bad = stored.clone();
+    bad.signature = "0".repeat(128);
+    store_work_together(&db.conn, &bad).unwrap();
+    assert_eq!(db.works_together(), Err(READ));
+    store_work_together(&db.conn, &stored).unwrap();
+    assert_eq!(db.works_together(), Ok(true));
+    let other = Temp::new();
+    assert_eq!(other.open().works_together(), Err("not a network store"));
 }

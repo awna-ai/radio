@@ -42,17 +42,23 @@ fn link_replay_major_one_contract() {
             value
         })
         .collect();
-    let (rooms, fixtures): (Vec<_>, Vec<_>) =
+    let (work_together, fixtures): (Vec<_>, Vec<_>) =
         fixtures.into_iter().zip(paths).partition(|(_, path)| {
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .split_once('-')
-                .is_some_and(|(number, _)| {
-                    matches!(number, "78" | "79" | "80" | "81" | "82" | "83" | "84")
-                })
+            matches!(
+                path.file_name().unwrap().to_str().unwrap(),
+                "88-network_work_together_set.json" | "89-network_work_together_set_refused.json"
+            )
         });
+    let (rooms, fixtures): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(_, path)| {
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split_once('-')
+            .is_some_and(|(number, _)| {
+                matches!(number, "78" | "79" | "80" | "81" | "82" | "83" | "84")
+            })
+    });
     let (network, legacy): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(fixture, _)| {
         fixture["request"]["op"]
             .as_str()
@@ -71,6 +77,9 @@ fn link_replay_major_one_contract() {
             name.to_owned()
         }
     });
+    for fixture in work_together {
+        replay_contract(vec![fixture]);
+    }
     replay_contract(rooms);
     replay_contract(legacy);
     replay_contract(network);
@@ -100,6 +109,21 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
             .dispatch(
                 serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
             )
+            .unwrap();
+        network_id = Some(answer.network.unwrap().id);
+    }
+    if let Some((fixture, path)) = fixtures.first()
+        && fixture["request"]["op"] == "network_work_together_set"
+    {
+        let scope = if path.file_name().unwrap() == "88-network_work_together_set.json" {
+            "internal"
+        } else {
+            "personal"
+        };
+        let answer = server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_init","name":"orchard","scope":scope
+            }))
             .unwrap();
         network_id = Some(answer.network.unwrap().id);
     }
@@ -169,6 +193,42 @@ fn room_network_contract_fixtures_in_process() {
         if request["network"] == "<network>" {
             request["network"] = Value::String(network.clone());
         }
+        let response = match server.dispatch(request) {
+            Ok(answer) => answer,
+            Err(error) => failure(error),
+        };
+        let actual = serde_json::to_value(response).unwrap();
+        if fixture["exact"] == true {
+            assert_eq!(fixture["response"], actual, "{name}");
+        } else {
+            assert!(
+                contained(&fixture["response"], &actual, ""),
+                "{name}: expected {} in {}",
+                fixture["response"],
+                actual
+            );
+        }
+    }
+}
+
+#[test]
+fn work_together_contract_fixtures_in_process() {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/v1"));
+    for (name, scope) in [
+        ("88-network_work_together_set.json", "internal"),
+        ("89-network_work_together_set_refused.json", "personal"),
+    ] {
+        let fixture = super::tests::Fixture::new();
+        let mut server = super::tests::room_network_server(&fixture);
+        let answer = server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_init","name":"orchard","scope":scope
+            }))
+            .unwrap();
+        let network = answer.network.unwrap().id;
+        let fixture: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        let mut request = fixture["request"].clone();
+        request["network"] = Value::String(network);
         let response = match server.dispatch(request) {
             Ok(answer) => answer,
             Err(error) => failure(error),

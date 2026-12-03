@@ -287,7 +287,7 @@ fn hello(g: &mut Gen) -> Hello {
     }
 }
 fn request(g: &mut Gen) -> Request {
-    match g.below(4) {
+    match g.below(5) {
         0 => {
             let node = key(g);
             Request::Computer {
@@ -305,6 +305,21 @@ fn request(g: &mut Gen) -> Request {
             }
         }
         2 => Request::Hello { hello: hello(g) },
+        3 => {
+            let node = key(g);
+            Request::WorkTogether {
+                record: radio_link::work_together::sign(
+                    radio_link::work_together::WorkTogetherBody {
+                        network: hex64(g),
+                        key: node.public().to_string(),
+                        version: 1 + g.below(i64::MAX as u64),
+                        on: g.chance(50),
+                        members: hex64(g),
+                    },
+                    &node,
+                ),
+            }
+        }
         _ => Request::App {
             to: text(g, 64),
             app: text(g, 64),

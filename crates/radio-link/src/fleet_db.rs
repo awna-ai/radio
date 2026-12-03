@@ -13,6 +13,7 @@ use crate::{
     relay_gate,
     topic::Announcement,
     wire,
+    work_together::{self, WorkTogetherBody, WorkTogetherRecord},
 };
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -31,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -230,6 +231,10 @@ ALTER TABLE membership_records_new RENAME TO membership_records;
 
 const SCHEMA_15: &str = "
 CREATE TABLE known_relays (url TEXT PRIMARY KEY, marked REAL NOT NULL) STRICT;
+";
+
+const SCHEMA_16: &str = "
+CREATE TABLE work_together (key TEXT PRIMARY KEY, version INTEGER NOT NULL, record TEXT NOT NULL);
 ";
 
 #[derive(Debug, Clone)]
@@ -1300,6 +1305,115 @@ impl FleetDb {
         computers.extend(removed);
         Ok(computers)
     }
+    pub fn network_members(&self) -> Result<Vec<String>, &'static str> {
+        work_together_members(&self.conn)
+    }
+
+    pub fn set_work_together(
+        &mut self,
+        key: &iroh::SecretKey,
+        on: bool,
+        now: f64,
+    ) -> Result<(WorkTogetherRecord, bool), &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let members = work_together_members(&tx)?;
+        let own = work_together_own_key(&tx)?;
+        if key.public().to_string() != own {
+            return Err("that is not this computer's key");
+        }
+        let members = work_together::members_hash(&members);
+        let previous = load_work_together(&tx, &own)?;
+        if let Some(record) = &previous
+            && record.body.on == on
+            && record.body.members == members
+        {
+            return Ok((record.clone(), false));
+        }
+        let version = previous
+            .map_or(0, |record| record.body.version)
+            .saturating_add(1)
+            .max((now * 1000.0).floor() as u64)
+            .max(1);
+        let record = work_together::sign(
+            WorkTogetherBody {
+                network: load_fleet(&tx)?.ok_or(READ)?.body.id,
+                key: own,
+                version,
+                on,
+                members,
+            },
+            key,
+        );
+        record.verify()?;
+        store_work_together(&tx, &record)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok((record, true))
+    }
+
+    pub fn apply_work_together(
+        &mut self,
+        record: &WorkTogetherRecord,
+    ) -> Result<bool, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if !network_store(&tx)? {
+            return Err("not a network store");
+        }
+        record.verify()?;
+        if record.body.network != load_fleet(&tx)?.ok_or(READ)?.body.id {
+            return Err("not this network's record");
+        }
+        if record.body.key == work_together_own_key(&tx)? {
+            return Err("that is this computer's own record");
+        }
+        let signer = fleet::public_key(&record.body.key).ok_or("not a member")?;
+        if tombstoned(&tx, &signer.to_string())?
+            || !find_computer(&tx, &signer.to_string())?
+                .is_some_and(|computer| computer.state == State::Accepted)
+        {
+            return Err("not a member");
+        }
+        if load_work_together(&tx, &record.body.key)?
+            .is_some_and(|previous| previous.body.version >= record.body.version)
+        {
+            return Ok(false);
+        }
+        store_work_together(&tx, record)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(true)
+    }
+
+    pub fn works_together(&self) -> Result<bool, &'static str> {
+        let members = self.network_members()?;
+        let hash = work_together::members_hash(&members);
+        for key in members {
+            if !load_work_together(&self.conn, &key)?
+                .is_some_and(|record| record.body.on && record.body.members == hash)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Lists accepted network members other than self, without addresses.
+    pub fn network_peers(&self, own: &iroh::EndpointId) -> Result<Vec<Recipient>, &'static str> {
+        if !network_store(&self.conn)? {
+            return Err("not a network store");
+        }
+        let own = own.to_string();
+        all_computers(&self.conn)?
+            .into_iter()
+            .filter(|computer| computer.state == State::Accepted && computer.key != own)
+            .map(|computer| Ok((fleet::public_key(&computer.key).ok_or(READ)?, vec![])))
+            .collect()
+    }
+
     /// Lists accepted network members other than self and the newcomer, without addresses.
     pub fn network_recipients(
         &self,
@@ -2625,6 +2739,59 @@ fn parse_computer_record(text: &str) -> Result<ComputerRecord, &'static str> {
     record.verify().map_err(|_| READ)?;
     Ok(record)
 }
+fn work_together_own_key(conn: &Connection) -> Result<String, &'static str> {
+    conn.query_row("SELECT own_key FROM local WHERE one = 1", [], |row| {
+        row.get(0)
+    })
+    .map_err(|_| READ)
+}
+
+fn work_together_members(conn: &Connection) -> Result<Vec<String>, &'static str> {
+    if !network_store(conn)? {
+        return Err("not a network store");
+    }
+    let mut keys: Vec<_> = all_computers(conn)?
+        .into_iter()
+        .filter(|computer| computer.state == State::Accepted)
+        .map(|computer| computer.key)
+        .collect();
+    keys.push(work_together_own_key(conn)?);
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+fn load_work_together(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<WorkTogetherRecord>, &'static str> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT record FROM work_together WHERE key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| READ)?;
+    text.map(|text| {
+        let record: WorkTogetherRecord = serde_json::from_str(&text).map_err(|_| READ)?;
+        record.verify().map_err(|_| READ)?;
+        if record.body.key != key || record.body.network != load_fleet(conn)?.ok_or(READ)?.body.id {
+            return Err(READ);
+        }
+        Ok(record)
+    })
+    .transpose()
+}
+
+fn store_work_together(conn: &Connection, record: &WorkTogetherRecord) -> Result<(), &'static str> {
+    conn.execute(
+        "INSERT INTO work_together (key, version, record) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET version = excluded.version, record = excluded.record",
+        params![record.body.key, i64::try_from(record.body.version).map_err(|_| WRITE)?, serde_json::to_string(record).map_err(|_| WRITE)?],
+    ).map_err(|_| WRITE)?;
+    Ok(())
+}
+
 fn load_computer_record(
     conn: &Connection,
     key: &str,
@@ -3601,7 +3768,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=14 => {}
+        3..=15 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3655,6 +3822,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 15 {
         tx.execute_batch(SCHEMA_15).map_err(|_| WRITE)?;
+    }
+    if version < 16 {
+        tx.execute_batch(SCHEMA_16).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

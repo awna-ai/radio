@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 23;
+pub const PROTOCOL_MINOR: u32 = 24;
 
-/// The ops major 1, minor 23 serves, in this order.
+/// The ops major 1, minor 24 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -74,6 +74,7 @@ pub const OPS: &[&str] = &[
     "network_relay_list",
     "network_relay_weight",
     "network_relay_known",
+    "network_work_together_set",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -400,6 +401,8 @@ pub enum Request {
     NetworkComputerTrust { network: String, computer: String },
     /// Removes a computer from the named network.
     NetworkComputerRemove { network: String, computer: String },
+    /// Signs and sends this computer's Work together choice for an internal member network.
+    NetworkWorkTogetherSet { network: String, on: bool },
 }
 
 /// A member identified by a kind and a name.
@@ -728,10 +731,11 @@ pub struct NetworkInfo {
     pub scope: String,
     /// `member` or `left`; clients treat an unknown state as not a member.
     pub state: String,
-    /// Whether every member of a private network other than personal turned Work together on.
-    /// A later minor will add the switch and use it for that network's send, message, keep and
-    /// apps' sections. False until then; always false for personal and external networks.
-    /// It never governs the personal network.
+    /// True only while this computer marks the network internal, it is a member, and every
+    /// accepted member, this computer included, has signed Work together on over today's
+    /// member list. Changing members turns it off until each signs again. Nothing is carried
+    /// on it yet; a later minor uses it for send, message, keep and apps' sections.
+    /// Always false for personal and external networks; it never governs the personal network.
     pub work_together: bool,
     /// The signed record's version, present for init, join, admitter changes and relay changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -832,12 +836,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 23);
+        assert_eq!(PROTOCOL_MINOR, 24);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 23);
+        assert_eq!(PROTOCOL_MINOR, 24);
         assert_eq!(
             &OPS[39..],
             &[
@@ -861,7 +865,8 @@ mod tests {
                 "network_relay_remove",
                 "network_relay_list",
                 "network_relay_weight",
-                "network_relay_known"
+                "network_relay_known",
+                "network_work_together_set"
             ]
         );
     }
@@ -916,7 +921,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 23);
+        assert_eq!(PROTOCOL_MINOR, 24);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -953,7 +958,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 23);
+        assert_eq!(PROTOCOL_MINOR, 24);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -981,7 +986,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 23);
+        assert_eq!(PROTOCOL_MINOR, 24);
         assert_eq!(
             &OPS[20..23],
             &[

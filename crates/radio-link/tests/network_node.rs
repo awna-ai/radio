@@ -644,3 +644,128 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
     drop(founder_node);
     runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
 }
+
+#[test]
+fn a_work_together_record_reaches_the_other_member_over_the_relay() {
+    use radio_link::membership::{self, NetworkJoinAnswer};
+    use std::time::Duration;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    {
+        let mut db = founder_store.db.lock().unwrap();
+        db.found_network(
+            &founder,
+            &network,
+            "garden",
+            &founder_store.dir.join("recovery.key"),
+        )
+        .unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        let consent = membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "orchard",
+            &[],
+        );
+        assert!(matches!(
+            db.admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap(),
+            NetworkJoinAnswer::Waiting
+        ));
+        db.admit_accept(&founder, "orchard", now).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = db
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("the member was not admitted");
+        };
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .joined_network(&member.public(), &code, &view, now)
+            .unwrap();
+    }
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let founder_node = Node::start_network(
+        founder,
+        std::slice::from_ref(&relay),
+        founder_store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    let member_node = Node::start_network(
+        member,
+        std::slice::from_ref(&relay),
+        member_store.db.clone(),
+        "orchard".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        bounded(founder_node.link().endpoint().online()).await;
+        bounded(member_node.link().endpoint().online()).await;
+        assert!(!founder_store.db.lock().unwrap().works_together().unwrap());
+        assert!(!member_store.db.lock().unwrap().works_together().unwrap());
+        for node in [&founder_node, &member_node] {
+            let pending = node.set_work_together(true, now).unwrap();
+            let delivered = bounded(tokio::task::spawn_blocking(move || pending.wait()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(delivered, 1);
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if founder_store.db.lock().unwrap().works_together().unwrap()
+                    && member_store.db.lock().unwrap().works_together().unwrap()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the members did not receive each other's work together records");
+    });
+    drop(member_node);
+    drop(founder_node);
+    runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}

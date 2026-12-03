@@ -1,0 +1,20 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_work_together_set",
+    "network": "<network>",
+    "on": true
+  },
+  "response": {
+    "ok": true,
+    "network": {
+      "id": "<string>",
+      "name": "orchard",
+      "scope": "internal",
+      "state": "member",
+      "work_together": true
+    },
+    "delivered": 0
+  },
+  "exact": false
+}

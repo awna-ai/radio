@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 23
+Protocol minor: 24
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -104,16 +104,17 @@ include the record's `version` and `founder`. The two admitter ops include `vers
 `admitters` (the list of computer keys), leaving `admitters` out of every other answer. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
 other network; `external` marks a network the person does not trust. `state` is `member` or `left`; a
-client treats an unknown state as not a member. `work_together` says
-whether every member of a private network other than personal has turned *Work together* on. A later
-minor will add the switch and use it for that network's `send`, `message`, `keep` and apps' sections.
-It is false until then, and always false for the personal network and an external one. It never
-governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
+client treats an unknown state as not a member. `work_together` is true only while this computer
+marks the network internal, it is a member, and every accepted member, this computer included,
+has signed a *Work together* record that is on over today's member list. Any change of members
+turns it off until each signs again. Nothing is carried on it yet; a later minor uses it for that
+network's `send`, `message`, `keep` and apps' sections. It is always false for the personal network
+and an external one, and it never governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
 non-personal member network in the index. A left network remains listed until forgotten.
 The code ops also serve non-personal networks through their own stores and keys, without
 starting an endpoint or making network traffic. The ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add`, `network_admitter_remove`,
-`network_relay_add`, `network_relay_remove` and `network_relay_weight`
+`network_relay_add`, `network_relay_remove`, `network_relay_weight` and `network_work_together_set`
 load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
 `the link key is open to others` or `the link key is damaged`.
@@ -121,8 +122,8 @@ load the network key and may answer `the link folder is not usable`, `the link k
 A network whose store is missing or is not a regular file answers `no such network`, without creating a store,
 except that leaving still succeeds when its store or key cannot be opened or its leave cannot be signed.
 `network_scope_set`, `network_code_create`, `network_code_revoke`, `network_admitter_add`,
-`network_admitter_remove`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`
-and a second `network_leave` refuse a left row with `that network was left`,
+`network_admitter_remove`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`,
+`network_work_together_set` and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 `network_relay_known` lists or changes marks on this computer without network membership.
 `network_join` with a valid `rn1.` code first checks that it names relay hints; otherwise it answers
@@ -231,6 +232,7 @@ Other phrases and refusal markings stay the same.
 | `network_computer_block` | `network`, `computer` | `network`, `computer` | Refuses a computer here only, as `computer_block` does |
 | `network_computer_trust` | `network`, `computer` | `network`, `computer` | Trusts an accepted computer's invitations, as `computer_trust` does |
 | `network_computer_remove` | `network`, `computer` | `network`, `delivered` | Removes a computer, following `computer_remove`'s rules |
+| `network_work_together_set` | `network`, `on` (bool) | `network`, `delivered` | Signs this computer's record for an internal member network with the network key, stores it and sends it over the network's running link to every other accepted member. `delivered` counts them; it is 0 with no running link. The same value over the same members re-sends the stored record. Refusals include `no such network`, `that network was left`, `the personal network never works together`, `an external network never works together`, the link key phrases listed with the code ops, and `the link stopped`. A background answer says `still telling the other computers; check network_computer_list later` |
 | `send` | `app`, `computer`, `name`, `file` | `size` | Sends one file to this app on one computer of the fleet, named by its name or id. The app must be registered (`the app is not registered`) and the link directory must be set (`the link is not set up`). Starts the link first; needs a link address here (`this computer has no link address`) and a valid daemon name (`this computer's name breaks the computer-name rule; restart Radio with --name`). `file` must be absolute (`the file must be an absolute path`), and `name` must be 1 to 128 bytes, each in `A-Z a-z 0-9 . _ -`, not starting with a dot (`not a file name`). A final link or a file that cannot be opened answers `the file could not be opened`; a non-regular file answers `not a regular file`; over 64 MiB answers `the file is larger than 64 MiB`. The computer lookup answers `not in a fleet`, `not a computer`, `no such computer` or `the computer was removed`; a computer not accepted here answers `the computer is not let in`, and one without addresses answers `no address is known for that computer`. A dial that fails answers `the computer could not be reached`; a missing or invalid answer answers `the computer did not answer`. A refusal answers `that app takes no files on that computer`, `a file with that name is already there`, `that computer is busy; try again`, `that app's folder on that computer is not usable`, `that computer could not write the file`, `that app's folder on that computer is full` or `that computer has no room for the file`. A source that grows, shrinks or becomes unreadable answers `the file changed while it was sent`. A stopped link answers `the link stopped`; the outer wait answers `the send did not finish in time`. Rare local faults answer `the fleet store is busy`, `fleet.db could not be read` or `not a computer key`. The answer comes within 135 seconds, served beside other clients; at most 4 sends wait at once, and a fifth answers `too many sends at once; try again`. If its answer thread cannot start, it answers `the send could not be started`, and nothing was sent. The client waits 150 seconds. A send in flight when Radio stops gets no answer. The other computer answers only after it has written the file, so a send that got no answer, or answered `the send did not finish in time`, `the computer did not answer` or `the link stopped` after the whole file went out, may still have landed. `size` is the number of bytes sent |
 | `delivery_folder_set` | `app`, `folder` | none | Radio makes a dedicated folder, mode 0700, for this app to take files in on this computer, with or without a fleet; leaving a fleet keeps it. The app must be registered (`the app is not registered`) and installed (`the app is not installed`), and the link directory must be set (`the link is not set up`). `folder` must be absolute (`the folder must be an absolute path`) with a normal last component (`not a folder name`), after trailing slashes are stripped. The path must not exist (`the folder already exists; name a new one`); setting the same path again is fine only while it is still the folder Radio made for this app, recorded by device and inode. A path held by another app answers `that folder is another app's`; a folder Radio cannot make or open answers `the folder could not be made`; a folder it made but cannot record answers `fleet.db could not be written`, and the new, empty folder is removed. A registered app whose name is not 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit, answers `the app is not installed`. Changing the path makes a new folder and leaves the old folder and its files as they are |
 | `delivery_folder_clear` | `app` | `removed` | Clears only this app's delivery-folder row, leaving the folder and its files; `removed` says whether one was set. The app must be registered (`the app is not registered`) and the link directory must be set (`the link is not set up`). Works with or without a fleet |
@@ -355,6 +357,7 @@ the older fixtures, with `<network>` replaced by the personal network's id from 
 Fixture 75 replays on another fresh daemon and starts an internal network.
 Fixtures 78 to 84 replay together on a fresh daemon with an internal member network, whose id replaces `<network>`.
 Fixture 84 runs before 83 so it tests the left room before forgetting deletes it.
+Fixture 88 replays on a fresh internal one-member network; fixture 89 replays on a fresh personal network.
 Ops for seats arrive as minors of major 1 when they are built.
 
 ## Change log
@@ -376,3 +379,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 22 lets `network_join` ask through an `rn1.` code's gated relays, answer `waiting: true` with a retained joining key, or store an internal membership after gating the signed record and start its network link.
 
 - Minor 23 lets `network_computer_list` read a non-personal member or left network's own computers and `network_computer_accept` admit a waiting newcomer on a member network, send its introduction over that network's running link and answer with `delivered`.
+
+- Minor 24 adds `network_work_together_set` and computes `network.work_together` from every accepted member's signed record over today's member list and this computer's internal scope mark. No app operations are carried on it yet.

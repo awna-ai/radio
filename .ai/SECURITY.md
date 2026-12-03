@@ -436,19 +436,26 @@ when applying it.
   the relay, not the scope, since every network starts internal. Test: a join through a code naming
   an unmarked relay is refused and no packet reaches that relay; a record change adding one is not taken; a relay answering at a
   marked URL with another key is refused.
-- **N11. Working together is every member's choice.** App operations (`send`, `message`, `keep`, and
-  apps' sections in computer records) are carried on the endpoint of a private network other than
-  personal only while every member has turned working together on, each in their own signed record
-  for that network; the network record stays the founder's. Each member's flag is signed over the
-  member list it agreed to, so a member admitted later reaches no app operation until every member
-  has signed again with it on the list. Never on an external network, never across a link, and never
-  on a shared computer's personal membership (N8). Each member decides on their own computer what the
-  others may do there, private by default. Every handler call and delivery record names the
-  `network` and `scope` it came from, so an app can tell a colleague's `message` from one sent by the
-  person's own computers. Test, inbound: while any member's flag is off, on an external network, and
-  across a link, a hostile member's `message`, `send`, `keep` or section is refused on receipt (and
-  this computer's own is refused before it is sent); a member admitted after every flag was on
-  reaches no app operation until every member has signed again.
+- **N11. Working together is every member's choice.** Built: each accepted member signs its own
+  *Work together* record for the network over the SHA-256 hash of the sorted accepted member keys,
+  this computer included. The newest signed record per member is kept. The computed flag is true
+  only while this computer marks the network internal, it is a member, and every member's newest
+  record is on over today's member list. Changing the members turns the flag off until each signs
+  again. Personal and external networks always read false. A network link takes records only from
+  their own authenticated signer; the personal link refuses them. The network record stays the
+  founder's. Tests: `a_signed_record_verifies_and_a_changed_one_does_not`, `members_hash_ignores_order`,
+  `set_work_together_signs_over_todays_members_and_resends_unchanged`,
+  `apply_work_together_takes_only_a_members_newer_record`,
+  `works_together_needs_every_member_on_over_todays_list`,
+  `a_work_together_record_reaches_the_other_member_over_the_relay`,
+  `the_personal_link_refuses_a_work_together_record`,
+  `network_work_together_set_on_a_one_member_internal_network` and `network_work_together_set_refusals`.
+  Not built yet: carrying app operations (`send`, `message`, `keep` and apps' sections) under this
+  flag, refusing them before sending and on receipt when it is off, and naming their `network` and
+  `scope` in every handler call and delivery record. That is the next slice. Those operations must
+  never cross an external network, a link between networks or a shared computer's personal
+  membership (N8); each member decides on their own computer what others may do there, private by
+  default. The personal network's existing app operations are unchanged.
 - **N12. Names are bound to keys, and nothing else names the computer.** In a network other than
   personal, a participant is one membership key (one computer), shown with a fingerprint of at least
   64 bits and a display name it signs for that network; two participants whose shown fingerprints
@@ -554,6 +561,9 @@ declines each. Neither leaving nor forgetting recalls what other members already
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
+| A member offline when another sets Work together misses that signed record until it is set again. | The op re-sends the stored record for the same value and member list; records have no background retry. | Work together record design, 2026-12-03. | When record catch-up is built. |
+| A newcomer reads no one's Work together record until each member signs again with it on the list. | Every member must sign again over the changed member list before the flag can count anyway. | Work together record design, 2026-12-03. | When record catch-up is built. |
+| Work together is a socket op, so any same-user process can turn it on. | The socket cannot tell which app calls it; Radio's own confirmation outside the socket is not built yet. | Work together record design, 2026-12-03. | When Radio's own confirmation is built. |
 | Joining keys have no cap or cleanup: refused or abandoned asks keep `joining/<id>.key` (0600, folder 0700) until removed by hand; any same-user socket client can add more by sending codes naming a marked relay | The socket is restricted to this user, but the membership cap does not bound joining keys or their disk use. | Network join security review, 2026-12-02. | Add a joining-key cap and cleanup policy. |
 | Two codes for the same network id use the same joining key, which becomes the member key; one code may be forged by a stranger on a marked relay, letting that stranger link the two asks | This affects privacy only; code hints are unauthenticated and the key is chosen by network id alone. | Network join security review, 2026-12-02. | Revisit how joining keys are selected and reused. |
 | A network join ask runs inside the daemon's single dispatch loop for up to about 10 seconds (bind, `Limits::dial`, `Limits::frame`, close); other socket requests queue meanwhile, and ordinary clients give up after 5 seconds. The personal `join` blocks the same way | The default dial and frame limits are 5 seconds each; about 10 seconds is an estimate, not a measured whole-call bound. Join requests have a longer client wait, but queued ordinary requests can time out. | Network join security review, 2026-12-02. | Move joining out of the dispatch loop. |
@@ -963,3 +973,4 @@ missing objects, and reads ref names.
 - 2026-12-02: relay marks on this computer and the relay-hint gate are built, with an index-store-only API and a compile-time outside-review switch. Scoped joining must gate signed records at both entrances and before every dial; the recovery-founder push path remains ungated. Exact spelling and the socket boundary limit relay marks.
 - 2026-12-02: relay caps bound per-network members and byte rate, live connections per endpoint and sockets per address (IPv6 by /64). Removing a member disconnects it even while another network admits it; old network files keep the previous member ceiling. The gap records shared-budget fairness, connect-time budgets, missing global socket caps and limit changes, and folder-only status.
 - 2026-12-03: protocol minor 23 lists a non-personal network's own computers and sends a waiting newcomer's signed introduction over its running network link at acceptance. Delivery is counted but never retried, and a network without a running link sends nothing. Recovery founders' queued relay pushes are held for one pusher tick at a time until this computer marks each relay; founding stores remain ungated.
+- 2026-12-03: protocol minor 24 adds the signed Work together record over a member-list hash, schema 16 keeps the newest record per member, and network answers compute the flag from those records and this computer's scope mark. N11 records what is built and the later app-operation gate; gaps cover offline delivery, newcomer catch-up and the socket switch.

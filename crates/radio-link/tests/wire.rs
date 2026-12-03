@@ -1083,3 +1083,32 @@ async fn personal_and_network_protocols_are_isolated_on_the_wire() {
     }
     bounded(client.close()).await;
 }
+
+#[tokio::test]
+async fn the_personal_link_refuses_a_work_together_record() {
+    use radio_link::work_together::{self, WorkTogetherBody};
+
+    let a_book = Book::new();
+    let b_book = Book::new();
+    let key = SecretKey::generate();
+    let (a, mut events) = bind(a_book.clone(), Limits::default()).await;
+    let (b, _) = bind_key(key.clone(), b_book.clone(), Limits::default()).await;
+    a_book.set(b.id(), Standing::Accepted);
+    b_book.set(a.id(), Standing::Accepted);
+    let record = work_together::sign(
+        WorkTogetherBody {
+            network: FLEET.into(),
+            key: key.public().to_string(),
+            version: 1,
+            on: true,
+            members: work_together::members_hash(&[a.id().to_string(), b.id().to_string()]),
+        },
+        &key,
+    );
+    assert_eq!(record.verify(), Ok(()));
+    let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
+    assert!(bounded(peer.send_work_together(&record)).await.is_err());
+    empty(&mut events).await;
+    bounded(a.close()).await;
+    bounded(b.close()).await;
+}

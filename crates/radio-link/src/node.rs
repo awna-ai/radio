@@ -266,6 +266,25 @@ impl Node {
         })
     }
 
+    pub fn set_work_together(
+        &self,
+        on: bool,
+        now: f64,
+    ) -> Result<PendingWorkTogether, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let mut db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
+        let (record, _) = db.set_work_together(&self.key, on, now)?;
+        let to = db.network_peers(&self.link.id())?;
+        Ok(PendingWorkTogether {
+            record,
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            to,
+        })
+    }
+
     pub fn remove(&self, target: &str, now: f64) -> Result<usize, &'static str> {
         if !self.running() {
             return Err("the link stopped");
@@ -520,6 +539,31 @@ impl PendingAccept {
     }
 }
 
+pub struct PendingWorkTogether {
+    pub record: crate::work_together::WorkTogetherRecord,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingWorkTogether {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let mut delivered = 0;
+            for (key, addrs) in self.to {
+                if let Ok(peer) = self.link.peer(key, &addrs).await
+                    && peer.send_work_together(&self.record).await.is_ok()
+                {
+                    delivered += 1;
+                }
+            }
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
 pub struct PendingSend {
     runtime: tokio::runtime::Handle,
     link: Arc<Link>,
@@ -640,6 +684,13 @@ async fn drive(
                 }
                 Some(Event::Computer { record, .. }) => {
                     let _ = join::apply_computer(&link, &db, &record);
+                }
+                Some(Event::WorkTogether { from, record }) => {
+                    if record.body.key == from.to_string()
+                        && let Ok(mut db) = db.lock()
+                    {
+                        let _ = db.apply_work_together(&record);
+                    }
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     if let Ok(mut db) = db.lock() {

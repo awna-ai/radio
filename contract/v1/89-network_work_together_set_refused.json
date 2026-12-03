@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_work_together_set",
+    "network": "<network>",
+    "on": true
+  },
+  "response": {
+    "ok": false,
+    "error": "the personal network never works together"
+  },
+  "exact": true
+}

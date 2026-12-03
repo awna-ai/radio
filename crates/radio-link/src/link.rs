@@ -46,6 +46,10 @@ pub enum Event {
         from: EndpointId,
         record: ComputerRecord,
     },
+    WorkTogether {
+        from: EndpointId,
+        record: crate::work_together::WorkTogetherRecord,
+    },
     Record {
         from: EndpointId,
         record: SignedRecord,
@@ -227,6 +231,7 @@ impl Link {
         let local = self.local.clone();
         let messages = self.messages.clone();
         let gossip = self.topic.as_ref().map(|topic| topic.gossip.clone());
+        let reach = self.reach.clone();
         tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(gate.limits.handshakes));
             let mut connections = JoinSet::new();
@@ -243,6 +248,7 @@ impl Link {
                         let messages = messages.clone();
                         let events = events.clone();
                         let gossip = gossip.clone();
+                        let reach = reach.clone();
                         let id = endpoint.id();
                         connections.spawn(async move {
                             let Ok(accepting) = incoming.accept() else { return };
@@ -288,7 +294,7 @@ impl Link {
                                     connection.close(IDLE.into(), &[]);
                                 }
                             } else {
-                                serve_connection(connection, gate, local, id, events, messages).await;
+                                serve_connection(connection, gate, local, id, events, messages, reach).await;
                             }
                         });
                     }
@@ -523,6 +529,7 @@ async fn serve_connection(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     messages: Arc<Messages>,
+    reach: Reach,
 ) {
     let permits = Arc::new(Semaphore::new(endpoint::STREAMS as usize));
     let mut streams = JoinSet::new();
@@ -553,9 +560,10 @@ async fn serve_connection(
                 let local = local.clone();
                 let messages = messages.clone();
                 let events = events.clone();
+                let reach = reach.clone();
                 streams.spawn(async move {
                     let _permit = permit;
-                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages)).await;
+                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages, reach)).await;
                 });
             }
             _ = streams.join_next(), if !streams.is_empty() => {
@@ -578,9 +586,9 @@ async fn serve_stream(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     stream: (SendStream, RecvStream),
-    context: (Instant, Arc<Messages>),
+    context: (Instant, Arc<Messages>, Reach),
 ) {
-    let (started, messages) = context;
+    let (started, messages, reach) = context;
     let (mut send, mut recv) = stream;
     let head = timeout_at(
         started + gate.limits.frame.min(gate.limits.file),
@@ -746,6 +754,19 @@ async fn serve_stream(
                     record,
                     connection: connection.clone(),
                 });
+                frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::WorkTogether { record } => {
+                if matches!(reach, Reach::Personal(_)) || record.verify().is_err() {
+                    return Err(UNANSWERED);
+                }
+                let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
+                if !gate.serving(&connection) {
+                    drop(permit);
+                    return gate.refuse(&connection);
+                }
+                permit.send(Event::WorkTogether { from, record });
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
@@ -1227,6 +1248,21 @@ impl Peer {
     pub async fn send_computer(&self, record: &ComputerRecord) -> Result<(), &'static str> {
         match self
             .request(&Request::Computer {
+                record: record.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            _ => Err(UNANSWERED),
+        }
+    }
+
+    pub async fn send_work_together(
+        &self,
+        record: &crate::work_together::WorkTogetherRecord,
+    ) -> Result<(), &'static str> {
+        match self
+            .request(&Request::WorkTogether {
                 record: record.clone(),
             })
             .await?

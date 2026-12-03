@@ -378,13 +378,19 @@ file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder
 `network_computer_accept` also serve non-personal networks (protocol minor 23). The list reads that
 network's computers, even after leaving; accept lets a waiting newcomer in and answers with `delivered`,
 how many other accepted computers received its introduction over the network's link (0 with no running link).
+`network_work_together_set` signs this computer's choice over today's accepted members and sends it
+to each other member on the running network link, answering with `delivered` (0 with no running link);
+the same choice over the same members re-sends its stored record (protocol minor 24).
 Block, trust and remove still take only the personal network's id; another id answers `no such network`.
 Leaving a non-personal network marks it `left`; forget it before joining again. Code creation,
 code revocation, accept, admitter changes, all three relay ops and scope changes refuse a left
 network, while listing networks, computers and codes still works.
-Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and `work_together` (`false`, always so for the
-personal network); init and join also include its version and founder, and the two admitter ops
-include its version and admitters.
+Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and
+`work_together`. That flag is true only for an internal member network while every accepted member,
+this computer included, has signed an on record over today's member list. Changing the members
+turns it off until each signs again. It is always false for personal and external networks, and
+nothing is carried on it yet. Init and join also include its version and founder, and the two
+admitter ops include its version and admitters.
 
 The `network_computer_*` ops take a computer's name or id.
 

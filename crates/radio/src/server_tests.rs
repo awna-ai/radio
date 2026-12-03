@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":23},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":24},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -8698,6 +8698,12 @@ fn network_join_index_write_failure_rolls_back_store_and_key() {
 #[test]
 fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
     let (_fixture, mut server, network) = relay_fixture();
+    let switched = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":true
+        }))
+        .unwrap();
+    assert!(switched.network.unwrap().work_together);
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
         .unwrap();
@@ -8732,7 +8738,9 @@ fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
         server.dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":network}));
     assert!(listed.is_ok(), "the network list was refused: {listed:?}");
     let listed = listed.unwrap();
-    assert_eq!(listed.network.unwrap().id, network);
+    let info = listed.network.unwrap();
+    assert_eq!(info.id, network);
+    assert!(info.work_together);
     let pending = listed.computers.unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, newcomer_id);
@@ -8750,6 +8758,7 @@ fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
     let info = accepted.network.unwrap();
     assert_eq!(info.id, network);
     assert_eq!(info.scope, "internal");
+    assert!(!info.work_together);
     let row = accepted.computer.unwrap();
     assert_eq!(row.id, newcomer_id);
     assert_eq!(row.state, "accepted");
@@ -8804,4 +8813,116 @@ fn scoped_block_trust_remove_still_answer_no_such_network() {
             "{op}"
         );
     }
+}
+
+#[test]
+fn network_work_together_set_on_a_one_member_internal_network() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let info = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_init","name":"orchard","scope":"internal"
+        }))
+        .unwrap()
+        .network
+        .unwrap();
+    assert!(!info.work_together);
+    let network = info.id;
+    let answer = server.dispatch(serde_json::json!({
+        "v":1,"op":"network_work_together_set","network":network,"on":true
+    }));
+    assert!(answer.is_ok(), "the switch was refused: {answer:?}");
+    let answer = answer.unwrap();
+    assert_eq!(answer.delivered, Some(0));
+    assert!(answer.network.unwrap().work_together);
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap();
+    assert!(
+        listed
+            .networks
+            .unwrap()
+            .iter()
+            .find(|row| row.id == network)
+            .unwrap()
+            .work_together
+    );
+    for (scope, expected) in [("external", false), ("internal", true)] {
+        let answer = server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_scope_set","network":network,"scope":scope
+            }))
+            .unwrap();
+        assert_eq!(answer.network.unwrap().work_together, expected);
+    }
+    let answer = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":false
+        }))
+        .unwrap();
+    assert_eq!(answer.delivered, Some(0));
+    assert!(!answer.network.unwrap().work_together);
+}
+
+#[test]
+fn network_work_together_set_refusals() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let external = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"meadow","scope":"external"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_leave","network":network
+        }))
+        .unwrap();
+    for (id, error) in [
+        (personal, "the personal network never works together"),
+        (external, "an external network never works together"),
+        ("ab".repeat(32), "no such network"),
+        (network, "that network was left"),
+    ] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({
+                    "v":1,"op":"network_work_together_set","network":id,"on":true
+                }))
+                .unwrap_err(),
+            error
+        );
+    }
+}
+
+#[test]
+fn network_work_together_reads_false_when_its_store_is_missing() {
+    let (fixture, mut server, network) = relay_fixture();
+    let answer = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":true
+        }))
+        .unwrap();
+    assert!(answer.network.unwrap().work_together);
+    let path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    let moved = path.with_extension("saved");
+    fs::rename(&path, &moved).unwrap();
+    let answer = server.dispatch(serde_json::json!({"v":1,"op":"network_list"}));
+    fs::rename(&moved, &path).unwrap();
+    let info = answer
+        .unwrap()
+        .networks
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == network)
+        .unwrap();
+    assert!(!info.work_together);
+    assert!(server.require_network(&network).unwrap().work_together);
 }
