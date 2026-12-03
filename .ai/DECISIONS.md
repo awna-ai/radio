@@ -7,8 +7,9 @@ The decisions this repo was founded on (2026-11-10). Newer decisions go above th
 A network join uses a one-shot link with no incoming admission, handlers or topic. Its key stays
 under `joining/`, apart from member keys, across `waiting: true` answers and relay-gate refusals.
 The code's relay hints pass the local gate before asking, and the admitted signed record's relays
-pass it before storing membership. Admission moves the key into `networks/`; a failed write puts
-it back. Joined networks start with scope `internal` and their own member link.
+pass it before storing membership. Admission moves the key into `networks/`; a failed write tries to put
+it back, preserving the write error if rollback fails. Joined networks start with scope `internal` and their own member link.
+The ungated recovery-founder push is deferred to the next slice, which serves the computer ops on a scoped network; unmarking after a join stays open because neither reconciliation nor restart gates stored relays, and today only a founder's own `network_relay_*` ops store a newer record.
 
 ## 2026-12-02: D32. One running link per non-personal membership
 

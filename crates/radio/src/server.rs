@@ -1661,7 +1661,7 @@ impl Server {
             for path in made {
                 let _ = fs::remove_file(path);
             }
-            radio_link::key::demote_network_key(&link_dir, id)?;
+            let _ = radio_link::key::demote_network_key(&link_dir, id);
         }
         result
     }

@@ -8558,6 +8558,45 @@ fn network_join_failed_membership_write_removes_files_and_demotes_the_key() {
 }
 
 #[test]
+fn network_join_index_write_error_survives_a_failed_key_demotion() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    source.accept();
+    let id = &source.code.network;
+    let index = fixture.0.join("fleet.db");
+    let before = network_tables(&index);
+    // Hold the final index write after promotion so rollback can be made to fail.
+    let blocker = rusqlite::Connection::open(&index).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let code = source.code.encode();
+    let worker = thread::spawn(move || {
+        joiner.dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+    });
+    let link = fixture.0.join("link");
+    let member_key = link.join("networks").join(format!("{id}.key"));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !member_key.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(member_key.exists(), "the joining key was not promoted");
+    let joining = link.join("joining");
+    fs::remove_dir(&joining).unwrap();
+    fs::write(&joining, b"blocked").unwrap();
+    let result = worker.join().unwrap();
+    blocker.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(result.unwrap_err(), "fleet.db could not be written");
+    assert_eq!(network_tables(&index), before);
+    assert_eq!(fs::read(joining).unwrap(), b"blocked");
+    assert!(member_key.exists());
+    let store = radio_link::fleet_db::network_store_path(&index, id).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        assert!(!store.with_file_name(format!("{id}.db{suffix}")).exists());
+    }
+}
+
+#[test]
 fn network_join_index_write_failure_rolls_back_store_and_key() {
     let source = NetworkJoinFixture::new();
     let fixture = Fixture::new();

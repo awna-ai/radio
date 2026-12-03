@@ -134,6 +134,9 @@ row answers `that network was left`. Eight non-personal rows answer
 `too many networks; at most 8 besides the personal one`. An unusable computer name answers
 `this computer's name breaks the computer-name rule; restart Radio with --name`.
 The daemon asks the inviter through only the code's gated relays, using a one-shot network link.
+Today this works only through an open relay that admits keys it does not list, as the tests use.
+A Radio standalone relay denies a fresh joining key absent from its registry, so it cannot reach
+the inviter and the ask answers `the computer could not be reached`. Admission by the relay only for a join is not built.
 An `ok` answer with `waiting: true` and no `network` means to ask again later with the same code;
 the joining key is kept on this computer, apart from member keys, under `<link>/joining/<id>.key`.
 An admitted answer must carry a valid signed record for the code's network, or it answers
@@ -143,7 +146,11 @@ After repeating the index checks, the daemon moves the key into `<link>/networks
 the membership and adds an `internal` network row. A successful answer carries `network`, including
 `version` and `founder`, and starts its member link using the stored record's relays.
 A store or key collision is refused without overwriting it; a failed store or index write rolls back
-the new files and puts the joining key back. The computer ops still serve only the personal network;
+the new store files and tries to put the joining key back; the original write error is returned even
+if that rollback fails. A crash between moving the key and committing the index row leaves the key
+and store with no row; the next orphan sweep in `network_init` deletes them. The person needs a new
+code, and a used one-use code is spent. This fails closed and affects availability only.
+The computer ops still serve only the personal network;
 any other id answers `no such network`. The legacy `join` op and `network_join` with `rj1.` keep
 joining only the personal network.
 
