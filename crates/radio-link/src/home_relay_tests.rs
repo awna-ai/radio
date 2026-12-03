@@ -165,3 +165,22 @@ fn rank_breaks_ties_by_url_after_score() {
         );
     }
 }
+
+#[test]
+fn relay_lists_agree_with_records_and_default_missing_weights() {
+    let body = body();
+    for seed in [1, 2, 3] {
+        let key = iroh::SecretKey::from_bytes(&[seed; 32]).public();
+        let record = home_relays(&key, &body).unwrap();
+        let list = home_relays_of(&key, &body.relays, &body.relay_weights).unwrap();
+        assert_eq!((list.home, list.fallback), (record.home, record.fallback));
+        for weights in [vec![], vec![2]] {
+            let mut complete = weights.clone();
+            complete.resize(body.relays.len(), 1);
+            let short = home_relays_of(&key, &body.relays, &weights).unwrap();
+            let full = home_relays_of(&key, &body.relays, &complete).unwrap();
+            assert_eq!((short.home, short.fallback), (full.home, full.fallback));
+        }
+    }
+    assert!(home_relays_of(&KEYS[0], &[], &[]).is_none());
+}

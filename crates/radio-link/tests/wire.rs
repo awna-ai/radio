@@ -1046,7 +1046,7 @@ async fn personal_and_network_protocols_are_isolated_on_the_wire() {
         let server = if network {
             endpoint::bind_network(
                 SecretKey::generate(),
-                &["http://127.0.0.1:9".parse().unwrap()],
+                endpoint::NetworkRelays::new(&["http://127.0.0.1:9".into()], &[]).unwrap(),
                 Some(vec!["127.0.0.1:0".parse().unwrap()]),
                 gate,
             )

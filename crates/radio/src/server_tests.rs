@@ -7904,7 +7904,11 @@ fn running_network_fixture() -> (Fixture, Server, String) {
     );
     assert_eq!(
         server.network_links_for_test().running_for_test(),
-        vec![(network.clone(), vec!["https://relay.example/".into()])]
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![]
+        )]
     );
     (fixture, server, network)
 }
@@ -7965,7 +7969,7 @@ fn network_links_restart_from_the_stored_memberships_without_a_request() {
     let server = room_network_server(&fixture).start_link_now();
     assert_eq!(
         server.network_links_for_test().running_for_test(),
-        vec![(network, vec!["https://relay.example/".into()])]
+        vec![(network, vec!["https://relay.example/".into()], vec![])]
     );
     assert!(server.link.is_none());
 }
@@ -7987,13 +7991,18 @@ fn network_links_rebind_after_relay_removal_and_stop_when_none_remain() {
         server.network_links_for_test().running_for_test(),
         vec![(
             network.clone(),
-            vec!["https://relay.example/".into(), "https://b.example/".into()]
+            vec!["https://relay.example/".into(), "https://b.example/".into()],
+            vec![]
         )]
     );
     assert!(finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://b.example/"})).unwrap().ok);
     assert_eq!(
         server.network_links_for_test().running_for_test(),
-        vec![(network.clone(), vec!["https://relay.example/".into()])]
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![]
+        )]
     );
     assert!(finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap().ok);
     assert!(
@@ -8195,7 +8204,11 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
     let before = server.network_links_for_test().running_for_test();
     assert_eq!(
         before,
-        vec![(network.clone(), vec!["https://relay.example/".into()])]
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![]
+        )]
     );
     let actual = server
         .dispatch(value)
@@ -8452,7 +8465,8 @@ fn network_join_starts_the_member_link_with_the_signed_relays() {
         joiner.network_links_for_test().running_for_test(),
         vec![(
             source.code.network.clone(),
-            vec!["https://relay.example/".into()]
+            vec!["https://relay.example/".into()],
+            vec![]
         )],
         "{}",
         fs::read_to_string(log_path).unwrap()
@@ -9941,4 +9955,55 @@ fn post_to_own_room(server: &Server) -> Request {
         },
         body: "hello".into(),
     }
+}
+
+#[test]
+fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    let endpoint = server
+        .network_links_for_test()
+        .node_for_test(&network)
+        .unwrap()
+        .link()
+        .endpoint()
+        .clone();
+    server.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":7})).unwrap();
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![7]
+        )]
+    );
+    assert!(
+        endpoint.is_closed(),
+        "a changed weight must close the old endpoint"
+    );
+    let endpoint = server
+        .network_links_for_test()
+        .node_for_test(&network)
+        .unwrap()
+        .link()
+        .endpoint()
+        .clone();
+    server.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":7})).unwrap();
+    assert!(
+        !endpoint.is_closed(),
+        "an unchanged weight must keep the endpoint"
+    );
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(
+            network.clone(),
+            vec!["https://relay.example/".into()],
+            vec![7]
+        )]
+    );
+    server.dispatch(serde_json::json!({"v":1,"op":"network_relay_weight","network":network,"url":"https://relay.example/","weight":1})).unwrap();
+    assert!(endpoint.is_closed());
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network, vec!["https://relay.example/".into()], vec![])]
+    );
 }

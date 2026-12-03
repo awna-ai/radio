@@ -156,9 +156,15 @@ async fn network_reach_is_bounded_and_direct_addresses_are_checked() {
         (vec![relay.clone()], Some(vec![]), endpoint::NO_OWN_ADDRESS),
     ] {
         assert_eq!(
-            endpoint::bind_network(SecretKey::generate(), &relays, direct, gate())
-                .await
-                .err(),
+            match endpoint::NetworkRelays::new(
+                &relays.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                &[]
+            ) {
+                Ok(relays) => endpoint::bind_network(SecretKey::generate(), relays, direct, gate())
+                    .await
+                    .err(),
+                Err(error) => Some(error),
+            },
             Some(expected)
         );
     }
@@ -176,7 +182,7 @@ async fn network_reach_is_bounded_and_direct_addresses_are_checked() {
         assert_eq!(
             endpoint::bind_network(
                 SecretKey::generate(),
-                std::slice::from_ref(&relay),
+                endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
                 Some(
                     addrs
                         .into_iter()
@@ -196,7 +202,7 @@ async fn network_reach_is_bounded_and_direct_addresses_are_checked() {
 async fn network_without_direct_binds_no_ip_socket() {
     let endpoint = endpoint::bind_network(
         SecretKey::generate(),
-        &["http://127.0.0.1:9".parse().unwrap()],
+        endpoint::NetworkRelays::new(&["http://127.0.0.1:9".into()], &[]).unwrap(),
         None,
         gate(),
     )

@@ -72,6 +72,9 @@ pub fn ask_network(
         .enable_all()
         .build()
         .map_err(|_| "the link could not start")?;
+    let relays = crate::endpoint::NetworkRelays::unpinned(
+        &relays.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    )?;
     runtime.block_on(async {
         let link = Link::bind_network(
             key.clone(),
@@ -116,7 +119,7 @@ impl Node {
     #[allow(clippy::too_many_arguments)]
     pub fn start_network(
         key: SecretKey,
-        relays: &[iroh::RelayUrl],
+        relays: crate::endpoint::NetworkRelays,
         direct: Option<Vec<SocketAddr>>,
         db: Arc<Mutex<FleetDb>>,
         name: String,
@@ -128,9 +131,6 @@ impl Node {
         clients: Option<std::path::PathBuf>,
         shared: Arc<crate::admit::Shared>,
     ) -> Result<Self, &'static str> {
-        if relays.is_empty() {
-            return Err("the network names no relay");
-        }
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -240,6 +240,10 @@ impl Node {
                 .driver
                 .as_ref()
                 .is_some_and(|driver| !driver.is_finished())
+    }
+
+    pub fn home_relay(&self) -> Option<iroh::RelayUrl> {
+        self.link.home_relay()
     }
 
     pub fn id(&self) -> EndpointId {

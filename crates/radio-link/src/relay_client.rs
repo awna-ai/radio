@@ -174,6 +174,20 @@ fn http_client() -> Result<reqwest::Client, &'static str> {
         .map_err(|_| UNREACHABLE)
 }
 
+const PROBE_PATH: &str = "/ping";
+
+pub(crate) async fn probe_relay(url: &iroh::RelayUrl) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let url = url.join(PROBE_PATH).ok()?;
+        let response = http_client().ok()?.get(url).send().await.ok()?;
+        Some(response.status() == reqwest::StatusCode::OK)
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
 pub(crate) async fn send_http(
     method: RelayMethod,
     url: &str,

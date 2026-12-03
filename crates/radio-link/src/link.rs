@@ -2,7 +2,7 @@ use crate::{
     EndpointId, SecretKey,
     admit::{Admission, Gate, Limits, Standing},
     computer_record::ComputerRecord,
-    endpoint::{self, Reach},
+    endpoint::{self, NetworkRelays, Reach},
     frame::{self, CONTROL_CAP},
     handler::{Envelope, Handlers, Messages, Ran, Reply, valid_reply},
     membership::SignedRecord,
@@ -127,6 +127,7 @@ pub struct Link {
     topic: Option<Arc<crate::fleet_topic::FleetTopic>>,
     endpoint: Endpoint,
     reach: Reach,
+    home_relay: Option<tokio::sync::watch::Receiver<iroh::RelayUrl>>,
     gate: Arc<Gate>,
     local: Local,
     messages: Arc<Messages>,
@@ -157,7 +158,7 @@ impl Link {
     #[allow(clippy::too_many_arguments)]
     pub async fn bind_network(
         key: SecretKey,
-        relays: &[iroh::RelayUrl],
+        relays: NetworkRelays,
         direct: Option<Vec<SocketAddr>>,
         admission: Arc<dyn Admission>,
         limits: Limits,
@@ -167,10 +168,7 @@ impl Link {
     ) -> Result<Self, &'static str> {
         Self::bind_reach(
             key,
-            Reach::Network {
-                relays: relays.to_vec(),
-                direct,
-            },
+            Reach::Network { relays, direct },
             admission,
             limits,
             local,
@@ -205,6 +203,27 @@ impl Link {
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         let endpoint =
             endpoint::bind_with_lookup(key, &reach, gate.clone(), lookup.clone()).await?;
+        let home_relay = if let Reach::Network { relays, .. } = &reach {
+            if relays.pinned {
+                let (home, fallback) = relays.pick(&endpoint.id());
+                let (current, receiver) = tokio::sync::watch::channel(home.clone());
+                if let Some(fallback) = fallback {
+                    tokio::spawn(crate::home_watch::run(
+                        endpoint.clone(),
+                        home,
+                        fallback,
+                        relays.lost_after,
+                        relays.probe_every,
+                        current,
+                    ));
+                }
+                Some(receiver)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let topic = gate.alpns.gossip.map(|alpn| {
             let gossip = iroh_gossip::Gossip::builder()
                 .alpn(alpn)
@@ -231,10 +250,17 @@ impl Link {
             peers,
             endpoint,
             reach,
+            home_relay,
             gate,
             local,
             messages,
         })
+    }
+
+    pub fn home_relay(&self) -> Option<iroh::RelayUrl> {
+        self.home_relay
+            .as_ref()
+            .map(|current| current.borrow().clone())
     }
 
     pub(crate) fn reaches_network(&self) -> bool {

@@ -37,11 +37,24 @@ fn rank(scored: &mut [(u64, &str)]) {
 
 /// The member's home relay and fallback; expects a verified record. None when it names no relays.
 pub fn home_relays<'a>(member: &iroh::PublicKey, body: &'a FleetBody) -> Option<HomeRelays<'a>> {
-    let mut ranked: Vec<_> = body
-        .relays
+    home_relays_of(member, &body.relays, &body.relay_weights)
+}
+
+/// Selects using the original record strings; missing weights count as one.
+pub fn home_relays_of<'a>(
+    member: &iroh::PublicKey,
+    relays: &'a [String],
+    weights: &[u16],
+) -> Option<HomeRelays<'a>> {
+    let mut ranked: Vec<_> = relays
         .iter()
         .enumerate()
-        .map(|(index, url)| (score(member, url, body.relay_weight(index)), url.as_str()))
+        .map(|(index, url)| {
+            (
+                score(member, url, weights.get(index).copied().unwrap_or(1)),
+                url.as_str(),
+            )
+        })
         .collect();
     rank(&mut ranked);
     Some(HomeRelays {

@@ -1,6 +1,7 @@
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
+    time::Duration,
 };
 
 use iroh::{address_lookup::memory::MemoryLookup, endpoint::QuicTransportConfig};
@@ -33,11 +34,92 @@ impl Alpns {
     };
 }
 
+pub const HOME_LOST_AFTER: Duration = Duration::from_secs(10);
+pub const HOME_PROBE_EVERY: Duration = Duration::from_secs(30);
+pub const RELAY_WEIGHTS: &str = "the relay weights do not match the relays";
+
+#[derive(Clone, Debug)]
+pub struct NetworkRelays {
+    urls: Vec<String>,
+    parsed: Vec<iroh::RelayUrl>,
+    weights: Vec<u16>,
+    pub(crate) pinned: bool,
+    pub(crate) lost_after: Duration,
+    pub(crate) probe_every: Duration,
+}
+
+impl NetworkRelays {
+    pub fn new(urls: &[String], weights: &[u16]) -> Result<Self, &'static str> {
+        if urls.is_empty() {
+            return Err(NO_RELAY);
+        }
+        if urls.len() > crate::fleet::RELAYS_MAX {
+            return Err(TOO_MANY_RELAYS);
+        }
+        let parsed = urls
+            .iter()
+            .map(|url| url.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "not a relay address")?;
+        if !weights.is_empty()
+            && (weights.len() != urls.len()
+                || weights.iter().any(|weight| !(1..=100).contains(weight)))
+        {
+            return Err(RELAY_WEIGHTS);
+        }
+        Ok(Self {
+            urls: urls.to_vec(),
+            parsed,
+            weights: weights.to_vec(),
+            pinned: true,
+            lost_after: HOME_LOST_AFTER,
+            probe_every: HOME_PROBE_EVERY,
+        })
+    }
+
+    pub fn unpinned(urls: &[String]) -> Result<Self, &'static str> {
+        Ok(Self {
+            pinned: false,
+            ..Self::new(urls, &[])?
+        })
+    }
+
+    pub fn with_timing(mut self, lost_after: Duration, probe_every: Duration) -> Self {
+        self.lost_after = lost_after;
+        self.probe_every = probe_every;
+        self
+    }
+
+    pub(crate) fn pick(
+        &self,
+        member: &iroh::PublicKey,
+    ) -> (iroh::RelayUrl, Option<iroh::RelayUrl>) {
+        let chosen = crate::home_relay::home_relays_of(member, &self.urls, &self.weights)
+            .expect("network relays are nonempty");
+        let parsed = |url: &str| {
+            self.parsed[self
+                .urls
+                .iter()
+                .position(|value| value == url)
+                .expect("chosen relay is in the record")]
+            .clone()
+        };
+        (parsed(chosen.home), chosen.fallback.map(parsed))
+    }
+
+    pub fn urls(&self) -> &[String] {
+        &self.urls
+    }
+    pub fn weights(&self) -> &[u16] {
+        &self.weights
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Reach {
     Personal(Vec<SocketAddr>),
     Network {
-        relays: Vec<iroh::RelayUrl>,
+        relays: NetworkRelays,
         direct: Option<Vec<SocketAddr>>,
     },
 }
@@ -78,7 +160,13 @@ impl Reach {
             .map(iroh::TransportAddr::Ip)
             .collect();
         if let Self::Network { relays, .. } = self {
-            transports.extend(relays.iter().cloned().map(iroh::TransportAddr::Relay));
+            let urls = if relays.pinned {
+                let (home, fallback) = relays.pick(&peer);
+                std::iter::once(home).chain(fallback).collect()
+            } else {
+                relays.parsed.clone()
+            };
+            transports.extend(urls.into_iter().map(iroh::TransportAddr::Relay));
         }
         Ok(iroh::EndpointAddr::from_parts(peer, transports))
     }
@@ -140,16 +228,13 @@ pub async fn bind(
 
 pub async fn bind_network(
     key: iroh::SecretKey,
-    relays: &[iroh::RelayUrl],
+    relays: NetworkRelays,
     direct: Option<Vec<SocketAddr>>,
     gate: Arc<Gate>,
 ) -> Result<iroh::Endpoint, &'static str> {
     bind_with_lookup(
         key,
-        &Reach::Network {
-            relays: relays.to_vec(),
-            direct,
-        },
+        &Reach::Network { relays, direct },
         gate,
         MemoryLookup::new(),
     )
@@ -165,12 +250,6 @@ pub(crate) async fn bind_with_lookup(
     let (canonical, relay_mode) = match reach {
         Reach::Personal(addrs) => (usable(addrs)?, iroh::RelayMode::Disabled),
         Reach::Network { relays, direct } => {
-            if relays.is_empty() {
-                return Err(NO_RELAY);
-            }
-            if relays.len() > crate::fleet::RELAYS_MAX {
-                return Err(TOO_MANY_RELAYS);
-            }
             let addrs = match direct {
                 None => Vec::new(),
                 Some(addrs) => {
@@ -183,10 +262,13 @@ pub(crate) async fn bind_with_lookup(
             (
                 addrs,
                 iroh::RelayMode::Custom(iroh::RelayMap::from_iter(
-                    relays
-                        .iter()
-                        .cloned()
-                        .map(|url| iroh::RelayConfig::new(url, None)),
+                    (if relays.pinned {
+                        vec![relays.pick(&key.public()).0]
+                    } else {
+                        relays.parsed.clone()
+                    })
+                    .into_iter()
+                    .map(|url| iroh::RelayConfig::new(url, None)),
                 )),
             )
         }
@@ -247,10 +329,27 @@ mod tests {
     #[test]
     fn peer_addresses_follow_the_links_reach() {
         let key = iroh::SecretKey::generate().public();
-        let relays: Vec<iroh::RelayUrl> = ["http://relay.example", "http://fallback.example"]
-            .into_iter()
-            .map(|url| url.parse().unwrap())
-            .collect();
+        let urls = [
+            "http://relay.example",
+            "http://fallback.example",
+            "http://third.example",
+        ]
+        .map(String::from);
+        let relays = NetworkRelays::new(&urls, &[1, 2, 3]).unwrap();
+        let chosen = crate::home_relay::home_relays_of(&key, &urls, &[1, 2, 3]).unwrap();
+        let expected: std::collections::BTreeSet<iroh::RelayUrl> =
+            [Some(chosen.home), chosen.fallback]
+                .into_iter()
+                .flatten()
+                .map(|url| url.parse().unwrap())
+                .collect();
+        assert_eq!(
+            [Some(relays.pick(&key).0), relays.pick(&key).1]
+                .into_iter()
+                .flatten()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
         let ips = ["127.0.0.1:9000".parse().unwrap()];
         let relay_only = Reach::Network {
             relays: relays.clone(),
@@ -263,10 +362,23 @@ mod tests {
             addr.relay_urls()
                 .cloned()
                 .collect::<std::collections::BTreeSet<_>>(),
-            relays.iter().cloned().collect()
+            expected
         );
         assert_eq!(addr.ip_addrs().count(), 0);
         assert!(relay_only.peer_addr(key, &[]).is_ok());
+        for (relays, count) in [
+            (NetworkRelays::new(&urls[..1], &[]).unwrap(), 1),
+            (NetworkRelays::unpinned(&urls).unwrap(), 3),
+        ] {
+            let reach = Reach::Network {
+                relays,
+                direct: None,
+            };
+            assert_eq!(
+                reach.peer_addr(key, &[]).unwrap().relay_urls().count(),
+                count
+            );
+        }
         let direct = Reach::Network {
             relays,
             direct: Some(ips.to_vec()),
@@ -286,6 +398,50 @@ mod tests {
                 .unwrap_err(),
             NO_ADDRESS
         );
+    }
+
+    #[test]
+    fn network_relays_validate_urls_weights_and_bounds() {
+        let urls = vec![
+            "http://relay.example".to_owned(),
+            "https://fallback.example".to_owned(),
+        ];
+        assert_eq!(NetworkRelays::new(&[], &[]).unwrap_err(), NO_RELAY);
+        assert_eq!(
+            NetworkRelays::new(&vec![urls[0].clone(); crate::fleet::RELAYS_MAX + 1], &[])
+                .unwrap_err(),
+            TOO_MANY_RELAYS
+        );
+        assert_eq!(
+            NetworkRelays::new(&["invalid".into()], &[]).unwrap_err(),
+            "not a relay address"
+        );
+        for weights in [vec![1], vec![1, 2, 3], vec![0, 1], vec![1, 101]] {
+            assert_eq!(
+                NetworkRelays::new(&urls, &weights).unwrap_err(),
+                RELAY_WEIGHTS
+            );
+        }
+        for weights in [vec![], vec![1, 1], vec![1, 100]] {
+            let relays = NetworkRelays::new(&urls, &weights).unwrap();
+            assert_eq!(relays.urls(), urls);
+            assert_eq!(relays.weights(), weights);
+            assert!(relays.pinned);
+            assert_eq!(relays.lost_after, HOME_LOST_AFTER);
+            assert_eq!(relays.probe_every, HOME_PROBE_EVERY);
+        }
+        assert!(NetworkRelays::unpinned(&[]).is_err());
+        assert!(
+            NetworkRelays::unpinned(&vec![urls[0].clone(); crate::fleet::RELAYS_MAX + 1]).is_err()
+        );
+        assert!(NetworkRelays::unpinned(&["invalid".into()]).is_err());
+        let relays = NetworkRelays::unpinned(&urls)
+            .unwrap()
+            .with_timing(Duration::from_millis(500), Duration::from_millis(700));
+        assert!(!relays.pinned);
+        assert!(relays.weights().is_empty());
+        assert_eq!(relays.lost_after, Duration::from_millis(500));
+        assert_eq!(relays.probe_every, Duration::from_millis(700));
     }
 
     #[test]

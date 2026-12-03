@@ -167,7 +167,8 @@ impl Server {
             .position(|value| value == &url)
             .ok_or("that relay is not in the network's record")?;
         let _guard = self.relay_guard(id, false)?;
-        let record = if current.body.relay_weight(index) == weight {
+        let changed = current.body.relay_weight(index) != weight;
+        let record = if !changed {
             current
         } else {
             let mut weights = relay_weights(&current);
@@ -176,6 +177,10 @@ impl Server {
             db.store_record(&record)?;
             record
         };
+        drop(db);
+        if changed {
+            self.sync_network_links();
+        }
         network.version = Some(record.body.version);
         network.relay_weights = Some(relay_weights(&record));
         network.relays = Some(record.body.relays);

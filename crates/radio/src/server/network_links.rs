@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 struct RunningLink {
     node: Node,
     relays: Vec<String>,
+    weights: Vec<u16>,
     direct: Option<Vec<SocketAddr>>,
     together: Arc<radio_link::link::Together>,
 }
@@ -17,11 +18,11 @@ pub(super) struct NetworkLinks {
 
 impl NetworkLinks {
     #[cfg(test)]
-    pub(super) fn running_for_test(&self) -> Vec<(String, Vec<String>)> {
+    pub(super) fn running_for_test(&self) -> Vec<(String, Vec<String>, Vec<u16>)> {
         self.links
             .iter()
             .filter(|(_, link)| link.node.running())
-            .map(|(id, link)| (id.clone(), link.relays.clone()))
+            .map(|(id, link)| (id.clone(), link.relays.clone(), link.weights.clone()))
             .collect()
     }
 
@@ -153,9 +154,9 @@ impl NetworkLinks {
                 }
                 let db = FleetDb::open_existing(&path)?;
                 let record = db.fleet()?.ok_or("the network has no record")?;
-                Ok::<_, &'static str>((db, record.body.relays))
+                Ok::<_, &'static str>((db, record.body.relays, record.body.relay_weights))
             })();
-            let (db, relays) = match stored {
+            let (db, relays, weights) = match stored {
                 Ok(stored) => stored,
                 Err(error) => {
                     self.off(id, error, &config.log);
@@ -170,14 +171,10 @@ impl NetworkLinks {
                 self.off(id, NOT_LINK_NAME, &config.log);
                 continue;
             }
-            let parsed = match relays
-                .iter()
-                .map(|relay| relay.parse())
-                .collect::<Result<Vec<_>, _>>()
-            {
+            let parsed = match radio_link::endpoint::NetworkRelays::new(&relays, &weights) {
                 Ok(parsed) => parsed,
-                Err(_) => {
-                    self.off(id, "not a relay address", &config.log);
+                Err(error) => {
+                    self.off(id, error, &config.log);
                     continue;
                 }
             };
@@ -185,7 +182,11 @@ impl NetworkLinks {
                 link.together
                     .set_internal(row.scope == Scope::Internal && row.state == "member");
                 link.node.refresh_together();
-                if link.relays == relays && link.direct == direct && link.node.running() {
+                if link.relays == relays
+                    && link.weights == weights
+                    && link.direct == direct
+                    && link.node.running()
+                {
                     continue;
                 }
             }
@@ -197,7 +198,7 @@ impl NetworkLinks {
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
                 Node::start_network(
                     key,
-                    &parsed,
+                    parsed,
                     direct.clone(),
                     Arc::new(Mutex::new(db)),
                     config.host.clone(),
@@ -219,6 +220,15 @@ impl NetworkLinks {
                             ("network", Field::Text(id)),
                             ("relays", Field::Number(relays.len() as u64)),
                             (
+                                "home",
+                                Field::Text(
+                                    &node
+                                        .home_relay()
+                                        .expect("a member link has a home relay")
+                                        .to_string(),
+                                ),
+                            ),
+                            (
                                 "direct",
                                 Field::Number(
                                     direct
@@ -234,6 +244,7 @@ impl NetworkLinks {
                         RunningLink {
                             node,
                             relays,
+                            weights,
                             direct,
                             together,
                         },

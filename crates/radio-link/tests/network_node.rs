@@ -42,23 +42,8 @@ impl Drop for Store {
 
 #[test]
 fn a_network_node_refuses_no_relays_before_binding() {
-    let store = Store::new();
     assert_eq!(
-        Node::start_network(
-            SecretKey::generate(),
-            &[],
-            None,
-            store.db.clone(),
-            "garden".into(),
-            SHA.into(),
-            Limits::default(),
-            Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
-            Arc::new(radio_link::handler::NoHandlers),
-            None,
-            None,
-            Arc::default(),
-        )
-        .err(),
+        radio_link::endpoint::NetworkRelays::new(&[], &[]).err(),
         Some("the network names no relay")
     );
 }
@@ -143,7 +128,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
     let relay = common::test_relay_url(&server);
     let node = Node::start_network(
         member.clone(),
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         member_store.db.clone(),
         "orchard".into(),
@@ -159,7 +144,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
     runtime.block_on(async {
         let link = bounded(Link::bind_network(
             founder.clone(),
-            &[relay],
+            radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             founder_store.db.clone(),
             Limits::default(),
@@ -236,7 +221,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
     let relay = common::test_relay_url(&server);
     let node = Node::start_network(
         founder.clone(),
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         store.db.clone(),
         "garden".into(),
@@ -256,7 +241,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
     runtime.block_on(async {
         let link = bounded(Link::bind_network(
             newcomer.clone(),
-            &[relay],
+            radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             common::Book::new(),
             Limits::default(),
@@ -375,7 +360,7 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
     let relay = common::test_relay_url(&server);
     let node = Node::start_network(
         founder.clone(),
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         store.db.clone(),
         "garden".into(),
@@ -461,7 +446,7 @@ fn a_node_accept_refuses_before_sending() {
         .unwrap();
     let node = Node::start_network(
         founder,
-        &["https://relay.example".parse().unwrap()],
+        radio_link::endpoint::NetworkRelays::new(&["https://relay.example".into()], &[]).unwrap(),
         None,
         store.db.clone(),
         "garden".into(),
@@ -582,7 +567,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
     let relay = common::test_relay_url(&server);
     let founder_node = Node::start_network(
         founder,
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
         "garden".into(),
@@ -597,7 +582,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
     .unwrap();
     let member_node = Node::start_network(
         member,
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         member_store.db.clone(),
         "orchard".into(),
@@ -804,7 +789,7 @@ fn network_app_traffic(internal: bool) {
     let audit = Arc::new(Recording::default());
     let founder_node = Node::start_network(
         founder.clone(),
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
         "garden".into(),
@@ -821,7 +806,7 @@ fn network_app_traffic(internal: bool) {
     let member_node = Arc::new(
         Node::start_network(
             member.clone(),
-            std::slice::from_ref(&relay),
+            radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             member_store.db.clone(),
             "orchard".into(),
@@ -1355,7 +1340,7 @@ fn a_direct_network_node_reports_its_fixed_address() {
     drop(socket);
     let node = Node::start_network(
         SecretKey::generate(),
-        std::slice::from_ref(&relay),
+        radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         Some(vec![addr]),
         store.db.clone(),
         "garden".into(),
