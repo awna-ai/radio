@@ -2858,6 +2858,63 @@ fn admitting_carries_records_and_joining_stores_them() {
 }
 
 #[test]
+fn a_shared_personal_store_admits_without_sectioned_records() {
+    for shared in [false, true] {
+        let temp = Temp::new();
+        let (mut db, node) = temp.found();
+        let own = db
+            .resign(&node, "lantern", &addr(), "harbor", Some("one"), None, 10.0)
+            .unwrap();
+        let peer = iroh::SecretKey::generate();
+        admit_new(&mut db, &node, &peer, "birch", 10.0);
+        let peer_record = computer_record(&db, &peer, "birch", 1);
+        db.apply_computer(&node.public(), &peer_record).unwrap();
+        assert!(peer_record.body.apps.is_empty());
+        if shared {
+            db.set_shared_computer(true).unwrap();
+        }
+        let newcomer = iroh::SecretKey::generate();
+        let (code, _) = mint(&mut db, &node, 11.0);
+        let (answer, _) = db
+            .admit(
+                &node,
+                "lantern",
+                &addr(),
+                &code,
+                &newcomer.public(),
+                "cedar",
+                &addr(),
+                &membership::consent(
+                    &newcomer,
+                    &code.fleet,
+                    &node.public().to_string(),
+                    "cedar",
+                    &addr(),
+                ),
+                11.0,
+            )
+            .unwrap();
+        assert!(!own.body.apps.is_empty());
+        if shared {
+            assert_eq!(answer.records, [peer_record.clone()]);
+        } else {
+            assert_eq!(answer.records, [own.clone(), peer_record.clone()]);
+        }
+        assert_eq!(
+            answer
+                .computers
+                .iter()
+                .map(|c| (&c.key, &c.addrs))
+                .collect::<Vec<_>>(),
+            [
+                (&node.public().to_string(), &addr()),
+                (&peer.public().to_string(), &addr())
+            ]
+        );
+    }
+}
+
+#[test]
 fn joining_refuses_invalid_computer_records_atomically() {
     let inviter = iroh::SecretKey::generate();
     let newcomer = iroh::SecretKey::generate();

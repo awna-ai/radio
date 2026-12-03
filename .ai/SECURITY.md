@@ -429,11 +429,15 @@ when applying it.
   Still owed: a second personal membership, the hostile-member test across two personal
   networks and N15's prompt.
   A shared computer's personal link neither stores nor serves a computer record that carries
-  app sections (by `computer`, `fetch`, gossip or a join answer); it still stores the
+  app sections (by `computer`, `fetch`, the gossip fetch-and-apply, or a join answer it
+  receives), and a join answer it gives carries none; it still stores and gives
   membership entries with addresses. Coverage: `sections_allowed_obeys_rooms_only_and_together`,
   `rooms_only_refuses_sectioned_computer_events_and_fetches`,
-  `rooms_only_join_keeps_addresses_but_refuses_sectioned_records` and
-  `a_shared_computers_personal_link_takes_no_app_ops`.
+  `rooms_only_join_keeps_addresses_but_refuses_sectioned_records`,
+  `a_shared_computers_personal_link_takes_no_app_ops` and
+  `a_shared_personal_store_admits_without_sectioned_records`. The gossip fetch-and-apply
+  passes the same `accepts_sections` check that
+  `rooms_only_join_keeps_addresses_but_refuses_sectioned_records` exercises through `apply_computer`.
 - **N9. Relay only, except the personal network.** Every endpoint but an ordinary computer's personal
   one (and a shared computer's first personal one) binds no UDP socket, with the transport's
   default sockets cleared, and reaches its peers only through the
@@ -586,7 +590,7 @@ when applying it.
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
 | A linked network → this network | posts in shared rooms | N7, checked against this computer's own marks | **not built** |
-| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link message and file refusals are built and tested; the personal link neither stores nor serves a computer record carrying app sections by `computer`, `fetch`, gossip or a join answer, and still stores membership entries with addresses (tests: `sections_allowed_obeys_rooms_only_and_together`, `rooms_only_refuses_sectioned_computer_events_and_fetches`, `rooms_only_join_keeps_addresses_but_refuses_sectioned_records`, `a_shared_computers_personal_link_takes_no_app_ops`); a second personal membership, the hostile-member test across two personal networks and N15's prompt are still owed |
+| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link message and file refusals are built and tested; the personal link neither stores nor serves a computer record carrying app sections by `computer`, `fetch`, the gossip fetch-and-apply, or a join answer it receives, and a join answer it gives carries none; it still stores and gives membership entries with addresses (tests: `sections_allowed_obeys_rooms_only_and_together`, `rooms_only_refuses_sectioned_computer_events_and_fetches`, `rooms_only_join_keeps_addresses_but_refuses_sectioned_records`, `a_shared_computers_personal_link_takes_no_app_ops`, `a_shared_personal_store_admits_without_sectioned_records`); the gossip fetch-and-apply passes the same `accepts_sections` check that `rooms_only_join_keeps_addresses_but_refuses_sectioned_records` exercises through `apply_computer`; a second personal membership, the hostile-member test across two personal networks and N15's prompt are still owed |
 | A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files, and outgoing `send`, `message`, `keep` and `kept`; outgoing sends and messages check work together when the operation starts and again before the stream opens; a network link's kept lists drop when it stops working together or is marked external |
 
 `code_issues` keeps one issue timestamp per created network code, pruned of rows older than
@@ -708,6 +712,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | On Linux, nothing leaves membership keys out of the person's backups | Linux has no common backup exclusion like Time Machine's; the keys keep `node.key`'s other rules | several-networks design, 2026-11-20; kept when the README first described Debian, 2026-12-01 | before Radio offers a ready-built Linux download |
 | A new network is internal until marked, so N4's hold doesn't cover it until the person marks it external | the person's ruling; the join asks for the scope before any room syncs | several-networks design, 2026-11-20 | if people join external networks and leave them unmarked |
 | A scope is the person's mark on their own computer, so two members may treat one network differently; text an agent read under the old mark is not taken back when it changes | trust is each person's own judgement; a re-mark is checked against links (N7) and working together stops on a network marked external; the mark is the person's own step (N15) | several-networks design, 2026-11-20 | never, by design |
+| On a shared computer's personal link, a peer whose computer record carries app sections stays wanted for a fetch that is always refused: the link retries it at most every 60 seconds, from up to 3 peers, for as long as that peer's announcement is newer than what is stored, and the shared computer never applies that peer's newer addresses from its record (it keeps the addresses from its membership entry). | It fails closed: nothing sectioned is stored. The cost is a few small refused requests a minute per such peer. | Shared computer app-section review, 2026-12-03. | When a shared computer's later personal memberships are built, or when announcements say whether a record carries sections. |
 
 ## Trust boundaries
 

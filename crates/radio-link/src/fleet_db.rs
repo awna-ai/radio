@@ -1312,11 +1312,7 @@ impl FleetDb {
 
     /// Whether this computer has no person at it.
     pub fn shared_computer(&self) -> Result<bool, &'static str> {
-        self.conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM shared_computer)", [], |row| {
-                row.get(0)
-            })
-            .map_err(|_| READ)
+        shared_mark(&self.conn)
     }
 
     /// Sets the shared mark and answers whether it changed.
@@ -3620,6 +3616,12 @@ fn check_record_relays(
     }
     Ok(())
 }
+fn shared_mark(conn: &Connection) -> Result<bool, &'static str> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM shared_computer)", [], |row| {
+        row.get(0)
+    })
+    .map_err(|_| READ)
+}
 fn network_store(conn: &Connection) -> Result<bool, &'static str> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM fleet) AND NOT EXISTS(SELECT 1 FROM networks)",
@@ -3648,6 +3650,7 @@ fn join_view(
     key: &str,
 ) -> Result<JoinAnswer, &'static str> {
     let network = network_store(tx)?;
+    let rooms_only = !network && shared_mark(tx)?;
     let invited_by = tx
         .query_row("SELECT invited_by FROM local WHERE one = 1", [], |r| {
             r.get(0)
@@ -3691,6 +3694,7 @@ fn join_view(
     for computer in computers.first().into_iter().chain(others) {
         if let Some(record) = load_computer_record(tx, &computer.key)? {
             if record.body.name != computer.name
+                || (rooms_only && !record.body.apps.is_empty())
                 || (network && (!record.body.addrs.is_empty() || !record.body.apps.is_empty()))
             {
                 continue;
