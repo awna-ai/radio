@@ -10577,6 +10577,27 @@ fn the_network_record_hook_waits_and_coalesces() {
             .count(),
         1
     );
+    hook();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while read()
+        .lines()
+        .filter(|line| line.contains("sync_off"))
+        .count()
+        < 2
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the hook did not reconcile again"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        read()
+            .lines()
+            .filter(|line| line.contains("sync_off"))
+            .count(),
+        2
+    );
 }
 
 fn wait_for_record_push(check: impl Fn() -> bool) {

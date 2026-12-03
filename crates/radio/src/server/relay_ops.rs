@@ -187,7 +187,9 @@ impl Server {
         };
         drop(db);
         if changed {
-            network_links::start_network_push(&self.network_sync()?, id, &record);
+            if let Ok(sync) = self.network_sync() {
+                network_links::start_network_push(&sync, id, &record);
+            }
             self.sync_network_links();
         }
         network.version = Some(record.body.version);
