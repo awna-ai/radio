@@ -12,7 +12,7 @@ pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
 pub const PROTOCOL_MINOR: u32 = 28;
 
-/// The ops major 1, minor 27 serves, in this order.
+/// The ops major 1, minor 28 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",

@@ -59,7 +59,7 @@ desktop works on the same body of work, and other apps' agents join in, whicheve
 on. Today Radio links the copies on your computers; rooms that span them come next.
 
 A computer can now start an internal or external network. A computer with no person at it can be joined as shared.
-It then carries rooms only in its personal network and has no members or rooms of its own.
+It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.

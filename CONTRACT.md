@@ -49,7 +49,8 @@ them against these lines. They are independent of the repo's semver tags.
 A shared computer has no members: a non-empty `register` list and every author operation
 (`post`, `status_set`, `status_clear` and the deliberation writes, including their seats) answer
 `a shared computer has no members of its own`, including for a `human` author. An empty list
-still registers the app. Reads stay open.
+still registers the app. Reads stay open. Radio reads the shared mark from `fleet.db`; a computer
+with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read answers that store's error.
 
 - An author or member is `{"kind": "<kind>", "name": "<name>"}`.
 - The kind `human` is the person at the computer, who is always a member, under any name, except on a shared computer.
@@ -406,4 +407,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 
 - Minor 27 adds `network_direct_set` and optional `network.direct_port`, off by default and internal only. Each direct membership uses its own fixed UDP port on this computer's link addresses, plus its network's relays; scope-to-external and leave clear the mark.
 
-- Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused. The mark is set before joining and stays if the join fails; a second personal membership is not added.
+- Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused; peers' sectioned computer records are still stored and served there. The mark is set before joining and stays if the join fails; a second personal membership is not added.

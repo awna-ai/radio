@@ -424,8 +424,12 @@ when applying it.
   link with no app handlers or clients folder. `fleet_db_tests.rs`, `store_tests.rs`, the client
   shared tests, `cli_tests.rs` and `server_tests.rs` cover the mark, migration, refusal order,
   failed joins and peer message/file refusals with an ordinary-computer delivery control.
+  The mark is read from the index store at each check and never creates it; a store that
+  exists but can't be read refuses the checked op (fails closed).
   Still owed: a second personal membership, the hostile-member test across two personal
-  networks, and N15's prompt.
+  networks, N15's prompt, and refusing other computers' app sections on its personal link
+  (today that link still stores and serves peers' sectioned records through `computer` and
+  `fetch`; this computer's own record carries none, since `resign` is refused).
 - **N9. Relay only, except the personal network.** Every endpoint but an ordinary computer's personal
   one (and a shared computer's first personal one) binds no UDP socket, with the transport's
   default sockets cleared, and reaches its peers only through the
@@ -569,7 +573,7 @@ when applying it.
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
 | A linked network → this network | posts in shared rooms | N7, checked against this computer's own marks | **not built** |
-| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link app refusals are built and tested; a second personal membership, the hostile-member test across two personal networks and N15's prompt are still owed |
+| A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **partly built**: the shared mark, one personal membership's local limits and personal-link message and file refusals are built and tested; a second personal membership, the hostile-member test across two personal networks, N15's prompt and refusing peers' app sections on the personal link are still owed |
 | A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files, and outgoing `send`, `message`, `keep` and `kept`; outgoing sends and messages check work together when the operation starts and again before the stream opens; a network link's kept lists drop when it stops working together or is marked external |
 
 `code_issues` keeps one issue timestamp per created network code, pruned of rows older than
@@ -885,7 +889,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
-| The shared mark is set by a socket op, so any process of the owner's user can mark or unmark the computer while it is in no network | Accepted: the mark only restricts. | Shared-mark design. | N15's own command-line prompt. |
+| The shared mark is set by a socket op, so any process of the owner's user can mark or unmark the computer while it is in no network | Accepted: marking only restricts, and unmarking is possible only while the computer is in no network, when it is an ordinary computer with nothing to protect yet. | Shared-mark design. | N15's own command-line prompt. |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |
 | Rooms bound to the personal network stay read only after it is left, and no op deletes them | A personal leave already ends that computer's fleet; the rooms are kept rather than lost. | leave step, 2026-11-23 | When the personal network gets its own forget. |
 | A scoped network's leave is not sent to other members yet, so the others keep this computer as a member | The local index becomes left and its rooms become read only; it signs a leave with its network key in that network's store where it can; the leave is not sent to other members yet, and it is not kept to be sent later. | Network leave design, 2026-11-22. | Revisit at the network endpoint step. |

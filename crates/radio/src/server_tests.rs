@@ -3963,7 +3963,7 @@ fn network_list_init_and_scope_keep_the_personal_network_fixed() {
                 .unwrap()
         )
         .unwrap(),
-        serde_json::json!({"ok":true,"networks":[]})
+        serde_json::json!({"ok":true,"networks":[],"shared":false})
     );
     assert_eq!(
         server
@@ -3997,7 +3997,7 @@ fn network_list_init_and_scope_keep_the_personal_network_fixed() {
                 .unwrap()
         )
         .unwrap(),
-        serde_json::json!({"ok":true,"networks":[listed]})
+        serde_json::json!({"ok":true,"networks":[listed],"shared":false})
     );
     for (scope, phrase) in [
         ("internal", "the personal network's scope is fixed"),
@@ -4344,7 +4344,7 @@ fn network_leave_answers_with_the_row_it_removes() {
                 .unwrap()
         )
         .unwrap(),
-        serde_json::json!({"ok":true,"networks":[]})
+        serde_json::json!({"ok":true,"networks":[],"shared":false})
     );
 }
 
@@ -8949,7 +8949,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; PRAGMA user_version = 15;")
+        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = server
@@ -9869,4 +9869,51 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
         assert!(request(&source.socket(), &Request::Hello {}).unwrap().ok);
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn a_network_code_join_checks_the_mark_after_the_relay_gate() {
+    let source = NetworkJoinFixture::new();
+    let code = source.code.encode();
+    let shared = |server: &mut Server| {
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+            .unwrap()
+            .shared
+    };
+
+    // In no network, a shared ask marks the computer, even while it waits.
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    let answer = joiner
+        .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code,"shared":true}))
+        .unwrap();
+    assert_eq!(answer.waiting, Some(true));
+    assert_eq!(shared(&mut joiner), Some(true));
+
+    // With a membership, the ask must match the mark.
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    joiner
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        joiner
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code,"shared":true}))
+            .unwrap_err(),
+        "this computer is not shared; --shared needs a computer in no network"
+    );
+    joiner
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    assert_eq!(
+        joiner
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code}))
+            .unwrap_err(),
+        "this computer is shared; join with --shared"
+    );
 }

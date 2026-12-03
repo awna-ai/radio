@@ -323,8 +323,16 @@ impl Server {
             .map_err(|_| "fleet.db could not be read".into())
     }
 
+    /// The shared mark. A computer with no index store yet is not shared, and reading the mark
+    /// never creates one; a store that exists but can't be read refuses (fails closed).
     fn shared_computer(&mut self) -> Result<bool, String> {
-        if self.link_dir.is_none() || self.fleet_db_path.is_none() {
+        if self.link_dir.is_none() {
+            return Ok(false);
+        }
+        let Some(path) = self.fleet_db_path.as_deref() else {
+            return Ok(false);
+        };
+        if self.fleet_db.is_none() && !path.exists() {
             return Ok(false);
         }
         Ok(self.fleet_db()?.shared_computer()?)
@@ -345,8 +353,10 @@ impl Server {
             if shared && (self.holds_own_rooms()? || self.store.has_members()?) {
                 return Err(SHARED_HAS_OWN.into());
             }
-            let changed = self.fleet_db()?.set_shared_computer(shared)?;
-            if changed {
+            // Write only a change, so an unchanged join never waits on the index store's lock.
+            if self.fleet_db()?.shared_computer()? != shared
+                && self.fleet_db()?.set_shared_computer(shared)?
+            {
                 self.restart_link();
                 self.log.event(
                     "link",
@@ -1226,9 +1236,12 @@ impl Server {
                 time_box,
                 network,
             } => {
-                self.member(author)?;
+                if self.shared_computer()? {
+                    return Err(SHARED_NO_MEMBERS.into());
+                }
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
+                self.member(author)?;
                 let seats = seats
                     .into_iter()
                     .map(|seat| self.seat(seat))
@@ -1586,8 +1599,7 @@ impl Server {
             } => {
                 shared = join_shared;
                 if let Ok(code) = radio_link::code::NetworkCode::parse(&code) {
-                    self.mark_membership(shared, false)?;
-                    return self.join_scoped_network(code, now);
+                    return self.join_scoped_network(code, shared, now);
                 }
                 // Personal codes keep the legacy join path and its response lookup.
                 radio_link::code::JoinCode::parse(&code)?;
@@ -1924,6 +1936,7 @@ impl Server {
     fn join_scoped_network(
         &mut self,
         code: radio_link::code::NetworkCode,
+        shared: bool,
         now: f64,
     ) -> Result<Response, String> {
         use radio_link::{
@@ -1942,6 +1955,7 @@ impl Server {
             self.fleet_db = Some(Arc::new(Mutex::new(db)));
         }
         self.fleet_db()?.relay_gate(&code.hints.relays)?;
+        self.mark_membership(shared, false)?;
         self.check_network_join(&code.network)?;
         let link_dir = self.link_dir.clone().ok_or("the link is not set up")?;
         let id = &code.network;
