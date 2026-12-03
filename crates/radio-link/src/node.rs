@@ -459,6 +459,13 @@ impl Node {
                 .collect::<Result<Vec<EndpointId>, &'static str>>()?
         };
         self.link.keep(app, ids);
+        // A refresh may have released all lists while we waited for the store lock.
+        if !computers.is_empty()
+            && let Err(error) = self.link.check_app_together()
+        {
+            self.link.keep(app, Vec::new());
+            return Err(error);
+        }
         Ok(self.link.kept(app))
     }
 
