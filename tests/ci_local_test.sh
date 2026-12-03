@@ -437,7 +437,7 @@ only() {
 }
 gate() {
     : > "$tmp/run/calls/ran"
-    (cd "$repo" && STUB_ROOT="$tmp/run" PATH="$tmp/only" RADIO_CI_BASE=HEAD \
+    (cd "$repo" && STUB_ROOT="$tmp/run" PATH="$tmp/only" RADIO_CI_BASE="${GATE_BASE:-HEAD}" \
         "$BASH" scripts/ci-local.sh "$@" > "$tmp/out" 2> "$tmp/err")
     status=$?
 }
@@ -456,7 +456,7 @@ shellcheck_ran() {
     grep -q '^shellcheck ' "$tmp/run/calls/ran" || fail "$1: shellcheck did not run"
 }
 
-# A host that is not a Mac runs the full tier, release test included.
+# A host that is not a Mac runs the full tier.
 reset
 only
 STUB_UNAME=Linux RADIO_STRICT='' gate
@@ -483,6 +483,13 @@ for tool in shellcheck gitleaks cargo; do
     cannot_run "$tool missing" "$tool is missing (RADIO_STRICT=1)"
 done
 
+# A host that is not a Mac exits 75 before the touched tier reads its base.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only gitleaks
+STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" GATE_BASE=nope/none gate --tier touched
+cannot_run 'touched, bad base' 'gitleaks is missing (RADIO_STRICT=1)'
+
 # A host that is not a Mac cannot run strict checks without the term list.
 reset
 printf 'x\n' > "$repo/NOTES.md"
@@ -491,6 +498,28 @@ only
     unset XDG_CONFIG_HOME RADIO_TERMS_FILE
     STUB_UNAME=Linux RADIO_STRICT=1 HOME="$tmp/home" gate --tier touched
     cannot_run 'terms missing' "no term list at $tmp/home/.config/radio-dev/terms.txt (RADIO_STRICT=1)"
+    exit "$failed"
+) || failed=1
+
+# The term list's place follows XDG_CONFIG_HOME.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+(
+    unset XDG_CONFIG_HOME RADIO_TERMS_FILE
+    STUB_UNAME=Linux RADIO_STRICT=1 HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/xdg" gate --tier touched
+    cannot_run 'terms missing, XDG' "no term list at $tmp/xdg/radio-dev/terms.txt (RADIO_STRICT=1)"
+    exit "$failed"
+) || failed=1
+
+# RADIO_TERMS_FILE names the term list.
+reset
+printf 'x\n' > "$repo/NOTES.md"
+only
+(
+    unset XDG_CONFIG_HOME RADIO_TERMS_FILE
+    STUB_UNAME=Linux RADIO_STRICT=1 HOME="$tmp/home" RADIO_TERMS_FILE="$tmp/no-terms.txt" gate --tier touched
+    cannot_run 'terms missing, file' "no term list at $tmp/no-terms.txt (RADIO_STRICT=1)"
     exit "$failed"
 ) || failed=1
 
@@ -527,7 +556,7 @@ only
 STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
 [ "$status" -ne 75 ] || fail 'empty terms: exit 75'
 
-# A Mac runs the full tier even though it includes the release test.
+# A Mac runs the full tier.
 reset
 only
 STUB_UNAME=Darwin RADIO_STRICT='' gate
@@ -550,6 +579,20 @@ STUB_UNAME=Linux RADIO_STRICT='' gate --list
 [ "$status" -eq 0 ] || fail "Linux list: exit $status, want 0"
 has 'Linux list' 'bash tests/release_test.sh'
 [ ! -s "$tmp/run/calls/ran" ] || fail 'Linux list: ran a check'
+
+# --list runs nothing, so a strict list on a host that is not a Mac never exits 75.
+reset
+only gitleaks
+(
+    unset XDG_CONFIG_HOME RADIO_TERMS_FILE
+    STUB_UNAME=Linux RADIO_STRICT=1 HOME="$tmp/home" gate --list
+    [ "$status" -ne 75 ] || fail 'strict list: exit 75'
+    if grep -F -q 'exit 75' "$tmp/err"; then
+        fail 'strict list: exit 75 diagnostic'
+    fi
+    [ ! -s "$tmp/run/calls/ran" ] || fail 'strict list: ran a check'
+    exit "$failed"
+) || failed=1
 
 if [ -s "$tmp/calls/ran" ]; then
     fail "--list ran a check: $(head -n 3 "$tmp/calls/ran")"
