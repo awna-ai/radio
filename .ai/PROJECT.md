@@ -66,9 +66,10 @@ install logic every app calls with the `radio` binary it bundles (D6, D9):
    the daemon will ever run for that app.
 6. `--rooms` names an older rooms store to bring in, once per path.
 
-A turned-off service (disabled in launchd, masked in systemd) is never started or upgraded by an
-install: a first install still places the files, the rest change nothing, and the answer says it is
-off. A failed query installs as before.
+When an install would start or upgrade a turned-off service (disabled in launchd, masked in systemd),
+nothing is started, stopped or replaced, a first install puts the binary in place without its service
+file, the app is added as a client, `--rooms` on a held upgrade waits for an install after it is turned
+on, and the answer says it is off. A failed query installs as before.
 
 Exit codes and what each case prints are in the README, *For app developers* → *Install it*. `radio uninstall --app
 <name>` removes a client; the last one out stops the daemon and removes the agent, the binaries,

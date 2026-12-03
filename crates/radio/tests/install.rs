@@ -715,7 +715,7 @@ fn a_turned_off_install_prints_the_usual_line_and_explanation() {
         "",
     );
     assert!(f.pid().is_none());
-    assert!(f.agent().is_file());
+    assert!(!f.agent().exists());
     assert!(f.state().join("clients/gardenapp.json").is_file());
     assert!(
         !fs::read_to_string(f.service_log())

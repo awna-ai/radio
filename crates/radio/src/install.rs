@@ -855,6 +855,7 @@ impl Installer<'_> {
             ));
         }
         let mut off = false;
+        let mut held_upgrade = false;
         let installed = match read.record.filter(|_| !read.binary_changed) {
             None => {
                 match fs::read_dir(&self.paths.binaries) {
@@ -899,7 +900,9 @@ impl Installer<'_> {
                 let result = self
                     .place_binary(&self.source, &self.version)
                     .and_then(|sha| {
-                        self.write_agent(&self.version)?;
+                        if !off {
+                            self.write_agent(&self.version)?;
+                        }
                         self.create_log()?;
                         (off || self.restart(&self.version))
                             .then_some(sha)
@@ -908,16 +911,18 @@ impl Installer<'_> {
                 let sha256 = match result {
                     Ok(sha) => sha,
                     Err(_) => {
-                        self.clean_fresh(created)?;
+                        self.clean_fresh(created, off)?;
                         return Err(Failure::new(1, FRESH_FAILED));
                     }
                 };
                 let record = self.new_record(args, now, sha256, None);
                 if write_json(&self.paths.record, &record).is_err() {
-                    self.clean_fresh(created)?;
+                    self.clean_fresh(created, off)?;
                     return Err(Failure::new(1, FRESH_FAILED));
                 }
-                self.clean_versions(&[&self.version], Some(version))?;
+                if !off {
+                    self.clean_versions(&[&self.version], Some(version))?;
+                }
                 Installed::Fresh {
                     version: self.version.clone(),
                 }
@@ -954,6 +959,7 @@ impl Installer<'_> {
                     off
                 } =>
             {
+                held_upgrade = true;
                 Installed::Kept {
                     installed: record.version,
                 }
@@ -1075,6 +1081,11 @@ impl Installer<'_> {
             },
         )?;
         let rooms = args.rooms.as_ref().map(|source| {
+            if held_upgrade {
+                return RoomsOutcome::Failed(
+                    "radio is turned off; install again after it is turned on".into(),
+                );
+            }
             match radio_rooms::RoomStore::open(&self.paths.rooms)
                 .and_then(|mut store| store.import_rooms(source, now as f64))
             {
@@ -1279,15 +1290,17 @@ impl Installer<'_> {
         Ok(())
     }
 
-    fn clean_fresh(&self, created: bool) -> Result<(), Failure> {
+    fn clean_fresh(&self, created: bool, off: bool) -> Result<(), Failure> {
         self.binary_directories()?;
-        if !self.bootout() {
-            return Err(Failure::new(
-                1,
-                "Radio did not start and could not be stopped; nothing was removed",
-            ));
+        if !off {
+            if !self.bootout() {
+                return Err(Failure::new(
+                    1,
+                    "Radio did not start and could not be stopped; nothing was removed",
+                ));
+            }
+            remove_file(&self.paths.agent)?;
         }
-        remove_file(&self.paths.agent)?;
         if created && let Some(dir) = self.paths.binary(&self.version).parent() {
             fs::remove_dir_all(dir)
                 .or_else(|e| {

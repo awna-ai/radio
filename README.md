@@ -224,7 +224,7 @@ what's already there:
 | Nothing | Your copy is installed and started | `radio 0.1.0 installed for <app>` |
 | An older copy | Yours replaces it, and the old one is kept for rollback | `radio upgraded from 0.1.0 to 0.1.1 for <app>` |
 | The same or a newer copy | Nothing is replaced; your app is added as a client | `radio 0.1.1 is already installed; <app> is now a client` |
-| Any, while Radio is turned off on this computer | Nothing is started or replaced; a first install still puts the files in place; your app is added as a client | the usual line, then `radio is turned off on this computer, so it was not started or upgraded` |
+| A copy would be started or upgraded, but Radio is turned off on this computer | Nothing is started, stopped or replaced; a first install puts the binary in place without its service file; your app is added as a client; `--rooms` waits for an install after it is turned on | the usual line, then `radio is turned off on this computer, so it was not started or upgraded` |
 
 Radio counts as turned off when the service manager has it disabled (`launchctl disable`; on Linux, a
 masked unit). The next install after it is turned on starts or upgrades it.

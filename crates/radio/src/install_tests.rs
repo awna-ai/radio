@@ -2465,6 +2465,59 @@ fn a_launchd_install_with_an_unwritable_path_touches_nothing() {
 }
 
 #[test]
+fn a_turned_off_first_install_keeps_a_mask_link() {
+    let f = systemd_fixture();
+    let mut installer = f.installer("1.0.0");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    let p = &installer.paths;
+    fs::create_dir_all(p.agent.parent().unwrap()).unwrap();
+    symlink("/dev/null", &p.agent).unwrap();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = installer.install(&f.args("kiteapp"), 1).unwrap();
+    assert_eq!(fs::read_link(&p.agent).unwrap(), Path::new("/dev/null"));
+    assert!(
+        f.calls()
+            .iter()
+            .all(|call| !matches!(call[0].as_str(), "load" | "unload"))
+    );
+    assert!(out.off);
+    assert!(p.binary("1.0.0").is_file());
+    assert!(p.record.is_file());
+}
+
+#[test]
+fn a_failed_turned_off_first_install_keeps_the_mask_and_stops_nothing() {
+    let f = systemd_fixture();
+    let mut installer = f.installer("1.0.0");
+    installer.paths = Paths::for_platform(&f.home, Platform::Systemd).unwrap();
+    let p = &installer.paths;
+    fs::create_dir_all(p.agent.parent().unwrap()).unwrap();
+    symlink("/dev/null", &p.agent).unwrap();
+    fs::create_dir_all(&p.record).unwrap();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    error(installer.install(&f.args("kiteapp"), 1), 1, FRESH_FAILED);
+    assert_eq!(fs::read_link(&p.agent).unwrap(), Path::new("/dev/null"));
+    assert!(f.calls().iter().all(|call| call[0] != "unload"));
+    assert!(!p.binary("1.0.0").parent().unwrap().exists());
+}
+
+#[test]
+fn a_turned_off_first_install_keeps_older_version_folders() {
+    let f = Fixture::new();
+    let p = f.paths();
+    let older = p.binary("0.9.0");
+    fs::create_dir_all(older.parent().unwrap()).unwrap();
+    fs::write(&older, b"older daemon").unwrap();
+    fs::create_dir_all(&p.state).unwrap();
+    fs::write(&p.record, b"damaged record").unwrap();
+    f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+    let out = f.install("1.0.0", "kiteapp");
+    assert_eq!(fs::read(&older).unwrap(), b"older daemon");
+    assert!(out.record_unreadable);
+    assert!(matches!(out.installed, Installed::Fresh { .. }));
+}
+
+#[test]
 fn a_turned_off_first_install_places_files_without_starting() {
     let f = Fixture::new();
     f.fake.state.lock().unwrap().disabled = Some(Ok(true));
@@ -2479,10 +2532,7 @@ fn a_turned_off_first_install_places_files_without_starting() {
     );
     let p = f.paths();
     assert_eq!(fs::read(p.binary("1.0.0")).unwrap(), b"radio 1.0.0");
-    assert_eq!(
-        fs::read_to_string(&p.agent).unwrap(),
-        agent_text(&p.binary("1.0.0"), &p.log, Platform::Launchd).unwrap()
-    );
+    assert!(!p.agent.exists());
     assert_eq!(mode(&p.log), 0o600);
     assert_eq!(f.record()["version"], "1.0.0");
     assert!(p.clients.join("kiteapp.json").is_file());
@@ -2497,6 +2547,48 @@ fn a_turned_off_first_install_places_files_without_starting() {
         f.last_log_line(),
         "install installed version=\"1.0.0\" app=\"kiteapp\" off=true"
     );
+}
+
+#[test]
+fn a_held_upgrade_does_not_import_rooms() {
+    for had_store in [false, true] {
+        let f = Fixture::new();
+        f.install("1.0.0", "kiteapp");
+        let p = f.paths();
+        let source = f.home.join("old.db");
+        rusqlite::Connection::open(&source)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (2);
+                CREATE TABLE rooms (id TEXT, home TEXT, title TEXT, created REAL); INSERT INTO rooms VALUES ('porch','node-a','Porch',1);
+                CREATE TABLE messages (room TEXT, seq INTEGER, author_host TEXT, author_kind TEXT, author TEXT, body TEXT, sent_at REAL, delivered_at REAL, kind TEXT);
+                CREATE TABLE room_status (room TEXT, key TEXT, line TEXT, set_by_kind TEXT, set_by TEXT, set_at REAL, expires_at REAL);",
+            )
+            .unwrap();
+        if had_store {
+            fs::copy(&source, &p.rooms).unwrap();
+        }
+        let before = fs::read(&p.rooms).ok();
+        f.fake.state.lock().unwrap().disabled = Some(Ok(true));
+        let mut args = f.args("gardenapp");
+        args.rooms = Some(source);
+        let out = f.installer("2.0.0").install(&args, 2).unwrap();
+        assert_eq!(fs::read(&p.rooms).ok(), before);
+        assert_eq!(
+            out.rooms,
+            Some(RoomsOutcome::Failed(
+                "radio is turned off; install again after it is turned on".into()
+            ))
+        );
+        assert!(out.off);
+        assert_eq!(
+            out.installed,
+            Installed::Kept {
+                installed: "1.0.0".into()
+            }
+        );
+        assert!(p.clients.join("gardenapp.json").is_file());
+    }
 }
 
 #[test]
@@ -2595,6 +2687,53 @@ fn an_answering_daemon_is_kept_without_asking_disabled() {
     );
     assert!(!out.off);
     assert_eq!(f.calls(), vec![vec!["session_ok".to_owned()]]);
+}
+
+#[test]
+fn a_failed_disabled_query_starts_a_first_install() {
+    let f = Fixture::new();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.disabled = Some(Err(ManagerError::Failed {
+            verb: "print-disabled",
+            code: Some(1),
+            stderr: "private manager output".into(),
+        }));
+        state.quiet_calls = 2;
+    }
+    let out = f.install("1.0.0", "kiteapp");
+    assert!(!out.off);
+    assert!(matches!(out.installed, Installed::Fresh { .. }));
+    assert_installed(&f, "1.0.0");
+    assert!(f.calls().iter().any(|call| call[0] == "load"));
+    assert_eq!(f.fake.state.lock().unwrap().quiet_calls, 0);
+}
+
+#[test]
+fn a_failed_disabled_query_restarts_a_quiet_kept_daemon() {
+    let f = Fixture::new();
+    f.install("1.0.0", "kiteapp");
+    f.clear_calls();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.disabled = Some(Err(ManagerError::Failed {
+            verb: "print-disabled",
+            code: Some(1),
+            stderr: "private manager output".into(),
+        }));
+        state.quiet_until_kickstart = true;
+    }
+    let out = f.install("1.0.0", "gardenapp");
+    assert!(!out.off);
+    assert_eq!(
+        out.installed,
+        Installed::Kept {
+            installed: "1.0.0".into()
+        }
+    );
+    assert_installed(&f, "1.0.0");
+    assert!(f.calls().iter().any(|call| call[0] == "restart"));
+    assert!(!f.fake.state.lock().unwrap().quiet_until_kickstart);
 }
 
 #[test]
