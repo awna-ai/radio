@@ -5,6 +5,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// upgrading or through the catch-up a later step adds.
 /// Minor 8 adds work together records on network links; an older member drops them,
 /// so its `delivered` count is lower and the flag stays false there.
+/// Minor 8 also covers a network link's `not_together` refusal and withheld sectioned
+/// records, which need no new minor because they use the existing `Refused` answer.
 pub const LINK_MINOR: u32 = 8;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";

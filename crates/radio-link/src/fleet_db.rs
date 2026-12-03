@@ -2118,7 +2118,9 @@ impl FleetDb {
             store_tombstone(&tx, key, None, &inviter, now)?;
         }
         for record in &answer.records {
-            store_computer_record(&tx, record)?;
+            if record.body.apps.is_empty() {
+                store_computer_record(&tx, record)?;
+            }
         }
         tx.execute(
             "INSERT INTO local (one, next_counter, invited_by, own_key) VALUES (1, 1, ?1, ?2)",
@@ -3565,7 +3567,9 @@ fn join_view(
     let mut records = Vec::new();
     for computer in computers.first().into_iter().chain(others) {
         if let Some(record) = load_computer_record(tx, &computer.key)? {
-            if record.body.name != computer.name || (network && !record.body.addrs.is_empty()) {
+            if record.body.name != computer.name
+                || (network && (!record.body.addrs.is_empty() || !record.body.apps.is_empty()))
+            {
                 continue;
             }
             let size = serde_json::to_vec(&record).map_err(|_| READ)?.len();

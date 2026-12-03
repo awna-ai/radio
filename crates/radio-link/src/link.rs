@@ -70,6 +70,10 @@ impl Together {
     }
 }
 
+fn sections_allowed(together: Option<&Together>, record: &ComputerRecord) -> bool {
+    record.body.apps.is_empty() || together.is_none_or(Together::allowed)
+}
+
 fn envelope_scope(together: Option<&Together>) -> &'static str {
     together.map_or("personal", Together::scope)
 }
@@ -291,11 +295,7 @@ impl Link {
     }
 
     pub(crate) fn accepts_sections(&self, record: &ComputerRecord) -> bool {
-        record.body.apps.is_empty()
-            || self
-                .together
-                .as_ref()
-                .is_none_or(|together| together.allowed())
+        sections_allowed(self.together.as_deref(), record)
     }
 
     pub fn configure_fleet(&self, db: Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>) {
@@ -887,7 +887,11 @@ async fn serve_stream(
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }
-                let answer = match gate.admission.computer_record(&id, &key) {
+                let answer = match gate
+                    .admission
+                    .computer_record(&id, &key)
+                    .filter(|record| sections_allowed(together.as_deref(), record))
+                {
                     Some(record) => Answer::Computer { record },
                     None => Answer::Refused {
                         reason: "no such record".into(),

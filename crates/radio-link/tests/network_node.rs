@@ -890,6 +890,13 @@ fn network_app_traffic(internal: bool) {
             .unwrap();
         bounded(peer.send_computer(&plain)).await.unwrap();
         wait_record(&founder_store, &member.public(), &plain).await;
+        let source = bounded(founder_node.link().dial(member_node.id(), &[]))
+            .await
+            .unwrap();
+        assert_eq!(
+            bounded(source.fetch(&member.public())).await,
+            Ok(plain.clone())
+        );
         let mut section = member_store
             .db
             .lock()
@@ -913,21 +920,25 @@ fn network_app_traffic(internal: bool) {
             ))
             .await
         );
-        let source = bounded(founder_node.link().dial(member_node.id(), &[]))
-            .await
-            .unwrap();
-        let fetched = bounded(source.fetch(&member.public())).await.unwrap();
         assert_eq!(
-            (
-                founder_store
-                    .db
-                    .lock()
-                    .unwrap()
-                    .computer_record(&member.public())
-                    .unwrap(),
-                fetched
-            ),
-            (Some(plain.clone()), section.clone())
+            bounded(source.fetch(&member.public())).await,
+            Err("no such record")
+        );
+        let other_section = founder_store
+            .db
+            .lock()
+            .unwrap()
+            .resign(&founder, "garden", &[], "notes", Some("section"), None, now)
+            .unwrap();
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .apply_computer(&member.public(), &other_section)
+            .unwrap();
+        assert_eq!(
+            bounded(source.fetch(&founder.public())).await,
+            Err("no such record")
         );
         assert!(bounded(peer.send_computer(&section)).await.is_err());
         assert_eq!(
@@ -996,7 +1007,19 @@ fn network_app_traffic(internal: bool) {
         })
         .await
         .expect("the members did not receive each other's work together records");
+        assert_eq!(
+            bounded(source.fetch(&member.public())).await,
+            Ok(section.clone())
+        );
+        assert_eq!(
+            bounded(source.fetch(&founder.public())).await,
+            Ok(other_section)
+        );
         if !internal {
+            assert_eq!(
+                bounded(peer.fetch(&founder.public())).await,
+                Err("no such record")
+            );
             assert!(!founder_node.together_allowed());
             assert_eq!(
                 founder_node.start_message("orchard", "notes", "hi").err(),

@@ -110,7 +110,9 @@ has its newest *Work together* record on over today's member list. A member admi
 then keeps it false until each member signs again with it on the list; a list that returns to one
 every member signed over counts those records again. An internal network that works together takes
 app messages and computer records with app sections on its link. Otherwise it refuses both;
-computer records without app sections are still taken. It also takes files; only the client ops
+computer records without app sections are still taken. A network's join answer carries no computer
+record with app sections, and a member serves one only while the network works together.
+It also takes files; only the client ops
 `send`, `message` and `keep` over that network are not built yet. It is always false for the personal network
 and an external one, and it never governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
 non-personal member network in the index. A left network remains listed until forgotten.

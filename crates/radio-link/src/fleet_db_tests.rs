@@ -2843,6 +2843,7 @@ fn admitting_carries_records_and_joining_stores_them() {
             11.0,
         )
         .unwrap();
+    assert!(!own.body.apps.is_empty());
     assert_eq!(answer.records, [own.clone(), peer_record.clone()]);
     let joined_temp = Temp::new();
     let mut joined = joined_temp.open();
@@ -5943,6 +5944,151 @@ fn an_accept_refuses_consent_bound_to_another_inviter() {
     );
     let (_, record) = db.admit_accept(&admitter, "cedar", 10.0).unwrap();
     assert_eq!(record.verify(), Ok(()));
+}
+
+#[test]
+fn network_join_views_withhold_sectioned_records() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let sectioned = iroh::SecretKey::generate();
+    let plain = iroh::SecretKey::generate();
+    for (key, name) in [(&sectioned, "maple"), (&plain, "pine")] {
+        computer(
+            &db,
+            &key.public(),
+            name,
+            State::Accepted,
+            Some(&founder.public()),
+            &[],
+        );
+    }
+    db.resign(
+        &founder,
+        "birch",
+        &[],
+        "garden",
+        Some("section"),
+        None,
+        10.0,
+    )
+    .unwrap();
+    let mut body = computer_record(&db, &sectioned, "maple", 1).body;
+    body.apps.insert("garden".into(), "section".into());
+    store_computer_record(&db.conn, &computer_record::sign(body, &sectioned)).unwrap();
+    let plain_record = computer_record(&db, &plain, "pine", 1);
+    store_computer_record(&db.conn, &plain_record).unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    for together in [false, true] {
+        if together {
+            db.set_work_together(&founder, true, 10.0).unwrap();
+            for key in [&sectioned, &plain, &newcomer] {
+                let record = crate::work_together::sign(
+                    crate::work_together::WorkTogetherBody {
+                        network: code.network.clone(),
+                        key: key.public().to_string(),
+                        version: 1,
+                        on: true,
+                        members: crate::work_together::members_hash(&db.network_members().unwrap()),
+                    },
+                    key,
+                );
+                db.apply_work_together(&record, &key.public()).unwrap();
+            }
+        }
+        assert_eq!(db.works_together(), Ok(together));
+        let membership::NetworkJoinAnswer::Admitted { view } =
+            network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
+        else {
+            panic!("still waiting")
+        };
+        assert_eq!(view.computers.len(), 3);
+        for (key, name) in [(&founder, "birch"), (&sectioned, "maple"), (&plain, "pine")] {
+            assert!(
+                view.computers
+                    .iter()
+                    .any(|c| c.key == key.public().to_string() && c.name == name)
+            );
+        }
+        assert_eq!(view.records, vec![plain_record.clone()]);
+    }
+}
+
+#[test]
+fn joined_network_skips_sectioned_records() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let peer = iroh::SecretKey::generate();
+    computer(
+        &db,
+        &peer.public(),
+        "maple",
+        State::Accepted,
+        Some(&founder.public()),
+        &[],
+    );
+    let plain = db
+        .resign(&founder, "birch", &[], "garden", None, None, 10.0)
+        .unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    let membership::NetworkJoinAnswer::Admitted { mut view } =
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
+    else {
+        panic!("still waiting")
+    };
+    let mut body = computer_record(&db, &peer, "maple", 1).body;
+    body.apps.insert("garden".into(), "section".into());
+    let sectioned = computer_record::sign(body, &peer);
+    assert_eq!(sectioned.verify(), Ok(()));
+    view.records.push(sectioned.clone());
+    let fresh = Temp::new();
+    let mut joined = fresh.open();
+    assert_eq!(
+        joined.joined_network(&newcomer.public(), &code, &view, 10.0),
+        Ok(())
+    );
+    assert_eq!(joined.fleet().unwrap(), Some(view.fleet.clone()));
+    assert_eq!(joined.computers().unwrap().len(), 2);
+    for known in &view.computers {
+        let stored = joined.computer(&known.key).unwrap();
+        assert_eq!(stored.name.as_deref(), Some(known.name.as_str()));
+        assert_eq!(stored.state, State::Accepted);
+    }
+    assert_eq!(
+        joined.computer_record(&founder.public()).unwrap(),
+        Some(plain)
+    );
+    assert_eq!(joined.computer_record(&peer.public()).unwrap(), None);
+
+    let mut forged = sectioned;
+    forged.signature = "00".repeat(64);
+    assert!(forged.verify().is_err());
+    *view.records.last_mut().unwrap() = forged;
+    let fresh = Temp::new();
+    let mut joined = fresh.open();
+    assert_eq!(
+        joined.joined_network(&newcomer.public(), &code, &view, 10.0),
+        Err("the join answer is not valid")
+    );
+    for table in [
+        "fleet",
+        "fleet_records",
+        "computers",
+        "computer_records",
+        "local",
+        "tombstones",
+    ] {
+        assert_eq!(count(&joined, table), 0);
+    }
 }
 
 #[test]
