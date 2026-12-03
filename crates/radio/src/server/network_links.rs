@@ -22,9 +22,16 @@ impl NetworkLinks {
             .collect()
     }
 
+    pub(super) fn node(&self, id: &str) -> Option<&Node> {
+        self.links
+            .get(id)
+            .map(|link| &link.node)
+            .filter(|node| node.running())
+    }
+
     #[cfg(test)]
     pub(super) fn node_for_test(&self, id: &str) -> Option<&Node> {
-        self.links.get(id).map(|link| &link.node)
+        self.node(id)
     }
 }
 

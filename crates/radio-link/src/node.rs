@@ -244,6 +244,28 @@ impl Node {
         wait(receiver, WAIT, STILL_TELLING)?
     }
 
+    /// Stores the accept before returning; waiting sends its introduction to the other members.
+    pub fn admit_accept(&self, target: &str, now: f64) -> Result<PendingAccept, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let (computer, record) = join::admit_accept(&self.link, &self.key, &self.db, target, now)?;
+        let newcomer =
+            crate::fleet::public_key(&computer.key).ok_or("fleet.db could not be read")?;
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_recipients(&self.link.id(), &newcomer)?;
+        Ok(PendingAccept {
+            computer,
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            record,
+            to,
+        })
+    }
+
     pub fn remove(&self, target: &str, now: f64) -> Result<usize, &'static str> {
         if !self.running() {
             return Err("the link stopped");
@@ -476,6 +498,25 @@ impl PendingMessage {
             let _ = sender.send(result);
         });
         wait(receiver, timeout, "the message did not finish in time")?
+    }
+}
+
+pub struct PendingAccept {
+    pub computer: Computer,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    record: crate::membership::SignedRecord,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingAccept {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let delivered = join::deliver(&self.link, &self.record, &self.to).await;
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
     }
 }
 

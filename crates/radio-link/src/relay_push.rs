@@ -3,6 +3,26 @@ use crate::{
     relay_client::{self, Fail, PushOutcome, RelayTransport},
 };
 
+/// Holds unmarked relays using marks from the index store (`fleet.db`), never a network store.
+pub fn hold_unmarked(
+    store: &mut FleetDb,
+    index: &FleetDb,
+    now: f64,
+    until: f64,
+) -> Result<usize, &'static str> {
+    if !store.recovery_founder()? {
+        return Ok(0);
+    }
+    let mut held = 0;
+    for push in store.relay_push_due(now)? {
+        if index.relay_gate(std::slice::from_ref(&push.relay)).is_err() {
+            store.relay_push_hold(&push.relay, until)?;
+            held += 1;
+        }
+    }
+    Ok(held)
+}
+
 pub fn push_once(
     store: &mut FleetDb,
     network: &str,

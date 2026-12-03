@@ -343,7 +343,7 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
 | **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. Every success answers the sorted `known_relays`. At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
-| **`network_computer_accept`** | Lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. |
+| **`network_computer_accept`** | On the personal network, lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. On another network, its founder or an admitter lets in a computer waiting to join with a code. |
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
@@ -374,11 +374,14 @@ network's scope is fixed. `network_init` with optional `scope` (`internal` or `e
 starts another network; `radio network init <name> --scope internal` does the same. Its key and recovery
 file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder, and its store is
 `networks/<id>.db` beside `fleet.db`. The code ops serve that store with the network's own key
-(protocol minor 16); for a non-personal network they never start the link. The computer ops and daemon join still take only
-the personal network's id as `network`; another id answers `no such network`. Leaving a non-personal
-network marks it `left`; forget it before joining again. Joining a non-personal network from the
-daemon is a later step. Code creation, code revocation, admitter
-changes, all three relay ops and scope changes refuse a left network, while listing networks and codes still works.
+(protocol minor 16); for a non-personal network they never start the link. `network_computer_list` and
+`network_computer_accept` also serve non-personal networks (protocol minor 23). The list reads that
+network's computers, even after leaving; accept lets a waiting newcomer in and answers with `delivered`,
+how many other accepted computers received its introduction over the network's link (0 with no running link).
+Block, trust and remove still take only the personal network's id; another id answers `no such network`.
+Leaving a non-personal network marks it `left`; forget it before joining again. Code creation,
+code revocation, accept, admitter changes, all three relay ops and scope changes refuse a left
+network, while listing networks, computers and codes still works.
 Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and `work_together` (`false`, always so for the
 personal network); init and join also include its version and founder, and the two admitter ops
 include its version and admitters.

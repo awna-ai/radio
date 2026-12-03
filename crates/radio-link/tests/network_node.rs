@@ -407,3 +407,240 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
     drop(node);
     runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
 }
+
+#[test]
+fn a_node_accept_refuses_before_sending() {
+    use std::time::{Duration, Instant};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Store::new();
+    let founder = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    store
+        .db
+        .lock()
+        .unwrap()
+        .found_network(
+            &founder,
+            &network,
+            "garden",
+            &store.dir.join("recovery.key"),
+        )
+        .unwrap();
+    let node = Node::start_network(
+        founder,
+        &["https://relay.example".parse().unwrap()],
+        store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    let start = Instant::now();
+    assert_eq!(
+        node.admit_accept("unknown", 10.0).err(),
+        Some("no such computer")
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(node.link().live_connections(), 0);
+    assert!(store.db.lock().unwrap().computers().unwrap().is_empty());
+    runtime.block_on(async {
+        bounded(node.link().close()).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while node.running() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the closed node did not stop");
+    });
+    assert_eq!(
+        node.admit_accept("unknown", 10.0).err(),
+        Some("the link stopped")
+    );
+}
+
+#[test]
+fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
+    use radio_link::{
+        join::NetworkAsk,
+        membership::{self, NetworkJoinAnswer},
+    };
+    use std::time::Duration;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let newcomer = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let code = {
+        let mut db = founder_store.db.lock().unwrap();
+        db.found_network(
+            &founder,
+            &network,
+            "garden",
+            &founder_store.dir.join("recovery.key"),
+        )
+        .unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        let consent = membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "orchard",
+            &[],
+        );
+        assert!(matches!(
+            db.admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap(),
+            NetworkJoinAnswer::Waiting
+        ));
+        db.admit_accept(&founder, "orchard", now).unwrap();
+        let NetworkJoinAnswer::Admitted { view } = db
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "orchard",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("the member was not admitted");
+        };
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .joined_network(&member.public(), &code, &view, now)
+            .unwrap();
+        db.create_network_code(&founder, None, None, None, now)
+            .unwrap()
+            .0
+    };
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let founder_node = Node::start_network(
+        founder,
+        std::slice::from_ref(&relay),
+        founder_store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    let member_node = Node::start_network(
+        member,
+        std::slice::from_ref(&relay),
+        member_store.db.clone(),
+        "orchard".into(),
+        SHA.into(),
+        Limits::default(),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        bounded(founder_node.link().endpoint().online()).await;
+        bounded(member_node.link().endpoint().online()).await;
+        let key = newcomer.clone();
+        let joining_relay = relay.clone();
+        let joining_code = code.clone();
+        let answer = bounded(tokio::task::spawn_blocking(move || {
+            radio_link::node::ask_network(
+                key,
+                &[joining_relay],
+                &joining_code,
+                "cedar".into(),
+                SHA.into(),
+                Limits::default(),
+            )
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(answer, NetworkAsk::Waiting));
+        let pending = founder_node
+            .admit_accept(&newcomer.public().to_string(), now)
+            .unwrap();
+        assert_eq!(pending.computer.state, State::Accepted);
+        assert_eq!(
+            founder_store
+                .db
+                .lock()
+                .unwrap()
+                .computer(&newcomer.public().to_string())
+                .unwrap()
+                .state,
+            State::Accepted
+        );
+        let delivered = bounded(tokio::task::spawn_blocking(move || pending.wait()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivered, 1);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if member_store
+                    .db
+                    .lock()
+                    .unwrap()
+                    .computers()
+                    .unwrap()
+                    .iter()
+                    .any(|computer| {
+                        computer.key == newcomer.public().to_string()
+                            && computer.state == State::Accepted
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the other member did not receive the introduction");
+        let answer = bounded(tokio::task::spawn_blocking(move || {
+            radio_link::node::ask_network(
+                newcomer,
+                &[relay],
+                &code,
+                "cedar".into(),
+                SHA.into(),
+                Limits::default(),
+            )
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        let NetworkAsk::Admitted(view) = answer else {
+            panic!("the accepted newcomer was still waiting");
+        };
+        assert_eq!(view.fleet.body.id, network);
+    });
+    drop(member_node);
+    drop(founder_node);
+    runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}

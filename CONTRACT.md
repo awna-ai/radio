@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 22
+Protocol minor: 23
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -151,9 +151,10 @@ if that rollback fails. A crash between moving the key and committing the index 
 demotion, leaves an orphan key and store with no row. The next `network_join` for that network sweeps
 them and asks with a new joining key; the person needs a new code if the old one had one use left.
 This fails closed and affects availability only.
-The computer ops still serve only the personal network;
-any other id answers `no such network`. The legacy `join` op and `network_join` with `rj1.` keep
-joining only the personal network.
+`network_computer_list` and `network_computer_accept` also serve non-personal networks, as below.
+`network_computer_block`, `network_computer_trust` and `network_computer_remove` still serve only
+the personal network; any other id answers `no such network`. The legacy `join` op and
+`network_join` with `rj1.` keep joining only the personal network.
 
 An `rn1.` code is `rn1.<network id>.<inviter key>.<secret>.<hints>`, ASCII and at most
 2048 characters. The id and key are 64 lowercase hex characters. The secret is 32 random bytes,
@@ -225,8 +226,8 @@ Other phrases and refusal markings stay the same.
 | `network_join` | `code` | `waiting: true` or `network` (also `version`, `founder`) | An `rn1.` code asks through its gated relays, waits or joins an internal network after gating its signed record; an `rj1.` code follows `join`'s personal-network rules. Pass the code through the socket or `radio network join`'s standard input, never a command line |
 | `network_leave` | `network` | `network`, `delivered` | Leaves any network. Personal leave follows `leave`'s rules, including when work continues in the background. For a non-personal member network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Then sets only the index row to `left`; keeps the store, keys and rooms, with rooms read only. Failure to open its store or key or sign the leave never stops it. Answers the network object as it was before leaving (`state: "member"`); `delivered` is 0 until that network has an endpoint. A second leave answers `that network was left` |
 | `network_forget` | `network` | `network` | Forgets a left non-personal network, answering its row as it was (`state: "left"`). Refuses malformed ids with `not a network`, missing rows with `no such network`, personal networks with `the personal network is never forgotten; leave it instead`, and member rows with `leave the network first`. Deletes its rooms and their messages, statuses and deliberations in one transaction, then the index row, then the key, recovery key, store and store sidecars with the orphan-file safety checks. Room contents' bytes may stay in SQLite free pages until they are reused. Forget answers success but leaves files when a networks folder or the link folder is a link, another user's or not a folder, when a file is another user's, or when a matching entry is a folder; it never deletes outside its own folders. Forget deletes `networks/<id>.recovery.key`, so a founder who forgets before moving it off the computer loses the network's recovery key. A file deletion failure answers its error after the row is gone; the next scoped `network_init` sweeps the remaining files |
-| `network_computer_list` | `network` | `network`, `computers` | Lists computers, with `computer_list`'s shape and order |
-| `network_computer_accept` | `network`, `computer` | `network`, `computer` | Lets a pending or blocked computer connect, as `computer_accept` does |
+| `network_computer_list` | `network` | `network`, `computers` | Personal networks follow `computer_list`. On a non-personal member or left network, lists that network's own store's computers, with the same shape and order |
+| `network_computer_accept` | `network`, `computer` | `network`, `computer`, also `delivered` for a non-personal network | Personal networks follow `computer_accept`, letting a pending or blocked computer connect. On a non-personal member network, the founder or an admitter lets in a computer waiting to join from an `rn1.` code, signs its introduction with the network key and sends it over the network's link to the other accepted computers. `delivered` counts how many it reached: 0 with no running link, and the newcomer still gets in when it asks again. Refusals include `only the founder or an admitter lets a computer into a network`, `that computer is not waiting to join here`, `too many admissions this hour`, `the join request is not signed` and `that network was left`. A background answer says `still telling the other computers; check network_computer_list later` |
 | `network_computer_block` | `network`, `computer` | `network`, `computer` | Refuses a computer here only, as `computer_block` does |
 | `network_computer_trust` | `network`, `computer` | `network`, `computer` | Trusts an accepted computer's invitations, as `computer_trust` does |
 | `network_computer_remove` | `network`, `computer` | `network`, `delivered` | Removes a computer, following `computer_remove`'s rules |
@@ -373,3 +374,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 21 adds `network_relay_known` and optional `known_relays` for relay marks on this computer. The relay gate refuses a network join code with an unmarked relay until the outside review passes. Only the outside review's own change flips the compile-time switch, recorded here and in `.ai/SECURITY.md`.
 
 - Minor 22 lets `network_join` ask through an `rn1.` code's gated relays, answer `waiting: true` with a retained joining key, or store an internal membership after gating the signed record and start its network link.
+
+- Minor 23 lets `network_computer_list` read a non-personal member or left network's own computers and `network_computer_accept` admit a waiting newcomer on a member network, send its introduction over that network's running link and answer with `delivered`.

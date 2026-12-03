@@ -589,3 +589,156 @@ fn recovery_old_founder_does_not_queue_the_record() {
     }
     assert!(db.relay_push_due(20.0).unwrap().is_empty());
 }
+
+#[test]
+fn network_recipients_lists_accepted_members_but_self_and_newcomer() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let (code, _) = db
+        .create_network_code(&founder, None, None, Some(4), 10.0)
+        .unwrap();
+    let mut keys = Vec::new();
+    for name in ["maple", "cedar", "willow", "spruce"] {
+        let key = iroh::SecretKey::generate();
+        network_ask(&mut db, &founder, &code, &key, name).unwrap();
+        if name != "willow" {
+            db.admit_accept(&founder, name, 11.0).unwrap();
+        }
+        keys.push(key.public());
+    }
+    // Include self explicitly so the exclusion does not depend on how founders are stored.
+    db.conn.execute("INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added) VALUES (?1, 'ash', 'accepted', NULL, 0, '[]', 10.0)", [founder.public().to_string()]).unwrap();
+    assert_eq!(
+        db.network_recipients(&founder.public(), &keys[3]).unwrap(),
+        vec![(keys[1], vec![]), (keys[0], vec![])]
+    );
+    let personal = Temp::new();
+    let (db, _) = personal.found();
+    assert_eq!(
+        db.network_recipients(&founder.public(), &keys[3])
+            .unwrap_err(),
+        "not a network store"
+    );
+}
+
+#[test]
+fn recovery_founder_is_true_only_for_a_joined_store_made_founder() {
+    let temp = Temp::new();
+    let (mut joined, member, founder) = joined_store(&temp);
+    assert!(!joined.recovery_founder().unwrap());
+    let recovered = recovery_for_push(&joined, &founder, &member);
+    joined.store_record(&recovered).unwrap();
+    assert!(joined.recovery_founder().unwrap());
+    let temp = Temp::new();
+    let (mut founding, founder) = network_store(&temp);
+    assert!(!founding.recovery_founder().unwrap());
+    let recovered = recovery_for_push(&founding, &founder, &member);
+    founding.store_record(&recovered).unwrap();
+    assert!(!founding.recovery_founder().unwrap());
+    let temp = Temp::new();
+    let (personal, _) = temp.found();
+    assert!(!personal.recovery_founder().unwrap());
+}
+
+#[test]
+fn relay_push_hold_moves_only_next_at() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    kept_member(&mut db, &founder);
+    db.conn
+        .execute("UPDATE relay_push SET failures = 3, record_due = 1", [])
+        .unwrap();
+    let before = db.relay_push_due(20.0).unwrap();
+    db.relay_push_hold(RELAY, 30.0).unwrap();
+    assert!(db.relay_push_due(20.0).unwrap().is_empty());
+    assert_eq!(schedule(&db, RELAY), (true, 3, 30.0));
+    let after = db.relay_push_due(30.0).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].record, before[0].record);
+    assert_eq!(after[0].records, before[0].records);
+    assert_eq!(count(&db, "relay_outbox"), 1);
+    db.relay_push_hold(OTHER, 30.0).unwrap();
+    assert_eq!(count(&db, "relay_push"), 1);
+}
+
+#[test]
+fn hold_unmarked_holds_a_recovery_founders_unmarked_relays() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    let recovered = recovery_for_push(&db, &founder, &member);
+    db.store_record(&recovered).unwrap();
+    let mut index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+    index.mark_relay(RELAY, 20.0).unwrap();
+    assert_eq!(
+        crate::relay_push::hold_unmarked(&mut db, &index, 20.0, 30.0).unwrap(),
+        1
+    );
+    assert_eq!(
+        db.relay_push_due(20.0)
+            .unwrap()
+            .iter()
+            .map(|push| push.relay.as_str())
+            .collect::<Vec<_>>(),
+        vec![RELAY]
+    );
+    assert_eq!(schedule(&db, OTHER), (true, 0, 30.0));
+    struct Counting(std::sync::Mutex<Vec<String>>);
+    impl crate::relay_client::RelayTransport for Counting {
+        fn send(
+            &self,
+            method: crate::relay_client::RelayMethod,
+            url: &str,
+            _: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            assert!(matches!(method, crate::relay_client::RelayMethod::Put));
+            self.0.lock().unwrap().push(url.into());
+            Ok((200, br#"{"registered":true}"#.to_vec()))
+        }
+    }
+    let transport = Counting(std::sync::Mutex::new(vec![]));
+    crate::relay_push::push_once(
+        &mut db,
+        &recovered.body.id,
+        &transport,
+        20.0,
+        &mut || 0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    let calls = transport.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].starts_with(RELAY));
+    drop(calls);
+    index.mark_relay(OTHER, 30.0).unwrap();
+    assert_eq!(
+        crate::relay_push::hold_unmarked(&mut db, &index, 30.0, 40.0).unwrap(),
+        0
+    );
+    assert_eq!(
+        db.relay_push_due(30.0)
+            .unwrap()
+            .iter()
+            .map(|push| push.relay.as_str())
+            .collect::<Vec<_>>(),
+        vec![OTHER]
+    );
+}
+
+#[test]
+fn hold_unmarked_never_holds_a_founding_store() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    kept_member(&mut db, &founder);
+    let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+    assert_eq!(
+        crate::relay_push::hold_unmarked(&mut db, &index, 20.0, 30.0).unwrap(),
+        0
+    );
+    assert_eq!(db.relay_push_due(20.0).unwrap().len(), 2);
+    for relay in [RELAY, OTHER] {
+        assert_eq!(schedule(&db, relay), (false, 0, 0.0));
+    }
+}

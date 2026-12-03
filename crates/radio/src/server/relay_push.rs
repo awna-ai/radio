@@ -149,6 +149,19 @@ impl Pusher {
             return Ok(None);
         }
         let mut db = FleetDb::open_existing(&path)?;
+        if radio_link::relay_push::hold_unmarked(
+            &mut db,
+            &index,
+            now,
+            now + self.tick.as_secs_f64(),
+        )? > 0
+        {
+            self.log.event(
+                "relay",
+                "an unmarked relay is held",
+                &[("network", Field::Text(id))],
+            );
+        }
         let unregistered = radio_link::relay_push::push_once(
             &mut db,
             id,
@@ -225,5 +238,109 @@ mod tests {
         };
         worker.push_network(&candidates[0].id).unwrap();
         assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn recovery_founder_push_holds_an_unmarked_relay_until_it_is_marked() {
+        use radio_link::{SecretKey, fleet, membership};
+        const RELAY: &str = "https://relay.example/";
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        let folder = server
+            .fleet_db_path
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
+        let id = server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+            )
+            .unwrap()
+            .network
+            .unwrap()
+            .id;
+        let (mut db, member) = server.network_store_and_key(&id).unwrap();
+        db.forget().unwrap();
+        let founder = SecretKey::generate();
+        let recovery_path = folder.join("source-recovery.key");
+        let mut source = FleetDb::open(&folder.join("source.db")).unwrap();
+        source
+            .found_network(&founder, &id, "orchard", &recovery_path)
+            .unwrap();
+        let record = source
+            .relay_record(&founder, vec![RELAY.into()], vec![])
+            .unwrap();
+        source.store_record(&record).unwrap();
+        let now = now().unwrap();
+        let (code, _) = source
+            .create_network_code(&founder, None, None, None, now)
+            .unwrap();
+        let consent =
+            membership::consent(&member, &id, &founder.public().to_string(), "cedar", &[]);
+        source
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "cedar",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap();
+        source.admit_accept(&founder, "cedar", now).unwrap();
+        let membership::NetworkJoinAnswer::Admitted { view } = source
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &member.public(),
+                "cedar",
+                &[],
+                &consent,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("the computer was not admitted");
+        };
+        db.joined_network(&member.public(), &code, &view, now)
+            .unwrap();
+        let recovery: SecretKey = fs::read_to_string(&recovery_path)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut body = record.body;
+        body.epoch += 1;
+        body.founder = member.public().to_string();
+        db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
+            .unwrap();
+        assert!(db.recovery_founder().unwrap());
+        let transport = Arc::new(CountingRelay(AtomicUsize::new(0)));
+        let worker = Pusher {
+            fleet_db: server.fleet_db_path.clone().unwrap(),
+            link_dir: server.link_dir.clone().unwrap(),
+            transport: transport.clone(),
+            stopping: server.stopping.clone(),
+            changes: server.relay_changes.clone(),
+            wake: server.relay_push_wake.clone(),
+            tick: server.relay_push_tick,
+            backoff: server.relay_push_backoff,
+            log: server.log.clone(),
+        };
+        let next = worker.push_network(&id).unwrap();
+        assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+        let next = next.unwrap();
+        assert!(next > now);
+        assert!(db.relay_push_due(now).unwrap().is_empty());
+        server.fleet_db().unwrap().mark_relay(RELAY, now).unwrap();
+        db.relay_push_hold(RELAY, 0.0).unwrap();
+        worker.push_network(&id).unwrap();
+        assert_eq!(transport.0.load(Ordering::SeqCst), 1);
+        assert!(db.relay_push_due(next).unwrap().is_empty());
     }
 }

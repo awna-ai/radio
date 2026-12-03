@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":22},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":23},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4037,10 +4037,13 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                     }
                     continue;
                 }
-                // This row has no `networks/` folder, so the code ops answer the folder's phrase,
+                // This row has no `networks/` folder, so accept and the code ops answer the folder's phrase,
                 // not `no such network`; `scoped_network_code_ops_refuse_missing_store_or_key`
                 // pins that the key is loaded first and no store is made.
-                if initialized && id == "b".repeat(64) && op.starts_with("network_code_") {
+                if initialized
+                    && id == "b".repeat(64)
+                    && (op.starts_with("network_code_") || op == "network_computer_accept")
+                {
                     continue;
                 }
                 let mut request = serde_json::json!({"v":1,"op":op,"network":id});
@@ -8689,5 +8692,116 @@ fn network_join_index_write_failure_rolls_back_store_and_key() {
     let store = radio_link::fleet_db::network_store_path(&index, id).unwrap();
     for suffix in ["", "-wal", "-shm"] {
         assert!(!store.with_file_name(format!("{id}.db{suffix}")).exists());
+    }
+}
+
+#[test]
+fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let created = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap();
+    let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
+    let newcomer = radio_link::SecretKey::generate();
+    let newcomer_id = newcomer.public().to_string();
+    {
+        let (mut db, founder) = server.network_store_and_key(&network).unwrap();
+        let consent = radio_link::membership::consent(
+            &newcomer,
+            &network,
+            &founder.public().to_string(),
+            "cedar",
+            &[],
+        );
+        assert!(matches!(
+            db.admit_network(
+                &founder,
+                "test-host",
+                &code,
+                &newcomer.public(),
+                "cedar",
+                &[],
+                &consent,
+                now().unwrap(),
+            )
+            .unwrap(),
+            radio_link::membership::NetworkJoinAnswer::Waiting
+        ));
+    }
+    let listed =
+        server.dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":network}));
+    assert!(listed.is_ok(), "the network list was refused: {listed:?}");
+    let listed = listed.unwrap();
+    assert_eq!(listed.network.unwrap().id, network);
+    let pending = listed.computers.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, newcomer_id);
+    assert_eq!(pending[0].state, "pending");
+    let accepted = server.dispatch(
+        serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":"cedar"}),
+    );
+    assert!(
+        accepted.is_ok(),
+        "the network accept was refused: {accepted:?}"
+    );
+    let accepted = accepted.unwrap();
+    assert!(accepted.ok);
+    assert_eq!(accepted.delivered, Some(0));
+    let info = accepted.network.unwrap();
+    assert_eq!(info.id, network);
+    assert_eq!(info.scope, "internal");
+    let row = accepted.computer.unwrap();
+    assert_eq!(row.id, newcomer_id);
+    assert_eq!(row.state, "accepted");
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":network}))
+        .unwrap();
+    assert_eq!(listed.computers.unwrap(), vec![row]);
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
+fn network_computer_accept_refusals_on_a_scoped_network() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let unknown = serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":"cedar"});
+    assert_eq!(
+        server.dispatch(unknown.clone()).unwrap_err(),
+        "no such computer"
+    );
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(
+        server.dispatch(unknown).unwrap_err(),
+        "that network was left"
+    );
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":network}))
+        .unwrap();
+    assert!(listed.ok);
+    assert_eq!(listed.network.unwrap().state, "left");
+    assert!(listed.computers.is_some());
+}
+
+#[test]
+fn scoped_block_trust_remove_still_answer_no_such_network() {
+    let (_fixture, mut server, network) = relay_fixture();
+    for op in [
+        "network_computer_block",
+        "network_computer_trust",
+        "network_computer_remove",
+    ] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":op,"network":network,"computer":"cedar"}))
+                .unwrap_err(),
+            "no such network",
+            "{op}"
+        );
     }
 }

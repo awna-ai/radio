@@ -644,6 +644,20 @@ impl FleetDb {
         Ok(network_rule::RelayHistory { records, history })
     }
 
+    /// Whether this joined network store became the founder through recovery.
+    pub fn recovery_founder(&self) -> Result<bool, &'static str> {
+        if !is_founder_store(&self.conn)? {
+            return Ok(false);
+        }
+        self.conn
+            .query_row(
+                "SELECT invited_by IS NOT NULL FROM local WHERE one = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)
+    }
+
     /// Snapshots the first batch for each currently named relay that is due.
     pub fn relay_push_due(&self, now: f64) -> Result<Vec<RelayPush>, &'static str> {
         if !is_founder_store(&self.conn)? {
@@ -685,6 +699,17 @@ impl FleetDb {
             }
         }
         Ok(pushes)
+    }
+
+    /// Defers a relay without changing its queued work or failure count.
+    pub fn relay_push_hold(&mut self, relay: &str, until: f64) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "UPDATE relay_push SET next_at = ?2 WHERE relay = ?1",
+                params![relay, until],
+            )
+            .map(|_| ())
+            .map_err(|_| WRITE)
     }
 
     /// Earliest retry with work remaining; idle rows never keep the worker awake.
@@ -1273,6 +1298,22 @@ impl FleetDb {
         computers.extend(removed);
         Ok(computers)
     }
+    pub fn network_recipients(
+        &self,
+        own: &iroh::EndpointId,
+        newcomer: &iroh::EndpointId,
+    ) -> Result<Vec<Recipient>, &'static str> {
+        if !network_store(&self.conn)? {
+            return Err("not a network store");
+        }
+        let (own, newcomer) = (own.to_string(), newcomer.to_string());
+        all_computers(&self.conn)?
+            .into_iter()
+            .filter(|c| c.state == State::Accepted && c.key != own && c.key != newcomer)
+            .map(|c| Ok((fleet::public_key(&c.key).ok_or(READ)?, vec![])))
+            .collect()
+    }
+
     pub fn recipients(&self, except: &iroh::EndpointId) -> Result<Vec<Recipient>, &'static str> {
         recipients(&self.conn, except)
     }

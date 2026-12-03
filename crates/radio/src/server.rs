@@ -1464,9 +1464,50 @@ impl Server {
                     ..success()
                 });
             }
-            Request::NetworkComputerList { network } => (Some(network), Request::ComputerList {}),
-            Request::NetworkComputerAccept { network, computer } => {
-                (Some(network), Request::ComputerAccept { computer })
+            Request::NetworkComputerList { network } => {
+                let info = self.require_network(&network)?;
+                if info.scope != "personal" {
+                    let db = self.network_store(&network)?;
+                    return Ok(Response {
+                        network: Some(info),
+                        computers: Some(db.computers()?.into_iter().map(computer).collect()),
+                        ..success()
+                    });
+                }
+                (Some(network), Request::ComputerList {})
+            }
+            Request::NetworkComputerAccept {
+                network,
+                computer: target,
+            } => {
+                let info = self.require_member_network(&network)?;
+                if info.scope != "personal" {
+                    let pending = {
+                        let links = self
+                            .network_links
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        links
+                            .node(&network)
+                            .map(|node| node.admit_accept(&target, now))
+                            .transpose()?
+                    };
+                    let (row, delivered) = if let Some(pending) = pending {
+                        let row = pending.computer.clone();
+                        (row, pending.wait()?)
+                    } else {
+                        let (mut db, key) = self.network_store_and_key(&network)?;
+                        let (row, _) = db.admit_accept(&key, &target, now)?;
+                        (row, 0)
+                    };
+                    return Ok(Response {
+                        network: Some(info),
+                        computer: Some(computer(row)),
+                        delivered: Some(delivered as u64),
+                        ..success()
+                    });
+                }
+                (Some(network), Request::ComputerAccept { computer: target })
             }
             Request::NetworkComputerBlock { network, computer } => {
                 (Some(network), Request::ComputerBlock { computer })
