@@ -639,8 +639,7 @@ fn stand_in_paths_must_be_absolute_and_differ_from_the_system_manager() {
     #[cfg(target_os = "linux")]
     let system = "/usr/bin/systemctl";
     let alias = f.home.join("system-manager");
-    std::os::unix::fs::symlink(system, &alias).unwrap();
-    for (stand_in, answer) in [
+    let mut cases = vec![
         (
             Path::new("relative-manager"),
             "radio: The stand-in path must be absolute\n",
@@ -649,11 +648,17 @@ fn stand_in_paths_must_be_absolute_and_differ_from_the_system_manager() {
             Path::new(system),
             "radio: The stand-in must differ from the system service manager\n",
         ),
-        (
+    ];
+    if Path::new(system).exists() {
+        std::os::unix::fs::symlink(system, &alias).unwrap();
+        cases.push((
             alias.as_path(),
             "radio: The stand-in must differ from the system service manager\n",
-        ),
-    ] {
+        ));
+    } else {
+        eprintln!("skipped symlink-to-system-manager case: {system} does not exist");
+    }
+    for (stand_in, answer) in cases {
         let mut command = f.install_command("gardenapp");
         command.env(SERVICE_MANAGER.1, stand_in);
         assert_output(&output(command), 1, "", answer);

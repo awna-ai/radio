@@ -315,41 +315,14 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
         print!("{}", install::render(&status));
         std::process::exit(if status.ok { 0 } else { 1 });
     }
-    let foreign_home = match install::HOST {
-        install::Platform::Launchd => install::OTHER_HOME,
-        install::Platform::Systemd => {
-            "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in"
-        }
-    };
-    let account_home = install::account_home().ok_or_else(|| failed(foreign_home.into()))?;
-    // SAFETY: getuid has no arguments or memory preconditions.
-    let uid = unsafe { libc::getuid() };
-    let resolve_failed = |error| {
-        failed(match error {
-            awna_launch::ResolveError::ForeignHome => foreign_home.into(),
-            error => error.to_string(),
-        })
-    };
-    let manager: Box<dyn awna_launch::Manager> = match install::HOST {
-        install::Platform::Launchd => Box::new(
-            awna_launch::Launchctl::resolve(
-                env::var_os("RADIO_LAUNCHCTL").as_deref(),
-                &home,
-                &account_home,
-                uid,
-            )
-            .map_err(resolve_failed)?,
-        ),
-        install::Platform::Systemd => Box::new(
-            awna_launch::Systemctl::resolve(
-                env::var_os("RADIO_SYSTEMCTL").as_deref(),
-                &home,
-                &account_home,
-                uid,
-            )
-            .map_err(resolve_failed)?,
-        ),
-    };
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let stand_in = env::var_os(match install::HOST {
+        install::Platform::Launchd => "RADIO_LAUNCHCTL",
+        install::Platform::Systemd => "RADIO_SYSTEMCTL",
+    });
+    let manager = resolve_manager(stand_in.as_deref(), &home, install::account_home(), uid)
+        .map_err(failed)?;
     let source = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|_| failed("this binary's path could not be read".into()))?;
@@ -398,9 +371,66 @@ fn main() {
     }
 }
 
+fn resolve_manager(
+    stand_in: Option<&std::ffi::OsStr>,
+    home: &std::path::Path,
+    account_home: Option<PathBuf>,
+    uid: u32,
+) -> Result<Box<dyn awna_launch::Manager>, String> {
+    let foreign_home = match install::HOST {
+        install::Platform::Launchd => install::OTHER_HOME,
+        install::Platform::Systemd => {
+            "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in"
+        }
+    };
+    let account_home = account_home.unwrap_or_default();
+    let resolve_failed = |error| match error {
+        awna_launch::ResolveError::ForeignHome => foreign_home.into(),
+        error => error.to_string(),
+    };
+    let manager: Box<dyn awna_launch::Manager> = match install::HOST {
+        install::Platform::Launchd => Box::new(
+            awna_launch::Launchctl::resolve(stand_in, home, &account_home, uid)
+                .map_err(resolve_failed)?,
+        ),
+        install::Platform::Systemd => Box::new(
+            awna_launch::Systemctl::resolve(stand_in, home, &account_home, uid)
+                .map_err(resolve_failed)?,
+        ),
+    };
+    Ok(manager)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_stand_in_resolves_without_an_account_home() {
+        assert!(
+            resolve_manager(
+                Some(std::ffi::OsStr::new("/stand-in-manager")),
+                std::path::Path::new("/test-home"),
+                None,
+                123,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn no_account_home_without_a_stand_in_keeps_the_foreign_home_answer() {
+        let error = resolve_manager(None, std::path::Path::new("/test-home"), None, 123)
+            .err()
+            .expect("a real manager must refuse an unknown account home");
+        let expected = match install::HOST {
+            install::Platform::Launchd => install::OTHER_HOME,
+            install::Platform::Systemd => {
+                "HOME is not this account's own, so no real user unit is started from it; set RADIO_SYSTEMCTL to a stand-in"
+            }
+        };
+        assert_eq!(error, expected);
+    }
+
     #[test]
     fn help_lists_scoped_network_words_and_keeps_unrenamed_words() {
         for line in [

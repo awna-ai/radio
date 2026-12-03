@@ -1,5 +1,6 @@
-# The shared kits need Rust 1.99.0, the fleet's floor. rustup reads this from the working directory
-# (run cargo from the repo root); RUSTUP_TOOLCHAIN still overrides it.
+# The shared kits need Rust 1.99.0, the fleet's floor.
+# rustup reads this from the working directory or a parent folder (so fuzz/ uses it too);
+# RUSTUP_TOOLCHAIN still overrides it.
 [toolchain]
 channel = "1.99.0"
 components = ["clippy", "rustfmt"]
