@@ -47,24 +47,36 @@ impl NetworkSync {
             .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !fs::symlink_metadata(&self.index_path).is_ok_and(|metadata| metadata.is_file()) {
-            return Err("no such network");
-        }
-        let rows = radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?.networks()?;
+        let rows = (|| {
+            if !fs::symlink_metadata(&self.index_path).is_ok_and(|metadata| metadata.is_file()) {
+                return Err("no such network");
+            }
+            radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?.networks()
+        })();
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) => {
+                let ids: Vec<_> = links.links.keys().cloned().collect();
+                for id in ids {
+                    links.stop_one(&id, &self.log);
+                }
+                return Err(error);
+            }
+        };
         links.sync(&rows, self);
         Ok(())
     }
 }
 
 impl NetworkLinks {
-    fn stop(&mut self, id: &str, log: &Log) {
+    pub(super) fn stop_one(&mut self, id: &str, log: &Log) {
         if self.links.remove(id).is_some() {
             log.event("network", "link_stop", &[("network", Field::Text(id))]);
         }
     }
 
     fn off(&mut self, id: &str, error: &str, log: &Log) {
-        self.stop(id, log);
+        self.stop_one(id, log);
         log.event(
             "network",
             "link_off",
@@ -86,7 +98,7 @@ impl NetworkLinks {
             .cloned()
             .collect();
         for id in stopped {
-            self.stop(&id, &config.log);
+            self.stop_one(&id, &config.log);
         }
         for row in rows.iter().filter(|row| eligible.contains(row.id.as_str())) {
             let id = &row.id;
@@ -107,7 +119,7 @@ impl NetworkLinks {
                 }
             };
             if relays.is_empty() {
-                self.stop(id, &config.log);
+                self.stop_one(id, &config.log);
                 continue;
             }
             if !radio_link::wire::member_name(&config.host) {
@@ -132,7 +144,7 @@ impl NetworkLinks {
             {
                 continue;
             }
-            self.stop(id, &config.log);
+            self.stop_one(id, &config.log);
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
                 Node::start_network(
                     key,

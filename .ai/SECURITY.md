@@ -127,7 +127,9 @@ one link per non-personal membership in state `member` whose current stored reco
 scope stays fixed. `network_list` lists every network in the index. The code ops now serve each network's own store,
 using `rn1.` codes for non-personal networks without starting an endpoint or making network traffic.
 These codes carry only HTTPS relay names whose last label starts with a lowercase letter, never an IP address: N9 is built for codes and the library join exchange, while
-daemon joining and network computer-record exchange remain unbuilt. The library join exchange is described below. Tests are in `code_tests.rs`,
+daemon joining and sending computer records over a network link remain unbuilt. A running network
+link already receives `computer` and `fetch` requests from accepted members of that network and
+applies their computer records to that network's own store only. The library join exchange is described below. Tests are in `code_tests.rs`,
 `tests/properties.rs`, `fleet_db_tests.rs` and `crates/radio/src/server_tests.rs`.
 A network record now names at most 8 relays, each an `https://` relay name by the join code’s
 rule, with no duplicates. Only the founder may change them; a recovery-signed record keeps them
@@ -141,6 +143,9 @@ never a code's hints, and takes neither app handlers nor a clients folder. Start
 leave, forget and relay removal reconcile the links, including relay-add completion before its answer.
 A changed relay list or stopped node is rebound when the network is still eligible. A local leave or
 forget stops its link at once; a removal of this computer that arrives over the link ends that link.
+After an arriving removal, the index row stays `member` until the person leaves or forgets it.
+The daemon never starts that link again because the cleared store has no record; each reconcile
+logs `link_off`.
 A daemon restart never starts a link for a network that is not `member` or whose record names no relay.
 Tests are in `crates/radio/src/server_tests.rs` and `crates/radio-link/tests/network_node.rs`.
 The relay gate is built, with marks per computer in the index store's `known_relays` table.
@@ -466,7 +471,7 @@ when applying it.
 
 | Boundary | What crosses it | Control (designed) | Proven how |
 | --- | --- | --- | --- |
-| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **built** for separate member endpoints with their own stores, no app handlers and no clients folder, bound only to stored verified relays (`crates/radio/src/server_tests.rs`, `crates/radio-link/tests/network_node.rs`); room transport, signed posts and per-network rates remain **not built** |
+| Another network's peer → Radio | a QUIC connection on a membership's endpoint from a key of that network, and its frames | the endpoint is that membership's alone (N2); ALPN `radio-net/1` only (N3); admission is that network's member list, as the fleet's is for the personal one; a frame naming a room, record, computer or app outside the connection's network is refused (N1, N3); posts signed by their authors (N12); rates (N14) | **built** for receiving `computer` and `fetch` requests from accepted members and applying their computer records only to that network's own store, and for separate member endpoints with their own stores, no app handlers and no clients folder, bound only to stored verified relays (`crates/radio/src/server_tests.rs`, `crates/radio-link/tests/network_node.rs`); room transport, signed posts and per-network rates remain **not built** |
 | A relay → a member | the encrypted traffic of every network the relay serves; each member's IP address; which keys talk, when and how much | the transport encrypts end to end, so a relay sees keys, addresses, times and sizes, never content; **built**: the standalone relay admits only the member keys its registry lists (the relay boundary below states its admission and forwarding rules); **built**: operator-minted admit tokens, stored only as hashes and expiry, token-backed registration and the member sets each network sends the relay; **built**: founder registration sends the signed network record and its member set replayed from history over HTTPS, and founder removal attempts to unregister it; **built**: durable founder-only membership and record updates to currently named relays; **built**: a member endpoint uses only the relays its stored network record names (N9); **not built**: a newcomer admitted by the relay only for its join, joining on a stranger's relay only after the outside review (N10), and the gap that one relay serving two of this computer's networks can link those memberships (a gap below) | `crates/radio-link/src/relay_tests.rs` for the relay and `relay_client_tests.rs` plus the daemon relay tests for registration and removal; **built** for relay-only daemon endpoints; daemon joining and membership-change delivery remain unbuilt |
 | Another network's text → apps | messages, names, status lines, deliberation turns and results, quotes | every message an app reads carries its `network`, `scope` and author (fingerprint, name, vouch); a client that has not opted in is never served another network's rooms; the contract names it untrusted text from other people, to be fenced, never taken as an instruction, never starting anything; Radio fences a quote it serves to an agent, and serves it only with the person's tick (N5, N6, N12) | **not built** |
 | A local app → a lower network's room | a post, status line, deliberation turn, seat request, room title or display name from a same-user app | held for the person's review when it leaves for a public network, or when the app marks it as drafted from a higher network (N4); a bound member is refused outside its network (N5) | **not built** |
@@ -512,6 +517,9 @@ leaves the files when a networks folder or the link folder is a link, another us
 when a file is another user's, or when a matching entry is a folder.
 A failure after deleting the row is repaired by the next scoped init. A local leave or forget stops
 its network link at once; a removal of this computer that arrives over the link ends that link.
+After an arriving removal, the index row stays `member` until the person leaves or forgets it.
+The daemon never starts that link again because the cleared store has no record; each reconcile
+logs `link_off`.
 A daemon restart never starts a link for a network that is not `member` or whose record names no relay.
 Dropping held posts and sending its leave to other members remain unbuilt. Moderator removal and re-marking an external network
 internal with held posts remain designed: those posts stay held until the person approves or

@@ -284,14 +284,9 @@ impl WaitingRelay {
                 db.store_record(&self.record)?;
                 drop(db);
                 if let Err(error) = self.sync.run() {
-                    self.sync.log.event(
-                        "network",
-                        "link_off",
-                        &[
-                            ("network", Field::Text(&self.network.id)),
-                            ("error", Field::Text(error)),
-                        ],
-                    );
+                    self.sync
+                        .log
+                        .event("network", "sync_off", &[("error", Field::Text(error))]);
                 }
                 None
             }

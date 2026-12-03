@@ -609,6 +609,12 @@ impl Server {
             | Request::NetworkComputerBlock { .. }
             | Request::NetworkComputerTrust { .. }
             | Request::NetworkComputerRemove { .. }) => {
+                let stop = match &request {
+                    Request::NetworkLeave { network } | Request::NetworkForget { network } => {
+                        Some(network.clone())
+                    }
+                    _ => None,
+                };
                 let sync = matches!(
                     &request,
                     Request::NetworkLeave { .. }
@@ -619,6 +625,12 @@ impl Server {
                     .network_request(request, now)
                     .map_err(|error| network_phrase(&error).to_owned());
                 if sync && result.as_ref().is_ok_and(|response| response.ok) {
+                    if let Some(id) = stop {
+                        self.network_links
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .stop_one(&id, &self.log);
+                    }
                     self.sync_network_links();
                 }
                 return result;

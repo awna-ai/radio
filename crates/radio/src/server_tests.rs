@@ -7936,6 +7936,46 @@ fn network_links_stop_on_leave_and_stay_stopped_after_forgetting() {
 }
 
 #[test]
+fn network_links_stop_on_leave_when_the_index_snapshot_is_missing() {
+    let (fixture, mut server, network) = running_network_fixture();
+    // The open index still accepts the leave, but reconciliation cannot reopen it.
+    server.fleet_db_path = Some(fixture.0.join("missing.db"));
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .unwrap()
+            .ok
+    );
+    assert!(
+        server
+            .network_links_for_test()
+            .running_for_test()
+            .is_empty()
+    );
+}
+
+#[test]
+fn network_links_stop_all_when_the_index_snapshot_cannot_be_read() {
+    let (fixture, server, _network) = running_network_fixture();
+    let mut sync = server.network_sync().unwrap();
+    for path in [fixture.0.join("missing.db"), fixture.0.join("broken.db")] {
+        if path.ends_with("broken.db") {
+            fs::write(&path, b"not a database").unwrap();
+        }
+        sync.index_path = path;
+        assert!(sync.run().is_err());
+        assert!(
+            server
+                .network_links_for_test()
+                .running_for_test()
+                .is_empty()
+        );
+        server.sync_network_links();
+        assert_eq!(server.network_links_for_test().running_for_test().len(), 1);
+    }
+}
+
+#[test]
 fn network_links_do_not_duplicate_the_personal_membership() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
@@ -7964,33 +8004,45 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
             .unwrap()
             .ok
     );
+    if op != "resign" {
+        server = server.with_link_port(0);
+        server
+            .fleet_db()
+            .unwrap()
+            .add_link_address("127.0.0.1".parse().unwrap())
+            .unwrap();
+        server = server.start_link_now();
+        assert!(server.link.as_ref().unwrap().running());
+    }
+    let member = radio_link::SecretKey::generate();
+    let unknown = member.public().to_string();
     let mut value = serde_json::json!({"v":1,"op":op,"app":"notes"});
     match op {
         "send" => {
-            value["computer"] = "birch".into();
+            value["computer"] = unknown.clone().into();
             value["name"] = "letter.txt".into();
             let path = fixture.0.join("letter.txt");
             fs::write(&path, b"hello").unwrap();
             value["file"] = path.to_string_lossy().into_owned().into();
         }
         "message" => {
-            value["computer"] = "birch".into();
+            value["computer"] = unknown.clone().into();
             value["body"] = "hello".into();
         }
-        "keep" => value["computers"] = serde_json::json!(["birch"]),
+        "keep" => value["computers"] = serde_json::json!(["test-host"]),
         "resign" => value["section"] = "ready".into(),
         _ => unreachable!(),
     }
     let expected = server
         .dispatch(value.clone())
         .map(|answer| serde_json::to_value(answer).unwrap());
-    if op == "resign" {
+    if matches!(op, "resign" | "keep") {
         assert!(expected.as_ref().unwrap()["ok"].as_bool().unwrap());
+        if op == "keep" {
+            assert!(!server.link.as_ref().unwrap().kept("notes").is_empty());
+        }
     } else {
-        assert_eq!(
-            expected.as_ref().unwrap_err(),
-            radio_link::endpoint::NO_OWN_ADDRESS
-        );
+        assert_eq!(expected.as_ref().unwrap_err(), "no such computer");
     }
     let network = server
         .dispatch(
@@ -8000,6 +8052,31 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
         .network
         .unwrap()
         .id;
+    if matches!(op, "send" | "message") {
+        let (mut db, founder) = server.network_store_and_key(&network).unwrap();
+        let (code, _) = db
+            .create_network_code(&founder, None, None, None, now().unwrap())
+            .unwrap();
+        let consent = radio_link::membership::consent(
+            &member,
+            &network,
+            &founder.public().to_string(),
+            "cedar",
+            &[],
+        );
+        db.admit_network(
+            &founder,
+            "test-host",
+            &code,
+            &member.public(),
+            "cedar",
+            &[],
+            &consent,
+            now().unwrap(),
+        )
+        .unwrap();
+        db.admit_accept(&founder, "cedar", now().unwrap()).unwrap();
+    }
     let fake = Arc::new(RelayFake::default());
     fake.answers.lock().unwrap().push_back(Ok((201, vec![])));
     server = server.with_relay_transport(fake);
@@ -8013,12 +8090,18 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
         before,
         vec![(network.clone(), vec!["https://relay.example/".into()])]
     );
-    assert_eq!(
-        server
-            .dispatch(value)
-            .map(|answer| serde_json::to_value(answer).unwrap()),
-        expected
-    );
+    let actual = server
+        .dispatch(value)
+        .map(|answer| serde_json::to_value(answer).unwrap());
+    if op == "keep" {
+        // The personal keeper's live state may change between the two requests.
+        assert!(actual.unwrap()["ok"].as_bool().unwrap());
+        let kept = server.link.as_ref().unwrap().kept("notes");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, server.link.as_ref().unwrap().id());
+    } else {
+        assert_eq!(actual, expected);
+    }
     assert_eq!(server.network_links_for_test().running_for_test(), before);
     let links = server.network_links_for_test();
     let node = links.node_for_test(&network).unwrap();

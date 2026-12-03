@@ -6,9 +6,9 @@ The decisions this repo was founded on (2026-11-10). Newer decisions go above th
 
 The daemon runs a separate link for each non-personal network in state `member` whose current
 stored record names a relay. Its key and admission store belong only to that network, and it binds
-only the verified record's relays, in their stored order. Startup and successful membership or
-record changes reconcile all links; a relay-add worker reconciles after storing its record and
-before answering. A changed relay list or stopped node is rebound; leaving, forgetting or an empty
+only the verified record's relays, in their stored order. Daemon startup and successful leave,
+forget and relay removal reconcile all links; a relay-add worker reconciles after storing its
+record and before answering. A changed relay list or stopped node is rebound; leaving, forgetting or an empty
 relay list stops it. Network links run no gossip, app handlers or clients folder yet. Personal app
 operations and computer-record signing keep using only the personal link and store.
 
