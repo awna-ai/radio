@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 25;
+pub const PROTOCOL_MINOR: u32 = 26;
 
-/// The ops major 1, minor 25 serves, in this order.
+/// The ops major 1, minor 26 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -243,6 +243,9 @@ pub enum Request {
         name: String,
         /// The absolute source path, with a final link refused by the daemon.
         file: String,
+        /// A non-personal network to use (protocol minor 26); absent means the personal link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
     },
     /// Sets the private folder this app takes files in on this computer.
     DeliveryFolderSet { app: String, folder: String },
@@ -263,11 +266,25 @@ pub enum Request {
         app: String,
         computer: String,
         body: String,
+        /// A non-personal network to use (protocol minor 26); absent means the personal link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
     },
     /// Replaces this app's in-memory list of connections to keep ready.
-    Keep { app: String, computers: Vec<String> },
+    Keep {
+        app: String,
+        computers: Vec<String>,
+        /// A non-personal network to use (protocol minor 26); absent means the personal link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Reads this app's kept connections without starting the link.
-    Kept { app: String },
+    Kept {
+        app: String,
+        /// A non-personal network to use (protocol minor 26); absent means the personal link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
     /// Opens a room of the deliberation kind: its seats deliberate in rounds and Radio keeps the result.
     DeliberationConvene {
         /// The immutable room network; absent means local.
@@ -845,12 +862,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 25);
+        assert_eq!(PROTOCOL_MINOR, 26);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 25);
+        assert_eq!(PROTOCOL_MINOR, 26);
         assert_eq!(
             &OPS[39..],
             &[
@@ -930,7 +947,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 25);
+        assert_eq!(PROTOCOL_MINOR, 26);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -967,7 +984,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 25);
+        assert_eq!(PROTOCOL_MINOR, 26);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -995,7 +1012,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 25);
+        assert_eq!(PROTOCOL_MINOR, 26);
         assert_eq!(
             &OPS[20..23],
             &[

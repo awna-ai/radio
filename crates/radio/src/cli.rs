@@ -215,16 +215,19 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "message" => {
             body = Some(BodySource::File("-".into()));
             Request::Message {
+                network: None,
                 app: required("--app")?.into(),
                 computer: positionals[0].into(),
                 body: String::new(),
             }
         }
         "keep" => Request::Keep {
+            network: None,
             app: required("--app")?.into(),
             computers: positionals.iter().map(|&name| name.into()).collect(),
         },
         "kept" => Request::Kept {
+            network: None,
             app: required("--app")?.into(),
         },
         "send" => {
@@ -232,6 +235,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             let last = path.file_name().and_then(|name| name.to_str()).ok_or(())?;
             let file = std::path::absolute(path).map_err(|_| ())?;
             Request::Send {
+                network: None,
                 app: required("--app")?.into(),
                 computer: positionals[0].into(),
                 name: seen.get("--name").copied().unwrap_or(last).into(),

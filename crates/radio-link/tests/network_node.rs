@@ -782,6 +782,16 @@ fn network_app_traffic(internal: bool) {
             .joined_network(&member.public(), &code, &view, now)
             .unwrap();
     }
+    assert!(
+        member_store
+            .db
+            .lock()
+            .unwrap()
+            .computer("garden")
+            .unwrap()
+            .addrs
+            .is_empty()
+    );
     let server = runtime.block_on(common::test_relay());
     let relay = common::test_relay_url(&server);
     let audit = Arc::new(Recording::default());
@@ -799,20 +809,47 @@ fn network_app_traffic(internal: bool) {
         Arc::default(),
     )
     .unwrap();
-    let member_node = Node::start_network(
-        member.clone(),
-        std::slice::from_ref(&relay),
-        member_store.db.clone(),
-        "orchard".into(),
-        SHA.into(),
-        Limits::default(),
-        Arc::new(radio_link::link::Together::new(network.clone(), true)),
-        Arc::new(radio_link::handler::NoHandlers),
-        None,
-        None,
-        Arc::default(),
-    )
-    .unwrap();
+    let member_node = Arc::new(
+        Node::start_network(
+            member.clone(),
+            std::slice::from_ref(&relay),
+            member_store.db.clone(),
+            "orchard".into(),
+            SHA.into(),
+            Limits::default(),
+            Arc::new(radio_link::link::Together::new(network.clone(), true)),
+            Arc::new(radio_link::handler::NoHandlers),
+            None,
+            None,
+            Arc::default(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        member_node.start_message("garden", "notes", "hi").err(),
+        Some(radio_link::node::NOT_TOGETHER)
+    );
+    assert_eq!(
+        member_node
+            .start_send("garden", "notes", "letter", &file_source)
+            .err(),
+        Some(radio_link::node::NOT_TOGETHER)
+    );
+    assert_eq!(
+        member_node
+            .start_send(
+                "missing",
+                "notes",
+                "letter",
+                &personal_store.dir.join("missing")
+            )
+            .err(),
+        Some(radio_link::node::NOT_TOGETHER)
+    );
+    assert_eq!(
+        member_node.keep("notes", &["garden".into()]).err(),
+        Some(radio_link::node::NOT_TOGETHER)
+    );
     runtime.block_on(async {
         bounded(founder_node.link().endpoint().online()).await;
         bounded(member_node.link().endpoint().online()).await;
@@ -905,7 +942,10 @@ fn network_app_traffic(internal: bool) {
                 .unwrap(),
             Some(plain.clone())
         );
-        for (index, node) in [&founder_node, &member_node].into_iter().enumerate() {
+        for (index, node) in [&founder_node, member_node.as_ref()]
+            .into_iter()
+            .enumerate()
+        {
             let pending = node.set_work_together(true, now).unwrap();
             let delivered = bounded(tokio::task::spawn_blocking(move || pending.wait()))
                 .await
@@ -1008,6 +1048,26 @@ fn network_app_traffic(internal: bool) {
             );
             return;
         }
+        let sender = member_node.clone();
+        let reply = bounded(tokio::task::spawn_blocking(move || {
+            sender.message("garden", "notes", "hi")
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply.reply, "seen");
+        assert_eq!(reply.exit, 0);
+        let sender = member_node.clone();
+        let source = file_source.clone();
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(
+                move || sender.send_file("garden", "notes", "outgoing", &source)
+            ))
+            .await
+            .unwrap(),
+            Ok(5)
+        );
+        assert_eq!(fs::read(folder.join("outgoing")).unwrap(), b"hello");
         assert_eq!(
             app_answer(&peer).await,
             radio_link::wire::Answer::Reply {
@@ -1017,7 +1077,7 @@ fn network_app_traffic(internal: bool) {
         );
         assert_eq!(
             *audit.runs.lock().unwrap(),
-            vec![(network.clone(), "internal".into())]
+            vec![(network.clone(), "internal".into()); 2]
         );
         bounded(peer.send_file("notes", "letter", fs::File::open(&file_source).unwrap(), 5))
             .await
@@ -1031,8 +1091,8 @@ fn network_app_traffic(internal: bool) {
                     .unwrap()
                     .arrivals("notes", 0, 10)
                     .unwrap();
-                if !rows.is_empty() {
-                    assert_eq!(rows.len(), 1);
+                if rows.len() >= 2 {
+                    assert_eq!(rows.len(), 2);
                     assert_eq!(rows[0].network, network);
                     assert_eq!(rows[0].scope, "internal");
                     assert_eq!(rows[0].computer, "orchard");
@@ -1104,7 +1164,7 @@ fn network_app_traffic(internal: bool) {
                 reason: "not_together".into()
             }
         );
-        assert_eq!(audit.runs.lock().unwrap().len(), 1);
+        assert_eq!(audit.runs.lock().unwrap().len(), 2);
         // Network refusal audits are limited per sender.
         assert_eq!(*audit.refusals.lock().unwrap(), vec!["not_together"]);
         let mut newer_body = section.body.clone();

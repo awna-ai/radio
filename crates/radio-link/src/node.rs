@@ -32,6 +32,7 @@ const REJOIN_MAX: Duration = Duration::from_secs(60);
 
 pub(crate) const WAIT: Duration = Duration::from_secs(110);
 pub const STILL_TELLING: &str = "still telling the other computers; check computer_list later";
+pub const NOT_TOGETHER: &str = "that network does not work together";
 
 struct Closed {
     inviter: EndpointId,
@@ -342,6 +343,9 @@ impl Node {
         name: &str,
         path: &Path,
     ) -> Result<PendingSend, &'static str> {
+        if self.link.reaches_network() && !self.together_allowed() {
+            return Err(NOT_TOGETHER);
+        }
         let (file, size) = open_file(name, path)?;
         let computer = self
             .db
@@ -351,7 +355,7 @@ impl Node {
         if computer.state != State::Accepted {
             return Err("the computer is not let in");
         }
-        if computer.addrs.is_empty() {
+        if computer.addrs.is_empty() && !self.link.reaches_network() {
             return Err(crate::endpoint::NO_ADDRESS);
         }
         let id: EndpointId = computer.key.parse().map_err(|_| "not a computer key")?;
@@ -390,6 +394,9 @@ impl Node {
         app: &str,
         body: &str,
     ) -> Result<PendingMessage, &'static str> {
+        if self.link.reaches_network() && !self.together_allowed() {
+            return Err(NOT_TOGETHER);
+        }
         let computer = self
             .db
             .lock()
@@ -398,7 +405,7 @@ impl Node {
         if computer.state != State::Accepted {
             return Err("the computer is not let in");
         }
-        if computer.addrs.is_empty() {
+        if computer.addrs.is_empty() && !self.link.reaches_network() {
             return Err(crate::endpoint::NO_ADDRESS);
         }
         let id: EndpointId = computer.key.parse().map_err(|_| "not a computer key")?;
@@ -433,6 +440,9 @@ impl Node {
         app: &str,
         computers: &[String],
     ) -> Result<Vec<crate::KeptPeer>, &'static str> {
+        if self.link.reaches_network() && !self.together_allowed() {
+            return Err(NOT_TOGETHER);
+        }
         if !self.running() {
             return Err("the link stopped");
         }

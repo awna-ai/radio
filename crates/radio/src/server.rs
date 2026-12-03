@@ -682,37 +682,66 @@ impl Server {
                 let key = radio_link::key::load_or_create(dir)?;
                 response.id = Some(radio_link::key::endpoint_id(&key));
             }
-            Request::Keep { app, computers } => {
+            Request::Keep {
+                app,
+                computers,
+                network,
+            } => {
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
                 }
-                self.start_link()?;
-                response.kept = Some(kept_peers(
-                    self.link.as_ref().unwrap().keep(&app, &computers)?,
-                ));
+                let kept = if let Some(network) = network {
+                    self.app_network(&network)?;
+                    self.network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .node(&network)
+                        .ok_or("the link stopped")?
+                        .keep(&app, &computers)?
+                } else {
+                    self.start_link()?;
+                    self.link.as_ref().unwrap().keep(&app, &computers)?
+                };
+                response.kept = Some(kept_peers(kept));
             }
-            Request::Kept { app } => {
+            Request::Kept { app, network } => {
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
                 }
-                response.kept = Some(kept_peers(
+                let kept = if let Some(network) = network {
+                    self.app_network_member(&network)?;
+                    self.network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .node(&network)
+                        .map(|node| node.kept(&app))
+                        .unwrap_or_default()
+                } else {
                     self.link
                         .as_ref()
                         .filter(|node| node.running())
                         .map(|node| node.kept(&app))
-                        .unwrap_or_default(),
-                ));
+                        .unwrap_or_default()
+                };
+                response.kept = Some(kept_peers(kept));
             }
             Request::Message {
+                network,
                 app,
                 computer,
                 body,
             } => {
-                drop(self.fleet_db()?);
+                if network.is_none() {
+                    drop(self.fleet_db()?);
+                }
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
                 }
-                self.start_link()?;
+                if let Some(network) = &network {
+                    self.app_network(network)?;
+                } else {
+                    self.start_link()?;
+                }
                 if body.is_empty() {
                     return Err("the message is empty".into());
                 }
@@ -722,11 +751,19 @@ impl Server {
                 if self.waiting_messages.load(Ordering::Acquire) >= 4 {
                     return Err("too many messages at once; try again".into());
                 }
-                let pending = self
-                    .link
-                    .as_ref()
-                    .unwrap()
-                    .start_message(&computer, &app, &body)?;
+                let pending = if let Some(network) = &network {
+                    self.network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .node(network)
+                        .ok_or("the link stopped")?
+                        .start_message(&computer, &app, &body)?
+                } else {
+                    self.link
+                        .as_ref()
+                        .unwrap()
+                        .start_message(&computer, &app, &body)?
+                };
                 self.waiting_messages.fetch_add(1, Ordering::AcqRel);
                 let slot = WaitingSend(self.waiting_messages.clone());
                 self.pending_message = Some(WaitingMessage {
@@ -735,16 +772,23 @@ impl Server {
                 });
             }
             Request::Send {
+                network,
                 app,
                 computer,
                 name,
                 file,
             } => {
-                drop(self.fleet_db()?);
+                if network.is_none() {
+                    drop(self.fleet_db()?);
+                }
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
                 }
-                self.start_link()?;
+                if let Some(network) = &network {
+                    self.app_network(network)?;
+                } else {
+                    self.start_link()?;
+                }
                 if !Path::new(&file).is_absolute() {
                     return Err("the file must be an absolute path".into());
                 }
@@ -754,12 +798,21 @@ impl Server {
                 if self.waiting_sends.load(Ordering::Acquire) >= self.send_cap {
                     return Err("too many sends at once; try again".into());
                 }
-                let pending = self.link.as_ref().unwrap().start_send(
-                    &computer,
-                    &app,
-                    &name,
-                    Path::new(&file),
-                )?;
+                let pending = if let Some(network) = &network {
+                    self.network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .node(network)
+                        .ok_or("the link stopped")?
+                        .start_send(&computer, &app, &name, Path::new(&file))?
+                } else {
+                    self.link.as_ref().unwrap().start_send(
+                        &computer,
+                        &app,
+                        &name,
+                        Path::new(&file),
+                    )?
+                };
                 self.waiting_sends.fetch_add(1, Ordering::AcqRel);
                 let slot = WaitingSend(self.waiting_sends.clone());
                 self.pending_send = Some(Waiting {
@@ -1309,6 +1362,27 @@ impl Server {
             return Err("that network was left".into());
         }
         Ok(network)
+    }
+
+    fn app_network_member(&mut self, network: &str) -> Result<radio_client::NetworkInfo, String> {
+        let info = self
+            .require_member_network(network)
+            .map_err(|error| network_phrase(&error).to_owned())?;
+        if info.scope == "personal" {
+            return Err("the personal network never works together".into());
+        }
+        if info.scope == "external" {
+            return Err("an external network never works together".into());
+        }
+        Ok(info)
+    }
+
+    fn app_network(&mut self, network: &str) -> Result<(), String> {
+        let info = self.app_network_member(network)?;
+        if !info.work_together {
+            return Err(radio_link::node::NOT_TOGETHER.into());
+        }
+        Ok(())
     }
 
     fn require_personal_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {

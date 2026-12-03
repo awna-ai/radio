@@ -111,6 +111,9 @@ A shared computer (one with no person at it, such as a home server) may also be 
 personal networks; it keeps every membership apart, and its personal memberships carry rooms only
 (N8).
 
+This computer's apps send over a network only while it is internal and works together, checked
+by the daemon and again by the link before any dial; the personal link is unchanged.
+
 The worst outcomes here, in order: content from a private network reaching a public one without the
 person's review; text from a less trusted network acting on a more trusted one (an agent taking it as
 an instruction, a turn it starts, an app operation it runs); one network's peer reaching another
@@ -481,8 +484,9 @@ when applying it.
   `scope_changes_refresh_a_running_network_link_without_restarting_it`.
   Built: incoming app messages and files require the flag, and handlers and deliveries name their
   `network` and `scope`. Computer records with app sections require it on a running network link's
-  incoming records, `apply_computer` and `fetch`. Not built yet: the outgoing client ops `send`,
-  `message` and `keep` over that network. Those operations must
+  incoming records, `apply_computer` and `fetch`. Outgoing `send`, `message` and `keep` check the
+  network's scope and work together before sending; `kept` reads without requiring work together.
+  Those operations must
   never cross an external network, a link between networks or a shared computer's personal
   membership (N8); each member decides on their own computer what others may do there, private by
   default. The personal network's existing app operations are unchanged.
@@ -540,7 +544,7 @@ when applying it.
 | A same-user process → the person's own steps | an approval or decline, a quote agents may read, a changed mark, a `human` post into a network other than personal | Radio's own confirmation outside the socket (N15) | **not built**, not yet designed |
 | A linked network → this network | posts in shared rooms | N7, checked against this computer's own marks | **not built** |
 | A shared computer → between its networks | nothing may cross; its personal memberships carry rooms only | N8 | **not built** |
-| A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files; only the outgoing client ops `send`, `message` and `keep` over that network are **not built** |
+| A network that works together → apps on this computer | incoming app messages, apps' sections and files | N11; handlers and deliveries name the arriving `network` and `scope`; files use the app's folder and shared reservation limits | **built** for incoming messages, sections and files, and outgoing `send`, `message`, `keep` and `kept` |
 
 `code_issues` keeps one issue timestamp per created network code, pruned of rows older than
 24 hours on every create. Admitters live in the network's founder-signed record.
@@ -1009,3 +1013,5 @@ missing objects, and reads ref names.
 - 2026-12-03: link minor 8 adds `Request::WorkTogether` on network links; the personal link refuses it; reading a network object's `work_together` opens the store with a reader that never migrates or takes a write lock. The store enforces sender equals signer, and re-marking external sends this computer's off record before changing the mark.
 
 - 2026-12-03: protocol minor 25 gates incoming network app messages, app sections and files on internal scope and member agreement, passes network and scope to handlers, and stores the two arrival columns `network` and `scope` in schema 17. Older arrivals keep an empty network and personal scope.
+
+- 2026-12-03: protocol minor 26 adds optional `network` to outgoing app operations, with daemon and link work together checks before a dial; `kept` reads without requiring work together.

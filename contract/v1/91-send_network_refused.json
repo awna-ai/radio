@@ -1,0 +1,16 @@
+{
+  "request": {
+    "v": 1,
+    "op": "send",
+    "app": "notes",
+    "computer": "garden",
+    "name": "letter",
+    "file": "/missing",
+    "network": "abababababababababababababababababababababababababababababababab"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

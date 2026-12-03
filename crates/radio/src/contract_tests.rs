@@ -50,7 +50,9 @@ fn link_replay_major_one_contract() {
         fixtures.into_iter().partition(|(_, path)| {
             matches!(
                 path.file_name().unwrap().to_str().unwrap(),
-                "88-network_work_together_set.json" | "89-network_work_together_set_refused.json"
+                "88-network_work_together_set.json"
+                    | "89-network_work_together_set_refused.json"
+                    | "91-send_network_refused.json"
             )
         });
     let (rooms, fixtures): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(_, path)| {
@@ -107,6 +109,12 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         .unwrap()
         .with_link_dir(temp.0.join(".config/radio"))
         .with_fleet_db(temp.0.join("fleet.db"));
+    if fixtures
+        .first()
+        .is_some_and(|(_, path)| path.file_name().unwrap() == "91-send_network_refused.json")
+    {
+        server.dispatch(serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]})).unwrap();
+    }
     // Room network fixtures have their own member network, independent of leave fixtures.
     let mut network_id = None;
     if fixtures.first().is_some_and(|(fixture, _)| {
@@ -280,4 +288,25 @@ fn work_together_contract_fixtures_in_process() {
             );
         }
     }
+}
+
+#[test]
+fn send_network_refusal_contract_fixture_in_process() {
+    let fixture = super::tests::Fixture::new();
+    let mut server = super::tests::room_network_server(&fixture);
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
+        )
+        .unwrap();
+    let value: Value = serde_json::from_str(include_str!(
+        "../../../contract/v1/91-send_network_refused.json"
+    ))
+    .unwrap();
+    let error = server.dispatch(value["request"].clone()).unwrap_err();
+    assert_eq!(
+        serde_json::to_value(failure(error)).unwrap(),
+        value["response"]
+    );
+    assert!(server.link.is_none());
 }

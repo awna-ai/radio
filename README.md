@@ -399,6 +399,11 @@ The `network_computer_*` ops take a computer's name or id.
 > Treat a join code as a password: it is the only copy of its secret. Pass it on standard input or
 > through the socket, never on a command line, and never log it.
 
+`send`, `message`, `keep` and `kept` can name a `network`. They use that network's
+running link and its members, without starting the personal link. Sending requires an internal
+network that works together; reading `kept` does not. Members with no known addresses are reached
+through the network's relays. Without `network`, these ops use the personal link as before.
+
 **Listening.** Radio listens for its other computers on this computer's link addresses from the
 moment it has one. With none, `network_join` with an `rj1.` code, `network_computer_remove` and, for the personal network only, `network_leave` answer
 `this computer has no link address`; `network_join` with an `rn1.` code uses relays only and may answer `waiting: true`. Radio's link name is its daemon's name, so a daemon whose name breaks the
@@ -413,6 +418,8 @@ other computers, up to 10 seconds for each one that can't be reached:
 - `radio-client` waits up to 2 minutes for them.
 - Past 110 seconds, Radio answers `still telling the other computers; check network_computer_list later`
   and finishes in the background, unless it stops or a link address changes first.
+- For `network_scope_set`, the mark stays as it was while the off record keeps being delivered;
+  calling it again re-marks it.
 - Radio answers one request at a time, so while one of them runs, another app reads `Radio did not
   answer` after 5 seconds, and its request is still carried out afterwards: check before you try a
   post again.

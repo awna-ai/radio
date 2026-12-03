@@ -110,7 +110,11 @@ pub fn records(data: &[u8]) -> u32 {
         }
         Err(_) => 0,
     };
-    check!(ComputerRecord) + check!(SignedRecord) + check!(FleetRecord) + topic
+    check!(ComputerRecord)
+        + check!(SignedRecord)
+        + check!(FleetRecord)
+        + check!(radio_link::work_together::WorkTogetherRecord)
+        + topic
 }
 
 pub fn join_code(data: &[u8]) -> u32 {
@@ -292,6 +296,7 @@ mod tests {
         let recovered = fleet::sign(found.body.clone(), fleet::Signer::Recovery, &recovery);
         for json in [
             serde_json::to_vec(&computer()).unwrap(),
+            serde_json::to_vec(&work_together()).unwrap(),
             serde_json::to_vec(&introduction).unwrap(),
             serde_json::to_vec(&removal).unwrap(),
             serde_json::to_vec(&found).unwrap(),

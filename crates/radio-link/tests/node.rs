@@ -937,3 +937,30 @@ fn repeated_peer_calls_share_a_fetch_and_its_failure_back_off() {
     let _ = b.node.message(&a.node.id().to_string(), "lantern", "ready");
     assert_eq!(b.node.link().fetch_counts().0, started + 1);
 }
+
+#[test]
+fn personal_node_refuses_an_accepted_computer_without_addresses() {
+    let (computer, remote) = joined();
+    let db = rusqlite::Connection::open(computer.dir.0.join("fleet.db")).unwrap();
+    db.execute(
+        "UPDATE computers SET addrs = '[]', last_addr = NULL WHERE key = ?1",
+        [remote.node.id().to_string()],
+    )
+    .unwrap();
+    let target = computer.db.lock().unwrap().computer("birch").unwrap();
+    assert_eq!(target.state, State::Accepted);
+    assert!(target.addrs.is_empty());
+    let source = computer.dir.0.join("letter");
+    fs::write(&source, b"hello").unwrap();
+    assert_eq!(
+        computer.node.start_message("birch", "notes", "hi").err(),
+        Some(radio_link::endpoint::NO_ADDRESS)
+    );
+    assert_eq!(
+        computer
+            .node
+            .start_send("birch", "notes", "letter", &source)
+            .err(),
+        Some(radio_link::endpoint::NO_ADDRESS)
+    );
+}

@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":25},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":26},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -3015,6 +3015,7 @@ fn unreachable_send_server(fixture: &Fixture) -> (Server, Request) {
     (
         server,
         Request::Send {
+            network: None,
             app: "notes".into(),
             computer: "birch".into(),
             name: "private-letter.txt".into(),
@@ -9216,4 +9217,119 @@ fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
             .internal()
     );
     assert!(!endpoint.is_closed());
+}
+
+#[test]
+fn app_network_refusals_never_start_the_personal_link() {
+    let (_fixture, mut server, internal) = relay_fixture();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
+        )
+        .unwrap();
+    let mut ids = vec![("ab".repeat(32), "no such network")];
+    for (scope, error) in [
+        ("personal", "the personal network never works together"),
+        ("external", "an external network never works together"),
+    ] {
+        let id = server
+            .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":scope}))
+            .unwrap()
+            .network
+            .unwrap()
+            .id;
+        ids.push((id, error));
+    }
+    let left = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"meadow","scope":"internal"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":left}))
+        .unwrap();
+    ids.push((left, "that network was left"));
+    ids.push((internal.clone(), radio_link::node::NOT_TOGETHER));
+    for (network, error) in ids {
+        for op in ["send", "message", "keep", "kept"] {
+            let mut request = serde_json::json!({"v":1,"op":op,"app":"notes","network":network});
+            match op {
+                "send" => {
+                    request["computer"] = "garden".into();
+                    request["name"] = "letter".into();
+                    request["file"] = "/missing".into();
+                }
+                "message" => {
+                    request["computer"] = "garden".into();
+                    request["body"] = "hi".into();
+                }
+                "keep" => request["computers"] = serde_json::json!([]),
+                "kept" => (),
+                _ => unreachable!(),
+            }
+            if op == "kept" && network == internal {
+                assert_eq!(server.dispatch(request).unwrap().kept, Some(vec![]));
+            } else {
+                assert_eq!(server.dispatch(request).unwrap_err(), error, "{op}");
+            }
+            assert!(server.link.is_none());
+        }
+    }
+}
+
+#[test]
+fn app_network_keep_uses_only_the_running_network_link() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
+        )
+        .unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
+        )
+        .unwrap();
+    for op in ["keep", "kept"] {
+        let mut request = serde_json::json!({"v":1,"op":op,"app":"notes","network":network});
+        if op == "keep" {
+            request["computers"] = serde_json::json!([]);
+        }
+        assert_eq!(server.dispatch(request).unwrap().kept, Some(vec![]));
+        assert!(server.link.is_none());
+    }
+}
+
+#[test]
+fn app_network_without_a_running_link_refuses_sending_but_reads_kept() {
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
+        )
+        .unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
+        )
+        .unwrap();
+    for request in [
+        serde_json::json!({"v":1,"op":"send","app":"notes","network":network,"computer":"garden","name":"letter","file":"/missing"}),
+        serde_json::json!({"v":1,"op":"message","app":"notes","network":network,"computer":"garden","body":"hi"}),
+        serde_json::json!({"v":1,"op":"keep","app":"notes","network":network,"computers":[]}),
+    ] {
+        assert_eq!(server.dispatch(request).unwrap_err(), "the link stopped");
+        assert!(server.link.is_none());
+        assert!(server.pending_send.is_none());
+        assert!(server.pending_message.is_none());
+    }
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"kept","app":"notes","network":network}))
+            .unwrap()
+            .kept,
+        Some(vec![])
+    );
+    assert!(server.link.is_none());
 }
