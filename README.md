@@ -516,7 +516,7 @@ registration, link, computer-lookup, dial and answer phrases:
 On protocol minor 25, an internal network that works together also takes app messages and
 computer records with app sections. It also takes files into the folder the app set. Otherwise
 its link refuses these messages, sections and files.
-A newcomer to a network gets the other members' sections only once every member works together again.
+A newcomer's join brings no other member's sections, and none can reach it until every member works together again.
 
 ### Keeping connections ready
 

@@ -1024,4 +1024,4 @@ missing objects, and reads ref names.
 
 - 2026-12-03: protocol minor 26 adds optional `network` to outgoing app operations, with daemon and link work together checks when the operation starts and again before the stream opens; `kept` reads without requiring work together; kept lists drop when work together stops or the network is marked external; in-flight sends re-check before the stream opens.
 
-- 2026-12-03: a network join answer carries no sectioned computer records, the joiner validates all records but stores none with sections, and fetch serving follows the work together flag for its own record and other members' records; link minor stays 8 because these refusals use the existing `Refused` answer.
+- 2026-12-03: a network join answer carries no sectioned computer records, the joiner validates all records but stores none with sections, and fetch serving follows the work together flag for its own record and other members' records; link minor stays 8 because a withheld fetch uses the existing `Refused` answer and a join answer only carries fewer records.
