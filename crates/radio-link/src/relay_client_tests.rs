@@ -209,11 +209,53 @@ fn real_transport_refuses_plain_http_before_connecting() {
     );
 }
 
-fn local_answer(oversized: bool) {
+fn accept_request(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("no request arrived: {error}"),
+        }
+    };
+    // An accepted socket inherits the listener's non-blocking mode on macOS.
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    socket
+}
+
+#[test]
+fn an_accepted_request_socket_waits_for_a_slow_client() {
     use std::{
         io::{BufRead, BufReader, Write},
-        time::{Duration, Instant},
+        time::Duration,
     };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::thread::spawn(move || {
+        let mut socket = std::net::TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        socket.write_all(b"ping\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    let socket = accept_request(&listener);
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "ping\n");
+    client.join().unwrap();
+}
+
+fn local_answer(oversized: bool) {
+    use std::io::{BufRead, BufReader, Write};
     {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let transport = LoopbackTransport {
@@ -221,22 +263,7 @@ fn local_answer(oversized: bool) {
         };
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => panic!("no request arrived: {error}"),
-                }
-            };
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            let mut socket = accept_request(&listener);
             let mut reader = BufReader::new(&socket);
             let mut content_type = false;
             loop {
