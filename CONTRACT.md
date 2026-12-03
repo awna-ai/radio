@@ -147,9 +147,10 @@ the membership and adds an `internal` network row. A successful answer carries `
 `version` and `founder`, and starts its member link using the stored record's relays.
 A store or key collision is refused without overwriting it; a failed store or index write rolls back
 the new store files and tries to put the joining key back; the original write error is returned even
-if that rollback fails. A crash between moving the key and committing the index row leaves the key
-and store with no row; the next orphan sweep in `network_init` deletes them. The person needs a new
-code, and a used one-use code is spent. This fails closed and affects availability only.
+if that rollback fails. A crash between moving the key and committing the index row, or a failed
+demotion, leaves an orphan key and store with no row. The next `network_join` for that network sweeps
+them and asks with a new joining key; the person needs a new code if the old one had one use left.
+This fails closed and affects availability only.
 The computer ops still serve only the personal network;
 any other id answers `no such network`. The legacy `join` op and `network_join` with `rj1.` keep
 joining only the personal network.

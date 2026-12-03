@@ -8311,6 +8311,13 @@ fn network_join_gates_the_signed_record_and_reuses_the_waiting_key() {
     assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
     assert!(joining.exists());
     assert!(
+        !fixture
+            .0
+            .join("link/networks")
+            .join(format!("{}.key", source.code.network))
+            .exists()
+    );
+    assert!(
         !radio_link::fleet_db::network_store_path(
             &fixture.0.join("fleet.db"),
             &source.code.network
@@ -8363,6 +8370,13 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
         let mut joiner = source.joiner(&fixture);
         assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
         source.accept();
+        let store = radio_link::fleet_db::network_store_path(
+            &fixture.0.join("fleet.db"),
+            &source.code.network,
+        )
+        .unwrap();
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let during_ask = store.clone();
         let ask = joiner.network_ask.clone();
         let other_record = other.db.lock().unwrap().fleet().unwrap().unwrap();
         joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
@@ -8371,6 +8385,7 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
             else {
                 panic!("not admitted")
             };
+            fs::write(&during_ask, b"keep").unwrap();
             if wrong_id {
                 view.fleet = other_record.clone();
             } else {
@@ -8378,13 +8393,6 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
             }
             Ok(radio_link::join::NetworkAsk::Admitted(view))
         }));
-        let store = radio_link::fleet_db::network_store_path(
-            &fixture.0.join("fleet.db"),
-            &source.code.network,
-        )
-        .unwrap();
-        fs::create_dir_all(store.parent().unwrap()).unwrap();
-        fs::write(&store, b"keep").unwrap();
         let before = network_tables(&fixture.0.join("fleet.db"));
         assert_eq!(
             source.ask(&mut joiner).unwrap_err(),
@@ -8476,6 +8484,52 @@ fn network_join_checks_index_hints_and_name_before_asking() {
 }
 
 #[test]
+fn network_join_sweeps_orphan_member_files_before_asking() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    let id = &source.code.network;
+    let link = fixture.0.join("link");
+    let orphan_key = radio_link::key::create_network_key(&link, id).unwrap();
+    let member = link.join("networks").join(format!("{id}.key"));
+    let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, b"orphan").unwrap();
+    assert_eq!(source.ask(&mut joiner).unwrap().waiting, Some(true));
+    assert!(!member.exists());
+    assert!(!store.exists());
+    let joining_key = radio_link::key::load_or_create_joining_key(&link, id).unwrap();
+    assert_ne!(joining_key.public(), orphan_key.public());
+    source.accept();
+    assert_eq!(source.ask(&mut joiner).unwrap().network.unwrap().id, *id);
+    assert!(store.is_file());
+    assert_eq!(
+        radio_link::key::load_network_key(&link, id)
+            .unwrap()
+            .public(),
+        joining_key.public()
+    );
+}
+
+#[test]
+fn network_join_store_directory_collision_refuses_before_asking() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source
+        .joiner(&fixture)
+        .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
+    let id = &source.code.network;
+    let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
+    fs::create_dir_all(&store).unwrap();
+    assert_eq!(
+        source.ask(&mut joiner).unwrap_err(),
+        "fleet.db could not be opened"
+    );
+    assert!(store.is_dir());
+    assert!(!fixture.0.join("link/joining").exists());
+}
+
+#[test]
 fn network_join_store_collisions_keep_the_joining_key_and_existing_files() {
     for suffix in ["", "-wal", "-shm"] {
         let source = NetworkJoinFixture::new();
@@ -8489,7 +8543,13 @@ fn network_join_store_collisions_keep_the_joining_key_and_existing_files() {
             radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
         fs::create_dir_all(store.parent().unwrap()).unwrap();
         let collision = store.with_file_name(format!("{id}.db{suffix}"));
-        fs::write(&collision, b"keep").unwrap();
+        let ask = joiner.network_ask.clone();
+        let during_ask = collision.clone();
+        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
+            let answer = ask(key, relays, code, name, sha, limits)?;
+            fs::write(&during_ask, b"keep").unwrap();
+            Ok(answer)
+        }));
         let before = network_tables(&fixture.0.join("fleet.db"));
         assert_eq!(
             source.ask(&mut joiner).unwrap_err(),

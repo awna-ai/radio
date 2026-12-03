@@ -634,14 +634,17 @@ impl Server {
                     }
                     _ => None,
                 };
-                let joining = matches!(&request, Request::NetworkJoin { .. });
+                let joining = matches!(
+                    &request,
+                    Request::NetworkJoin { code }
+                        if radio_link::code::NetworkCode::parse(code).is_ok()
+                );
                 let sync = matches!(
                     &request,
                     Request::NetworkLeave { .. }
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
-                        | Request::NetworkJoin { .. }
-                );
+                ) || joining;
                 let result = self
                     .network_request(request, now)
                     .map_err(|error| network_phrase(&error).to_owned());
@@ -1595,6 +1598,39 @@ impl Server {
         self.fleet_db()?.relay_gate(&code.hints.relays)?;
         self.check_network_join(&code.network)?;
         let link_dir = self.link_dir.clone().ok_or("the link is not set up")?;
+        let id = &code.network;
+        let networks = self.fleet_db()?.networks()?;
+        let index = self
+            .fleet_db_path
+            .as_deref()
+            .ok_or("the link is not set up")?;
+        remove_orphan_network_files(&link_dir, index, &networks)?;
+        let store_path = network_store_path(index, id)?;
+        let wal = store_path.with_file_name(format!("{id}.db-wal"));
+        let shm = store_path.with_file_name(format!("{id}.db-shm"));
+        let made = [store_path.clone(), wal, shm];
+        let member_key = link_dir
+            .join(radio_link::key::NETWORKS_DIR)
+            .join(format!("{id}.key"));
+        let check_collisions = || {
+            for (path, phrase) in made
+                .iter()
+                .map(|path| (path, "fleet.db could not be opened"))
+                .chain(std::iter::once((
+                    &member_key,
+                    "the network key already exists",
+                )))
+            {
+                match fs::symlink_metadata(path) {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            || error.raw_os_error() == Some(libc::ENOTDIR) => {}
+                    _ => return Err(phrase),
+                }
+            }
+            Ok(())
+        };
+        check_collisions()?;
         let key = radio_link::key::load_or_create_joining_key(&link_dir, &code.network)?;
         let relays = code
             .hints
@@ -1624,23 +1660,7 @@ impl Server {
         }
         self.fleet_db()?.relay_gate(&answer.fleet.body.relays)?;
         self.check_network_join(&code.network)?;
-        let id = &code.network;
-        let index = self
-            .fleet_db_path
-            .as_deref()
-            .ok_or("the link is not set up")?;
-        let store_path = network_store_path(index, id)?;
-        let wal = store_path.with_file_name(format!("{id}.db-wal"));
-        let shm = store_path.with_file_name(format!("{id}.db-shm"));
-        let made = [store_path.clone(), wal, shm];
-        for path in &made {
-            match fs::symlink_metadata(path) {
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        || error.raw_os_error() == Some(libc::ENOTDIR) => {}
-                _ => return Err("fleet.db could not be opened".into()),
-            }
-        }
+        check_collisions()?;
         radio_link::key::promote_joining_key(&link_dir, id)?;
         let result = (|| {
             let mut store = FleetDb::open(&store_path)?;

@@ -160,9 +160,9 @@ storing any membership or starting its member link. A waiting or refused ask kee
 under `<link>/joining/<id>.key`, outside the orphan member-file sweep; successful admission moves
 it to `<link>/networks/<id>.key`. A failed membership write removes the new store files and tries
 to roll the key back, preserving the original write error even if rollback fails. A crash between
-that move and the index commit leaves a member key and store with no index row; the next orphan
-sweep in `network_init` deletes them. The joining key is lost, and the person needs a new code
-(a used one-use code is spent). This fails closed and affects availability only.
+that move and the index commit, or a failed demotion, leaves an orphan key and store with no index
+row. The next `network_join` for that network sweeps them and asks with a new joining key; the person
+needs a new code if the old one had one use left. This fails closed and affects availability only.
 The legacy `join` op is still personal only; it must be gated the same way once it can join a non-personal network.
 Unmarking after a join revokes nothing: neither member-link reconciliation nor restart gates the
 stored relays. This stays open; today only a founder's own `network_relay_*` ops store a newer record.

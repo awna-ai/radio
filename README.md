@@ -347,7 +347,7 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
-| **`network_join`** | Takes a code another computer made and joins that computer's network: Radio dials the address the code carries and answers with the network. |
+| **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. `radio network forget <id>` does the same. |
@@ -390,12 +390,12 @@ The `network_computer_*` ops take a computer's name or id.
 > through the socket, never on a command line, and never log it.
 
 **Listening.** Radio listens for its other computers on this computer's link addresses from the
-moment it has one. With none, `network_join`, `network_computer_remove` and, for the personal network only, `network_leave` answer
-`this computer has no link address`. Radio's link name is its daemon's name, so a daemon whose name breaks the
+moment it has one. With none, `network_join` with an `rj1.` code, `network_computer_remove` and, for the personal network only, `network_leave` answer
+`this computer has no link address`; `network_join` with an `rn1.` code uses relays only and may answer `waiting: true`. Radio's link name is its daemon's name, so a daemon whose name breaks the
 computer-name rule doesn't listen and answers `this computer's name breaks the computer-name rule;
 restart Radio with --name`.
 
-**Waiting on the others.** A non-personal leave returns at once. `network_join`,
+**Waiting on the others.** A non-personal leave returns at once. `network_join` with an `rj1.` code,
 `network_computer_remove` and a personal `network_leave` wait for the other computers, up to
 10 seconds for each one that can't be reached:
 
