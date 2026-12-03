@@ -422,6 +422,7 @@ pub enum Request {
     NetworkComputerRemove { network: String, computer: String },
     /// Signs and sends this computer's Work together choice for an internal member network.
     NetworkWorkTogetherSet { network: String, on: bool },
+    /// Allows direct connections for an internal member network on a fixed port; `None` turns it off.
     NetworkDirectSet {
         network: String,
         #[serde(default)]

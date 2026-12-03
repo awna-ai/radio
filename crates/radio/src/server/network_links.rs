@@ -139,7 +139,7 @@ impl NetworkLinks {
             let id = &row.id;
             let direct: Option<Vec<SocketAddr>> = row
                 .direct_port
-                .filter(|_| !addresses.is_empty())
+                .filter(|_| row.scope == Scope::Internal && !addresses.is_empty())
                 .map(|port| {
                     addresses
                         .iter()

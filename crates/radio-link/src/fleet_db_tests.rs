@@ -7189,7 +7189,14 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     let temp = Temp::new();
     let (mut db, _) = temp.found();
     db.add_network(&"b".repeat(64), "orchard", Scope::Internal).unwrap();
+    db.add_network(&"c".repeat(64), "meadow", Scope::External).unwrap();
+    db.add_network(&"d".repeat(64), "grove", Scope::Internal).unwrap();
+    db.leave_network(&"d".repeat(64)).unwrap();
+    db.conn.execute("UPDATE networks SET work_together = 1 WHERE id = ?1", [&"b".repeat(64)]).unwrap();
     let before = db.networks().unwrap();
+    assert!(before.iter().any(|row| row.work_together));
+    assert!(before.iter().any(|row| row.state == "left"));
+    assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
