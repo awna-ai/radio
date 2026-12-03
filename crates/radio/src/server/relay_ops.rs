@@ -111,6 +111,14 @@ impl Server {
         if relays.contains(&url) {
             return Err("that relay is already in the network's record".into());
         }
+        let mut proposed_relays = relays.clone();
+        proposed_relays.push(url.clone());
+        if matches!(
+            radio_link::endpoint::NetworkRelays::unpinned(&proposed_relays),
+            Err(radio_link::endpoint::RELAY_TWICE)
+        ) {
+            return Err("that relay is already in the network's record".into());
+        }
         if relays.len() >= 8 {
             return Err("a network names at most 8 relays".into());
         }

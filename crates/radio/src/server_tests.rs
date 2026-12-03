@@ -6488,6 +6488,25 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
 }
 
 #[test]
+fn relay_add_refuses_other_spellings_without_transport_or_changing_record() {
+    let (_fixture, server, network) = relay_fixture();
+    let fake = Arc::new(RelayFake::default());
+    let mut server = server.with_relay_transport(fake.clone());
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    let record = db
+        .relay_record(&key, vec!["https://relay.example".into()], vec![])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    let before = relay_stored(&server, &network);
+    for url in ["https://relay.example/", "https://relay.example:443"] {
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":url,"token":"rt1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})).unwrap_err(), "that relay is already in the network's record");
+        assert_eq!(relay_stored(&server, &network), before);
+        assert!(server.pending_relay.is_none());
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+}
+
+#[test]
 fn relay_add_checks_duplicate_and_limit_without_transport() {
     let (_fixture, server, network) = relay_fixture();
     let fake = Arc::new(RelayFake::default());
