@@ -40,6 +40,8 @@ impl Fixture {
     }
     fn run(&self, body: &str) -> Ran {
         self.handler.run(&Envelope {
+            network: &"a".repeat(64),
+            scope: "personal",
             app: "notes",
             from: self.key,
             from_name: Some("birch"),
@@ -105,10 +107,12 @@ fn child_has_only_the_listed_environment_and_root_working_folder() {
         reply.lines().map(|s| s.split_once('=').unwrap()).collect();
     assert_eq!(
         actual.len(),
-        5,
+        7,
         "environment names: {:?}",
         actual.keys().collect::<Vec<_>>()
     );
+    assert_eq!(actual["RADIO_NETWORK"], "a".repeat(64));
+    assert_eq!(actual["RADIO_SCOPE"], "personal");
     assert_eq!(actual["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin");
     assert_eq!(actual["HOME"], f.dir.to_str().unwrap());
     assert_eq!(actual["RADIO_FROM_KEY"], f.key.to_string());
@@ -125,6 +129,8 @@ fn child_has_only_the_listed_environment_and_root_working_folder() {
 fn missing_name_uses_key_and_missing_record_never_runs() {
     let f = Fixture::new("printf '%s' \"$RADIO_FROM_NAME\"");
     let result = f.handler.run(&Envelope {
+        network: &"a".repeat(64),
+        scope: "personal",
         app: "notes",
         from: f.key,
         from_name: None,
@@ -361,4 +367,26 @@ fn an_elapsed_deadline_cannot_return_a_completed_reply() {
     let mut f = Fixture::new("exit 0");
     f.handler.timeout = Duration::ZERO;
     assert!(matches!(f.run("hello"), Ran::Timeout));
+}
+
+#[test]
+fn message_refusal_audit_names_the_network_and_scope() {
+    let f = Fixture::new("printf seen");
+    f.handler.refused_message(
+        &Envelope {
+            network: &"a".repeat(64),
+            scope: "internal",
+            app: "notes",
+            from: f.key,
+            from_name: Some("birch"),
+            id: "0123456789abcdef0123456789abcdef",
+            body: "private-body",
+        },
+        "not_together",
+    );
+    let audit = fs::read_to_string(f.dir.join("audit.log")).unwrap();
+    assert!(audit.contains(&format!("network=\"{}\"", "a".repeat(64))));
+    assert!(audit.contains("scope=\"internal\""));
+    assert!(!audit.contains("private-body"));
+    assert!(!audit.contains("0123456789abcdef0123456789abcdef"));
 }

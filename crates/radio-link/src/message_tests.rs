@@ -64,6 +64,8 @@ async fn handler_results_return_reply_or_one_audited_refusal() {
         });
         let messages = Arc::new(Messages::new(fake.clone()));
         let envelope = Envelope {
+            network: &"a".repeat(64),
+            scope: "personal",
             app: "notes",
             from: SecretKey::generate().public(),
             from_name: Some("garden"),
@@ -99,6 +101,8 @@ async fn a_missing_handler_is_refused_without_running() {
     let fake = Arc::new(Missing(AtomicUsize::new(0), Mutex::new(Vec::new())));
     let messages = Arc::new(Messages::new(fake.clone()));
     let envelope = Envelope {
+        network: &"a".repeat(64),
+        scope: "personal",
         app: "notes",
         from: SecretKey::generate().public(),
         from_name: None,
@@ -134,6 +138,8 @@ async fn a_timed_out_handler_holds_slots_until_the_worker_finishes() {
     let messages = Arc::new(Messages::new(Arc::new(Blocked(Mutex::new(blocked)))));
     let key = SecretKey::generate().public();
     let envelope = Envelope {
+        network: &"a".repeat(64),
+        scope: "personal",
         app: "notes",
         from: key,
         from_name: None,
@@ -208,6 +214,8 @@ async fn blocked_runs_limit_four_senders_and_one_per_sender_before_calling_the_h
             run_handler(
                 &messages,
                 &Envelope {
+                    network: &"a".repeat(64),
+                    scope: "personal",
                     app: "notes",
                     from: key,
                     from_name: None,
@@ -231,6 +239,8 @@ async fn blocked_runs_limit_four_senders_and_one_per_sender_before_calling_the_h
             run_handler(
                 &messages,
                 &Envelope {
+                    network: &"a".repeat(64),
+                    scope: "personal",
                     app: "notes",
                     from: key,
                     from_name: None,
@@ -263,6 +273,7 @@ fn message_refusal_sentences_are_exact() {
         ),
         ("replay", "that computer refused the message"),
         ("too_big", "that computer refused the message"),
+        ("not_together", "that computer refused the message"),
         (
             "handler_timeout",
             "that app's handler did not finish in time",
@@ -314,6 +325,8 @@ async fn a_cancelled_stream_waiter_still_audits_the_handlers_later_refusal() {
             run_handler(
                 &owned_messages,
                 &Envelope {
+                    network: &"a".repeat(64),
+                    scope: "personal",
                     app: "notes",
                     from: key,
                     from_name: Some("garden"),

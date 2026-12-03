@@ -183,10 +183,12 @@ pub fn admit_accept(
     if key.public() != link.id() {
         return Err("the key is not this link's");
     }
-    let accepted = db
-        .lock()
-        .map_err(|_| READ)?
-        .admit_accept(key, target, now)?;
+    let accepted = {
+        let mut db = db.lock().map_err(|_| READ)?;
+        let accepted = db.admit_accept(key, target, now)?;
+        link.refresh_together(&db);
+        accepted
+    };
     link.refresh_addresses(db);
     Ok(accepted)
 }
@@ -305,10 +307,12 @@ fn apply_from(
     now: f64,
     arrival: Option<&Connection>,
 ) -> Result<Applied, &'static str> {
-    let applied = db
-        .lock()
-        .map_err(|_| READ)?
-        .apply(&link.id(), link.name(), record, now)?;
+    let applied = {
+        let mut db = db.lock().map_err(|_| READ)?;
+        let applied = db.apply(&link.id(), link.name(), record, now)?;
+        link.refresh_together(&db);
+        applied
+    };
     effects_from(link, db, &applied, arrival);
     Ok(applied)
 }
@@ -318,6 +322,7 @@ pub(crate) fn effects(link: &Link, db: &Mutex<FleetDb>, applied: &Applied) {
 }
 
 fn effects_from(link: &Link, db: &Mutex<FleetDb>, applied: &Applied, arrival: Option<&Connection>) {
+    link.refresh_together_from(db);
     match applied {
         Applied::Removed(key) => match arrival {
             Some(arrival) if arrival.remote_id() == *key => link.close_key_after(key, arrival),
@@ -335,7 +340,12 @@ fn effects_from(link: &Link, db: &Mutex<FleetDb>, applied: &Applied, arrival: Op
 }
 
 pub fn block(link: &Link, db: &Mutex<FleetDb>, target: &str) -> Result<Computer, &'static str> {
-    let computer = db.lock().map_err(|_| READ)?.block(target)?;
+    let computer = {
+        let mut db = db.lock().map_err(|_| READ)?;
+        let computer = db.block(target)?;
+        link.refresh_together(&db);
+        computer
+    };
     let key = crate::fleet::public_key(&computer.key).ok_or(READ)?;
     link.close_key(&key);
     link.refresh_addresses(db);
@@ -359,6 +369,7 @@ pub async fn remove(
     let (record, to) = {
         let mut db = db.lock().map_err(|_| READ)?;
         let (record, _) = db.remove(key, &computer.key, now)?;
+        link.refresh_together(&db);
         let to = db.recipients(&subject)?;
         (record, to)
     };
@@ -381,7 +392,12 @@ pub async fn leave(
     db: &Mutex<FleetDb>,
     now: f64,
 ) -> Result<usize, &'static str> {
-    let (record, to) = db.lock().map_err(|_| READ)?.leave(key, now)?;
+    let (record, to) = {
+        let mut db = db.lock().map_err(|_| READ)?;
+        let left = db.leave(key, now)?;
+        link.refresh_together(&db);
+        left
+    };
     let delivered = deliver(link, &record, &to).await;
     let _ = link
         .broadcast(&crate::topic::TopicMessage::Record(record))
@@ -424,9 +440,10 @@ pub async fn fetch(link: &Link, db: &Mutex<FleetDb>, key: &crate::EndpointId) ->
         if let Ok(peer) = link.peer_without_fetch(*id, addrs).await
             && let Ok(record) = peer.fetch(key).await
         {
-            let applied = db
-                .lock()
-                .is_ok_and(|mut db| db.apply_fetched(&link.id(), &record).is_ok());
+            let applied = db.lock().is_ok_and(|mut db| {
+                link.refresh_together(&db);
+                link.accepts_sections(&record) && db.apply_fetched(&link.id(), &record).is_ok()
+            });
             if applied {
                 link.refresh_addresses(db);
                 return true;
@@ -441,9 +458,15 @@ pub fn apply_computer(
     db: &Mutex<FleetDb>,
     record: &ComputerRecord,
 ) -> Result<(), &'static str> {
-    db.lock()
-        .map_err(|_| READ)?
-        .apply_computer(&link.id(), record)?;
+    {
+        let mut db = db.lock().map_err(|_| READ)?;
+        link.refresh_together(&db);
+        if !link.accepts_sections(record) {
+            return Err("not_together");
+        }
+        db.apply_computer(&link.id(), record)?;
+        link.refresh_together(&db);
+    }
     link.refresh_addresses(db);
     Ok(())
 }

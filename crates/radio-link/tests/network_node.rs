@@ -51,6 +51,8 @@ fn a_network_node_refuses_no_relays_before_binding() {
             "garden".into(),
             SHA.into(),
             Limits::default(),
+            Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
+            Arc::new(radio_link::handler::NoHandlers),
         )
         .err(),
         Some("the network names no relay")
@@ -142,6 +144,8 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         "orchard".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     runtime.block_on(async {
@@ -157,6 +161,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
                 clients: None,
             },
             Arc::new(NoHandlers),
+            Arc::new(radio_link::link::Together::new(network.clone(), true)),
         ))
         .await
         .unwrap();
@@ -226,6 +231,8 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         "garden".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     assert!(node.running());
@@ -245,6 +252,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
                 clients: None,
             },
             Arc::new(NoHandlers),
+            Arc::new(radio_link::link::Together::new(network.clone(), true)),
         ))
         .await
         .unwrap();
@@ -356,6 +364,8 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         "garden".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     let newcomer = SecretKey::generate();
@@ -436,6 +446,8 @@ fn a_node_accept_refuses_before_sending() {
         "garden".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     let start = Instant::now();
@@ -551,6 +563,8 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         "garden".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -560,6 +574,8 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         "orchard".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     runtime.block_on(async {
@@ -646,7 +662,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
 }
 
 #[test]
-fn a_work_together_record_reaches_the_other_member_over_the_relay() {
+fn network_messages_and_sections_follow_work_together() {
     use radio_link::membership::{self, NetworkJoinAnswer};
     use std::time::Duration;
 
@@ -721,22 +737,27 @@ fn a_work_together_record_reaches_the_other_member_over_the_relay() {
     }
     let server = runtime.block_on(common::test_relay());
     let relay = common::test_relay_url(&server);
+    let audit = Arc::new(Recording::default());
     let founder_node = Node::start_network(
-        founder,
+        founder.clone(),
         std::slice::from_ref(&relay),
         founder_store.db.clone(),
         "garden".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        audit.clone(),
     )
     .unwrap();
     let member_node = Node::start_network(
-        member,
+        member.clone(),
         std::slice::from_ref(&relay),
         member_store.db.clone(),
         "orchard".into(),
         SHA.into(),
         Limits::default(),
+        Arc::new(radio_link::link::Together::new(network.clone(), true)),
+        Arc::new(radio_link::handler::NoHandlers),
     )
     .unwrap();
     runtime.block_on(async {
@@ -744,19 +765,82 @@ fn a_work_together_record_reaches_the_other_member_over_the_relay() {
         bounded(member_node.link().endpoint().online()).await;
         assert!(!founder_store.db.lock().unwrap().works_together().unwrap());
         assert!(!member_store.db.lock().unwrap().works_together().unwrap());
-        for node in [&founder_node, &member_node] {
+        let peer = bounded(member_node.link().dial(founder_node.id(), &[]))
+            .await
+            .unwrap();
+        assert_eq!(
+            app_answer(&peer).await,
+            radio_link::wire::Answer::Refused {
+                reason: "not_together".into()
+            }
+        );
+        assert!(audit.runs.lock().unwrap().is_empty());
+        assert_eq!(*audit.refusals.lock().unwrap(), vec!["not_together"]);
+        let plain = member_store
+            .db
+            .lock()
+            .unwrap()
+            .resign(&member, "orchard", &[], "notes", None, None, now)
+            .unwrap();
+        bounded(peer.send_computer(&plain)).await.unwrap();
+        wait_record(&founder_store, &member.public(), &plain).await;
+        let mut section = member_store
+            .db
+            .lock()
+            .unwrap()
+            .resign(&member, "orchard", &[], "notes", Some("section"), None, now)
+            .unwrap();
+        founder_store
+            .db
+            .lock()
+            .unwrap()
+            .apply_announcement(
+                &founder_node.id(),
+                &radio_link::topic::announce(&section, &member),
+            )
+            .unwrap();
+        assert!(
+            !bounded(radio_link::join::fetch(
+                founder_node.link(),
+                &founder_store.db,
+                &member.public()
+            ))
+            .await
+        );
+        assert!(bounded(peer.send_computer(&section)).await.is_err());
+        assert_eq!(
+            radio_link::join::apply_computer(founder_node.link(), &founder_store.db, &section),
+            Err("not_together")
+        );
+        assert_eq!(
+            founder_store
+                .db
+                .lock()
+                .unwrap()
+                .computer_record(&member.public())
+                .unwrap(),
+            Some(plain.clone())
+        );
+        for (index, node) in [&founder_node, &member_node].into_iter().enumerate() {
             let pending = node.set_work_together(true, now).unwrap();
             let delivered = bounded(tokio::task::spawn_blocking(move || pending.wait()))
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(delivered, 1);
+            if index == 0 {
+                assert_eq!(
+                    app_answer(&peer).await,
+                    radio_link::wire::Answer::Refused {
+                        reason: "not_together".into()
+                    }
+                );
+                assert!(audit.runs.lock().unwrap().is_empty());
+            }
         }
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if founder_store.db.lock().unwrap().works_together().unwrap()
-                    && member_store.db.lock().unwrap().works_together().unwrap()
-                {
+                if founder_node.together_allowed() && member_node.together_allowed() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -764,8 +848,161 @@ fn a_work_together_record_reaches_the_other_member_over_the_relay() {
         })
         .await
         .expect("the members did not receive each other's work together records");
+        assert_eq!(
+            app_answer(&peer).await,
+            radio_link::wire::Answer::Reply {
+                reply: "seen".into(),
+                exit: 0
+            }
+        );
+        assert_eq!(
+            *audit.runs.lock().unwrap(),
+            vec![(network.clone(), "internal".into())]
+        );
+        bounded(peer.send_computer(&section)).await.unwrap();
+        wait_record(&founder_store, &member.public(), &section).await;
+        section = member_store
+            .db
+            .lock()
+            .unwrap()
+            .resign(
+                &member,
+                "orchard",
+                &[],
+                "notes",
+                Some("new-section"),
+                None,
+                now,
+            )
+            .unwrap();
+        founder_store
+            .db
+            .lock()
+            .unwrap()
+            .apply_announcement(
+                &founder_node.id(),
+                &radio_link::topic::announce(&section, &member),
+            )
+            .unwrap();
+        assert!(
+            bounded(radio_link::join::fetch(
+                founder_node.link(),
+                &founder_store.db,
+                &member.public()
+            ))
+            .await
+        );
+        wait_record(&founder_store, &member.public(), &section).await;
+        let pending = member_node.set_work_together(false, now + 1.0).unwrap();
+        assert!(!member_node.together_allowed());
+        bounded(tokio::task::spawn_blocking(move || pending.wait()))
+            .await
+            .unwrap()
+            .unwrap();
+        bounded(async {
+            while founder_node.together_allowed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(
+            app_answer(&peer).await,
+            radio_link::wire::Answer::Refused {
+                reason: "not_together".into()
+            }
+        );
+        assert_eq!(audit.runs.lock().unwrap().len(), 1);
+        assert_eq!(
+            *audit.refusals.lock().unwrap(),
+            vec!["not_together", "not_together", "not_together"]
+        );
+        let mut newer_body = section.body.clone();
+        newer_body.version += 1;
+        let newer = radio_link::computer_record::sign(newer_body, &member);
+        assert!(bounded(peer.send_computer(&newer)).await.is_err());
+        assert_eq!(
+            founder_store
+                .db
+                .lock()
+                .unwrap()
+                .computer_record(&member.public())
+                .unwrap(),
+            Some(section)
+        );
     });
     drop(member_node);
     drop(founder_node);
     runtime.block_on(async { bounded(server.shutdown()).await.unwrap() });
+}
+
+#[derive(Default)]
+struct Recording {
+    runs: Mutex<Vec<(String, String)>>,
+    refusals: Mutex<Vec<String>>,
+}
+impl radio_link::handler::Handlers for Recording {
+    fn has_handler(&self, app: &str) -> bool {
+        app == "notes"
+    }
+    fn run(&self, envelope: &radio_link::handler::Envelope<'_>) -> radio_link::handler::Ran {
+        self.runs
+            .lock()
+            .unwrap()
+            .push((envelope.network.into(), envelope.scope.into()));
+        radio_link::handler::Ran::Reply {
+            reply: "seen".into(),
+            exit: 0,
+        }
+    }
+    fn refused(&self, _: &radio_link::EndpointId, _: Option<&str>, _: &str, reason: &str) {
+        self.refusals.lock().unwrap().push(reason.into());
+    }
+}
+
+async fn app_answer(peer: &radio_link::link::Peer) -> radio_link::wire::Answer {
+    use radio_link::{
+        frame::{self, CONTROL_CAP},
+        wire::Request,
+    };
+    let (mut send, mut recv) = bounded(peer.connection().open_bi()).await.unwrap();
+    let sent = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    bounded(frame::write(
+        &mut send,
+        &Request::App {
+            to: peer.id().to_string(),
+            app: "notes".into(),
+            body: "hello".into(),
+            id: "0123456789abcdef0123456789abcdef".into(),
+            sent,
+        },
+        CONTROL_CAP,
+    ))
+    .await
+    .unwrap();
+    send.finish().unwrap();
+    bounded(frame::read(&mut recv, CONTROL_CAP)).await.unwrap()
+}
+
+async fn wait_record(
+    store: &Store,
+    key: &radio_link::EndpointId,
+    record: &radio_link::computer_record::ComputerRecord,
+) {
+    bounded(async {
+        while store
+            .db
+            .lock()
+            .unwrap()
+            .computer_record(key)
+            .unwrap()
+            .as_ref()
+            != Some(record)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }

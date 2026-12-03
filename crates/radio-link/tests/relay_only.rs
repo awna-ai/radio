@@ -31,6 +31,7 @@ async fn network(
             clients: None,
         },
         Arc::new(radio_link::handler::NoHandlers),
+        Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
     ))
     .await
     .unwrap();

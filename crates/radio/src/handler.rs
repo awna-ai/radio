@@ -46,6 +46,31 @@ impl Handler {
         let canonical = install::validate_handler(&path, unsafe { libc::geteuid() }).ok()?;
         (Path::new(&canonical) == path).then_some(path)
     }
+    fn audit_refusal(
+        &self,
+        from: &EndpointId,
+        from_name: Option<&str>,
+        app: &str,
+        reason: &str,
+        context: Option<(&str, &str)>,
+    ) {
+        let key = from.to_string();
+        let app = if radio_link::wire::app_name(app) {
+            app
+        } else {
+            ""
+        };
+        let mut fields = vec![
+            ("name", Field::Text(from_name.unwrap_or(&key))),
+            ("app", Field::Text(app)),
+            ("reason", Field::Text(reason)),
+        ];
+        if let Some((network, scope)) = context {
+            fields.push(("network", Field::Text(network)));
+            fields.push(("scope", Field::Text(scope)));
+        }
+        self.audit.event("refused", &key, &fields);
+    }
 }
 
 impl Handlers for Handler {
@@ -67,6 +92,8 @@ impl Handlers for Handler {
             .env("RADIO_FROM_KEY", &key)
             .env("RADIO_FROM_NAME", envelope.from_name.unwrap_or(&key))
             .env("RADIO_MESSAGE_ID", envelope.id)
+            .env("RADIO_NETWORK", envelope.network)
+            .env("RADIO_SCOPE", envelope.scope)
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -165,20 +192,16 @@ impl Handlers for Handler {
     }
 
     fn refused(&self, from: &EndpointId, from_name: Option<&str>, app: &str, reason: &str) {
-        let key = from.to_string();
-        let app = if radio_link::wire::app_name(app) {
-            app
-        } else {
-            ""
-        };
-        self.audit.event(
-            "refused",
-            &key,
-            &[
-                ("name", Field::Text(from_name.unwrap_or(&key))),
-                ("app", Field::Text(app)),
-                ("reason", Field::Text(reason)),
-            ],
+        self.audit_refusal(from, from_name, app, reason, None);
+    }
+
+    fn refused_message(&self, envelope: &Envelope<'_>, reason: &str) {
+        self.audit_refusal(
+            &envelope.from,
+            envelope.from_name,
+            envelope.app,
+            reason,
+            Some((envelope.network, envelope.scope)),
         );
     }
 }

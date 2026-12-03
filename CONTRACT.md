@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 24
+Protocol minor: 25
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -108,8 +108,10 @@ client treats an unknown state as not a member. `work_together` is true only whi
 marks the network internal, it is a member, and every accepted member, this computer included,
 has its newest *Work together* record on over today's member list. A member admitted since
 then keeps it false until each member signs again with it on the list; a list that returns to one
-every member signed over counts those records again. Nothing is carried on it yet; a later minor uses it for that
-network's `send`, `message`, `keep` and apps' sections. It is always false for the personal network
+every member signed over counts those records again. An internal network that works together takes
+app messages and computer records with app sections on its link. Otherwise it refuses both;
+computer records without app sections are still taken. Files and the client ops `send`, `message`
+and `keep` on that network are not built yet. It is always false for the personal network
 and an external one, and it never governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any
 non-personal member network in the index. A left network remains listed until forgotten.
 The code ops also serve non-personal networks through their own stores and keys, without
@@ -298,7 +300,7 @@ through a link; `deliveries` lists what arrived.
 
 App messages: before running anything, the target checks the accepted sender, destination and app name, the 8 KiB body cap, the sender's time within 120 seconds either way, and a 32-character lowercase hex id not seen from that sender for 300 seconds (at most 1,024 live ids per sender, refusing rather than evicting when full).
 The handler is only the executable recorded at install, checked again before each run, invoked as `[handler, "message"]` with the body on stdin and working folder `/`.
-Its environment contains only `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the daemon's `HOME`, `RADIO_FROM_KEY`, `RADIO_FROM_NAME` (Radio's name for the authenticated sender, or its key), and `RADIO_MESSAGE_ID`.
+Its environment contains only `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the daemon's `HOME`, `RADIO_FROM_KEY`, `RADIO_FROM_NAME` (Radio's name for the authenticated sender, or its key), `RADIO_MESSAGE_ID`, `RADIO_NETWORK` (the 64-hex id of the network the message arrived on) and `RADIO_SCOPE` (`personal` or `internal`).
 At most 4 handlers run at once and 1 per sender; the process group is killed at 30 seconds or when stdout exceeds 4,096 bytes.
 A reply must be UTF-8, at most 4,096 bytes and 8 lines (a final newline does not add a line), containing only printable characters, newline and tab, excluding the invisible characters that room text replaces with spaces.
 Refusals go to `audit.log` without the body, id or reply.
@@ -382,3 +384,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 23 lets `network_computer_list` read a non-personal member or left network's own computers and `network_computer_accept` admit a waiting newcomer on a member network, send its introduction over that network's running link and answer with `delivered`.
 
 - Minor 24 adds `network_work_together_set` and computes `network.work_together` from every accepted member's signed record over today's member list and this computer's internal scope mark. No app operations are carried on it yet.
+
+- Minor 25 lets app messages arrive on an internal network that works together. Handlers learn the network and scope through `RADIO_NETWORK` and `RADIO_SCOPE`. A network that does not work together refuses app messages and computer records with app sections. Network files remain refused.

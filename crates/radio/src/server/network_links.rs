@@ -5,6 +5,7 @@ use std::collections::HashMap;
 struct RunningLink {
     node: Node,
     relays: Vec<String>,
+    together: Arc<radio_link::link::Together>,
 }
 
 #[derive(Default)]
@@ -44,6 +45,7 @@ pub(super) struct NetworkSync {
     pub(super) host: String,
     pub(super) sha: String,
     pub(super) log: Log,
+    pub(super) handlers: Arc<dyn radio_link::handler::Handlers>,
 }
 
 impl NetworkSync {
@@ -144,14 +146,19 @@ impl NetworkLinks {
                     continue;
                 }
             };
-            if self
-                .links
-                .get(id)
-                .is_some_and(|link| link.relays == relays && link.node.running())
-            {
-                continue;
+            if let Some(link) = self.links.get(id) {
+                link.together
+                    .set_internal(row.scope == Scope::Internal && row.state == "member");
+                link.node.refresh_together();
+                if link.relays == relays && link.node.running() {
+                    continue;
+                }
             }
             self.stop_one(id, &config.log);
+            let together = Arc::new(radio_link::link::Together::new(
+                id.clone(),
+                row.scope == Scope::Internal && row.state == "member",
+            ));
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
                 Node::start_network(
                     key,
@@ -160,6 +167,8 @@ impl NetworkLinks {
                     config.host.clone(),
                     config.sha.clone(),
                     radio_link::admit::Limits::default(),
+                    together.clone(),
+                    config.handlers.clone(),
                 )
             });
             match started {
@@ -172,7 +181,14 @@ impl NetworkLinks {
                             ("relays", Field::Number(relays.len() as u64)),
                         ],
                     );
-                    self.links.insert(id.clone(), RunningLink { node, relays });
+                    self.links.insert(
+                        id.clone(),
+                        RunningLink {
+                            node,
+                            relays,
+                            together,
+                        },
+                    );
                 }
                 Err(error) => self.off(id, error, &config.log),
             }
@@ -189,6 +205,7 @@ impl Server {
             host: self.host.clone(),
             sha: build_hash()?.into(),
             log: self.log.clone(),
+            handlers: self.handlers.clone(),
         })
     }
 

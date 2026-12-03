@@ -5,7 +5,7 @@ use crate::{
     computer_record::ComputerRecord,
     fleet_db::{Computer, FleetDb, State},
     join,
-    link::{Event, Link, Local},
+    link::{Event, Link, Local, Together},
 };
 use std::{
     net::SocketAddr,
@@ -86,6 +86,7 @@ pub fn ask_network(
                 clients: None,
             },
             Arc::new(crate::handler::NoHandlers),
+            Arc::new(Together::new(code.network.clone(), false)),
         )
         .await?;
         let answer = join::ask_network(&link, &key, code, &[]).await;
@@ -109,6 +110,7 @@ pub struct Node {
 }
 
 impl Node {
+    #[allow(clippy::too_many_arguments)]
     pub fn start_network(
         key: SecretKey,
         relays: &[iroh::RelayUrl],
@@ -116,6 +118,8 @@ impl Node {
         name: String,
         sha: String,
         limits: Limits,
+        together: Arc<Together>,
+        handlers: Arc<dyn crate::handler::Handlers>,
     ) -> Result<Self, &'static str> {
         if relays.is_empty() {
             return Err("the network names no relay");
@@ -137,7 +141,8 @@ impl Node {
                 sha,
                 clients: None,
             },
-            Arc::new(crate::handler::NoHandlers),
+            handlers,
+            together,
         ))?);
         Ok(Self::drive_link(runtime, link, key, db, limits, false))
     }
@@ -177,6 +182,7 @@ impl Node {
         limits: Limits,
         topics: bool,
     ) -> Self {
+        link.refresh_together_from(&db);
         let (stop, stopped) = oneshot::channel();
         let (publish, records) = watch::channel::<Option<ComputerRecord>>(None);
         let ended = Arc::new(AtomicBool::new(false));
@@ -208,6 +214,15 @@ impl Node {
             stop: Some(stop),
             driver: Some(driver),
         }
+    }
+
+    pub fn together_allowed(&self) -> bool {
+        self.link.together_allowed()
+    }
+
+    /// Re-reads agreement after the daemon changes the membership store.
+    pub fn refresh_together(&self) {
+        self.link.refresh_together_from(&self.db);
     }
 
     pub fn running(&self) -> bool {
@@ -276,6 +291,7 @@ impl Node {
         }
         let mut db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
         let (record, _) = db.set_work_together(&self.key, on, now)?;
+        self.link.refresh_together(&db);
         let to = db.network_peers(&self.link.id())?;
         Ok(PendingWorkTogether {
             record,
@@ -678,19 +694,23 @@ async fn drive(
                 }
                 Some(Event::Record { record, connection, .. }) => {
                     let applied = join::apply_arrived(&link, &db, &record, now(), &connection);
+                    link.refresh_together_from(&db);
                     if !topics && matches!(applied, Ok(crate::fleet_db::Applied::LeftFleet)) {
                         break true;
                     }
                 }
                 Some(Event::Computer { record, .. }) => {
                     let _ = join::apply_computer(&link, &db, &record);
+                    link.refresh_together_from(&db);
                 }
                 Some(Event::WorkTogether { from, record }) => {
                     if record.body.key == from.to_string()
                         && let Ok(mut db) = db.lock()
                     {
                         let _ = db.apply_work_together(&record, &from);
+                        link.refresh_together(&db);
                     }
+                    link.refresh_together_from(&db);
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     if let Ok(mut db) = db.lock() {

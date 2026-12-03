@@ -548,7 +548,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":24},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":25},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -3260,7 +3260,7 @@ fn a_failed_response_drops_a_pending_message_and_its_slot() {
 fn message_socket_returns_the_remote_handlers_reply_and_exit() {
     use radio_link::handler::{Envelope, Handlers, Ran};
 
-    struct Replies;
+    struct Replies(crate::handler::Handler, Arc<Mutex<Option<String>>>);
     impl Handlers for Replies {
         fn has_handler(&self, app: &str) -> bool {
             app == "notes"
@@ -3268,6 +3268,12 @@ fn message_socket_returns_the_remote_handlers_reply_and_exit() {
         fn run(&self, envelope: &Envelope<'_>) -> Ran {
             assert_eq!(envelope.app, "notes");
             assert_eq!(envelope.body, "hello");
+            assert_eq!(envelope.scope, "personal");
+            assert_eq!(Some(envelope.network), self.1.lock().unwrap().as_deref());
+            let Ran::Reply { reply, exit: 0 } = self.0.run(envelope) else {
+                panic!("the child did not return its network environment");
+            };
+            assert_eq!(reply, format!("{}:personal", envelope.network));
             Ran::Reply {
                 reply: "seen".into(),
                 exit: 3,
@@ -3284,12 +3290,37 @@ fn message_socket_returns_the_remote_handlers_reply_and_exit() {
     }
 
     let target = Fixture::new();
+    let personal = Arc::new(Mutex::new(None));
+    fs::create_dir_all(&target.0).unwrap();
+    fs::set_permissions(&target.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = target.0.canonicalize().unwrap();
+    let path = dir.join("handler");
+    fs::write(
+        &path,
+        "#!/bin/sh\nprintf '%s:%s' \"$RADIO_NETWORK\" \"$RADIO_SCOPE\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        dir.join("notes.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "app":"notes","app_version":"1.0.0","majors":[1],"handler":path,"at":0
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let child = crate::handler::Handler::new(
+        Some(dir.clone()),
+        dir.clone(),
+        Log::open(&dir.join("audit.log")).unwrap(),
+        Duration::from_secs(3),
+    );
     let mut receiver = Server::bind(&target.socket(), &target.db(), "birch".into())
         .unwrap()
         .with_link_dir(target.0.join("link"))
         .with_fleet_db(target.0.join("fleet.db"))
         .with_link_port(0)
-        .with_handlers(Arc::new(Replies));
+        .with_handlers(Arc::new(Replies(child, personal.clone())));
     receiver
         .apply(Request::LinkAddressAdd {
             address: "127.0.0.1".into(),
@@ -3300,6 +3331,18 @@ fn message_socket_returns_the_remote_handlers_reply_and_exit() {
             name: "garden".into(),
         })
         .unwrap();
+    let networks = receiver
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap()
+        .networks
+        .unwrap();
+    *personal.lock().unwrap() = Some(
+        networks
+            .into_iter()
+            .find(|row| row.scope == "personal")
+            .unwrap()
+            .id,
+    );
     let key = radio_link::key::load_or_create(&target.0.join("link")).unwrap();
     let hints = radio_link::code::Hints {
         direct: receiver.link.as_ref().unwrap().addrs(),
@@ -9067,4 +9110,48 @@ fn network_scope_external_keeps_the_mark_when_turning_off_fails() {
             .body
             .on
     );
+}
+
+#[test]
+fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":true
+        }))
+        .unwrap();
+    let endpoint = {
+        let links = server.network_links_for_test();
+        let node = links.node_for_test(&network).unwrap();
+        assert!(node.together_allowed());
+        node.link().endpoint().clone()
+    };
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_scope_set","network":network,"scope":"external"
+        }))
+        .unwrap();
+    assert!(
+        !server
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .together_allowed()
+    );
+    // Restore the stored agreement independently of this computer's scope mark.
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    db.set_work_together(&key, true, now().unwrap()).unwrap();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_scope_set","network":network,"scope":"internal"
+        }))
+        .unwrap();
+    assert!(
+        server
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .together_allowed()
+    );
+    assert!(!endpoint.is_closed());
 }

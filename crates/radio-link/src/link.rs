@@ -13,7 +13,13 @@ use iroh::{
     Endpoint,
     endpoint::{Connection, RecvStream, SendStream},
 };
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::{JoinHandle, JoinSet},
@@ -26,6 +32,31 @@ pub const BAD_FRAME: u32 = 3;
 pub const NO_TOPIC: &str = "a network has no topic yet";
 const BAD_BODY: &str = "the file body is not valid";
 pub(crate) const UNANSWERED: &str = "the computer did not answer";
+
+/// The scope mark and current member agreement for one network link.
+pub struct Together {
+    network: String,
+    internal: AtomicBool,
+    on: AtomicBool,
+}
+
+impl Together {
+    pub fn new(network: String, internal: bool) -> Self {
+        Self {
+            network,
+            internal: AtomicBool::new(internal),
+            on: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_internal(&self, internal: bool) {
+        self.internal.store(internal, Ordering::Release);
+    }
+
+    pub fn allowed(&self) -> bool {
+        self.internal.load(Ordering::Acquire) && self.on.load(Ordering::Acquire)
+    }
+}
 
 #[derive(Clone)]
 pub struct Local {
@@ -67,6 +98,7 @@ pub enum Event {
 
 #[derive(Clone)]
 pub struct Link {
+    together: Option<Arc<Together>>,
     topic: Option<Arc<crate::fleet_topic::FleetTopic>>,
     endpoint: Endpoint,
     reach: Reach,
@@ -92,6 +124,7 @@ impl Link {
             limits,
             local,
             handlers,
+            None,
         )
         .await
     }
@@ -105,6 +138,7 @@ impl Link {
         limits: Limits,
         local: Local,
         handlers: Arc<dyn Handlers>,
+        together: Arc<Together>,
     ) -> Result<Self, &'static str> {
         Self::bind_reach(
             key,
@@ -116,10 +150,12 @@ impl Link {
             limits,
             local,
             handlers,
+            Some(together),
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn bind_reach(
         key: SecretKey,
         reach: Reach,
@@ -127,6 +163,7 @@ impl Link {
         limits: Limits,
         local: Local,
         handlers: Arc<dyn Handlers>,
+        together: Option<Arc<Together>>,
     ) -> Result<Self, &'static str> {
         if !wire::member_name(&local.name) {
             return Err("the computer's name is not usable");
@@ -161,6 +198,7 @@ impl Link {
             tokio::runtime::Handle::current(),
         );
         Ok(Self {
+            together,
             topic,
             peers,
             endpoint,
@@ -169,6 +207,42 @@ impl Link {
             local,
             messages,
         })
+    }
+
+    pub fn together_allowed(&self) -> bool {
+        self.together
+            .as_ref()
+            .is_some_and(|together| together.allowed())
+    }
+
+    pub(crate) fn refresh_together(&self, db: &crate::fleet_db::FleetDb) {
+        if let Some(together) = &self.together {
+            together
+                .on
+                .store(db.works_together().unwrap_or(false), Ordering::Release);
+        }
+    }
+
+    pub(crate) fn refresh_together_from(&self, db: &std::sync::Mutex<crate::fleet_db::FleetDb>) {
+        if self.together.is_none() {
+            return;
+        }
+        match db.lock() {
+            Ok(db) => self.refresh_together(&db),
+            Err(_) => {
+                if let Some(together) = &self.together {
+                    together.on.store(false, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn accepts_sections(&self, record: &ComputerRecord) -> bool {
+        record.body.apps.is_empty()
+            || self
+                .together
+                .as_ref()
+                .is_none_or(|together| together.allowed())
     }
 
     pub fn configure_fleet(&self, db: Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>) {
@@ -184,6 +258,7 @@ impl Link {
     /// Refreshes accepted members and their addresses from the fleet store.
     #[doc(hidden)]
     pub fn refresh_addresses(&self, db: &std::sync::Mutex<crate::fleet_db::FleetDb>) {
+        self.refresh_together_from(db);
         if let Some(topic) = &self.topic {
             let _ = topic.refresh(db, self.id());
         }
@@ -232,6 +307,7 @@ impl Link {
         let messages = self.messages.clone();
         let gossip = self.topic.as_ref().map(|topic| topic.gossip.clone());
         let reach = self.reach.clone();
+        let together = self.together.clone();
         tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(gate.limits.handshakes));
             let mut connections = JoinSet::new();
@@ -249,6 +325,7 @@ impl Link {
                         let events = events.clone();
                         let gossip = gossip.clone();
                         let reach = reach.clone();
+                        let together = together.clone();
                         let id = endpoint.id();
                         connections.spawn(async move {
                             let Ok(accepting) = incoming.accept() else { return };
@@ -294,7 +371,7 @@ impl Link {
                                     connection.close(IDLE.into(), &[]);
                                 }
                             } else {
-                                serve_connection(connection, gate, local, id, events, messages, reach).await;
+                                serve_connection(connection, gate, local, id, events, messages, (reach, together)).await;
                             }
                         });
                     }
@@ -529,8 +606,9 @@ async fn serve_connection(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     messages: Arc<Messages>,
-    reach: Reach,
+    context: (Reach, Option<Arc<Together>>),
 ) {
+    let (reach, together) = context;
     let permits = Arc::new(Semaphore::new(endpoint::STREAMS as usize));
     let mut streams = JoinSet::new();
     let mut idle_at = Instant::now() + gate.limits.idle;
@@ -561,9 +639,10 @@ async fn serve_connection(
                 let messages = messages.clone();
                 let events = events.clone();
                 let reach = reach.clone();
+                let together = together.clone();
                 streams.spawn(async move {
                     let _permit = permit;
-                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages, reach)).await;
+                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages, reach, together)).await;
                 });
             }
             _ = streams.join_next(), if !streams.is_empty() => {
@@ -586,9 +665,9 @@ async fn serve_stream(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     stream: (SendStream, RecvStream),
-    context: (Instant, Arc<Messages>, Reach),
+    context: (Instant, Arc<Messages>, Reach, Option<Arc<Together>>),
 ) {
-    let (started, messages, reach) = context;
+    let (started, messages, reach, together) = context;
     let (mut send, mut recv) = stream;
     let head = timeout_at(
         started + gate.limits.frame.min(gate.limits.file),
@@ -688,7 +767,18 @@ async fn serve_stream(
                 sent,
             } => {
                 let from_name = gate.admission.name(&from);
+                let network = together
+                    .as_ref()
+                    .map(|together| together.network.clone())
+                    .or_else(|| gate.admission.fleet())
+                    .unwrap_or_default();
                 let envelope = Envelope {
+                    network: &network,
+                    scope: if together.is_some() {
+                        "internal"
+                    } else {
+                        "personal"
+                    },
                     app: &app,
                     from,
                     from_name: from_name.as_deref(),
@@ -712,13 +802,20 @@ async fn serve_stream(
                     .unwrap_or_default()
                     .as_millis()
                     .min(u64::MAX as u128) as u64;
-                let answer = match messages.check(&envelope, sent, now, Instant::now()) {
-                    Err("bad_frame") => {
-                        messages.refused(&envelope, "bad_frame");
-                        return Err(UNANSWERED);
+                let answer = if together
+                    .as_ref()
+                    .is_some_and(|together| !together.allowed())
+                {
+                    messages.refused(&envelope, "not_together")
+                } else {
+                    match messages.check(&envelope, sent, now, Instant::now()) {
+                        Err("bad_frame") => {
+                            messages.refused(&envelope, "bad_frame");
+                            return Err(UNANSWERED);
+                        }
+                        Err(reason) => messages.refused(&envelope, reason),
+                        Ok(()) => run_handler(&messages, &envelope, gate.limits.handler).await,
                     }
-                    Err(reason) => messages.refused(&envelope, reason),
-                    Ok(()) => run_handler(&messages, &envelope, gate.limits.handler).await,
                 };
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
@@ -771,7 +868,12 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::Computer { record } => {
-                if record.verify().is_err() {
+                if record.verify().is_err()
+                    || (!record.body.apps.is_empty()
+                        && together
+                            .as_ref()
+                            .is_some_and(|together| !together.allowed()))
+                {
                     return Err(UNANSWERED);
                 }
                 let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
@@ -799,6 +901,7 @@ async fn run_handler(
     limit: std::time::Duration,
 ) -> Answer {
     let owned_messages = messages.clone();
+    let (network, scope) = (envelope.network.to_owned(), envelope.scope.to_owned());
     let (app, from, from_name, id, body) = (
         envelope.app.to_owned(),
         envelope.from,
@@ -811,6 +914,8 @@ async fn run_handler(
         execute_handler(
             &owned_messages,
             &Envelope {
+                network: &network,
+                scope: &scope,
                 app: &app,
                 from,
                 from_name: from_name.as_deref(),
@@ -838,6 +943,7 @@ async fn execute_handler(
         Err(reason) => return messages.refused(envelope, reason),
     };
     let handlers = messages.handlers.clone();
+    let (network, scope) = (envelope.network.to_owned(), envelope.scope.to_owned());
     let (app, from, from_name, id, body) = (
         envelope.app.to_owned(),
         envelope.from,
@@ -849,6 +955,8 @@ async fn execute_handler(
         // A cancelled wait must not free slots while its blocking handler still runs.
         let _permits = permits;
         handlers.run(&Envelope {
+            network: &network,
+            scope: &scope,
             app: &app,
             from,
             from_name: from_name.as_deref(),
@@ -869,7 +977,7 @@ fn message_refusal(reason: &str) -> &'static str {
         wire::NO_HANDLER => "that app takes no messages on that computer",
         wire::BUSY => "that computer is busy; try again",
         wire::CLOCK => "the clocks on the two computers differ by more than 2 minutes",
-        wire::REPLAY | wire::TOO_BIG => "that computer refused the message",
+        wire::REPLAY | wire::TOO_BIG | "not_together" => "that computer refused the message",
         wire::HANDLER_TIMEOUT => "that app's handler did not finish in time",
         wire::BAD_REPLY => "that app's handler gave an unusable reply",
         _ => UNANSWERED,
@@ -1612,3 +1720,22 @@ mod file_tests {
 #[cfg(test)]
 #[path = "message_tests.rs"]
 mod message_tests;
+
+#[cfg(test)]
+mod together_tests {
+    use super::*;
+
+    #[test]
+    fn agreement_requires_both_internal_scope_and_current_member_consent() {
+        let together = Together::new("a".repeat(64), true);
+        assert!(!together.allowed());
+        together.on.store(true, Ordering::Release);
+        assert!(together.allowed());
+        together.set_internal(false);
+        assert!(!together.allowed());
+        together.set_internal(true);
+        assert!(together.allowed());
+        together.on.store(false, Ordering::Release);
+        assert!(!together.allowed());
+    }
+}

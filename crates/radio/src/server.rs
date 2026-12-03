@@ -645,6 +645,15 @@ impl Server {
                     Request::NetworkLeave { .. }
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
+                        | Request::NetworkScopeSet { .. }
+                        | Request::NetworkWorkTogetherSet { .. }
+                        | Request::NetworkInit { .. }
+                        | Request::NetworkAdmitterAdd { .. }
+                        | Request::NetworkAdmitterRemove { .. }
+                        | Request::NetworkComputerAccept { .. }
+                        | Request::NetworkComputerBlock { .. }
+                        | Request::NetworkComputerTrust { .. }
+                        | Request::NetworkComputerRemove { .. }
                 ) || joining;
                 let result = self
                     .network_request(request, now)

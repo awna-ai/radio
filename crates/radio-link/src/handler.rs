@@ -37,6 +37,8 @@ pub struct Reply {
 }
 
 pub struct Envelope<'a> {
+    pub network: &'a str,
+    pub scope: &'a str,
     pub app: &'a str,
     pub from: EndpointId,
     pub from_name: Option<&'a str>,
@@ -56,6 +58,9 @@ pub trait Handlers: Send + Sync + 'static {
     fn has_handler(&self, app: &str) -> bool;
     fn run(&self, envelope: &Envelope<'_>) -> Ran;
     fn refused(&self, from: &EndpointId, from_name: Option<&str>, app: &str, reason: &str);
+    fn refused_message(&self, envelope: &Envelope<'_>, reason: &str) {
+        self.refused(&envelope.from, envelope.from_name, envelope.app, reason);
+    }
 }
 
 pub struct NoHandlers;
@@ -184,7 +189,15 @@ impl Messages {
     }
 
     pub(crate) fn refused(&self, envelope: &Envelope<'_>, reason: &str) -> crate::wire::Answer {
-        self.audit(&envelope.from, envelope.from_name, envelope.app, reason);
+        if reason != "not_member" || self.not_members.lock().unwrap().allow(envelope.from) {
+            let app = if crate::wire::app_name(envelope.app) {
+                envelope.app
+            } else {
+                ""
+            };
+            self.handlers
+                .refused_message(&Envelope { app, ..*envelope }, reason);
+        }
         crate::wire::Answer::Refused {
             reason: reason.into(),
         }
@@ -196,6 +209,8 @@ mod tests {
     use super::*;
     fn envelope<'a>(key: EndpointId, id: &'a str, body: &'a str) -> Envelope<'a> {
         Envelope {
+            network: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            scope: "personal",
             app: "notes",
             from: key,
             from_name: Some("garden"),

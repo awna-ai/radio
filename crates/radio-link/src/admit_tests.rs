@@ -204,6 +204,8 @@ async fn nonmembers_are_audited_once_without_another_standing_lookup() {
     // Stream refusals and handshake refusals share this one budget.
     gate.messages.refused(
         &crate::handler::Envelope {
+            network: &"a".repeat(64),
+            scope: "personal",
             app: "",
             from: key,
             from_name: None,

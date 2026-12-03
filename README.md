@@ -390,7 +390,7 @@ Each answer carries a `network` object with its id, name, scope, state (`member`
 this computer included, has its newest record on over today's member list. A member admitted since
 then keeps it false until each member signs again with it on the list; a list that returns to one
 every member signed over counts those records again. It is always false for personal and external networks, and
-nothing is carried on it yet. Init and join also include its version and founder, and the two
+protocol minor 25 uses it to gate incoming app messages and app sections. Init and join also include its version and founder, and the two
 admitter ops include its version and admitters.
 
 The `network_computer_*` ops take a computer's name or id.
@@ -478,7 +478,7 @@ nothing to resend, and the computer must be accepted and reachable now.
 | The handler | Rule |
 | --- | --- |
 | Run as | `[handler, "message"]`, with the body on stdin and working folder `/`. Radio re-checks the installed handler before every run. |
-| Environment | only `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the daemon's `HOME`, `RADIO_FROM_KEY`, `RADIO_FROM_NAME` and `RADIO_MESSAGE_ID` |
+| Environment | only `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the daemon's `HOME`, `RADIO_FROM_KEY`, `RADIO_FROM_NAME`, `RADIO_MESSAGE_ID`, `RADIO_NETWORK` (the arriving network's 64-hex id) and `RADIO_SCOPE` (`personal` or `internal`) |
 | Sender | The key is authenticated; the name is Radio's name for it, or its key when unnamed. |
 | Body | 1 to 8,192 decoded bytes, still within the socket's 16 KiB request line |
 | Time | 30 seconds |
@@ -501,6 +501,9 @@ registration, link, computer-lookup, dial and answer phrases:
 - `that app's handler gave an unusable reply`
 - `the message did not finish in time`
 - `the message could not be started`
+
+On protocol minor 25, an internal network that works together also takes app messages and
+computer records with app sections. Otherwise its link refuses them. Network links still refuse files.
 
 ### Keeping connections ready
 
