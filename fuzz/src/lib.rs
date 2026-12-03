@@ -52,6 +52,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 }
                 Request::Computer { record } => record.verify().is_ok(),
                 Request::Record { record } => record.verify().is_ok(),
+                Request::WorkTogether { record } => record.verify().is_ok(),
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
@@ -147,6 +148,7 @@ mod tests {
         fleet,
         membership::{self, JoinAnswer, RecordBody},
         wire::{Answer, Hello, JoinRequest, Protocol, Request},
+        work_together::{self, WorkTogetherBody},
     };
     use std::collections::BTreeMap;
 
@@ -166,6 +168,18 @@ mod tests {
                 apps: BTreeMap::new(),
             },
             &node,
+        )
+    }
+    fn work_together() -> radio_link::work_together::WorkTogetherRecord {
+        work_together::sign(
+            WorkTogetherBody {
+                network: "ab".repeat(32),
+                key: node().public().to_string(),
+                version: 1,
+                on: true,
+                members: "cd".repeat(32),
+            },
+            &node(),
         )
     }
     fn code() -> JoinCode {
@@ -189,6 +203,10 @@ mod tests {
     fn frame_checks_valid_inputs() {
         for json in [
             serde_json::to_vec(&Request::Computer { record: computer() }).unwrap(),
+            serde_json::to_vec(&Request::WorkTogether {
+                record: work_together(),
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::Hello { hello: hello() }).unwrap(),
             serde_json::to_vec(&Request::Heartbeat {}).unwrap(),
             serde_json::to_vec(&Request::Fetch {
