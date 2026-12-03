@@ -38,6 +38,7 @@ fn digits<T: std::str::FromStr>(value: &str) -> Result<T, ()> {
 pub fn parse(args: &[String]) -> Result<Command, ()> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let mut relay_unmark = false;
+    let mut shared = false;
     let (op, positional_count, rest, allowed): (&str, usize, &[&str], &[&str]) = match words
         .as_slice()
     {
@@ -76,7 +77,11 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "work-together", rest @ ..] => ("network_work_together_set", 2, rest, &[]),
         ["network", "scope", rest @ ..] => ("network_scope_set", 2, rest, &[]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
-        ["network", "join", rest @ ..] => ("network_join", 0, rest, &[]),
+        ["network", "join"] => ("network_join", 0, &[], &[]),
+        ["network", "join", "--shared"] => {
+            shared = true;
+            ("network_join", 0, &[], &[])
+        }
         ["network", "leave", rest @ ..] => ("network_leave", 1, rest, &[]),
         ["network", "forget", rest @ ..] => ("network_forget", 1, rest, &[]),
         ["network", "code", "create", rest @ ..] => (
@@ -347,6 +352,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_join" => {
             body = Some(BodySource::File("-".into()));
             Request::NetworkJoin {
+                shared,
                 code: String::new(),
             }
         }
@@ -582,7 +588,7 @@ impl Command {
                     }
                     *token = value.to_owned().into();
                 }
-                Request::Join { code } | Request::NetworkJoin { code } => {
+                Request::Join { code } | Request::NetworkJoin { code, .. } => {
                     let body = body
                         .strip_suffix("\r\n")
                         .or_else(|| body.strip_suffix('\n'))

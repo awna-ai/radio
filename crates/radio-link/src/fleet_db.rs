@@ -32,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -259,6 +259,9 @@ ALTER TABLE networks_new RENAME TO networks;
 CREATE UNIQUE INDEX one_personal ON networks (scope) WHERE scope = 'personal';
 CREATE UNIQUE INDEX one_direct_port ON networks (direct_port) WHERE direct_port IS NOT NULL;
 ";
+
+const SCHEMA_19: &str =
+    "CREATE TABLE shared_computer (one INTEGER PRIMARY KEY CHECK (one = 1)) STRICT;";
 
 pub const PERSONAL_DIRECT: &str = "the personal network's connection is fixed";
 pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
@@ -1305,6 +1308,46 @@ impl FleetDb {
             .into_iter()
             .map(|ip| SocketAddr::new(ip, endpoint::PORT))
             .collect())
+    }
+
+    /// Whether this computer has no person at it.
+    pub fn shared_computer(&self) -> Result<bool, &'static str> {
+        self.conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM shared_computer)", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| READ)
+    }
+
+    /// Sets the shared mark and answers whether it changed.
+    pub fn set_shared_computer(&mut self, shared: bool) -> Result<bool, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let changed = tx
+            .execute(
+                if shared {
+                    "INSERT OR IGNORE INTO shared_computer VALUES (1)"
+                } else {
+                    "DELETE FROM shared_computer"
+                },
+                [],
+            )
+            .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(changed != 0)
+    }
+
+    /// Whether no membership, including a left network, is held.
+    pub fn in_no_network(&self) -> Result<bool, &'static str> {
+        self.conn
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM fleet) AND NOT EXISTS(SELECT 1 FROM networks)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)
     }
 
     pub fn fleet(&self) -> Result<Option<FleetRecord>, &'static str> {
@@ -3918,7 +3961,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=17 => {}
+        3..=18 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3981,6 +4024,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 18 {
         tx.execute_batch(SCHEMA_18).map_err(|_| WRITE)?;
+    }
+    if version < 19 {
+        tx.execute_batch(SCHEMA_19).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

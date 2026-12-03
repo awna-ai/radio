@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 28);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1909,5 +1909,23 @@ fn network_direct_accepts_a_port_or_off() {
     }
     for value in ["0", "65536", "-1", "bad", "1.5"] {
         assert!(parse(&args(&["network", "direct", "garden", value])).is_err());
+    }
+}
+
+#[test]
+fn network_join_shared_reads_stdin_and_refuses_other_words() {
+    let command = parse(&args(&["network", "join", "--shared"])).unwrap();
+    assert_eq!(command.body, Some(BodySource::File("-".into())));
+    assert_eq!(
+        serde_json::to_value(command.resolve("rj1.example\n".as_bytes()).unwrap()).unwrap(),
+        serde_json::json!({"op":"network_join","code":"rj1.example","shared":true})
+    );
+    for words in [
+        vec!["network", "join", "--shared", "--shared"],
+        vec!["network", "join", "rj1.example"],
+        vec!["network", "join", "--unknown"],
+        vec!["network", "join", "--shared", "rj1.example"],
+    ] {
+        assert!(parse(&args(&words)).is_err(), "{words:?}");
     }
 }

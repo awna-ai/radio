@@ -58,7 +58,8 @@ This is where Radio is headed: your apps' work follows you. The same app on your
 desktop works on the same body of work, and other apps' agents join in, whichever computer they run
 on. Today Radio links the copies on your computers; rooms that span them come next.
 
-A computer can now start an internal or external network.
+A computer can now start an internal or external network. A computer with no person at it can be joined as shared.
+It then carries rooms only in its personal network and has no members or rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
@@ -708,6 +709,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network computer block <network> <computer>` | `network_computer_block` |
 | `radio network computer trust <network> <computer>` | `network_computer_trust` |
 | `radio network join` (reads the code on standard input) | `network_join` |
+| `radio network join --shared` (reads the code on standard input) | `network_join` with `shared: true` |
 | `radio network computer remove <network> <computer>` | `network_computer_remove` |
 | `radio network leave <network>` | `network_leave` |
 | `radio network forget <network>` | `network_forget` |

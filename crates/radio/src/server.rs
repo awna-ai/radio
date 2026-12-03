@@ -39,6 +39,15 @@ const TOO_LONG: &str = "the request is too long";
 const TOOK_TOO_LONG: &str = "the request took too long";
 const REFUSED: &str = "refused: another user";
 const UNBOUND: &str = "radio.sock could not be set up";
+pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
+pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
+pub const SHARED_ROOMS_ONLY: &str = "a shared computer's personal networks carry rooms only";
+pub const SHARED_JOIN: &str = "this computer is shared; join with --shared";
+pub const NOT_SHARED_JOIN: &str =
+    "this computer is not shared; --shared needs a computer in no network";
+pub const SHARED_FOUNDS_NONE: &str = "a shared computer founds no network";
+pub const SHARED_HAS_OWN: &str =
+    "this computer holds rooms or members of its own; it can't be shared";
 const NOT_MEMBER: &str = "not a member";
 const NOT_LINK_NAME: &str =
     "this computer's name breaks the computer-name rule; restart Radio with --name";
@@ -314,6 +323,49 @@ impl Server {
             .map_err(|_| "fleet.db could not be read".into())
     }
 
+    fn shared_computer(&mut self) -> Result<bool, String> {
+        if self.link_dir.is_none() || self.fleet_db_path.is_none() {
+            return Ok(false);
+        }
+        Ok(self.fleet_db()?.shared_computer()?)
+    }
+
+    /// Whether a room other than this computer's own empty room exists; the daemon opens
+    /// that one at every start, so it alone never counts.
+    fn holds_own_rooms(&self) -> Result<bool, String> {
+        Ok(self
+            .store
+            .rooms(None, 2)?
+            .iter()
+            .any(|room| room.id != self.host || room.last_seq > 0))
+    }
+
+    fn mark_membership(&mut self, shared: bool, founding: bool) -> Result<(), String> {
+        if self.fleet_db()?.in_no_network()? {
+            if shared && (self.holds_own_rooms()? || self.store.has_members()?) {
+                return Err(SHARED_HAS_OWN.into());
+            }
+            let changed = self.fleet_db()?.set_shared_computer(shared)?;
+            if changed {
+                self.restart_link();
+                self.log.event(
+                    "link",
+                    "shared",
+                    &[("on", Field::Number(u64::from(shared)))],
+                );
+            }
+        } else {
+            let marked = self.shared_computer()?;
+            if founding && marked {
+                return Err(SHARED_FOUNDS_NONE.into());
+            }
+            if !founding && shared != marked {
+                return Err(if marked { SHARED_JOIN } else { NOT_SHARED_JOIN }.into());
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_link_port(mut self, port: u16) -> Self {
         self.link_port = port;
@@ -358,11 +410,16 @@ impl Server {
                 return Err(radio_link::endpoint::NO_OWN_ADDRESS.into());
             }
             let key = radio_link::key::load_or_create(self.link_dir.as_deref().unwrap())?;
+            let shared = self.shared_computer()?;
             let local = radio_link::link::Local {
                 shared: self.shared.clone(),
                 deliveries: None,
                 name: self.host.clone(),
-                clients: self.clients_dir.clone(),
+                clients: if shared {
+                    None
+                } else {
+                    self.clients_dir.clone()
+                },
                 sha: build_hash()?.to_owned(),
             };
             let db = self.fleet_db.as_ref().unwrap().clone();
@@ -372,7 +429,11 @@ impl Server {
                 db,
                 local,
                 radio_link::admit::Limits::default(),
-                self.handlers.clone(),
+                if shared {
+                    Arc::new(radio_link::handler::NoHandlers)
+                } else {
+                    self.handlers.clone()
+                },
             )?;
             Ok((node, addrs.len()))
         })();
@@ -565,6 +626,18 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
+        if matches!(
+            &request,
+            Request::Post { networks: true, .. }
+                | Request::StatusSet { networks: true, .. }
+                | Request::StatusClear { networks: true, .. }
+                | Request::DeliberationTurn { networks: true, .. }
+                | Request::DeliberationTimeBox { networks: true, .. }
+                | Request::DeliberationStep { networks: true, .. }
+        ) && self.shared_computer()?
+        {
+            return Err(SHARED_NO_MEMBERS.into());
+        }
         let label = match &request {
             Request::Post { room, networks, .. }
             | Request::StatusSet { room, networks, .. }
@@ -609,7 +682,7 @@ impl Server {
             | Request::ComputerAccept { .. }
             | Request::ComputerBlock { .. }
             | Request::ComputerTrust { .. }) => {
-                return self.fleet_request(request, now);
+                return self.fleet_request(request, now, false);
             }
             request @ (Request::NetworkDirectSet { .. }
             | Request::NetworkWorkTogetherSet { .. }
@@ -642,7 +715,7 @@ impl Server {
                 };
                 let joining = matches!(
                     &request,
-                    Request::NetworkJoin { code }
+                    Request::NetworkJoin { code, .. }
                         if radio_link::code::NetworkCode::parse(code).is_ok()
                 );
                 let sync = matches!(
@@ -689,6 +762,9 @@ impl Server {
                 computers,
                 network,
             } => {
+                if network.is_none() && self.shared_computer()? {
+                    return Err(SHARED_ROOMS_ONLY.into());
+                }
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
                 }
@@ -733,6 +809,9 @@ impl Server {
                 computer,
                 body,
             } => {
+                if network.is_none() && self.shared_computer()? {
+                    return Err(SHARED_ROOMS_ONLY.into());
+                }
                 if network.is_none() {
                     drop(self.fleet_db()?);
                 }
@@ -780,6 +859,9 @@ impl Server {
                 name,
                 file,
             } => {
+                if network.is_none() && self.shared_computer()? {
+                    return Err(SHARED_ROOMS_ONLY.into());
+                }
                 if network.is_none() {
                     drop(self.fleet_db()?);
                 }
@@ -873,6 +955,9 @@ impl Server {
                 section,
                 roles,
             } => {
+                if self.shared_computer()? {
+                    return Err(SHARED_ROOMS_ONLY.into());
+                }
                 self.retry_link()?;
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
@@ -896,6 +981,9 @@ impl Server {
                 response.record = Some(computer_record(record, &app));
             }
             Request::ComputerRecords { app } => {
+                if self.shared_computer()? {
+                    return Err(SHARED_ROOMS_ONLY.into());
+                }
                 if !radio_link::wire::app_name(&app) {
                     return Err("not an app name".into());
                 }
@@ -968,6 +1056,9 @@ impl Server {
                 app_version,
                 members,
             } => {
+                if !members.is_empty() && self.shared_computer()? {
+                    return Err(SHARED_NO_MEMBERS.into());
+                }
                 let members: Vec<_> = members.into_iter().map(author).collect();
                 self.store.register(&app, &app_version, &members, now)?;
             }
@@ -1085,6 +1176,9 @@ impl Server {
                 title,
                 network,
             } => {
+                if self.shared_computer()? {
+                    return Err(SHARED_NO_ROOMS.into());
+                }
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
                 self.store
@@ -1132,9 +1226,9 @@ impl Server {
                 time_box,
                 network,
             } => {
+                self.member(author)?;
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
-                self.member(author)?;
                 let seats = seats
                     .into_iter()
                     .map(|seat| self.seat(seat))
@@ -1231,11 +1325,17 @@ impl Server {
     }
 
     /// The released fleet operations, shared by their network counterparts.
-    fn fleet_request(&mut self, request: Request, now: f64) -> Result<Response, String> {
+    fn fleet_request(
+        &mut self,
+        request: Request,
+        now: f64,
+        shared: bool,
+    ) -> Result<Response, String> {
         let mut response = success();
         match request {
             Request::Join { code } => {
                 let code = radio_link::code::JoinCode::parse(&code)?;
+                self.mark_membership(shared, false)?;
                 if self.fleet_db()?.fleet()?.is_some() {
                     return Err("already in a fleet".into());
                 }
@@ -1263,6 +1363,10 @@ impl Server {
             }
             Request::FleetInit { name } => {
                 drop(self.fleet_db()?);
+                if !radio_link::wire::member_name(&name) {
+                    return Err("not a fleet name".into());
+                }
+                self.mark_membership(false, true)?;
                 let dir = self.link_dir.as_deref().unwrap().to_path_buf();
                 let node = radio_link::key::load_or_create(&dir)?;
                 let dir = absolute_link_dir(&dir)?;
@@ -1402,6 +1506,7 @@ impl Server {
     }
 
     fn network_request(&mut self, request: Request, now: f64) -> Result<Response, String> {
+        let mut shared = false;
         let (id, legacy) = match request {
             Request::NetworkDirectSet { network, port } => {
                 let info = self.require_member_network(&network)?;
@@ -1437,6 +1542,7 @@ impl Server {
             }
             Request::NetworkList {} => {
                 return Ok(Response {
+                    shared: Some(self.shared_computer()?),
                     networks: Some({
                         let rows = self.fleet_db()?.networks()?;
                         rows.into_iter().map(|row| self.network_info(row)).collect()
@@ -1474,8 +1580,13 @@ impl Server {
                 }
                 (None, Request::FleetInit { name })
             }
-            Request::NetworkJoin { code } => {
+            Request::NetworkJoin {
+                code,
+                shared: join_shared,
+            } => {
+                shared = join_shared;
                 if let Ok(code) = radio_link::code::NetworkCode::parse(&code) {
+                    self.mark_membership(shared, false)?;
                     return self.join_scoped_network(code, now);
                 }
                 // Personal codes keep the legacy join path and its response lookup.
@@ -1683,7 +1794,7 @@ impl Server {
             .map(|id| self.require_personal_network(id))
             .transpose()?;
         let leaving = matches!(legacy, Request::Leave {});
-        let result = self.fleet_request(legacy, now);
+        let result = self.fleet_request(legacy, now, shared);
         let after = if leaving {
             None
         } else {
@@ -1929,6 +2040,7 @@ impl Server {
         if !radio_link::wire::member_name(name) {
             return Err("not a network name".into());
         }
+        self.mark_membership(false, true)?;
         let networks = self.fleet_db()?.networks()?;
         let link_dir = self
             .link_dir
@@ -2049,7 +2161,10 @@ impl Server {
         self.require_room_network(&row.network)
     }
 
-    fn member(&self, member: Member) -> Result<Author, String> {
+    fn member(&mut self, member: Member) -> Result<Author, String> {
+        if self.shared_computer()? {
+            return Err(SHARED_NO_MEMBERS.into());
+        }
         let author = author(member);
         if self.store.is_member(&author)? {
             Ok(author)
@@ -2059,7 +2174,7 @@ impl Server {
     }
 
     /// A member, with its name cleaned as the store keeps it, so one member is one seat.
-    fn seat(&self, member: Member) -> Result<Author, String> {
+    fn seat(&mut self, member: Member) -> Result<Author, String> {
         radio_rooms::clean_author(&self.member(member)?)
     }
 

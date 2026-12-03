@@ -1257,6 +1257,17 @@ fn author_kinds_are_checked_everywhere() {
 }
 
 #[test]
+fn has_members_follows_registration_replacement() {
+    let fixture = Store::new("has-members");
+    let mut store = fixture.open();
+    assert!(!store.has_members().unwrap());
+    store.register("lantern", "1.0", &[author()], 1.0).unwrap();
+    assert!(store.has_members().unwrap());
+    store.register("lantern", "1.1", &[], 2.0).unwrap();
+    assert!(!store.has_members().unwrap());
+}
+
+#[test]
 fn register_replaces_lists_per_app() {
     let fixture = Store::new("register");
     let mut store = fixture.open();

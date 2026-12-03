@@ -732,6 +732,13 @@ impl RoomStore {
         Ok(cleaned.len())
     }
 
+    /// Whether any app has a registered member.
+    pub fn has_members(&self) -> Result<bool, String> {
+        self.conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM members)", [], |row| row.get(0))
+            .map_err(|_| UNREADABLE.to_owned())
+    }
+
     /// Whether the app has registered its member list.
     pub fn registered(&self, app: &str) -> Result<bool, String> {
         self.conn

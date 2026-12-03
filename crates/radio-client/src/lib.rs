@@ -10,7 +10,7 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 27;
+pub const PROTOCOL_MINOR: u32 = 28;
 
 /// The ops major 1, minor 27 serves, in this order.
 pub const OPS: &[&str] = &[
@@ -405,7 +405,12 @@ pub enum Request {
         known: Option<bool>,
     },
     /// Joins a personal network through a one-time code.
-    NetworkJoin { code: String },
+    NetworkJoin {
+        code: String,
+        /// Joins as a computer with no person at it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        shared: bool,
+    },
     /// Leaves the named network, retaining a non-personal network and its rooms as read only.
     NetworkLeave { network: String },
     /// Forgets a left non-personal network and deletes its rooms, index row and files.
@@ -452,6 +457,10 @@ pub struct Protocol {
 /// A daemon answer that deliberately ignores unknown fields so newer minors remain readable.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
+    /// Whether this computer is shared (no person at it); answered by network_list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+
     /// Whether the operation succeeded.
     pub ok: bool,
     /// A fixed error phrase when the operation failed.
@@ -872,12 +881,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 27);
+        assert_eq!(PROTOCOL_MINOR, 28);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 27);
+        assert_eq!(PROTOCOL_MINOR, 28);
         assert_eq!(
             &OPS[39..],
             &[
@@ -958,7 +967,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 27);
+        assert_eq!(PROTOCOL_MINOR, 28);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -995,7 +1004,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 27);
+        assert_eq!(PROTOCOL_MINOR, 28);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1023,7 +1032,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 27);
+        assert_eq!(PROTOCOL_MINOR, 28);
         assert_eq!(
             &OPS[20..23],
             &[

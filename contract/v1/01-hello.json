@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 27
+      "minor": 28
     },
     "majors": [
       1

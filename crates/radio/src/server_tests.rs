@@ -549,7 +549,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":27},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":28},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -9569,4 +9569,304 @@ fn network_direct_scope_refusals_come_before_the_link_address() {
             .unwrap_err(),
         "an external network is never direct"
     );
+}
+
+#[test]
+fn a_shared_join_marks_the_computer() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    // The computer's own room, opened at every start, is empty and never counts.
+    assert_eq!(server.store.rooms(None, 10).unwrap().len(), 1);
+    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "the join code has no address to dial");
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+            .unwrap()
+            .shared,
+        Some(true)
+    );
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+            .unwrap()
+            .shared,
+        Some(false)
+    );
+}
+
+#[test]
+fn a_shared_join_refuses_own_rooms_and_members() {
+    for case in ["room", "own room message", "member"] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        match case {
+            "room" => {
+                server.apply(create()).unwrap();
+            }
+            "own room message" => {
+                server
+                    .apply(Request::Post {
+                        networks: false,
+                        room: server.host.clone(),
+                        author: Member {
+                            kind: "human".into(),
+                            name: "sam".into(),
+                        },
+                        body: "hello".into(),
+                    })
+                    .unwrap();
+            }
+            _ => {
+                server.apply(register(vec![helper()])).unwrap();
+            }
+        }
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "this computer holds rooms or members of its own; it can't be shared");
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+                .unwrap()
+                .shared,
+            Some(false)
+        );
+    }
+}
+
+#[test]
+fn a_shared_computer_refuses_members_rooms_and_personal_app_ops() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let who = serde_json::json!({"kind":"human","name":"someone"});
+    for value in [
+        serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[who.clone()]}),
+        serde_json::json!({"v":1,"op":"post","room":"missing","author":who,"body":"hello","networks":true}),
+        serde_json::json!({"v":1,"op":"status_set","room":"missing","author":who,"key":"busy","line":"hello"}),
+        serde_json::json!({"v":1,"op":"status_clear","room":"missing","author":who,"key":"busy"}),
+        serde_json::json!({"v":1,"op":"deliberation_convene","room":"council","title":"Council","author":who,"kind":"text","seats":[who.clone()],"network":"missing"}),
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"missing","author":who,"body":"hello"}),
+        serde_json::json!({"v":1,"op":"deliberation_time_box","room":"missing","author":who,"time_box":"15m"}),
+        serde_json::json!({"v":1,"op":"deliberation_step","room":"missing","author":who}),
+    ] {
+        assert_eq!(
+            server.dispatch(value.clone()).unwrap_err(),
+            "a shared computer has no members of its own",
+            "{value}"
+        );
+    }
+    assert_eq!(
+        server.apply(create()).unwrap_err(),
+        "a shared computer holds no rooms of its own"
+    );
+    for value in [
+        serde_json::json!({"v":1,"op":"send","app":"missing","computer":"birch","name":"letter","file":"relative"}),
+        serde_json::json!({"v":1,"op":"message","app":"missing","computer":"birch","body":""}),
+        serde_json::json!({"v":1,"op":"keep","app":"missing","computers":[]}),
+        serde_json::json!({"v":1,"op":"resign","app":"missing"}),
+        serde_json::json!({"v":1,"op":"computer_records","app":"!"}),
+    ] {
+        assert_eq!(
+            server.dispatch(value.clone()).unwrap_err(),
+            "a shared computer's personal networks carry rooms only",
+            "{value}"
+        );
+    }
+    register_notes(&mut server);
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"kept","app":"notes"}))
+            .unwrap()
+            .ok
+    );
+    assert!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"list_rooms"}))
+            .unwrap()
+            .ok
+    );
+    // Explicit networks still use the existing registration and scope checks.
+    for op in ["keep", "message", "send"] {
+        let mut value = serde_json::json!({"v":1,"op":op,"app":"missing","network":"unknown","computer":"birch","computers":[],"body":"hello","name":"letter","file":"relative"});
+        let object = value.as_object_mut().unwrap();
+        match op {
+            "keep" => {
+                for key in ["computer", "body", "name", "file"] {
+                    object.remove(key);
+                }
+            }
+            "message" => {
+                for key in ["computers", "name", "file"] {
+                    object.remove(key);
+                }
+            }
+            _ => {
+                for key in ["computers", "body"] {
+                    object.remove(key);
+                }
+            }
+        }
+        assert_eq!(
+            server.dispatch(value).unwrap_err(),
+            "the app is not registered"
+        );
+    }
+}
+
+#[test]
+fn a_join_must_match_the_mark() {
+    for shared in [false, true] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        server
+            .apply(Request::FleetInit {
+                name: "garden".into(),
+            })
+            .unwrap();
+        server
+            .fleet_db()
+            .unwrap()
+            .set_shared_computer(shared)
+            .unwrap();
+        if shared {
+            for op in ["join", "network_join"] {
+                assert_eq!(
+                    server
+                        .dispatch(serde_json::json!({"v":1,"op":op,"code":joining_code(false)}))
+                        .unwrap_err(),
+                    "this computer is shared; join with --shared"
+                );
+            }
+            for value in [
+                serde_json::json!({"v":1,"op":"fleet_init","name":"garden"}),
+                serde_json::json!({"v":1,"op":"network_init","name":"garden"}),
+                serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":"internal"}),
+                serde_json::json!({"v":1,"op":"network_init","name":"garden","scope":"external"}),
+            ] {
+                assert_eq!(
+                    server.dispatch(value).unwrap_err(),
+                    "a shared computer founds no network"
+                );
+            }
+            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "already in a personal network");
+        } else {
+            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "this computer is not shared; --shared needs a computer in no network");
+        }
+    }
+}
+
+#[test]
+fn a_shared_computers_personal_link_takes_no_app_ops() {
+    for shared in [false, true] {
+        let source = Fixture::new();
+        let mut sender = source
+            .bind()
+            .with_link_dir(source.0.join("link"))
+            .with_fleet_db(source.0.join("fleet.db"))
+            .with_link_port(0);
+        register_notes(&mut sender);
+        sender
+            .apply(Request::LinkAddressAdd {
+                address: "127.0.0.1".into(),
+            })
+            .unwrap();
+        sender
+            .apply(Request::FleetInit {
+                name: "garden".into(),
+            })
+            .unwrap();
+        let key = radio_link::key::load_or_create(&source.0.join("link")).unwrap();
+        let hints = radio_link::code::Hints {
+            direct: sender.link.as_ref().unwrap().addrs(),
+        };
+        let code = sender
+            .fleet_db()
+            .unwrap()
+            .create_code(&key, None, None, hints, now().unwrap())
+            .unwrap()
+            .0;
+
+        let target = Fixture::new();
+        let mut receiver = Server::bind(&target.socket(), &target.db(), "birch".into())
+            .unwrap()
+            .with_link_dir(target.0.join("link"))
+            .with_fleet_db(target.0.join("fleet.db"))
+            .with_link_port(0);
+        register_notes(&mut receiver);
+        let dir = target.0.canonicalize().unwrap();
+        let clients = dir.join("clients");
+        fs::create_dir(&clients).unwrap();
+        fs::set_permissions(&clients, fs::Permissions::from_mode(0o700)).unwrap();
+        let handler = dir.join("handler");
+        fs::write(&handler, "#!/bin/sh\nprintf seen\n").unwrap();
+        fs::set_permissions(&handler, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            clients.join("notes.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "app":"notes","app_version":"1.0.0","majors":[1],"handler":handler,"at":0
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        receiver = receiver
+            .with_clients_dir(clients.clone())
+            .with_handlers(Arc::new(crate::handler::Handler::new(
+                Some(clients),
+                dir.clone(),
+                Log::open(&target.0.join("audit.log")).unwrap(),
+                Duration::from_secs(3),
+            )));
+        let inbox = dir.join("inbox");
+        receiver
+            .fleet_db()
+            .unwrap()
+            .set_delivery_folder("notes", &inbox)
+            .unwrap();
+        receiver
+            .apply(Request::LinkAddressAdd {
+                address: "127.0.0.1".into(),
+            })
+            .unwrap();
+        receiver
+            .apply(Request::NetworkJoin {
+                code: code.encode(),
+                shared,
+            })
+            .unwrap();
+        let file = source.0.join("letter");
+        fs::write(&file, b"hello").unwrap();
+        let worker = start(sender, 3);
+        let message = call(
+            &source.socket(),
+            serde_json::json!({"v":1,"op":"message","app":"notes","computer":"birch","body":"hello"}),
+        );
+        let send = call(
+            &source.socket(),
+            serde_json::json!({"v":1,"op":"send","app":"notes","computer":"birch","name":"letter","file":file}),
+        );
+        if shared {
+            assert_eq!(
+                message["error"],
+                "that app takes no messages on that computer"
+            );
+            assert_eq!(send["error"], "that app takes no files on that computer");
+            assert!(!inbox.join("letter").exists());
+        } else {
+            assert_eq!(
+                message,
+                serde_json::json!({"ok":true,"reply":"seen","exit":0})
+            );
+            assert_eq!(send["ok"], true);
+            assert_eq!(fs::read(inbox.join("letter")).unwrap(), b"hello");
+        }
+        assert!(request(&source.socket(), &Request::Hello {}).unwrap().ok);
+        worker.join().unwrap();
+    }
 }
