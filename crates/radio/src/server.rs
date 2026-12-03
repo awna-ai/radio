@@ -611,7 +611,8 @@ impl Server {
             | Request::ComputerTrust { .. }) => {
                 return self.fleet_request(request, now);
             }
-            request @ (Request::NetworkWorkTogetherSet { .. }
+            request @ (Request::NetworkDirectSet { .. }
+            | Request::NetworkWorkTogetherSet { .. }
             | Request::NetworkList { .. }
             | Request::NetworkScopeSet { .. }
             | Request::NetworkInit { .. }
@@ -650,6 +651,7 @@ impl Server {
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
                         | Request::NetworkScopeSet { .. }
+                        | Request::NetworkDirectSet { .. }
                         | Request::NetworkWorkTogetherSet { .. }
                         | Request::NetworkInit { .. }
                         | Request::NetworkAdmitterAdd { .. }
@@ -925,6 +927,7 @@ impl Server {
                 response.port = Some(radio_link::endpoint::PORT);
                 if changed {
                     self.restart_link();
+                    self.sync_network_links();
                 }
             }
             Request::LinkAddressList {} => {
@@ -950,6 +953,7 @@ impl Server {
                 response.port = Some(radio_link::endpoint::PORT);
                 if response.removed == Some(true) {
                     self.restart_link();
+                    self.sync_network_links();
                 }
                 response.addresses = Some(
                     self.fleet_db()?
@@ -1343,6 +1347,7 @@ impl Server {
             scope: row.scope.as_str().into(),
             state: row.state.into(),
             work_together,
+            direct_port: row.direct_port,
             version: None,
             founder: None,
             admitters: None,
@@ -1398,6 +1403,23 @@ impl Server {
 
     fn network_request(&mut self, request: Request, now: f64) -> Result<Response, String> {
         let (id, legacy) = match request {
+            Request::NetworkDirectSet { network, port } => {
+                let info = self.require_member_network(&network)?;
+                if info.scope == "personal" {
+                    return Err(radio_link::fleet_db::PERSONAL_DIRECT.into());
+                }
+                if info.scope == "external" {
+                    return Err(radio_link::fleet_db::EXTERNAL_DIRECT.into());
+                }
+                if port.is_some() && self.fleet_db()?.link_addresses()?.is_empty() {
+                    return Err(radio_link::endpoint::NO_OWN_ADDRESS.into());
+                }
+                let row = self.fleet_db()?.set_network_direct(&network, port)?;
+                return Ok(Response {
+                    network: Some(self.network_info(row)),
+                    ..success()
+                });
+            }
             Request::NetworkWorkTogetherSet { network, on } => {
                 let info = self.require_member_network(&network)?;
                 if info.scope == "personal" {
@@ -1565,6 +1587,7 @@ impl Server {
                     self.fleet_db()?.leave_network(&network)?;
                     let mut info = info;
                     info.work_together = self.require_network(&network)?.work_together;
+                    info.direct_port = None;
                     return Ok(Response {
                         network: Some(info),
                         delivered: Some(0),
@@ -2323,6 +2346,7 @@ fn twin_answer(
                         scope: "personal".into(),
                         state: "member".into(),
                         work_together: false,
+                        direct_port: None,
                         version: None,
                         founder: None,
                         admitters: None,

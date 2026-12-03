@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_direct_set",
+    "network": "<network>",
+    "port": 7400
+  },
+  "response": {
+    "ok": false,
+    "error": "an external network is never direct"
+  },
+  "exact": true
+}

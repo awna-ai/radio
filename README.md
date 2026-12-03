@@ -59,6 +59,7 @@ desktop works on the same body of work, and other apps' agents join in, whicheve
 on. Today Radio links the copies on your computers; rooms that span them come next.
 
 A computer can now start an internal or external network.
+You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
@@ -381,6 +382,10 @@ how many other accepted computers received its introduction over the network's l
 `network_work_together_set` signs this computer's choice over today's accepted members and sends it
 to each other member on the running network link, answering with `delivered` (0 with no running link);
 the same choice over the same members re-sends its stored record (protocol minor 24).
+`network_direct_set` allows direct connections for an internal membership on this computer's link
+addresses at a chosen fixed UDP port, plus its network's relays (protocol minor 27); omitted or null
+`port` turns it off. The port must be 1024 to 65535, except 7341, and free of another membership;
+re-marking external or leaving clears it, and answers include `direct_port` only while it is on.
 Block, trust and remove still take only the personal network's id; another id answers `no such network`.
 Leaving a non-personal network marks it `left`; forget it before joining again. Code creation,
 code revocation, accept, admitter changes, all three relay ops and scope changes refuse a left
@@ -686,6 +691,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network list` | `network_list` |
 | `radio network scope <network> <internal\|external>` | `network_scope_set` |
 | `radio network work-together <network> on\|off` | `network_work_together_set` |
+| `radio network direct <network> <port>` / `radio network direct <network> off` | `network_direct_set` |
 | `radio network init <name>` | `network_init` |
 | `radio network code create <network> [--name <name>] [--ttl <seconds>\|<n>m\|<n>h] [--uses <count>]` | `network_code_create` |
 | `radio network code list <network>` | `network_code_list` |

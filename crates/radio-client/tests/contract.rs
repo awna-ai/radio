@@ -40,7 +40,7 @@ fn file_ops_and_protocol_minor_are_available() {
     ] {
         assert!(radio_client::OPS.contains(&op), "{op}");
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn delivery_type_round_trips_and_accepts_future_fields() {
 fn deliberation_contract_round_trips() {
     use radio_client::{Request, Response};
     use serde_json::json;
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
     assert_eq!(
         &radio_client::OPS[33..39],
         &[
@@ -162,7 +162,7 @@ fn setting_a_deliberations_time_box_is_an_additive_request() {
     let mut wrong_type = value;
     wrong_type["time_box"] = json!(15);
     assert!(serde_json::from_value::<Request>(wrong_type).is_err());
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
     assert_eq!(radio_client::OPS.get(37), Some(&"deliberation_time_box"));
 }
 
@@ -174,7 +174,7 @@ fn stepping_an_open_round_round_trips() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "{request:?}");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
     assert_eq!(radio_client::OPS.get(38), Some(&"deliberation_step"));
 }
 
@@ -235,7 +235,7 @@ fn network_forget_is_an_additive_strict_request() {
     ] {
         assert!(serde_json::from_value::<Request>(invalid).is_err());
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
     let leave = radio_client::OPS
         .iter()
         .position(|op| *op == "network_leave")
@@ -289,5 +289,30 @@ fn app_requests_keep_the_old_wire_form_and_round_trip_a_network() {
         value["network"] = "ab".repeat(32).into();
         let request: Request = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), value);
+    }
+}
+
+#[test]
+fn network_direct_port_is_optional_in_both_directions() {
+    use radio_client::{Request, Response};
+    use serde_json::json;
+    assert!(radio_client::OPS.contains(&"network_direct_set"));
+    for value in [
+        json!({"op":"network_direct_set","network":"garden"}),
+        json!({"op":"network_direct_set","network":"garden","port":null}),
+    ] {
+        let request: Request = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"op":"network_direct_set","network":"garden","port":null})
+        );
+    }
+    for port in [None, Some(7400)] {
+        let mut value = json!({"ok":true,"network":{"id":"a".repeat(64),"name":"orchard","scope":"internal","state":"member","work_together":false}});
+        if let Some(port) = port {
+            value["network"]["direct_port"] = json!(port);
+        }
+        let answer: Response = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(answer).unwrap(), value);
     }
 }

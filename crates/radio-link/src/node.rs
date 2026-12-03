@@ -117,6 +117,7 @@ impl Node {
     pub fn start_network(
         key: SecretKey,
         relays: &[iroh::RelayUrl],
+        direct: Option<Vec<SocketAddr>>,
         db: Arc<Mutex<FleetDb>>,
         name: String,
         sha: String,
@@ -139,7 +140,7 @@ impl Node {
         let link = Arc::new(runtime.block_on(Link::bind_network(
             key.clone(),
             relays,
-            None,
+            direct,
             db.clone() as Arc<dyn Admission>,
             limits.clone(),
             Local {

@@ -1,6 +1,7 @@
 use super::*;
 use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response, request, socket_path};
 use radio_rooms::{Author, RoomStore};
+use std::net::SocketAddr;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -4384,6 +4385,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         scope: "personal".into(),
         state: "member".into(),
         work_together: false,
+        direct_port: None,
         version: None,
         founder: None,
         admitters: None,
@@ -4514,6 +4516,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 scope: "personal".into(),
                 state: "member".into(),
                 work_together: false,
+                direct_port: None,
                 version: Some(7),
                 founder: Some("c".repeat(64)),
                 admitters: None,
@@ -9344,4 +9347,226 @@ fn app_network_without_a_running_link_refuses_sending_but_reads_kept() {
         Some(vec![])
     );
     assert!(server.link.is_none());
+}
+
+#[test]
+fn network_direct_set_requires_a_link_address() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    assert_eq!(
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":7400})
+            )
+            .unwrap_err(),
+        "this computer has no link address"
+    );
+}
+
+fn direct_test_port() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap().port()
+}
+
+#[test]
+fn network_direct_switch_rebinds_and_clears_before_answering() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    server = server.with_link_port(0);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"link_address_add","address":"127.0.0.1"}))
+        .unwrap();
+    let port = direct_test_port();
+    let answer = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+        )
+        .unwrap();
+    assert_eq!(answer.network.unwrap().direct_port, Some(port));
+    let addresses = Some(Some(vec![SocketAddr::new(
+        "127.0.0.1".parse().unwrap(),
+        port,
+    )]));
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        addresses
+    );
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap();
+    assert_eq!(
+        listed
+            .networks
+            .unwrap()
+            .iter()
+            .find(|row| row.id == network)
+            .unwrap()
+            .direct_port,
+        Some(port)
+    );
+    let off = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":null}),
+        )
+        .unwrap();
+    assert!(
+        serde_json::to_value(off).unwrap()["network"]
+            .get("direct_port")
+            .is_none()
+    );
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        Some(None)
+    );
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+        )
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"link_address_remove","address":"127.0.0.1"}))
+        .unwrap();
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        Some(None)
+    );
+    assert_eq!(
+        server.require_network(&network).unwrap().direct_port,
+        Some(port)
+    );
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"link_address_add","address":"127.0.0.1"}))
+        .unwrap();
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        addresses
+    );
+    let external = server.dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"})).unwrap();
+    assert_eq!(external.network.unwrap().direct_port, None);
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        Some(None)
+    );
+}
+
+#[test]
+fn network_direct_refusals_through_the_socket() {
+    let fixture = Fixture::new();
+    let mut server = fixture
+        .bind()
+        .with_link_dir(fixture.0.join("link"))
+        .with_fleet_db(fixture.0.join("fleet.db"))
+        .with_link_port(0);
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"garden"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let external = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"meadow","scope":"external"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    let left = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":left}))
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"link_address_add","address":"127.0.0.1"}))
+        .unwrap();
+    let worker = start(server, 3);
+    for (network, phrase) in [
+        (personal, "the personal network's connection is fixed"),
+        (external, "an external network is never direct"),
+        (left, "that network was left"),
+    ] {
+        let answer = request(
+            &fixture.socket(),
+            &Request::NetworkDirectSet {
+                network,
+                port: Some(7400),
+            },
+        )
+        .unwrap();
+        assert!(!answer.ok);
+        assert_eq!(answer.error.as_deref(), Some(phrase));
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn network_direct_bind_failure_leaves_the_link_off() {
+    let (_fixture, mut server, network) = running_network_fixture();
+    server
+        .fleet_db()
+        .unwrap()
+        .add_link_address("127.0.0.1".parse().unwrap())
+        .unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let answer = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+        )
+        .unwrap();
+    assert_eq!(answer.network.unwrap().direct_port, Some(port));
+    assert_eq!(
+        server.network_links_for_test().direct_for_test(&network),
+        None
+    );
+}
+
+#[test]
+fn network_direct_leave_answer_drops_the_port() {
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .fleet_db()
+        .unwrap()
+        .set_network_direct(&network, Some(7400))
+        .unwrap();
+    let answer = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert!(
+        serde_json::to_value(answer).unwrap()["network"]
+            .get("direct_port")
+            .is_none()
+    );
+    assert_eq!(server.require_network(&network).unwrap().direct_port, None);
+}
+
+#[test]
+fn network_direct_scope_refusals_come_before_the_link_address() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let external = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"meadow","scope":"external"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    assert_eq!(
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"network_direct_set","network":external,"port":7400})
+            )
+            .unwrap_err(),
+        "an external network is never direct"
+    );
 }

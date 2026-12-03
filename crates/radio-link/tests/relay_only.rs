@@ -193,3 +193,57 @@ async fn personal_control_connects_on_an_ip_path() {
     bounded(a.close()).await;
     bounded(b.close()).await;
 }
+
+#[tokio::test]
+async fn direct_network_links_take_an_ip_path() {
+    let server = test_relay().await;
+    let relay = test_relay_url(&server);
+    let a_book = Book::new();
+    let b_book = Book::new();
+    let mut links = Vec::new();
+    for book in [&a_book, &b_book] {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        drop(socket);
+        let link = bounded(Link::bind_network(
+            SecretKey::generate(),
+            std::slice::from_ref(&relay),
+            Some(vec![addr]),
+            book.clone(),
+            Limits::default(),
+            Local {
+                shared: Arc::default(),
+                deliveries: None,
+                name: "garden".into(),
+                sha: SHA.into(),
+                clients: None,
+            },
+            Arc::new(radio_link::handler::NoHandlers),
+            Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(link.addrs(), vec![addr]);
+        let (sender, events) = tokio::sync::mpsc::channel(64);
+        link.serve(sender);
+        links.push((link, events));
+    }
+    let (a, _a_events) = links.remove(0);
+    let (b, _b_events) = links.remove(0);
+    a_book.set(b.id(), Standing::Accepted);
+    b_book.set(a.id(), Standing::Accepted);
+    let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
+    bounded(peer.hello(&hello())).await.unwrap();
+    assert!(
+        peer.connection()
+            .paths()
+            .iter()
+            .any(|path| path.is_selected() && matches!(path.remote_addr(), TransportAddr::Ip(_)))
+    );
+    let (relay_only, _events) = network(std::slice::from_ref(&relay), Book::new()).await;
+    assert!(relay_only.addrs().is_empty());
+    bounded(relay_only.close()).await;
+    bounded(a.close()).await;
+    bounded(b.close()).await;
+    bounded(server.shutdown()).await.unwrap();
+}

@@ -1,10 +1,12 @@
 use super::*;
 use radio_link::{fleet_db::Network, node::Node};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
 struct RunningLink {
     node: Node,
     relays: Vec<String>,
+    direct: Option<Vec<SocketAddr>>,
     together: Arc<radio_link::link::Together>,
 }
 
@@ -21,6 +23,14 @@ impl NetworkLinks {
             .filter(|(_, link)| link.node.running())
             .map(|(id, link)| (id.clone(), link.relays.clone()))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn direct_for_test(&self, id: &str) -> Option<Option<Vec<SocketAddr>>> {
+        self.links
+            .get(id)
+            .filter(|link| link.node.running())
+            .map(|link| link.direct.clone())
     }
 
     pub(super) fn node(&self, id: &str) -> Option<&Node> {
@@ -71,16 +81,17 @@ impl NetworkSync {
             if !fs::symlink_metadata(&self.index_path).is_ok_and(|metadata| metadata.is_file()) {
                 return Err("no such network");
             }
-            radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?.networks()
+            let db = radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?;
+            Ok((db.networks()?, db.link_addresses()?))
         })();
-        let rows = match rows {
-            Ok(rows) => rows,
+        let (rows, addresses) = match rows {
+            Ok(snapshot) => snapshot,
             Err(error) => {
                 links.stop_all(&self.log);
                 return Err(error);
             }
         };
-        links.sync(&rows, self);
+        links.sync(&rows, &addresses, self);
         Ok(())
     }
 }
@@ -108,7 +119,7 @@ impl NetworkLinks {
         );
     }
 
-    fn sync(&mut self, rows: &[Network], config: &NetworkSync) {
+    fn sync(&mut self, rows: &[Network], addresses: &[IpAddr], config: &NetworkSync) {
         use radio_link::fleet_db::{FleetDb, Scope, network_store_path};
         let eligible: HashSet<_> = rows
             .iter()
@@ -126,6 +137,15 @@ impl NetworkLinks {
         }
         for row in rows.iter().filter(|row| eligible.contains(row.id.as_str())) {
             let id = &row.id;
+            let direct: Option<Vec<SocketAddr>> = row
+                .direct_port
+                .filter(|_| !addresses.is_empty())
+                .map(|port| {
+                    addresses
+                        .iter()
+                        .map(|ip| SocketAddr::new(*ip, port))
+                        .collect()
+                });
             let stored = (|| {
                 let path = network_store_path(&config.index_path, id)?;
                 if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
@@ -165,7 +185,7 @@ impl NetworkLinks {
                 link.together
                     .set_internal(row.scope == Scope::Internal && row.state == "member");
                 link.node.refresh_together();
-                if link.relays == relays && link.node.running() {
+                if link.relays == relays && link.direct == direct && link.node.running() {
                     continue;
                 }
             }
@@ -178,6 +198,7 @@ impl NetworkLinks {
                 Node::start_network(
                     key,
                     &parsed,
+                    direct.clone(),
                     Arc::new(Mutex::new(db)),
                     config.host.clone(),
                     config.sha.clone(),
@@ -197,6 +218,15 @@ impl NetworkLinks {
                         &[
                             ("network", Field::Text(id)),
                             ("relays", Field::Number(relays.len() as u64)),
+                            (
+                                "direct",
+                                Field::Number(
+                                    direct
+                                        .as_ref()
+                                        .and_then(|addrs| addrs.first())
+                                        .map_or(0, |addr| addr.port() as u64),
+                                ),
+                            ),
                         ],
                     );
                     self.links.insert(
@@ -204,6 +234,7 @@ impl NetworkLinks {
                         RunningLink {
                             node,
                             relays,
+                            direct,
                             together,
                         },
                     );

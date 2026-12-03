@@ -3308,7 +3308,7 @@ fn migrates_schema_sixteen_arrivals_without_guessing_network() {
             db.conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            17
+            SCHEMA_VERSION
         );
         let arrival = db
             .conn
@@ -4430,28 +4430,31 @@ fn networks_migrate_schema_eight_preserving_rows_and_other_data() {
                 name: "garden".into(),
                 scope: Scope::Personal,
                 state: "member",
-                work_together: false
+                work_together: false,
+                direct_port: None
             },
             Network {
                 id: "a".repeat(64),
                 name: "birch".into(),
                 scope: Scope::Internal,
                 state: "member",
-                work_together: true
+                work_together: true,
+                direct_port: None
             },
             Network {
                 id: "b".repeat(64),
                 name: "orchard".into(),
                 scope: Scope::External,
                 state: "member",
-                work_together: false
+                work_together: false,
+                direct_port: None
             },
         ]
     );
     assert!(
         db.conn
             .execute(
-                "INSERT INTO networks VALUES (?1, 'personal', 'extra', 'member', 0)",
+                "INSERT INTO networks (id, scope, name, state, work_together) VALUES (?1, 'personal', 'extra', 'member', 0)",
                 [&"c".repeat(64)]
             )
             .is_err()
@@ -4464,13 +4467,13 @@ fn networks_schema_accepts_left() {
     let db = temp.open();
     db.conn
         .execute(
-            "INSERT INTO networks VALUES (?1, 'internal', 'birch', 'left', 1)",
+            "INSERT INTO networks (id, scope, name, state, work_together) VALUES (?1, 'internal', 'birch', 'left', 1)",
             [&"a".repeat(64)],
         )
         .unwrap();
     db.conn
         .execute(
-            "INSERT INTO networks VALUES (?1, 'external', 'orchard', 'left', 0)",
+            "INSERT INTO networks (id, scope, name, state, work_together) VALUES (?1, 'external', 'orchard', 'left', 0)",
             [&"b".repeat(64)],
         )
         .unwrap();
@@ -4486,7 +4489,7 @@ fn networks_schema_refuses_external_work_together() {
     assert!(
         db.conn
             .execute(
-                "INSERT INTO networks VALUES (?1, 'external', 'orchard', 'member', 1)",
+                "INSERT INTO networks (id, scope, name, state, work_together) VALUES (?1, 'external', 'orchard', 'member', 1)",
                 [&"b".repeat(64)]
             )
             .is_err()
@@ -5119,6 +5122,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let (mut db, key) = temp.found();
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
+    db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
         .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
@@ -5147,6 +5151,7 @@ fn schema_10_migrates_to_the_current_version() {
     let (mut db, key) = temp.found();
     let record = db.fleet().unwrap();
     let (_, row) = mint(&mut db, &key, 10.0);
+    db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
         .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
@@ -6986,6 +6991,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let temp = Temp::new();
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
+    db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn.execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
@@ -7176,4 +7182,94 @@ fn clear_fleet_removes_work_together_records() {
     clear_fleet(&tx).unwrap();
     tx.commit().unwrap();
     assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM work_together", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn migrates_schema_seventeen_networks_with_direct_off() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    db.add_network(&"b".repeat(64), "orchard", Scope::Internal).unwrap();
+    let before = db.networks().unwrap();
+    // The table check also names direct_port, so rebuild to remove it with the column.
+    db.conn.execute_batch(SCHEMA_9).unwrap();
+    db.conn.pragma_update(None, "user_version", 17).unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 18);
+    assert_eq!(db.networks().unwrap(), before);
+    assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM networks WHERE direct_port IS NOT NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn network_direct_refusals_are_ordered_and_fixed() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let personal = db.personal_network().unwrap().unwrap().id;
+    let internal = "b".repeat(64);
+    let external = "c".repeat(64);
+    let left = "d".repeat(64);
+    db.add_network(&internal, "orchard", Scope::Internal).unwrap();
+    db.add_network(&external, "meadow", Scope::External).unwrap();
+    db.add_network(&left, "grove", Scope::External).unwrap();
+    db.leave_network(&left).unwrap();
+    for (id, port, phrase) in [
+        ("e".repeat(64), Some(0), "no such network"),
+        (personal.clone(), Some(0), "the personal network's connection is fixed"),
+        (personal, None, "the personal network's connection is fixed"),
+        (left, Some(0), "that network was left"),
+        (external.clone(), Some(0), "an external network is never direct"),
+        (external, None, "an external network is never direct"),
+        (internal.clone(), Some(7341), crate::endpoint::NETWORK_PORT),
+        (internal.clone(), Some(1023), "a network's link port is 1024 to 65535"),
+        (internal.clone(), Some(0), "a network's link port is 1024 to 65535"),
+    ] {
+        assert_eq!(db.set_network_direct(&id, port), Err(phrase), "{id}: {port:?}");
+        assert_eq!(db.network(&internal).unwrap().direct_port, None);
+    }
+}
+
+#[test]
+fn network_direct_set_same_value_and_off() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "b".repeat(64);
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    for port in [Some(7400), Some(7400), None, Some(1024), Some(65535), None] {
+        assert_eq!(db.set_network_direct(&id, port).unwrap().direct_port, port);
+        assert_eq!(db.network(&id).unwrap().direct_port, port);
+        assert_eq!(db.networks().unwrap()[0].direct_port, port);
+    }
+    drop(db);
+    assert_eq!(temp.open().network(&id).unwrap().direct_port, None);
+}
+
+#[test]
+fn network_direct_ports_are_unique_and_freed_when_off() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    db.add_network(&a, "orchard", Scope::Internal).unwrap();
+    db.add_network(&b, "grove", Scope::Internal).unwrap();
+    db.set_network_direct(&a, Some(7400)).unwrap();
+    assert_eq!(db.set_network_direct(&b, Some(7400)), Err("another network holds that port"));
+    db.set_network_direct(&a, None).unwrap();
+    assert_eq!(db.set_network_direct(&b, Some(7400)).unwrap().direct_port, Some(7400));
+}
+
+#[test]
+fn network_direct_scope_and_leave_clear_the_port() {
+    for leave in [false, true] {
+        let temp = Temp::new();
+        let mut db = temp.open();
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        db.add_network(&a, "orchard", Scope::Internal).unwrap();
+        db.add_network(&b, "grove", Scope::Internal).unwrap();
+        db.set_network_direct(&a, Some(7400)).unwrap();
+        if leave { db.leave_network(&a).unwrap(); }
+        else { assert_eq!(db.set_network_scope(&a, Scope::External).unwrap().direct_port, None); }
+        assert_eq!(db.network(&a).unwrap().direct_port, None);
+        assert_eq!(db.set_network_direct(&b, Some(7400)).unwrap().direct_port, Some(7400));
+    }
 }

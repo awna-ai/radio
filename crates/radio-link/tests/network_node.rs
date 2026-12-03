@@ -47,6 +47,7 @@ fn a_network_node_refuses_no_relays_before_binding() {
         Node::start_network(
             SecretKey::generate(),
             &[],
+            None,
             store.db.clone(),
             "garden".into(),
             SHA.into(),
@@ -143,6 +144,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
     let node = Node::start_network(
         member.clone(),
         std::slice::from_ref(&relay),
+        None,
         member_store.db.clone(),
         "orchard".into(),
         SHA.into(),
@@ -235,6 +237,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
     let node = Node::start_network(
         founder.clone(),
         std::slice::from_ref(&relay),
+        None,
         store.db.clone(),
         "garden".into(),
         SHA.into(),
@@ -373,6 +376,7 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
     let node = Node::start_network(
         founder.clone(),
         std::slice::from_ref(&relay),
+        None,
         store.db.clone(),
         "garden".into(),
         SHA.into(),
@@ -458,6 +462,7 @@ fn a_node_accept_refuses_before_sending() {
     let node = Node::start_network(
         founder,
         &["https://relay.example".parse().unwrap()],
+        None,
         store.db.clone(),
         "garden".into(),
         SHA.into(),
@@ -578,6 +583,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
     let founder_node = Node::start_network(
         founder,
         std::slice::from_ref(&relay),
+        None,
         founder_store.db.clone(),
         "garden".into(),
         SHA.into(),
@@ -592,6 +598,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
     let member_node = Node::start_network(
         member,
         std::slice::from_ref(&relay),
+        None,
         member_store.db.clone(),
         "orchard".into(),
         SHA.into(),
@@ -798,6 +805,7 @@ fn network_app_traffic(internal: bool) {
     let founder_node = Node::start_network(
         founder.clone(),
         std::slice::from_ref(&relay),
+        None,
         founder_store.db.clone(),
         "garden".into(),
         SHA.into(),
@@ -814,6 +822,7 @@ fn network_app_traffic(internal: bool) {
         Node::start_network(
             member.clone(),
             std::slice::from_ref(&relay),
+            None,
             member_store.db.clone(),
             "orchard".into(),
             SHA.into(),
@@ -1330,4 +1339,36 @@ async fn wait_record(
         }
     })
     .await;
+}
+
+#[test]
+fn a_direct_network_node_reports_its_fixed_address() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let store = Store::new();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let node = Node::start_network(
+        SecretKey::generate(),
+        std::slice::from_ref(&relay),
+        Some(vec![addr]),
+        store.db.clone(),
+        "garden".into(),
+        SHA.into(),
+        Limits::default(),
+        Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
+        Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
+        Arc::default(),
+    )
+    .unwrap();
+    assert_eq!(node.addrs(), vec![addr]);
+    drop(node);
+    runtime.block_on(bounded(server.shutdown())).unwrap();
 }

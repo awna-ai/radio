@@ -740,7 +740,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 26);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 27);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1890,4 +1890,24 @@ fn network_work_together_accepts_only_on_or_off() {
         );
     }
     assert!(parse(&args(&["network", "work-together", "garden", "yes"])).is_err());
+}
+
+#[test]
+fn network_direct_accepts_a_port_or_off() {
+    for (value, port) in [
+        ("7400", serde_json::json!(7400)),
+        ("off", serde_json::Value::Null),
+        ("1", serde_json::json!(1)),
+        ("65535", serde_json::json!(65535)),
+    ] {
+        let command = parse(&args(&["network", "direct", "garden", value]));
+        assert!(command.is_ok(), "{value}: {command:?}");
+        assert_eq!(
+            serde_json::to_value(command.unwrap().request).unwrap(),
+            serde_json::json!({"op":"network_direct_set","network":"garden","port":port})
+        );
+    }
+    for value in ["0", "65536", "-1", "bad", "1.5"] {
+        assert!(parse(&args(&["network", "direct", "garden", value])).is_err());
+    }
 }

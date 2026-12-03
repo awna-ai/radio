@@ -72,6 +72,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         }
         ["deliveries", rest @ ..] => ("deliveries", 0, rest, &["--app", "--after", "--limit"]),
         ["network", "list", rest @ ..] => ("network_list", 0, rest, &[]),
+        ["network", "direct", rest @ ..] => ("network_direct_set", 2, rest, &[]),
         ["network", "work-together", rest @ ..] => ("network_work_together_set", 2, rest, &[]),
         ["network", "scope", rest @ ..] => ("network_scope_set", 2, rest, &[]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
@@ -259,6 +260,19 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             limit: limit()?,
         },
         "network_list" => Request::NetworkList {},
+        "network_direct_set" => Request::NetworkDirectSet {
+            network: positionals[0].into(),
+            port: match positionals[1] {
+                "off" => None,
+                value => {
+                    let port = digits::<u16>(value)?;
+                    if port == 0 {
+                        return Err(());
+                    }
+                    Some(port)
+                }
+            },
+        },
         "network_work_together_set" => Request::NetworkWorkTogetherSet {
             network: positionals[0].into(),
             on: match positionals[1] {

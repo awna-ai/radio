@@ -53,6 +53,8 @@ fn link_replay_major_one_contract() {
                 "88-network_work_together_set.json"
                     | "89-network_work_together_set_refused.json"
                     | "91-send_network_refused.json"
+                    | "92-network_direct_set.json"
+                    | "93-network_direct_set_refused.json"
             )
         });
     let (rooms, fixtures): (Vec<_>, Vec<_>) = fixtures.into_iter().partition(|(_, path)| {
@@ -128,13 +130,23 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         network_id = Some(answer.network.unwrap().id);
     }
     if let Some((fixture, path)) = fixtures.first()
-        && fixture["request"]["op"] == "network_work_together_set"
+        && matches!(
+            fixture["request"]["op"].as_str(),
+            Some("network_work_together_set" | "network_direct_set")
+        )
     {
-        let scope = if path.file_name().unwrap() == "88-network_work_together_set.json" {
-            "internal"
-        } else {
-            "personal"
+        let scope = match path.file_name().unwrap().to_str().unwrap() {
+            "88-network_work_together_set.json" | "92-network_direct_set.json" => "internal",
+            "93-network_direct_set_refused.json" => "external",
+            _ => "personal",
         };
+        if fixture["request"]["op"] == "network_direct_set" {
+            server
+                .fleet_db()
+                .unwrap()
+                .add_link_address("127.0.0.1".parse().unwrap())
+                .unwrap();
+        }
         let answer = server
             .dispatch(serde_json::json!({
                 "v":1,"op":"network_init","name":"orchard","scope":scope
@@ -255,11 +267,13 @@ fn room_network_contract_fixtures_in_process() {
 }
 
 #[test]
-fn work_together_contract_fixtures_in_process() {
+fn network_switch_contract_fixtures_in_process() {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/v1"));
     for (name, scope) in [
         ("88-network_work_together_set.json", "internal"),
         ("89-network_work_together_set_refused.json", "personal"),
+        ("92-network_direct_set.json", "internal"),
+        ("93-network_direct_set_refused.json", "external"),
     ] {
         let fixture = super::tests::Fixture::new();
         let mut server = super::tests::room_network_server(&fixture);
@@ -269,6 +283,13 @@ fn work_together_contract_fixtures_in_process() {
             }))
             .unwrap();
         let network = answer.network.unwrap().id;
+        if name.starts_with("92-") || name.starts_with("93-") {
+            server
+                .fleet_db()
+                .unwrap()
+                .add_link_address("127.0.0.1".parse().unwrap())
+                .unwrap();
+        }
         let fixture: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
         let mut request = fixture["request"].clone();
         request["network"] = Value::String(network);

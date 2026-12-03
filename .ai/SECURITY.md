@@ -440,6 +440,16 @@ when applying it.
   foresee this need. The record and code parsers enforce `https://`; the endpoint itself takes
   the relays it is given, and the daemon passes only the verified stored record's relays.
   The library test uses a plain-HTTP relay on loopback; a routable HTTPS relay run is still owed.
+  Built in the daemon: the Connection switch is off by default and allows only internal member
+  networks to bind directly on this computer's link addresses, plus the network's relays. Each
+  membership takes a distinct fixed UDP port from 1024 to 65535, never the personal port 7341.
+  Changing the switch or link addresses rebinds the running link before answering; a bind failure
+  leaves it off and is logged, without a relay-only fallback. Re-marking external or leaving
+  clears the port in the index transaction. Removing the last link address rebinds relay only
+  while keeping the mark. Tests: the store's `network_direct_*`, the daemon's
+  `network_direct_switch_rebinds_and_clears_before_answering` and
+  `network_direct_bind_failure_leaves_the_link_off`, and the library's
+  `direct_network_links_take_an_ip_path`.
 - **N10. A stranger's relay waits for the outside review.** The person marks a relay as theirs or
   their household's, on their own computer; the mark pins the key of the relay's TLS certificate
   (relays have no other identity), checked by Radio's own certificate check on each endpoint, not
@@ -658,6 +668,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | A relay sees each member's IP address and which keys of the networks it serves talk, when and how much; one relay serving two of this computer's networks can link those memberships by address and timing; a relay's operator, who may be the founder or a member, sees every member's address and online times; and a household relay named in a network's record shows its host name or address to every member | the transport encrypts content; hiding the traffic's shape is out of scope, as between two computers; the person sees a network's relays at the gate (N10) before joining | several-networks design, 2026-11-20 | never, by design |
 | Relay only rests on an endpoint with no IP transport and no network gossip | The library test checks relay paths only, from start to end in both directions and for joining, on one host with a plain-HTTP loopback relay, no IP socket and no IP address learned. A run with a relay on a routable address over HTTPS is still owed. If the relay-only test fails, the person sees the evidence before any relay-only endpoint is used, and external networks stay closed until they decide, never a silent switch to direct | several-networks design, 2026-11-20 | on every transport upgrade, and before network endpoints are used |
 | Network gossip is not built; gossip's address lookup accepts relay URLs from peers | Network links spawn no gossip, so this lookup cannot add a peer-chosen relay there. Network gossip needs a relay filter before any network link runs it | Network endpoint review, 2026-12-02 | before network gossip is built |
+| A direct membership's address and port are not yet carried in its join code or computer record (D31), so its peers reach it directly only by the transport's own path discovery over the relay | Off by default; internal networks only. | Connection switch, 2026-12-03. | When network computer records are published. |
 | A direct membership listens on the personal endpoint's addresses, and the transport presents its key to anyone who dials its port, so a peer that reaches those addresses can link the keys that share them | direct is allowed only for private memberships the person chose, and an external membership is never direct | several-networks design, 2026-11-20 | when the transport can refuse before presenting its key, or each direct endpoint has an address of its own |
 | An app's member names, a display name reused across networks, apps' sections and roles in the computer records of two networks that both work together, and when the computer is online can still link its memberships | names are the person's choice, and the computer's own name and key never leave (N2, N12) | several-networks design, 2026-11-20 | if linking is seen in practice |
 | Every member of a network holds every message posted there, and a hidden message stays on a dishonest member's disk | a post can't be recalled from someone else's computer; honest Radios never serve a hidden message | several-networks design, 2026-11-20 | never, by design |

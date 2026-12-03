@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 26
+      "minor": 27
     },
     "majors": [
       1
@@ -74,7 +74,8 @@
       "network_relay_list",
       "network_relay_weight",
       "network_relay_known",
-      "network_work_together_set"
+      "network_work_together_set",
+      "network_direct_set"
     ]
   },
   "exact": false

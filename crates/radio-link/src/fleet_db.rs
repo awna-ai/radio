@@ -32,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -242,6 +242,29 @@ ALTER TABLE arrivals ADD COLUMN network TEXT NOT NULL DEFAULT '';
 ALTER TABLE arrivals ADD COLUMN scope TEXT NOT NULL DEFAULT 'personal';
 ";
 
+const SCHEMA_18: &str = "
+CREATE TABLE networks_new (
+    id TEXT PRIMARY KEY CHECK (length(id) = 64),
+    scope TEXT NOT NULL CHECK (scope IN ('personal', 'internal', 'external')),
+    name TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('member', 'left')),
+    work_together INTEGER NOT NULL DEFAULT 0 CHECK (work_together IN (0, 1)),
+    direct_port INTEGER CHECK (direct_port IS NULL OR (direct_port BETWEEN 1024 AND 65535 AND direct_port != 7341)),
+    CHECK (NOT (scope = 'external' AND work_together = 1)),
+    CHECK (direct_port IS NULL OR scope = 'internal')
+) STRICT;
+INSERT INTO networks_new SELECT id, scope, name, state, work_together, NULL FROM networks;
+DROP TABLE networks;
+ALTER TABLE networks_new RENAME TO networks;
+CREATE UNIQUE INDEX one_personal ON networks (scope) WHERE scope = 'personal';
+CREATE UNIQUE INDEX one_direct_port ON networks (direct_port) WHERE direct_port IS NOT NULL;
+";
+
+pub const PERSONAL_DIRECT: &str = "the personal network's connection is fixed";
+pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
+pub const DIRECT_PORT_RANGE: &str = "a network's link port is 1024 to 65535";
+pub const DIRECT_PORT_TAKEN: &str = "another network holds that port";
+
 #[derive(Debug, Clone)]
 pub struct RelayPush {
     pub relay: String,
@@ -310,6 +333,7 @@ pub struct Network {
     pub scope: Scope,
     pub state: &'static str,
     pub work_together: bool,
+    pub direct_port: Option<u16>,
 }
 
 pub const INTRODUCTIONS_PER_DAY: i64 = 3;
@@ -891,7 +915,7 @@ impl FleetDb {
 
     pub fn networks(&self) -> Result<Vec<Network>, &'static str> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, scope, state, work_together FROM networks ORDER BY scope != 'personal', name, id",
+            "SELECT id, name, scope, state, work_together, direct_port FROM networks ORDER BY scope != 'personal', name, id",
         ).map_err(|_| READ)?;
         stmt.query_map([], network_row)
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
@@ -900,6 +924,55 @@ impl FleetDb {
 
     pub fn network(&self, id: &str) -> Result<Network, &'static str> {
         load_network(&self.conn, id)?.ok_or("no such network")
+    }
+
+    pub fn set_network_direct(
+        &mut self,
+        id: &str,
+        port: Option<u16>,
+    ) -> Result<Network, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let mut network = load_network(&tx, id)?.ok_or("no such network")?;
+        if network.scope == Scope::Personal {
+            return Err(PERSONAL_DIRECT);
+        }
+        if network.state == "left" {
+            return Err("that network was left");
+        }
+        if network.scope == Scope::External {
+            return Err(EXTERNAL_DIRECT);
+        }
+        if let Some(port) = port {
+            if port == endpoint::PORT {
+                return Err(endpoint::NETWORK_PORT);
+            }
+            if port < 1024 {
+                return Err(DIRECT_PORT_RANGE);
+            }
+            let taken: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 AND id != ?2)",
+                    params![port, id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| READ)?;
+            if taken {
+                return Err(DIRECT_PORT_TAKEN);
+            }
+        }
+        if network.direct_port != port {
+            tx.execute(
+                "UPDATE networks SET direct_port = ?1 WHERE id = ?2",
+                params![port, id],
+            )
+            .map_err(|_| WRITE)?;
+            network.direct_port = port;
+        }
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(network)
     }
 
     pub fn leave_network(&mut self, id: &str) -> Result<Network, &'static str> {
@@ -914,8 +987,11 @@ impl FleetDb {
         if network.state == "left" {
             return Err("that network was left");
         }
-        tx.execute("UPDATE networks SET state = 'left' WHERE id = ?1", [id])
-            .map_err(|_| WRITE)?;
+        tx.execute(
+            "UPDATE networks SET state = 'left', direct_port = NULL WHERE id = ?1",
+            [id],
+        )
+        .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(network)
     }
@@ -940,7 +1016,7 @@ impl FleetDb {
 
     pub fn personal_network(&self) -> Result<Option<Network>, &'static str> {
         self.conn.query_row(
-            "SELECT id, name, scope, state, work_together FROM networks WHERE scope = 'personal'",
+            "SELECT id, name, scope, state, work_together, direct_port FROM networks WHERE scope = 'personal'",
             [], network_row,
         ).optional().map_err(|_| READ)
     }
@@ -959,11 +1035,14 @@ impl FleetDb {
         }
         if network.scope != scope {
             tx.execute(
-                "UPDATE networks SET scope = ?1 WHERE id = ?2",
+                "UPDATE networks SET scope = ?1, direct_port = CASE WHEN ?1 = 'external' THEN NULL ELSE direct_port END WHERE id = ?2",
                 params![scope.as_str(), id],
             )
             .map_err(|_| WRITE)?;
             network.scope = scope;
+            if scope == Scope::External {
+                network.direct_port = None;
+            }
         }
         tx.commit().map_err(|_| WRITE)?;
         Ok(network)
@@ -2935,12 +3014,13 @@ fn network_row(row: &Row<'_>) -> rusqlite::Result<Network> {
         scope: Scope::parse(&scope).map_err(|_| rusqlite::Error::InvalidQuery)?,
         state,
         work_together: row.get(4)?,
+        direct_port: row.get(5)?,
     })
 }
 
 fn load_network(conn: &Connection, id: &str) -> Result<Option<Network>, &'static str> {
     conn.query_row(
-        "SELECT id, name, scope, state, work_together FROM networks WHERE id = ?1",
+        "SELECT id, name, scope, state, work_together, direct_port FROM networks WHERE id = ?1",
         [id],
         network_row,
     )
@@ -3838,7 +3918,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=16 => {}
+        3..=17 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -3898,6 +3978,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 17 {
         tx.execute_batch(SCHEMA_17).map_err(|_| WRITE)?;
+    }
+    if version < 18 {
+        tx.execute_batch(SCHEMA_18).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
