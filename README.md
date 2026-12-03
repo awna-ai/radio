@@ -165,7 +165,7 @@ code; this computer keeps its joining key until admission and then answers with 
 
 ### 1. Bundle the binary
 
-Build it with stable Rust (edition 2024):
+Build it with Rust 1.99.0 or later, edition 2024 (the repo's `rust-toolchain.toml` picks the version):
 
 ```sh
 cargo build --release -p radio
@@ -251,8 +251,8 @@ and its tests pass on x86_64; a first run under a real systemd user manager is s
 Everything else in this section is the same on Linux: the commands, the socket, the log and the files
 under `~/.local/state/radio`.
 
-- **Build it from source.** There is no ready-built Linux download yet. Install stable Rust (with
-  `rustup`) and a C compiler (`sudo apt install build-essential`), then run
+- **Build it from source.** There is no ready-built Linux download yet. Install `rustup`, which
+  fetches Rust 1.99.0, the version the repo's `rust-toolchain.toml` names, and a C compiler (`sudo apt install build-essential`), then run
   `cargo build --release -p radio`.
 - **Install it the same way.** `radio install` writes `~/.config/systemd/user/ai.awna.radio.service`
   and runs `systemctl --user enable --now` on it; when the last app leaves, `radio uninstall` disables

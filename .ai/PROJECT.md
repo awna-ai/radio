@@ -159,7 +159,7 @@ machine is fixed, a green run that contains the frozen commit clears it.
 
 `bash scripts/ci-local.sh` runs everything: shellcheck, the term check's own test, the term check,
 gitleaks, `cargo fmt`, `cargo clippy` and `cargo test`, for the workspace and for `fuzz/`. It needs
-stable Rust (edition 2024) and a C++ compiler (the fuzz crate's `libfuzzer-sys` builds libFuzzer);
+Rust 1.99.0 or later, edition 2024 (the repo's `rust-toolchain.toml` picks the version), and a C++ compiler (the fuzz crate's `libfuzzer-sys` builds libFuzzer);
 shellcheck and gitleaks are skipped when missing. `RADIO_STRICT=1` makes
 every tool and the term list required, and is how the maintainers run it before a land.
 On a host that is not a Mac, a run (not `--list`) exits 75 with one line before any step only when
