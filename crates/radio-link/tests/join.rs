@@ -996,7 +996,7 @@ async fn rooms_only_join_keeps_addresses_but_refuses_sectioned_records() {
             if rooms_only {
                 Err("rooms_only")
             } else {
-                Ok(())
+                Err("the computer record is not newer")
             }
         );
         stop(&[&a, &b]).await;
@@ -1103,6 +1103,36 @@ async fn fetch_uses_another_computer_when_the_owner_is_unreachable() {
         Some(record)
     );
     stop(&[&b, &c]).await;
+}
+
+#[tokio::test]
+async fn rooms_only_fetch_refuses_a_sectioned_record() {
+    for rooms_only in [false, true] {
+        let a = computer("garden", Limits::default()).await;
+        let b = with_handlers_rooms_only(
+            "birch",
+            Limits::default(),
+            SecretKey::generate(),
+            Arc::new(radio_link::handler::NoHandlers),
+            rooms_only,
+        )
+        .await;
+        found(&a);
+        enter(&a, &b).await;
+        let record = resign(&a, "opaque");
+        announce_to(&b, &record, &a.key);
+        assert_eq!(
+            bounded(join::fetch(&b.link, &b.db, &a.link.id())).await,
+            !rooms_only
+        );
+        let stored = b.db.lock().unwrap().computer_record(&a.link.id()).unwrap();
+        if rooms_only {
+            assert_ne!(stored, Some(record));
+        } else {
+            assert_eq!(stored, Some(record));
+        }
+        stop(&[&a, &b]).await;
+    }
 }
 
 #[tokio::test]

@@ -2896,7 +2896,7 @@ fn a_shared_personal_store_admits_without_sectioned_records() {
             .unwrap();
         assert!(!own.body.apps.is_empty());
         if shared {
-            assert_eq!(answer.records, [peer_record.clone()]);
+            assert_eq!(answer.records, std::slice::from_ref(&peer_record));
         } else {
             assert_eq!(answer.records, [own.clone(), peer_record.clone()]);
         }

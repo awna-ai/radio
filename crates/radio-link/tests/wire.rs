@@ -1005,8 +1005,10 @@ async fn rooms_only_refuses_sectioned_computer_events_and_fetches() {
     let book = Book::new();
     let (a, mut events) =
         bind_key_rooms_only(SecretKey::generate(), book.clone(), Limits::default(), true).await;
-    let (b, _) = bind(Book::new(), Limits::default()).await;
+    let b_book = Book::new();
+    let (b, _) = bind(b_book.clone(), Limits::default()).await;
     book.set(b.id(), Standing::Accepted);
+    b_book.set(a.id(), Standing::Accepted);
     let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
     let key = SecretKey::generate();
     for sections in [true, false] {
