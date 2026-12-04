@@ -2,6 +2,14 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-03: D34. A shared computer's later personal memberships are direct (amends D31)
+
+A shared computer's later personal membership is always direct, because a personal network names
+no relays. Its fixed port is given at its join with `--port`: never 7341 and never a port another
+membership or the personal link holds. It binds the configured link addresses on that port; its
+join and computer record carry those addresses and the port, which is how its peers learn it.
+Each membership has its own key, store and endpoint, runs no handlers and serves no clients.
+
 ## 2026-12-02: D33. Joining asks through the code's relays
 
 A network join uses a one-shot link with no incoming admission, handlers or topic. Its key stays
@@ -34,6 +42,8 @@ membership is never direct. D22's reason was that every computer listens in the 
 each person sets breaks that, so a direct membership's port rides with its addresses in that
 membership's join code and computer record, which is how its peers learn it. A relay-only
 membership's code and record carry no address and no port.
+
+Amended by D34 (2026-12-03): a shared computer's later personal memberships are always direct, on their own port.
 
 ## 2026-11-20: D30. One identity per computer per membership (amends D7)
 

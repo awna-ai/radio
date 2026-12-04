@@ -280,6 +280,16 @@ impl Node {
         &self.link
     }
 
+    /// Runs a bounded link probe from outside a runtime, on this node's live driver.
+    #[doc(hidden)]
+    pub fn probe<F: std::future::Future>(&self, future: F) -> Result<F::Output, &'static str> {
+        self.runtime.handle().block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), future)
+                .await
+                .map_err(|_| "the link probe timed out")
+        })
+    }
+
     pub fn join(&self, code: JoinCode, now: f64) -> Result<(), &'static str> {
         if !self.running() {
             return Err("the link stopped");

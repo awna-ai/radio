@@ -549,7 +549,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":31},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":32},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4921,7 +4921,13 @@ fn orphan_cleanup_removes_only_unindexed_network_files() {
             preserved.push(path);
         }
     }
-    remove_orphan_network_files(&link, &fleet_path, &db.networks().unwrap()).unwrap();
+    remove_orphan_network_files(
+        &link,
+        &fleet_path,
+        &db.networks().unwrap(),
+        &db.later_personals().unwrap(),
+    )
+    .unwrap();
     for path in removed {
         assert!(!path.exists(), "{}", path.display());
     }
@@ -4949,7 +4955,7 @@ fn orphan_cleanup_never_traverses_symlinked_folders() {
             target.join(format!("{}.db", "ab".repeat(32)))
         };
         fs::write(&sentinel, b"keep").unwrap();
-        remove_orphan_network_files(&link, &fixture.0.join("fleet.db"), &[]).unwrap();
+        remove_orphan_network_files(&link, &fixture.0.join("fleet.db"), &[], &[]).unwrap();
         assert_eq!(fs::read(sentinel).unwrap(), b"keep");
     }
 }
@@ -8999,7 +9005,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE shared_computer; PRAGMA user_version = 15;")
+        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = server
@@ -9805,7 +9811,7 @@ fn a_join_must_match_the_mark() {
                     "a shared computer founds no network"
                 );
             }
-            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "already in a personal network");
+            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "a shared computer's later personal network needs --port <port>");
         } else {
             assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false),"shared":true})).unwrap_err(), "this computer is not shared; --shared needs a computer in no network");
         }
@@ -9897,6 +9903,7 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
             .apply(Request::NetworkJoin {
                 code: code.encode(),
                 shared,
+                port: None,
             })
             .unwrap();
         let stored = receiver
@@ -9941,6 +9948,309 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
         assert!(request(&source.socket(), &Request::Hello {}).unwrap().ok);
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn later_personal_memberships_are_isolated_and_restart_and_leave() {
+    fn founder(fixture: &Fixture, host: &str, name: &str) -> (Server, String) {
+        let mut server = Server::bind(&fixture.socket(), &fixture.db(), host.into())
+            .unwrap()
+            .with_link_dir(fixture.0.join("link"))
+            .with_fleet_db(fixture.0.join("fleet.db"))
+            .with_link_port(0);
+        server
+            .apply(Request::LinkAddressAdd {
+                address: "127.0.0.1".into(),
+            })
+            .unwrap();
+        let id = server
+            .apply(Request::FleetInit { name: name.into() })
+            .unwrap()
+            .fleet
+            .unwrap()
+            .id;
+        (server, id)
+    }
+    fn code(server: &mut Server) -> String {
+        let key = radio_link::key::load_or_create(server.link_dir.as_deref().unwrap()).unwrap();
+        let hints = radio_link::code::Hints {
+            direct: server.link.as_ref().unwrap().addrs(),
+        };
+        server
+            .fleet_db()
+            .unwrap()
+            .create_code(&key, None, None, hints, now().unwrap())
+            .unwrap()
+            .0
+            .encode()
+    }
+    let first_fixture = Fixture::new();
+    let second_fixture = Fixture::new();
+    let shared_fixture = Fixture::new();
+    let (mut first, first_id) = founder(&first_fixture, "birch", "garden");
+    let (mut second, second_id) = founder(&second_fixture, "cedar", "orchard");
+    for server in [&mut first, &mut second] {
+        register_notes(server);
+        server
+            .apply(Request::Resign {
+                app: "notes".into(),
+                section: None,
+                roles: None,
+            })
+            .unwrap();
+    }
+    let mut shared = Server::bind(&shared_fixture.socket(), &shared_fixture.db(), "elm".into())
+        .unwrap()
+        .with_link_dir(shared_fixture.0.join("link"))
+        .with_fleet_db(shared_fixture.0.join("fleet.db"))
+        .with_link_port(direct_test_port());
+    shared
+        .apply(Request::LinkAddressAdd {
+            address: "127.0.0.1".into(),
+        })
+        .unwrap();
+    shared
+        .apply(Request::NetworkJoin {
+            code: code(&mut first),
+            shared: true,
+            port: None,
+        })
+        .unwrap();
+    let first_key = shared.link.as_ref().unwrap().id();
+    let first_addrs = shared.link.as_ref().unwrap().addrs();
+    let mut port = direct_test_port();
+    while port == shared.link_port || port == radio_link::endpoint::PORT {
+        port = direct_test_port();
+    }
+    let answer = shared
+        .apply(Request::NetworkJoin {
+            code: code(&mut second),
+            shared: true,
+            port: Some(port),
+        })
+        .unwrap();
+    let info = answer.network.unwrap();
+    let record = second.fleet_db().unwrap().fleet().unwrap().unwrap();
+    assert_eq!(info.id, second_id);
+    assert_eq!(info.name, record.body.name);
+    assert_eq!(info.scope, "personal");
+    assert_eq!(info.state, "member");
+    assert!(!info.work_together);
+    assert_eq!(info.direct_port, Some(port));
+    assert_eq!(info.version, Some(record.body.version));
+    assert_eq!(info.founder, Some(record.body.founder));
+    let rows = shared.apply(Request::NetworkList {}).unwrap();
+    assert_eq!(rows.shared, Some(true));
+    let listed = rows.networks.unwrap();
+    assert_eq!(
+        listed.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec![first_id.as_str(), second_id.as_str()]
+    );
+    assert_eq!(listed[1], info);
+    let second_key = shared
+        .network_links_for_test()
+        .later_node(&second_id)
+        .unwrap()
+        .id();
+    assert_ne!(first_key, second_key);
+    let second_record = second
+        .fleet_db()
+        .unwrap()
+        .computer(&second_key.to_string())
+        .unwrap();
+    assert!(!second_record.addrs.is_empty());
+    assert!(second_record.addrs.iter().all(|addr| addr.port() == port));
+    let first_founder = first.link.as_ref().unwrap().id();
+    let second_founder = second.link.as_ref().unwrap().id();
+    assert!(
+        shared
+            .fleet_db()
+            .unwrap()
+            .computer_record(&first_founder)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        shared
+            .network_store(&second_id)
+            .unwrap()
+            .computer_record(&first_founder)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        shared
+            .network_store(&second_id)
+            .unwrap()
+            .computer_record(&second_founder)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        shared
+            .fleet_db()
+            .unwrap()
+            .computer_record(&second_founder)
+            .unwrap()
+            .is_none()
+    );
+    for key in [first_founder, first_key] {
+        assert!(
+            shared
+                .network_store(&second_id)
+                .unwrap()
+                .computer(&key.to_string())
+                .is_err()
+        );
+    }
+    for key in [second_founder, second_key] {
+        assert!(
+            shared
+                .fleet_db()
+                .unwrap()
+                .computer(&key.to_string())
+                .is_err()
+        );
+    }
+    assert!(
+        first
+            .fleet_db()
+            .unwrap()
+            .computer(&second_key.to_string())
+            .is_err()
+    );
+    assert!(
+        first
+            .fleet_db()
+            .unwrap()
+            .computer_record(&second_key)
+            .unwrap()
+            .is_none()
+    );
+    // The hostile peer uses B's authenticated key with a permissive local gate,
+    // so only the receiving A endpoint can refuse this connection.
+    struct Hostile(radio_link::EndpointId);
+    impl radio_link::admit::Admission for Hostile {
+        fn standing(&self, key: &radio_link::EndpointId) -> radio_link::admit::Standing {
+            if *key == self.0 {
+                radio_link::admit::Standing::Accepted
+            } else {
+                radio_link::admit::Standing::Refused
+            }
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+    }
+    let hostile_key = radio_link::key::load_or_create(second.link_dir.as_deref().unwrap()).unwrap();
+    let outsider = second.link.as_ref().unwrap();
+    let target = shared.link.as_ref().unwrap().link().endpoint().addr();
+    outsider
+        .probe(async {
+            let raw = radio_link::endpoint::bind(
+                hostile_key,
+                &["127.0.0.1:0".parse().unwrap()],
+                Arc::new(radio_link::admit::Gate::new(
+                    Arc::new(Hostile(first_key)),
+                    radio_link::admit::Limits::default(),
+                )),
+            )
+            .await
+            .unwrap();
+            match raw.connect(target, radio_link::endpoint::ALPN).await {
+                Ok(connection) => {
+                    let reason = connection.closed().await;
+                    assert_eq!(reason.to_string(), "closed by peer: 1");
+                }
+                Err(error) => assert!(error.to_string().contains("closed by peer: 1"), "{error}"),
+            }
+            raw.close().await;
+            let (id, addrs) = {
+                let links = shared.network_links_for_test();
+                let node = links.later_node(&second_id).unwrap();
+                (node.id(), node.addrs())
+            };
+            let peer = outsider.link().dial(id, &addrs).await.unwrap();
+            assert_eq!(peer.fetch(&first_founder).await, Err("no such record"));
+        })
+        .unwrap();
+    let index = shared_fixture.0.join("fleet.db");
+    let store = radio_link::fleet_db::network_store_path(&index, &second_id).unwrap();
+    let member_key = shared_fixture
+        .0
+        .join("link/networks")
+        .join(format!("{second_id}.key"));
+    drop(shared);
+    let mut shared = Server::bind(&shared_fixture.socket(), &shared_fixture.db(), "elm".into())
+        .unwrap()
+        .with_link_dir(shared_fixture.0.join("link"))
+        .with_fleet_db(index)
+        .with_link_port(first_addrs[0].port())
+        .start_link_now();
+    assert_eq!(shared.link.as_ref().unwrap().id(), first_key);
+    assert!(shared.link.as_ref().unwrap().running());
+    assert_eq!(
+        shared
+            .network_links_for_test()
+            .later_node(&second_id)
+            .unwrap()
+            .id(),
+        second_key
+    );
+    for value in [
+        serde_json::json!({"v":1,"op":"network_code_list","network":second_id}),
+        serde_json::json!({"v":1,"op":"network_computer_list","network":second_id}),
+    ] {
+        assert_eq!(shared.dispatch(value).unwrap_err(), "no such network");
+    }
+    assert_eq!(
+        shared
+            .apply(Request::NetworkForget {
+                network: second_id.clone()
+            })
+            .unwrap_err(),
+        "the personal network is never forgotten; leave it instead"
+    );
+    let left = shared
+        .apply(Request::NetworkLeave {
+            network: second_id.clone(),
+        })
+        .unwrap();
+    assert!(left.delivered.is_some());
+    assert!(
+        shared
+            .network_links_for_test()
+            .later_node(&second_id)
+            .is_none()
+    );
+    assert!(
+        shared
+            .fleet_db()
+            .unwrap()
+            .later_personals()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!store.exists());
+    assert!(!store.with_file_name(format!("{second_id}.db-wal")).exists());
+    assert!(!store.with_file_name(format!("{second_id}.db-shm")).exists());
+    assert!(!member_key.exists());
+    assert!(shared.link.as_ref().unwrap().running());
+    assert_eq!(shared.link.as_ref().unwrap().id(), first_key);
+    assert_eq!(
+        shared.fleet_db().unwrap().fleet().unwrap().unwrap().body.id,
+        first_id
+    );
+    let remaining = shared
+        .apply(Request::NetworkList {})
+        .unwrap()
+        .networks
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, first_id);
 }
 
 #[test]
@@ -11741,4 +12051,299 @@ fn cached_status_owned_by_another_member_is_refused_before_queueing() {
         assert_eq!(server.dispatch(value).unwrap_err(), radio_rooms::OWNED);
     }
     assert!(server.store.outbox("garden").unwrap().is_empty());
+}
+
+#[test]
+fn later_personal_join_refuses_before_creating_files() {
+    for (fleet, marked, shared, port, phrase) in [
+        (
+            true,
+            true,
+            true,
+            None,
+            "a shared computer's later personal network needs --port <port>",
+        ),
+        (
+            true,
+            true,
+            false,
+            Some(7400),
+            "--port is only for a shared computer's later personal network",
+        ),
+        (
+            false,
+            false,
+            true,
+            Some(7400),
+            "--port is only for a shared computer's later personal network",
+        ),
+        (
+            true,
+            true,
+            true,
+            Some(7341),
+            radio_link::endpoint::NETWORK_PORT,
+        ),
+        (
+            true,
+            true,
+            true,
+            Some(1023),
+            radio_link::fleet_db::DIRECT_PORT_RANGE,
+        ),
+        (
+            true,
+            true,
+            true,
+            Some(7401),
+            radio_link::fleet_db::DIRECT_PORT_TAKEN,
+        ),
+        (
+            true,
+            true,
+            true,
+            Some(7402),
+            radio_link::fleet_db::DIRECT_PORT_TAKEN,
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture).with_link_port(7401);
+        if fleet {
+            server
+                .apply(Request::FleetInit {
+                    name: "garden".into(),
+                })
+                .unwrap();
+        }
+        {
+            let mut db = server.fleet_db().unwrap();
+            db.set_shared_computer(marked).unwrap();
+            let id = "bc".repeat(32);
+            db.add_network(&id, "orchard", radio_link::fleet_db::Scope::Internal)
+                .unwrap();
+            db.set_network_direct(&id, Some(7402)).unwrap();
+        }
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(true),"shared":shared,"port":port})).unwrap_err(), phrase);
+        assert!(!fixture.0.join("networks").exists());
+        assert!(!fixture.0.join("link/networks").exists());
+        assert!(
+            server
+                .fleet_db()
+                .unwrap()
+                .later_personals()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let source = NetworkJoinFixture::new();
+    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":source.code.encode(),"shared":true,"port":7400})).unwrap_err(), "--port is only for a shared computer's later personal network");
+    assert!(!fixture.0.join("networks").exists());
+}
+
+#[test]
+fn orphan_cleanup_preserves_later_personal_files() {
+    let fixture = Fixture::new();
+    let link = fixture.0.join("link");
+    let index = fixture.0.join("fleet.db");
+    let mut db = radio_link::fleet_db::FleetDb::open(&index).unwrap();
+    let id = "de".repeat(32);
+    db.add_later_personal(&id, "garden", 7400).unwrap();
+    let mut files = vec![];
+    for (folder, suffixes) in [
+        (link.join("networks"), &[".key"][..]),
+        (
+            fixture.0.join("networks"),
+            &[".db", ".db-wal", ".db-shm"][..],
+        ),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        for suffix in suffixes {
+            let file = folder.join(format!("{id}{suffix}"));
+            fs::write(&file, b"keep").unwrap();
+            files.push(file);
+        }
+    }
+    remove_orphan_network_files(
+        &link,
+        &index,
+        &db.networks().unwrap(),
+        &db.later_personals().unwrap(),
+    )
+    .unwrap();
+    for file in files {
+        assert_eq!(fs::read(file).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn later_personal_join_duplicates_and_ports_leave_no_files_or_rows() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let first = server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap()
+        .fleet
+        .unwrap()
+        .id;
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let later = "ab".repeat(32);
+    server
+        .fleet_db()
+        .unwrap()
+        .add_later_personal(&later, "orchard", 7400)
+        .unwrap();
+    for (id, port, phrase) in [
+        (first.as_str(), None, "already in that personal network"),
+        (
+            later.as_str(),
+            Some(7401),
+            "already in that personal network",
+        ),
+        (
+            &"cd".repeat(32),
+            Some(7400),
+            radio_link::fleet_db::DIRECT_PORT_TAKEN,
+        ),
+    ] {
+        let code = radio_link::code::JoinCode::new(
+            id.into(),
+            radio_link::SecretKey::generate().public(),
+            radio_link::code::Hints { direct: vec![] },
+        )
+        .unwrap();
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":code.encode(),"shared":true,"port":port})).unwrap_err(), phrase);
+        assert_eq!(
+            server.fleet_db().unwrap().later_personals().unwrap().len(),
+            1
+        );
+        assert!(!fixture.0.join("networks").exists());
+        assert!(!fixture.0.join("link/networks").exists());
+    }
+}
+
+#[test]
+fn later_personal_join_address_refusals_make_no_membership_files() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    for (hints, phrase) in [
+        (false, "the join code has no address to dial"),
+        (true, radio_link::endpoint::NO_OWN_ADDRESS),
+    ] {
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(hints),"shared":true,"port":7400})).unwrap_err(), phrase);
+        assert!(
+            server
+                .fleet_db()
+                .unwrap()
+                .later_personals()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!fixture.0.join("networks").exists());
+        assert!(!fixture.0.join("link/networks").exists());
+    }
+}
+
+#[test]
+fn later_personal_port_on_an_empty_computer_creates_no_index() {
+    for shared in [false, true] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(true),"shared":shared,"port":7400})).unwrap_err(), "--port is only for a shared computer's later personal network");
+        assert!(!fixture.0.join("fleet.db").exists());
+        assert!(!fixture.0.join("link").exists());
+        assert!(!fixture.0.join("networks").exists());
+    }
+}
+
+#[test]
+fn later_personal_membership_keeps_the_shared_mark_after_first_leave() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    {
+        let mut db = server.fleet_db().unwrap();
+        db.set_shared_computer(true).unwrap();
+        db.add_later_personal(&"ab".repeat(32), "orchard", 7400)
+            .unwrap();
+        db.forget().unwrap();
+    }
+    assert_eq!(
+        server
+            .apply(Request::FleetInit {
+                name: "meadow".into()
+            })
+            .unwrap_err(),
+        SHARED_FOUNDS_NONE
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":joining_code(false)}))
+            .unwrap_err(),
+        SHARED_JOIN
+    );
+    assert!(server.shared_computer().unwrap());
+    assert_eq!(
+        server.fleet_db().unwrap().later_personals().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn later_personal_bind_failure_removes_new_files() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    {
+        let mut db = server.fleet_db().unwrap();
+        db.set_shared_computer(true).unwrap();
+        db.add_link_address("127.0.0.1".parse().unwrap()).unwrap();
+    }
+    let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let encoded = joining_code(true);
+    let id = radio_link::code::JoinCode::parse(&encoded).unwrap().fleet;
+    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":encoded,"shared":true,"port":port})).unwrap_err(), "the link port could not be bound");
+    assert!(
+        server
+            .fleet_db()
+            .unwrap()
+            .later_personals()
+            .unwrap()
+            .is_empty()
+    );
+    let path = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &id).unwrap();
+    for file in [
+        path.clone(),
+        path.with_file_name(format!("{id}.db-wal")),
+        path.with_file_name(format!("{id}.db-shm")),
+        fixture.0.join("link/networks").join(format!("{id}.key")),
+    ] {
+        assert!(!file.exists(), "{}", file.display());
+    }
 }

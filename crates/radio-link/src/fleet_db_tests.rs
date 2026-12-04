@@ -4078,7 +4078,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5181,7 +5181,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5210,7 +5210,7 @@ fn schema_10_migrates_to_the_current_version() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -7049,7 +7049,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    db.conn.execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7256,7 +7256,7 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("DROP TABLE IF EXISTS shared_computer").unwrap();
+    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     let db = temp.open();
@@ -7361,10 +7361,10 @@ fn migrates_schema_eighteen_without_a_shared_mark() {
     let (db, _) = temp.found();
     let before = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
+    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 19);
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     assert_eq!(db.networks().unwrap(), before);
     assert_eq!(db.fleet().unwrap(), fleet);
     assert!(!db.shared_computer().unwrap());
@@ -7381,4 +7381,113 @@ fn in_no_network_counts_fleets_and_left_networks() {
     db.add_network(&"b".repeat(64), "orchard", Scope::Internal).unwrap();
     db.leave_network(&"b".repeat(64)).unwrap();
     assert!(!db.in_no_network().unwrap());
+}
+
+#[test]
+fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    db.add_network(&"b".repeat(64), "orchard", Scope::Internal).unwrap();
+    db.set_network_direct(&"b".repeat(64), Some(7400)).unwrap();
+    db.set_shared_computer(true).unwrap();
+    let networks = db.networks().unwrap();
+    let fleet = db.fleet().unwrap();
+    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 20);
+    assert_eq!(db.networks().unwrap(), networks);
+    assert_eq!(db.fleet().unwrap(), fleet);
+    assert!(db.shared_computer().unwrap());
+    assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM later_personal", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn later_personal_ports_and_ids_are_reserved_without_partial_rows() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let first = db.personal_network().unwrap().unwrap().id;
+    let network = "a".repeat(64);
+    let later = "b".repeat(64);
+    db.add_network(&network, "orchard", Scope::Internal).unwrap();
+    db.set_network_direct(&network, Some(7400)).unwrap();
+    for (id, port, phrase) in [
+        (later.as_str(), 7341, endpoint::NETWORK_PORT),
+        (later.as_str(), 1023, DIRECT_PORT_RANGE),
+        (later.as_str(), 7400, DIRECT_PORT_TAKEN),
+        (first.as_str(), 7401, "already in that personal network"),
+    ] {
+        assert_eq!(db.add_later_personal(id, "grove", port), Err(phrase));
+        assert!(db.later_personals().unwrap().is_empty());
+    }
+    db.add_later_personal(&later, "grove", 7401).unwrap();
+    let before = db.later_personals().unwrap();
+    assert_eq!(db.add_later_personal(&"c".repeat(64), "meadow", 7401), Err(DIRECT_PORT_TAKEN));
+    assert_eq!(db.add_later_personal(&later, "meadow", 7402), Err("already in that personal network"));
+    assert_eq!(db.add_later_personal(&later, "grove", 7401), Err("already in that personal network"));
+    assert_eq!(db.later_personals().unwrap(), before);
+    assert_eq!(db.later_personals().unwrap(), vec![LaterPersonal { id: later, name: "grove".into(), direct_port: 7401 }]);
+}
+
+#[test]
+fn later_personals_are_ordered_persistent_uncapped_and_separate() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    for n in (0..12).rev() {
+        db.add_later_personal(&format!("{n:064x}"), "grove", 7400 + n as u16).unwrap();
+    }
+    let before = db.later_personals().unwrap();
+    assert_eq!(before.len(), 12);
+    assert_eq!(before.first().unwrap().id, "0".repeat(64));
+    assert_eq!(before.last().unwrap().id, format!("{:064x}", 11));
+    assert!(db.networks().unwrap().is_empty());
+    assert!(db.personal_network().unwrap().is_none());
+    for n in 20..20 + NETWORKS_OTHER_MAX {
+        db.add_network(&format!("{n:064x}"), "orchard", Scope::Internal).unwrap();
+    }
+    drop(db);
+    let db = temp.open();
+    assert_eq!(db.later_personals().unwrap(), before);
+    assert_eq!(db.networks().unwrap().len(), NETWORKS_OTHER_MAX);
+}
+
+#[test]
+fn remove_later_personal_frees_its_port_and_membership() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "b".repeat(64);
+    assert!(!db.remove_later_personal(&id).unwrap());
+    db.add_later_personal(&id, "grove", 7400).unwrap();
+    assert!(db.remove_later_personal(&id).unwrap());
+    assert!(db.later_personals().unwrap().is_empty());
+    assert!(!db.remove_later_personal(&id).unwrap());
+    let network = "c".repeat(64);
+    db.add_network(&network, "orchard", Scope::Internal).unwrap();
+    assert_eq!(db.set_network_direct(&network, Some(7400)).unwrap().direct_port, Some(7400));
+    drop(db);
+    assert!(temp.open().later_personals().unwrap().is_empty());
+}
+
+#[test]
+fn network_direct_refuses_a_later_personals_port() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let network = "a".repeat(64);
+    db.add_network(&network, "orchard", Scope::Internal).unwrap();
+    db.set_network_direct(&network, Some(7400)).unwrap();
+    db.add_later_personal(&"b".repeat(64), "grove", 7401).unwrap();
+    assert_eq!(db.set_network_direct(&network, Some(7401)), Err(DIRECT_PORT_TAKEN));
+    assert_eq!(db.network(&network).unwrap().direct_port, Some(7400));
+}
+
+#[test]
+fn in_no_network_counts_later_personals() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "b".repeat(64);
+    assert!(db.in_no_network().unwrap());
+    db.add_later_personal(&id, "grove", 7400).unwrap();
+    assert!(!db.in_no_network().unwrap());
+    db.remove_later_personal(&id).unwrap();
+    assert!(db.in_no_network().unwrap());
 }

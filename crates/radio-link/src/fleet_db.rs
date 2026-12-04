@@ -32,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -263,6 +263,14 @@ CREATE UNIQUE INDEX one_direct_port ON networks (direct_port) WHERE direct_port 
 const SCHEMA_19: &str =
     "CREATE TABLE shared_computer (one INTEGER PRIMARY KEY CHECK (one = 1)) STRICT;";
 
+const SCHEMA_20: &str = "
+CREATE TABLE later_personal (
+    id TEXT PRIMARY KEY CHECK (length(id) = 64),
+    name TEXT NOT NULL,
+    direct_port INTEGER NOT NULL UNIQUE CHECK (direct_port BETWEEN 1024 AND 65535 AND direct_port != 7341)
+) STRICT;
+";
+
 pub const PERSONAL_DIRECT: &str = "the personal network's connection is fixed";
 pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
 pub const DIRECT_PORT_RANGE: &str = "a network's link port is 1024 to 65535";
@@ -337,6 +345,13 @@ pub struct Network {
     pub state: &'static str,
     pub work_together: bool,
     pub direct_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaterPersonal {
+    pub id: String,
+    pub name: String,
+    pub direct_port: u16,
 }
 
 pub const INTRODUCTIONS_PER_DAY: i64 = 3;
@@ -929,6 +944,79 @@ impl FleetDb {
         load_network(&self.conn, id)?.ok_or("no such network")
     }
 
+    pub fn later_personals(&self) -> Result<Vec<LaterPersonal>, &'static str> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, direct_port FROM later_personal ORDER BY id")
+            .map_err(|_| READ)?;
+        stmt.query_map([], |row| {
+            Ok(LaterPersonal {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                direct_port: row.get(2)?,
+            })
+        })
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|_| READ)
+    }
+
+    pub fn add_later_personal(
+        &mut self,
+        id: &str,
+        name: &str,
+        port: u16,
+    ) -> Result<(), &'static str> {
+        if !wire::hex64(id) {
+            return Err("not a network id");
+        }
+        if !wire::member_name(name) {
+            return Err("not a network name");
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let joined: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM networks WHERE id = ?1 AND scope = 'personal' UNION ALL SELECT 1 FROM later_personal WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)?;
+        if joined {
+            return Err("already in that personal network");
+        }
+        if port == endpoint::PORT {
+            return Err(endpoint::NETWORK_PORT);
+        }
+        if port < 1024 {
+            return Err(DIRECT_PORT_RANGE);
+        }
+        let taken: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 UNION ALL SELECT 1 FROM later_personal WHERE direct_port = ?1)",
+                [port],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)?;
+        if taken {
+            return Err(DIRECT_PORT_TAKEN);
+        }
+        tx.execute(
+            "INSERT INTO later_personal (id, name, direct_port) VALUES (?1, ?2, ?3)",
+            params![id, name, port],
+        )
+        .map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
+    }
+
+    pub fn remove_later_personal(&mut self, id: &str) -> Result<bool, &'static str> {
+        self.conn
+            .execute("DELETE FROM later_personal WHERE id = ?1", [id])
+            .map(|changed| changed != 0)
+            .map_err(|_| WRITE)
+    }
+
     pub fn set_network_direct(
         &mut self,
         id: &str,
@@ -957,7 +1045,7 @@ impl FleetDb {
             }
             let taken: bool = tx
                 .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 AND id != ?2)",
+                    "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 AND id != ?2 UNION ALL SELECT 1 FROM later_personal WHERE direct_port = ?1)",
                     params![port, id],
                     |row| row.get(0),
                 )
@@ -1339,7 +1427,7 @@ impl FleetDb {
     pub fn in_no_network(&self) -> Result<bool, &'static str> {
         self.conn
             .query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM fleet) AND NOT EXISTS(SELECT 1 FROM networks)",
+                "SELECT NOT EXISTS(SELECT 1 FROM fleet) AND NOT EXISTS(SELECT 1 FROM networks) AND NOT EXISTS(SELECT 1 FROM later_personal)",
                 [],
                 |row| row.get(0),
             )
@@ -3965,7 +4053,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=18 => {}
+        3..=19 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4031,6 +4119,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 19 {
         tx.execute_batch(SCHEMA_19).map_err(|_| WRITE)?;
+    }
+    if version < 20 {
+        tx.execute_batch(SCHEMA_20).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

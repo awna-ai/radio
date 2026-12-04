@@ -20,3 +20,20 @@ fn network_join_defaults_to_ordinary_and_round_trips_shared() {
     assert_ne!(request, ordinary);
     assert_eq!(serde_json::to_value(request).unwrap(), shared);
 }
+
+#[test]
+fn network_join_round_trips_optional_personal_port() {
+    for port in [None, Some(7400)] {
+        let mut value = json!({"op":"network_join","code":"rj1.example","shared":true});
+        if let Some(port) = port {
+            value["port"] = json!(port);
+        }
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+    }
+}
+
+#[test]
+fn later_personal_port_is_minor_32() {
+    assert_eq!(radio_client::PROTOCOL_MINOR, 32);
+}

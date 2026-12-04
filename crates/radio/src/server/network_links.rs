@@ -13,8 +13,14 @@ struct RunningLink {
     together: Arc<radio_link::link::Together>,
 }
 
+struct LaterLink {
+    node: Node,
+    addrs: Vec<SocketAddr>,
+}
+
 #[derive(Default)]
 pub(super) struct NetworkLinks {
+    later: HashMap<String, LaterLink>,
     links: HashMap<String, RunningLink>,
     pushing: HashMap<String, usize>,
 }
@@ -183,9 +189,14 @@ impl NetworkSync {
                 return Err("no such network");
             }
             let db = radio_link::fleet_db::FleetDb::open_existing(&self.index_path)?;
-            Ok((db.networks()?, db.link_addresses()?))
+            Ok((
+                db.networks()?,
+                db.later_personals()?,
+                db.link_addresses()?,
+                db.shared_computer()?,
+            ))
         })();
-        let (rows, addresses) = match rows {
+        let (rows, later, addresses, shared) = match rows {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 links.stop_all(&self.log);
@@ -193,21 +204,115 @@ impl NetworkSync {
             }
         };
         links.sync(&rows, &addresses, self);
+        links.sync_later(&later, &addresses, shared, self);
         Ok(())
     }
 }
 
 impl NetworkLinks {
     fn stop_all(&mut self, log: &Log) {
-        let ids: Vec<_> = self.links.keys().cloned().collect();
+        let ids: Vec<_> = self
+            .links
+            .keys()
+            .chain(self.later.keys())
+            .cloned()
+            .collect();
         for id in ids {
             self.stop_one(&id, log);
         }
     }
 
     pub(super) fn stop_one(&mut self, id: &str, log: &Log) {
-        if self.links.remove(id).is_some() {
+        let stopped = self.links.remove(id).is_some();
+        let later = self.later.remove(id).is_some();
+        if stopped || later {
             log.event("network", "link_stop", &[("network", Field::Text(id))]);
+        }
+    }
+
+    pub(super) fn later_node(&self, id: &str) -> Option<&Node> {
+        self.later
+            .get(id)
+            .map(|link| &link.node)
+            .filter(|node| node.running())
+    }
+
+    pub(super) fn insert_later(
+        &mut self,
+        id: String,
+        node: Node,
+        addrs: Vec<SocketAddr>,
+        log: &Log,
+    ) {
+        log.event(
+            "network",
+            "link_start",
+            &[
+                ("network", Field::Text(&id)),
+                ("relays", Field::Number(0)),
+                (
+                    "direct",
+                    Field::Number(addrs.first().map_or(0, |addr| u64::from(addr.port()))),
+                ),
+            ],
+        );
+        self.later.insert(id, LaterLink { node, addrs });
+    }
+
+    fn sync_later(
+        &mut self,
+        rows: &[radio_link::fleet_db::LaterPersonal],
+        addresses: &[IpAddr],
+        shared: bool,
+        config: &NetworkSync,
+    ) {
+        let eligible: HashSet<_> = rows
+            .iter()
+            .filter(|_| shared && !addresses.is_empty())
+            .map(|row| row.id.as_str())
+            .collect();
+        let stopped: Vec<_> = self
+            .later
+            .keys()
+            .filter(|id| !eligible.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in stopped {
+            self.stop_one(&id, &config.log);
+        }
+        for row in rows.iter().filter(|row| eligible.contains(row.id.as_str())) {
+            let addrs: Vec<_> = addresses
+                .iter()
+                .map(|ip| SocketAddr::new(*ip, row.direct_port))
+                .collect();
+            if self
+                .later
+                .get(&row.id)
+                .is_some_and(|link| link.addrs == addrs && link.node.running())
+            {
+                continue;
+            }
+            self.stop_one(&row.id, &config.log);
+            let started = (|| {
+                let path = radio_link::fleet_db::network_store_path(&config.index_path, &row.id)?;
+                let store = radio_link::fleet_db::FleetDb::open_existing(&path)?;
+                if store.fleet()?.is_none_or(|record| record.body.id != row.id) {
+                    return Err("the network has no record");
+                }
+                let key = radio_link::key::load_network_key(&config.link_dir, &row.id)?;
+                start_later(
+                    key,
+                    &addrs,
+                    store,
+                    &config.host,
+                    &config.sha,
+                    config.shared.clone(),
+                )
+            })();
+            match started {
+                Ok(node) => self.insert_later(row.id.clone(), node, addrs, &config.log),
+                Err(error) => self.off(&row.id, error, &config.log),
+            }
         }
     }
 
@@ -477,4 +582,32 @@ fn finish_network_push(sync: &NetworkSync, id: &str) {
             links.pushing.remove(id);
         }
     }
+}
+
+pub(super) fn start_later(
+    key: radio_link::SecretKey,
+    addrs: &[SocketAddr],
+    store: radio_link::fleet_db::FleetDb,
+    host: &str,
+    sha: &str,
+    shared: Arc<radio_link::admit::Shared>,
+) -> Result<Node, &'static str> {
+    if !radio_link::wire::member_name(host) {
+        return Err(NOT_LINK_NAME);
+    }
+    Node::start(
+        key,
+        addrs,
+        Arc::new(Mutex::new(store)),
+        radio_link::link::Local {
+            rooms_only: true,
+            shared,
+            deliveries: None,
+            name: host.to_owned(),
+            clients: None,
+            sha: sha.to_owned(),
+        },
+        radio_link::admit::Limits::default(),
+        Arc::new(radio_link::handler::NoHandlers),
+    )
 }
