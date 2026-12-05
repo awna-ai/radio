@@ -84,6 +84,7 @@ fn envelope_scope(together: Option<&Together>) -> &'static str {
 
 #[derive(Clone)]
 pub struct Local {
+    pub rooms: Option<Arc<dyn crate::room::RoomHome>>,
     /// A shared computer's personal link: computer records carrying app sections are neither stored nor served.
     pub rooms_only: bool,
     pub shared: Arc<crate::admit::Shared>,
@@ -816,15 +817,71 @@ async fn serve_stream(
         return;
     }
     let deadline = started
-        + if matches!(request, Request::App { .. }) {
-            gate.limits.frame + gate.limits.handler + gate.limits.frame
-        } else {
-            gate.limits.frame
+        + match &request {
+            Request::App { .. } => gate.limits.frame + gate.limits.handler + gate.limits.frame,
+            Request::Room { .. } => gate.limits.frame * 3,
+            _ => gate.limits.frame,
         };
     let result = timeout_at(deadline, async {
         let from = connection.remote_id();
         match request {
             Request::File { .. } => unreachable!(),
+            Request::Room { post } => {
+                if !matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                if !wire::valid_room_post(&post) {
+                    return Err(UNANSWERED);
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64;
+                let answer = if post.at.abs_diff(now) > 120_000 {
+                    Answer::Refused {
+                        reason: wire::CLOCK.into(),
+                    }
+                } else if post.sent.saturating_sub(now) > 120_000
+                    || now.saturating_sub(post.sent) > 25 * 60 * 60 * 1000
+                {
+                    Answer::Refused {
+                        reason: wire::TOO_OLD.into(),
+                    }
+                } else if let (Some(from_name), Some(home)) =
+                    (gate.admission.name(&from), local.rooms.as_ref())
+                {
+                    let network = gate.admission.fleet().unwrap_or_default();
+                    match crate::room::deliver(
+                        home.clone(),
+                        from,
+                        from_name,
+                        network,
+                        post,
+                        local.shared.clone(),
+                        gate.limits.frame,
+                    )
+                    .await
+                    {
+                        Ok(seq) => Answer::Posted { seq },
+                        Err(reason) => Answer::Refused {
+                            reason: reason.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::NO_ROOM.into(),
+                    }
+                };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::Heartbeat {} => {
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
@@ -1467,6 +1524,10 @@ impl Peer {
         result
     }
 
+    pub async fn send_room_post(&self, post: &wire::RoomPost) -> Result<u64, &'static str> {
+        room_post_answer(self.request(&Request::Room { post: post.clone() }).await?)
+    }
+
     pub async fn send_app(&self, app: &str, body: &str) -> Result<Reply, &'static str> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| UNANSWERED)?;
@@ -1583,6 +1644,34 @@ impl Peer {
         .await
         .map_err(|_| UNANSWERED)?
         .map_err(|_| UNANSWERED)
+    }
+}
+
+fn room_post_answer(answer: Answer) -> Result<u64, &'static str> {
+    match answer {
+        Answer::Posted { seq } => Ok(seq),
+        Answer::Refused { reason } => Err(match reason.as_str() {
+            wire::NO_ROOM => wire::NO_ROOM,
+            wire::BAD_POST => wire::BAD_POST,
+            wire::ROOM_STORE => wire::ROOM_STORE,
+            wire::TOO_OLD => wire::TOO_OLD,
+            wire::CLOCK => wire::CLOCK,
+            wire::NO_HANDLER => wire::NO_HANDLER,
+            wire::REPLAY => wire::REPLAY,
+            wire::TOO_BIG => wire::TOO_BIG,
+            wire::HANDLER_TIMEOUT => wire::HANDLER_TIMEOUT,
+            wire::BAD_REPLY => wire::BAD_REPLY,
+            wire::NOT_TOGETHER => wire::NOT_TOGETHER,
+            wire::NO_FOLDER => wire::NO_FOLDER,
+            wire::EXISTS => wire::EXISTS,
+            wire::BUSY => wire::BUSY,
+            wire::FOLDER => wire::FOLDER,
+            wire::WRITE => wire::WRITE,
+            wire::FULL => wire::FULL,
+            wire::SPACE => wire::SPACE,
+            _ => wire::BAD_REPLY,
+        }),
+        _ => Err(wire::BAD_REPLY),
     }
 }
 
@@ -2057,5 +2146,56 @@ mod together_tests {
         assert!(together.allowed());
         together.on.store(false, Ordering::Release);
         assert!(!together.allowed());
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn room_post_answers_keep_the_sequence_and_fixed_refusals() {
+        assert_eq!(room_post_answer(Answer::Posted { seq: 17 }), Ok(17));
+        for reason in [
+            wire::NO_ROOM,
+            wire::BAD_POST,
+            wire::ROOM_STORE,
+            wire::TOO_OLD,
+            wire::CLOCK,
+            wire::NO_HANDLER,
+            wire::REPLAY,
+            wire::TOO_BIG,
+            wire::HANDLER_TIMEOUT,
+            wire::BAD_REPLY,
+            wire::NOT_TOGETHER,
+            wire::NO_FOLDER,
+            wire::EXISTS,
+            wire::BUSY,
+            wire::FOLDER,
+            wire::WRITE,
+            wire::FULL,
+            wire::SPACE,
+        ] {
+            assert_eq!(
+                room_post_answer(Answer::Refused {
+                    reason: reason.into()
+                }),
+                Err(reason)
+            );
+        }
+        assert_eq!(
+            room_post_answer(Answer::Refused {
+                reason: "unknown".into()
+            }),
+            Err(wire::BAD_REPLY)
+        );
+        assert_eq!(room_post_answer(Answer::Ok), Err(wire::BAD_REPLY));
+        assert_eq!(
+            room_post_answer(Answer::Reply {
+                reply: "opaque".into(),
+                exit: 0
+            }),
+            Err(wire::BAD_REPLY)
+        );
     }
 }

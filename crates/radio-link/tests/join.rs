@@ -93,6 +93,7 @@ async fn with_handlers_rooms_only(
             db.clone() as Arc<dyn Admission>,
             limits,
             Local {
+                rooms: None,
                 rooms_only,
                 shared: Arc::default(),
                 deliveries: None,
@@ -601,6 +602,7 @@ async fn a_forged_record_is_reset_without_an_event() {
         a.db.clone(),
         Limits::default(),
         Local {
+            rooms: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,

@@ -90,6 +90,7 @@ async fn try_bind(
         book,
         limits,
         Local {
+            rooms: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,

@@ -10,7 +10,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// `Refused` answer, and a join answer simply carries fewer records.
 /// Minor 9 adds `Request::Network` on network links: the founder pushes a changed network record; an
 /// older member resets it, so it keeps its record until the catch-up.
-pub const LINK_MINOR: u32 = 9;
+/// Minor 10 adds `Request::Room` on the personal link; an older computer resets the
+/// unknown variant's stream, which the sender reads as not delivered.
+pub const LINK_MINOR: u32 = 10;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -25,6 +27,10 @@ pub const FOLDER: &str = "folder";
 pub const WRITE: &str = "write";
 pub const FULL: &str = "full";
 pub const SPACE: &str = "space";
+pub const NO_ROOM: &str = "no_room";
+pub const BAD_POST: &str = "bad_post";
+pub const ROOM_STORE: &str = "room_store";
+pub const TOO_OLD: &str = "too_old";
 pub const FOLDER_FILES: usize = 64;
 pub const FOLDER_BYTES: u64 = 1 << 30;
 pub const FREE_FLOOR: u64 = 256 << 20;
@@ -53,6 +59,9 @@ impl std::fmt::Debug for JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Room {
+        post: RoomPost,
+    },
     Heartbeat {},
     Fetch {
         key: String,
@@ -95,6 +104,9 @@ pub enum Request {
     from = "AnswerFields"
 )]
 pub enum Answer {
+    Posted {
+        seq: u64,
+    },
     Computer {
         record: crate::computer_record::ComputerRecord,
     },
@@ -114,6 +126,9 @@ pub enum Answer {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AnswerFields {
+    Posted {
+        seq: u64,
+    },
     Computer {
         record: crate::computer_record::ComputerRecord,
     },
@@ -133,6 +148,7 @@ enum AnswerFields {
 impl From<AnswerFields> for Answer {
     fn from(fields: AnswerFields) -> Self {
         match fields {
+            AnswerFields::Posted { seq } => Self::Posted { seq },
             AnswerFields::Computer { record } => Self::Computer { record },
             AnswerFields::Reply { reply, exit } => Self::Reply { reply, exit },
             AnswerFields::Refused { reason } => Self::Refused { reason },
@@ -228,4 +244,29 @@ pub(crate) fn message_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomPost {
+    pub room: String,
+    pub id: String,
+    pub author_kind: String,
+    pub author: String,
+    pub body: String,
+    pub sent: u64,
+    pub at: u64,
+}
+
+pub(crate) fn valid_room_post(post: &RoomPost) -> bool {
+    !post.room.is_empty()
+        && post.room.len() <= 64
+        && post
+            .room
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && message_id(&post.id)
+        && (1..=40).contains(&post.author_kind.len())
+        && (1..=64).contains(&post.author.len())
+        && (1..=4096).contains(&post.body.len())
 }

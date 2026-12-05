@@ -26,6 +26,7 @@ async fn network(
         book,
         Limits::default(),
         Local {
+            rooms: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -221,6 +222,7 @@ async fn direct_network_links_take_an_ip_path() {
             book.clone(),
             Limits::default(),
             Local {
+                rooms: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,

@@ -189,11 +189,12 @@ struct Live {
     admitted_at: Instant,
 }
 
-/// Delivery reservations and handler limits shared by every link on this computer.
+/// Delivery reservations, handler limits and room work shared by every link on this computer.
 pub struct Shared {
     files: Arc<Mutex<Files>>,
     deliveries: Arc<tokio::sync::Semaphore>,
     pub(crate) handler_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) room_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) handler_senders: Arc<Mutex<HashMap<EndpointId, crate::handler::Sender>>>,
 }
 
@@ -203,6 +204,7 @@ impl Default for Shared {
             files: Arc::default(),
             deliveries: Arc::new(tokio::sync::Semaphore::new(4)),
             handler_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            room_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             handler_senders: Arc::default(),
         }
     }

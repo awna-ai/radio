@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 9);
+    assert_eq!(LINK_MINOR, 10);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 9);
+    assert_eq!(LINK_MINOR, 10);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 9);
+    assert_eq!(LINK_MINOR, 10);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 9);
+    assert_eq!(LINK_MINOR, 10);
 }
 
 #[test]
@@ -417,5 +417,63 @@ fn network_record_round_trips_and_refuses_unknown_fields() {
         }
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+}
+
+#[test]
+fn room_post_shape_accepts_byte_boundaries() {
+    let post = RoomPost {
+        room: format!("A.{}_", "a".repeat(61)),
+        id: "a".repeat(32),
+        author_kind: "x".repeat(40),
+        author: "x".repeat(64),
+        body: "x".repeat(4096),
+        sent: 0,
+        at: 0,
+    };
+    assert!(
+        valid_room_post(&post),
+        "valid room post byte boundaries must be accepted"
+    );
+    let minimal = RoomPost {
+        room: "A".into(),
+        id: "0".repeat(32),
+        author_kind: "h".into(),
+        author: "a".into(),
+        body: "x".into(),
+        ..post
+    };
+    assert!(
+        valid_room_post(&minimal),
+        "one-byte room post fields must be accepted"
+    );
+}
+
+#[test]
+fn room_post_shape_rejects_invalid_fields() {
+    let post = serde_json::json!({"room":"garden", "id":"a".repeat(32),
+        "author_kind":"human", "author":"a member", "body":"hello", "sent":0, "at":0});
+    for (field, value) in [
+        ("room", String::new()),
+        ("room", "x".repeat(65)),
+        ("room", "room/path".into()),
+        ("room", "é".into()),
+        ("id", "a".repeat(31)),
+        ("id", "A".repeat(32)),
+        ("id", "g".repeat(32)),
+        ("author_kind", String::new()),
+        ("author_kind", "x".repeat(41)),
+        ("author", String::new()),
+        ("author", "é".repeat(33)),
+        ("body", String::new()),
+        ("body", "é".repeat(2049)),
+    ] {
+        let mut invalid = post.clone();
+        invalid[field] = value.into();
+        let invalid: RoomPost = serde_json::from_value(invalid).unwrap();
+        assert!(
+            !valid_room_post(&invalid),
+            "invalid {field} must be refused"
+        );
     }
 }

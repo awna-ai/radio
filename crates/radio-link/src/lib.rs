@@ -21,6 +21,7 @@ pub mod relay_client;
 pub mod relay_gate;
 pub mod relay_push;
 pub use peers::{KeptPeer, KeptState};
+pub mod room;
 pub mod sim;
 pub mod status;
 pub mod topic;

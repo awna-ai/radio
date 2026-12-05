@@ -53,6 +53,7 @@ impl Computer {
             &["127.0.0.1:0".parse().unwrap()],
             db.clone(),
             Local {
+                rooms: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
@@ -82,6 +83,7 @@ impl Computer {
             &addrs,
             db.clone(),
             Local {
+                rooms: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,

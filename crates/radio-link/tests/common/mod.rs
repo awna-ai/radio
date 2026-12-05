@@ -110,6 +110,7 @@ pub async fn bind_key_rooms_only(
         book,
         limits,
         Local {
+            rooms: None,
             rooms_only,
             shared: Arc::default(),
             deliveries: None,
