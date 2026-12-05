@@ -3,7 +3,7 @@ use radio_link::{
     room::{Incoming, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
 };
-use radio_rooms::{Author, MESSAGE_INVALID, RoomStore};
+use radio_rooms::{Author, MESSAGE_INVALID, POST_REUSED, RoomStore};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -65,7 +65,8 @@ impl RoomHome for Home {
             )
             .map_err(|error| match error.as_str() {
                 "no such room" => NO_ROOM,
-                MESSAGE_INVALID | "not a name" | "not a member kind" | "not a time" => BAD_POST,
+                MESSAGE_INVALID | POST_REUSED | "not a name" | "not a member kind"
+                | "not a time" => BAD_POST,
                 _ => ROOM_STORE,
             })
     }

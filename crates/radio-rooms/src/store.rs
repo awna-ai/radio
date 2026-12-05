@@ -8,6 +8,8 @@ use std::{
 
 /// The phrase for an empty or over-long body.
 pub const MESSAGE_INVALID: &str = "the message is empty or too long";
+/// A member reused one of its post identifiers for a different room.
+pub const POST_REUSED: &str = "post id already used";
 /// The maximum message body size, in bytes.
 pub const BODY_MAX_BYTES: usize = 4096;
 /// The maximum status line length, in characters.
@@ -448,14 +450,18 @@ impl RoomStore {
         if network == "local" {
             return Err("no such room".into());
         }
-        let previous: Option<i64> = tx
-            .prepare_cached("SELECT seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
+        let previous: Option<(String, i64)> = tx
+            .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
             .and_then(|mut stmt| {
-                let mut rows = stmt.query_map(params![sender, id], |row| row.get(0))?;
+                let mut rows =
+                    stmt.query_map(params![sender, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 rows.next().transpose()
             })
             .map_err(|_| UNREADABLE)?;
-        if let Some(seq) = previous {
+        if let Some((stored_room, seq)) = previous {
+            if stored_room != room {
+                return Err(POST_REUSED.into());
+            }
             return u64::try_from(seq).map_err(|_| UNREADABLE.into());
         }
         let exists: bool = tx

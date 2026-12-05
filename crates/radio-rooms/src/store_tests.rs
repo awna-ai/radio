@@ -3413,3 +3413,116 @@ fn member_post_retries_refuse_the_local_network_without_writes() {
     assert_eq!(store.conn.total_changes(), changes);
     assert_eq!(store.tail("room", 10).unwrap().len(), 1);
 }
+
+#[test]
+fn member_post_ids_cannot_move_between_rooms() {
+    let fixture = Store::new("member-room-reuse");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    for room in ["first", "second"] {
+        store
+            .create_room(room, "node-a", room, 1.0, &network)
+            .unwrap();
+    }
+    let post = |store: &mut RoomStore, room: &str, sender: &str| {
+        store.post_from_member(
+            room,
+            &network,
+            "node-a",
+            sender,
+            &"c".repeat(32),
+            "node-b",
+            &author(),
+            "kept",
+            2.0,
+            3.0,
+        )
+    };
+    assert_eq!(post(&mut store, "first", &"b".repeat(64)), Ok(1));
+    let before: (String, i64, f64) = store
+        .conn()
+        .query_row("SELECT room, seq, received_at FROM remote_posts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        post(&mut store, "second", &"b".repeat(64)),
+        Err("post id already used".into())
+    );
+    assert!(store.since("second", 0, 500).unwrap().is_empty());
+    assert_eq!(store.since("first", 0, 500).unwrap().len(), 1);
+    let after: (String, i64, f64) = store
+        .conn()
+        .query_row("SELECT room, seq, received_at FROM remote_posts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(before, after);
+    assert_eq!(post(&mut store, "second", &"d".repeat(64)), Ok(1));
+}
+
+#[test]
+fn member_posts_from_two_stores_share_sequences_and_retries() {
+    let fixture = Store::new("member-concurrent");
+    let mut first = fixture.open();
+    let network = "a".repeat(64);
+    first
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    let second = fixture.open();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let workers: Vec<_> = [first, second]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut store)| {
+            let barrier = barrier.clone();
+            let network = network.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                let shared = store
+                    .post_from_member(
+                        "room",
+                        &network,
+                        "node-a",
+                        &"b".repeat(64),
+                        &"c".repeat(32),
+                        "node-b",
+                        &author(),
+                        "shared",
+                        2.0,
+                        3.0,
+                    )
+                    .unwrap();
+                let mut seqs = vec![];
+                for i in 0..25 {
+                    seqs.push(
+                        store
+                            .post_from_member(
+                                "room",
+                                &network,
+                                "node-a",
+                                &"b".repeat(64),
+                                &format!("{:032x}", index * 25 + i),
+                                "node-b",
+                                &author(),
+                                "distinct",
+                                2.0,
+                                3.0,
+                            )
+                            .unwrap(),
+                    );
+                }
+                (shared, seqs)
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    assert_eq!(results[0].0, results[1].0);
+    let mut seqs: Vec<_> = results.iter().flat_map(|r| r.1.iter().copied()).collect();
+    seqs.push(results[0].0);
+    seqs.sort_unstable();
+    assert_eq!(seqs, (1..=51).collect::<Vec<_>>());
+    let messages = fixture.open().since("room", 0, 500).unwrap();
+    assert_eq!(messages.len(), 51);
+    assert_eq!(messages.iter().filter(|m| m.body == "shared").count(), 1);
+}
