@@ -477,3 +477,20 @@ fn room_post_shape_rejects_invalid_fields() {
         );
     }
 }
+
+#[test]
+fn room_request_debug_hides_body() {
+    let post = RoomPost {
+        room: "garden".into(),
+        id: "a".repeat(32),
+        author_kind: "human".into(),
+        author: "wren".into(),
+        body: "distinctive private room text".into(),
+        sent: 0,
+        at: 0,
+    };
+    let debug = format!("{:?}", Request::Room { post });
+    assert!(!debug.contains("distinctive private room text"));
+    assert!(debug.contains("garden"));
+    assert!(debug.contains("body_len"));
+}

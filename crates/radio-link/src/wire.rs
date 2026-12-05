@@ -246,7 +246,7 @@ pub(crate) fn message_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPost {
     pub room: String,
@@ -256,6 +256,20 @@ pub struct RoomPost {
     pub body: String,
     pub sent: u64,
     pub at: u64,
+}
+
+impl std::fmt::Debug for RoomPost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomPost")
+            .field("room", &self.room)
+            .field("id", &self.id)
+            .field("author_kind", &self.author_kind)
+            .field("author", &self.author)
+            .field("sent", &self.sent)
+            .field("at", &self.at)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 pub(crate) fn valid_room_post(post: &RoomPost) -> bool {
