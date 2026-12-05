@@ -2314,17 +2314,24 @@ impl Server {
             .find(|row| row.id == id)
             .ok_or("no such network")?;
         let info = self.later_personal_info(&row)?;
-        let mut links = self
-            .network_links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let outcome = links.later_node(id).ok_or("the link stopped")?.leave(now);
+        let (node, addrs) = {
+            let mut links = self
+                .network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            links.take_later(id, &self.log).ok_or("the link stopped")?
+        };
+        let outcome = node.leave(now);
         if let Err(error) = outcome
             && error != radio_link::node::STILL_TELLING
         {
+            self.network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert_later(id.to_owned(), node, addrs, &self.log);
             return Err(error.into());
         }
-        links.stop_one(id, &self.log);
+        drop(node);
         // A timed-out leave must not leave an index row whose background task
         // can erase its fleet record. Dropping the node ends that task first.
         let index = self
@@ -2341,7 +2348,6 @@ impl Server {
             &networks,
             &later,
         )?;
-        drop(links);
         let delivered = outcome
             .map_err(|_| "left the personal network; delivery to peers was not confirmed")?;
         Ok(Response {

@@ -282,6 +282,7 @@ impl Node {
 
     /// Runs a bounded link probe from outside a runtime, on this node's live driver.
     #[doc(hidden)]
+    #[cfg(feature = "test-probe")]
     pub fn probe<F: std::future::Future>(&self, future: F) -> Result<F::Output, &'static str> {
         self.runtime.handle().block_on(async {
             tokio::time::timeout(Duration::from_secs(30), future)

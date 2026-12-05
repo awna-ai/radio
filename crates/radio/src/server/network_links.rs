@@ -230,6 +230,13 @@ impl NetworkLinks {
         }
     }
 
+    pub(super) fn take_later(&mut self, id: &str, log: &Log) -> Option<(Node, Vec<SocketAddr>)> {
+        self.later_node(id)?;
+        let link = self.later.remove(id)?;
+        log.event("network", "link_stop", &[("network", Field::Text(id))]);
+        Some((link.node, link.addrs))
+    }
+
     pub(super) fn later_node(&self, id: &str) -> Option<&Node> {
         self.later
             .get(id)

@@ -9,6 +9,8 @@ publish.workspace = true
 description = "The link between a person's computers"
 
 [features]
+# Only radio's tests enable it: Node::probe, a bounded async probe on a live node.
+test-probe = []
 relay = ["dep:iroh-relay", "iroh-relay/server", "dep:hyper", "dep:hyper-util", "dep:http", "dep:sha1", "dep:futures-sink", "dep:futures-core"]
 
 [dependencies]
