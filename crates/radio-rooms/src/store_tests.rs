@@ -2174,10 +2174,10 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
+    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
     drop(store);
     let store = target.open();
-    assert_eq!(schema_version(store.conn()), Ok(6));
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     assert_eq!(store.tail("room", 10).unwrap()[0].body, "kept");
     assert_eq!(import_count(&store), 0);
 }
@@ -2490,7 +2490,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
         .unwrap();
     let rooms = store.rooms(None, READ_MAX).unwrap();
     let messages = store.tail("room", 10).unwrap();
-    assert_eq!(schema_version(store.conn()), Ok(6));
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     let snapshot = fixture.0.join("snapshot.db");
     assert_eq!(snapshot_store(&fixture.path(), &snapshot), Ok(()));
     assert_eq!(
@@ -2499,7 +2499,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
     );
     store
         .conn()
-        .execute_batch("UPDATE schema_version SET version = 7; DELETE FROM rooms")
+        .execute_batch("UPDATE schema_version SET version = version + 1; DELETE FROM rooms")
         .unwrap();
     drop(store);
     assert_eq!(
@@ -2524,7 +2524,7 @@ fn a_snapshot_restores_rooms_messages_and_schema_without_migrating() {
         );
     }
     let restored = fixture.open();
-    assert_eq!(schema_version(restored.conn()), Ok(6));
+    assert_eq!(schema_version(restored.conn()), Ok(MIGRATIONS.len()));
     assert_eq!(restored.rooms(None, READ_MAX).unwrap(), rooms);
     assert_eq!(restored.tail("room", 10).unwrap(), messages);
 }
@@ -2835,7 +2835,7 @@ fn network_migration_keeps_existing_rooms_local() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(networks, ["local", "local"]);
-    assert_eq!(schema_version(store.conn()), Ok(6));
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
 }
 
 #[test]
@@ -3033,4 +3033,383 @@ fn delete_network_rooms_refuses_local_without_writes() {
     assert!(store.delete_network_rooms("local").is_err());
     assert!(store.room("room").unwrap().is_some());
     assert_eq!(store.since("room", 0, 500).unwrap().len(), 1);
+}
+
+#[test]
+fn member_posts_number_after_existing_messages_and_keep_delivery_details() {
+    let fixture = Store::new("member-post");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    store
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    store
+        .post("room", "node-a", &author(), "first", 2.0)
+        .unwrap();
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &"b".repeat(64),
+            &"c".repeat(32),
+            "node-b",
+            &Author::human("wren"),
+            "remote",
+            3.0,
+            4.0
+        ),
+        Ok(2)
+    );
+    let messages = store.tail("room", 10).unwrap();
+    assert_eq!(
+        messages[1],
+        Message {
+            seq: 2,
+            kind: MessageKind::Post,
+            author_host: "node-b".into(),
+            author: Author::human("wren"),
+            body: "remote".into(),
+            sent_at: 3.0,
+            delivered_at: Some(4.0)
+        }
+    );
+}
+
+#[test]
+fn member_post_retries_are_identified_by_sender_and_id_without_writes() {
+    let fixture = Store::new("member-retries");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    store
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    let sender = "b".repeat(64);
+    let id = "c".repeat(32);
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &id,
+            "node-b",
+            &author(),
+            "first",
+            2.0,
+            3.0
+        ),
+        Ok(1)
+    );
+    let changes = store.conn.total_changes();
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &id,
+            "changed",
+            &author(),
+            "changed",
+            9.0,
+            10.0
+        ),
+        Ok(1)
+    );
+    assert_eq!(store.conn.total_changes(), changes);
+    assert_eq!(store.tail("room", 10).unwrap().len(), 1);
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &"d".repeat(64),
+            &id,
+            "node-c",
+            &author(),
+            "second",
+            4.0,
+            5.0
+        ),
+        Ok(2)
+    );
+}
+
+#[test]
+fn member_posts_require_the_room_home_and_nonlocal_network_without_writes() {
+    let fixture = Store::new("member-scope");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    for (room, home, net) in [
+        ("local", "node-a", "local"),
+        ("other-network", "node-a", &"d".repeat(64)),
+        ("other-home", "node-b", &network),
+        ("right", "node-a", &network),
+    ] {
+        store.create_room(room, home, "Room", 1.0, net).unwrap();
+    }
+    for (room, net) in [
+        ("local", network.as_str()),
+        ("local", "local"),
+        ("other-network", network.as_str()),
+        ("other-home", network.as_str()),
+        ("missing", network.as_str()),
+        ("right", "local"),
+    ] {
+        let changes = store.conn.total_changes();
+        assert_eq!(
+            store.post_from_member(
+                room,
+                net,
+                "node-a",
+                &"b".repeat(64),
+                &"c".repeat(32),
+                "node-b",
+                &author(),
+                "post",
+                2.0,
+                3.0
+            ),
+            Err("no such room".into()),
+            "{room} {net}"
+        );
+        assert_eq!(store.conn.total_changes(), changes);
+    }
+}
+
+#[test]
+fn member_post_ids_expire_after_two_days_and_can_be_numbered_again() {
+    let fixture = Store::new("member-prune");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    store
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    let sender = "b".repeat(64);
+    let id = "c".repeat(32);
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &id,
+            "node-b",
+            &author(),
+            "first",
+            2.0,
+            3.0
+        ),
+        Ok(1)
+    );
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &"d".repeat(32),
+            "node-b",
+            &author(),
+            "second",
+            2.0,
+            3.0 + 48.0 * 3600.0
+        ),
+        Ok(2)
+    );
+    let count = || {
+        store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM remote_posts WHERE id = ?1",
+                [&id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(), 1, "the exact boundary remains deduplicated");
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &"e".repeat(32),
+            "node-b",
+            &author(),
+            "third",
+            2.0,
+            4.0 + 48.0 * 3600.0
+        ),
+        Ok(3)
+    );
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM remote_posts WHERE id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &id,
+            "node-b",
+            &author(),
+            "again",
+            2.0,
+            5.0 + 48.0 * 3600.0
+        ),
+        Ok(4)
+    );
+    assert_eq!(store.tail("room", 10).unwrap().len(), 4);
+}
+
+#[test]
+fn member_post_migration_keeps_the_previous_store_and_messages() {
+    let fixture = Store::new("member-migration");
+    fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+    let conn = Connection::open(fixture.path()).unwrap();
+    for version in 0..6 {
+        conn.execute_batch(&migration_sql(version)).unwrap();
+    }
+    conn.execute_batch("INSERT INTO schema_version VALUES (6); INSERT INTO rooms VALUES ('room', 'node-a', 'Room', 1.0, 'local'); INSERT INTO messages VALUES ('room', 1, 'node-a', 'human', 'wren', 'kept', 2.0, NULL, 'post');").unwrap();
+    drop(conn);
+    let store = fixture.open();
+    let exists: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'remote_posts')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(exists, "the previous store gains the remote post index");
+    assert_eq!(schema_version(store.conn()), Ok(7));
+    assert_eq!(store.room("room").unwrap().unwrap().network, "local");
+    assert_eq!(store.tail("room", 10).unwrap()[0].body, "kept");
+}
+
+#[test]
+fn member_posts_clean_before_writing_and_roll_back_failed_deduplication() {
+    let fixture = Store::new("member-atomic");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    store
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    for (who, body, expected) in [
+        (Author::human("wren"), "\0", MESSAGE_INVALID),
+        (Author::human("\0"), "post", "not a name"),
+        (Author::member("BAD", "wren"), "post", "not a member kind"),
+    ] {
+        assert_eq!(
+            store.post_from_member(
+                "room",
+                &network,
+                "node-a",
+                &"b".repeat(64),
+                &"c".repeat(32),
+                "node-b",
+                &who,
+                body,
+                2.0,
+                3.0
+            ),
+            Err(expected.into())
+        );
+        assert!(store.tail("room", 10).unwrap().is_empty());
+    }
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            "bad",
+            &"c".repeat(32),
+            "node-b",
+            &author(),
+            "post",
+            2.0,
+            3.0
+        ),
+        Err(UNWRITABLE.into())
+    );
+    assert!(store.tail("room", 10).unwrap().is_empty());
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &"b".repeat(64),
+            &"c".repeat(32),
+            "node-b",
+            &author(),
+            "\0post",
+            2.0,
+            3.0
+        ),
+        Ok(1)
+    );
+    assert_eq!(store.tail("room", 10).unwrap()[0].body, "post");
+    store.delete_network_rooms(&network).unwrap();
+    let count: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM remote_posts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        count, 0,
+        "forgetting a network cascades to the post identifiers"
+    );
+}
+
+#[test]
+fn member_post_retries_refuse_the_local_network_without_writes() {
+    let fixture = Store::new("member-local-retry");
+    let mut store = fixture.open();
+    let network = "a".repeat(64);
+    let sender = "b".repeat(64);
+    let id = "c".repeat(32);
+    store
+        .create_room("room", "node-a", "Room", 1.0, &network)
+        .unwrap();
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            &network,
+            "node-a",
+            &sender,
+            &id,
+            "node-b",
+            &author(),
+            "post",
+            2.0,
+            3.0
+        ),
+        Ok(1)
+    );
+    let changes = store.conn.total_changes();
+    assert_eq!(
+        store.post_from_member(
+            "room",
+            "local",
+            "node-a",
+            &sender,
+            &id,
+            "node-b",
+            &author(),
+            "post",
+            2.0,
+            4.0
+        ),
+        Err("no such room".into())
+    );
+    assert_eq!(store.conn.total_changes(), changes);
+    assert_eq!(store.tail("room", 10).unwrap().len(), 1);
 }

@@ -118,6 +118,16 @@ const MIGRATIONS: &[&str] = &[
         CHECK (network = 'local' OR (length(network) = 64 AND network NOT GLOB '*[^0-9a-f]*'));
     CREATE TRIGGER room_network_immutable BEFORE UPDATE OF network ON rooms
         BEGIN SELECT RAISE(ABORT, 'the room network cannot change'); END;",
+    "
+    CREATE TABLE remote_posts (
+        sender TEXT NOT NULL CHECK (length(sender) = 64 AND sender NOT GLOB '*[^0-9a-f]*'),
+        id TEXT NOT NULL CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL, seq INTEGER NOT NULL, received_at REAL NOT NULL,
+        PRIMARY KEY (sender, id),
+        FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX remote_posts_received ON remote_posts (received_at);
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -412,6 +422,70 @@ impl RoomStore {
             now,
             None,
         )?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(seq)
+    }
+
+    /// Numbers a member's post at its home, remembering retries by sender and post identifier.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_from_member(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        sender: &str,
+        id: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        sent_at: f64,
+        now: f64,
+    ) -> Result<u64, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        if network == "local" {
+            return Err("no such room".into());
+        }
+        let previous: Option<i64> = tx
+            .prepare_cached("SELECT seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
+            .and_then(|mut stmt| {
+                let mut rows = stmt.query_map(params![sender, id], |row| row.get(0))?;
+                rows.next().transpose()
+            })
+            .map_err(|_| UNREADABLE)?;
+        if let Some(seq) = previous {
+            return u64::try_from(seq).map_err(|_| UNREADABLE.into());
+        }
+        let exists: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND network = ?2 AND home = ?3 AND network <> 'local')",
+            )
+            .and_then(|mut stmt| stmt.query_row(params![room, network, home], |row| row.get(0)))
+            .map_err(|_| UNREADABLE)?;
+        if !exists {
+            return Err("no such room".into());
+        }
+        let (author_host, author, body, sent_at) =
+            clean_message(author_host, author, body, sent_at)?;
+        let now = finite(now)?;
+        let seq = append(
+            &tx,
+            room,
+            &author_host,
+            &author,
+            MessageKind::Post,
+            &body,
+            sent_at,
+            Some(now),
+        )?;
+        tx.prepare_cached("INSERT INTO remote_posts (sender, id, room, seq, received_at) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .and_then(|mut stmt| stmt.execute(params![sender, id, room, seq as i64, now]))
+            .map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("DELETE FROM remote_posts WHERE received_at < ?1")
+            .and_then(|mut stmt| stmt.execute([now - 48.0 * 3600.0]))
+            .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
