@@ -10691,7 +10691,7 @@ fn member_room_post_is_visible_through_the_socket() {
         .with_fleet_db(fixture.0.join("fleet.db"));
     let worker = start(server, 1);
     let read: Request = serde_json::from_value(serde_json::json!({
-        "v":1,"op":"read","room":"garden","networks":true
+        "op":"read","room":"garden","networks":true
     }))
     .unwrap();
     let answer = request(&fixture.socket(), &read).unwrap();
@@ -10871,4 +10871,129 @@ fn member_room_posts_map_cleaning_and_store_failures() {
         Err(ROOM_STORE)
     );
     assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+}
+
+#[test]
+fn member_room_post_reuse_maps_to_bad_post() {
+    use radio_link::{room::Incoming, wire::BAD_POST};
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    for room in ["garden", "orchard"] {
+        server
+            .store
+            .create_room(room, "test-host", room, 1.0, &network)
+            .unwrap();
+    }
+    let home = server.room_home().unwrap().unwrap();
+    let mut post = member_room_post();
+    let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+    assert_eq!(
+        home.post(&Incoming {
+            from,
+            from_name: "birch",
+            network: &network,
+            post: &post
+        }),
+        Ok(1)
+    );
+    post.room = "orchard".into();
+    assert_eq!(
+        home.post(&Incoming {
+            from,
+            from_name: "birch",
+            network: &network,
+            post: &post
+        }),
+        Err(BAD_POST)
+    );
+}
+
+#[test]
+fn a_member_posts_to_the_real_home_over_a_real_link() {
+    let target = Fixture::new();
+    let mut receiver = Server::bind(&target.socket(), &target.db(), "birch".into())
+        .unwrap()
+        .with_link_dir(target.0.join("link"))
+        .with_fleet_db(target.0.join("fleet.db"))
+        .with_link_port(0);
+    receiver
+        .apply(Request::LinkAddressAdd {
+            address: "127.0.0.1".into(),
+        })
+        .unwrap();
+    receiver
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    let network = receiver
+        .fleet_db()
+        .unwrap()
+        .personal_network()
+        .unwrap()
+        .unwrap()
+        .id;
+    receiver
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    let key = radio_link::key::load_or_create(&target.0.join("link")).unwrap();
+    let home_id = receiver.link.as_ref().unwrap().id();
+    let home_addrs = receiver.link.as_ref().unwrap().addrs();
+    let hints = radio_link::code::Hints {
+        direct: home_addrs.clone(),
+    };
+    let code = receiver
+        .fleet_db()
+        .unwrap()
+        .create_code(&key, None, None, hints, now().unwrap())
+        .unwrap()
+        .0;
+
+    let sender = Fixture::new();
+    let mut member = sender
+        .bind()
+        .with_link_dir(sender.0.join("link"))
+        .with_fleet_db(sender.0.join("fleet.db"))
+        .with_link_port(0);
+    member
+        .apply(Request::LinkAddressAdd {
+            address: "127.0.0.1".into(),
+        })
+        .unwrap();
+    member
+        .apply(Request::Join {
+            code: code.encode(),
+        })
+        .unwrap();
+    let post = member_room_post();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let link = member.link.as_ref().unwrap().link();
+    let (first, retry) = runtime.block_on(async {
+        let peer = link.peer(home_id, &home_addrs).await.unwrap();
+        let first = peer.send_room_post(&post).await;
+        let retry = peer.send_room_post(&post).await;
+        (first, retry)
+    });
+    assert_eq!(first, Ok(1), "the home numbers the member's post");
+    assert_eq!(retry, Ok(1), "a retry answers the first seq");
+
+    let worker = start(receiver, 1);
+    let read: Request = serde_json::from_value(serde_json::json!({
+        "op":"read","room":"garden","networks":true
+    }))
+    .unwrap();
+    let answer = request(&target.socket(), &read).unwrap();
+    worker.join().unwrap();
+    assert!(answer.ok);
+    let messages = answer.messages.unwrap();
+    assert_eq!(messages.len(), 1, "the retry wrote nothing");
+    assert_eq!(
+        messages[0].author_host, member.host,
+        "the author's computer comes from the link's admission"
+    );
+    assert_eq!(messages[0].body, post.body);
 }
