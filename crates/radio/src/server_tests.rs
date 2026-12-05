@@ -5177,6 +5177,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         listener,
         _lock: fs::File::create(fixture.0.join("dispatch.lock")).unwrap(),
         store,
+        rooms_db_path: fixture.db(),
         host: "test-host".into(),
         link_dir: Some(fixture.0.join("link")),
         clients_dir: None,
@@ -10631,4 +10632,243 @@ fn wait_for_record_push(check: impl Fn() -> bool) {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn member_room_post() -> radio_link::wire::RoomPost {
+    radio_link::wire::RoomPost {
+        room: "garden".into(),
+        id: "ab".repeat(16),
+        author_kind: "human".into(),
+        author: "wren".into(),
+        body: "A message from another computer".into(),
+        sent: (now().unwrap() * 1000.0) as u64,
+        at: (now().unwrap() * 1000.0) as u64,
+    }
+}
+
+fn room_post_network(server: &mut Server) -> String {
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"home"}))
+        .unwrap();
+    server
+        .fleet_db()
+        .unwrap()
+        .personal_network()
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[test]
+fn member_room_post_is_visible_through_the_socket() {
+    use radio_link::room::Incoming;
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    let home = server
+        .room_home()
+        .unwrap()
+        .expect("a personal computer serves its room home");
+    let post = member_room_post();
+    let incoming = Incoming {
+        from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+        from_name: "birch",
+        network: &network,
+        post: &post,
+    };
+    assert_eq!(
+        home.post(&incoming),
+        Ok(1),
+        "the home numbers a member's post"
+    );
+    drop(server);
+    let server = fixture
+        .bind()
+        .with_link_dir(fixture.0.join("link"))
+        .with_fleet_db(fixture.0.join("fleet.db"));
+    let worker = start(server, 1);
+    let read: Request = serde_json::from_value(serde_json::json!({
+        "v":1,"op":"read","room":"garden","networks":true
+    }))
+    .unwrap();
+    let answer = request(&fixture.socket(), &read).unwrap();
+    worker.join().unwrap();
+    assert!(answer.ok);
+    let messages = answer.messages.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].seq, 1);
+    assert_eq!(messages[0].author_host, "birch");
+    assert_eq!(messages[0].author.kind, "human");
+    assert_eq!(messages[0].author.name, "wren");
+    assert_eq!(messages[0].body, post.body);
+    assert_eq!(messages[0].sent_at, post.sent as f64 / 1000.0);
+    assert!(messages[0].delivered_at.is_some());
+}
+
+#[test]
+fn member_room_posts_hide_other_rooms_and_networks() {
+    use radio_link::{room::Incoming, wire::NO_ROOM};
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    for (room, home, room_network) in [
+        ("garden", "test-host", network.as_str()),
+        ("local-room", "test-host", "local"),
+        ("another-network", "test-host", &"ef".repeat(32)),
+        ("another-home", "cedar", network.as_str()),
+    ] {
+        server
+            .store
+            .create_room(room, home, "Room", 1.0, room_network)
+            .unwrap();
+    }
+    let home = server.room_home().unwrap().unwrap();
+    let mut post = member_room_post();
+    for (room, incoming_network) in [
+        ("garden", "cd".repeat(32)),
+        ("local-room", network.clone()),
+        ("another-network", network.clone()),
+        ("another-home", network.clone()),
+        ("missing", network.clone()),
+    ] {
+        post.room = room.into();
+        let incoming = Incoming {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &incoming_network,
+            post: &post,
+        };
+        assert_eq!(home.post(&incoming), Err(NO_ROOM), "{room}");
+    }
+    for room in ["garden", "local-room", "another-network", "another-home"] {
+        assert!(
+            server.store.since(room, 0, 500).unwrap().is_empty(),
+            "{room}"
+        );
+    }
+}
+
+#[test]
+fn shared_computers_never_open_a_room_home() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let missing = fixture.0.join("unopened/rooms.db");
+    server.rooms_db_path = missing.clone();
+    assert!(server.room_home().unwrap().is_none());
+    assert!(
+        !missing.parent().unwrap().exists(),
+        "a shared computer must not open a room store"
+    );
+}
+
+#[test]
+fn member_room_posts_require_current_personal_membership() {
+    use radio_link::{room::Incoming, wire::NO_ROOM};
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let post = member_room_post();
+    let mut incoming = Incoming {
+        from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+        from_name: "birch",
+        network: &"ab".repeat(32),
+        post: &post,
+    };
+    let home = server.room_home().unwrap().unwrap();
+    assert_eq!(
+        home.post(&incoming),
+        Err(NO_ROOM),
+        "a missing personal membership is hidden"
+    );
+    let network = room_post_network(&mut server);
+    incoming.network = &network;
+    server
+        .store
+        .create_room("garden", "test-host", "Garden", 1.0, &network)
+        .unwrap();
+    let conn = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+    conn.execute(
+        "UPDATE networks SET state = 'left' WHERE id = ?1",
+        [&network],
+    )
+    .unwrap();
+    assert_eq!(
+        home.post(&incoming),
+        Err(NO_ROOM),
+        "a left personal membership is hidden"
+    );
+    conn.execute(
+        "UPDATE networks SET state = 'member' WHERE id = ?1",
+        [&network],
+    )
+    .unwrap();
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    assert_eq!(
+        home.post(&incoming),
+        Err(NO_ROOM),
+        "a computer marked shared serves no room home"
+    );
+    assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+}
+
+#[test]
+fn member_room_posts_map_cleaning_and_store_failures() {
+    use radio_link::{
+        room::Incoming,
+        wire::{BAD_POST, ROOM_STORE},
+    };
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    server
+        .store
+        .create_room("garden", "test-host", "Garden", 1.0, &network)
+        .unwrap();
+    let home = server.room_home().unwrap().unwrap();
+    for (kind, author, body) in [
+        ("human", "wren", " "),
+        ("human", " ", "A message"),
+        ("INVALID", "wren", "A message"),
+    ] {
+        let mut post = member_room_post();
+        post.author_kind = kind.into();
+        post.author = author.into();
+        post.body = body.into();
+        assert_eq!(
+            home.post(&Incoming {
+                from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+                from_name: "birch",
+                network: &network,
+                post: &post,
+            }),
+            Err(BAD_POST)
+        );
+    }
+    assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute_batch("DROP TABLE remote_posts")
+        .unwrap();
+    let post = member_room_post();
+    assert_eq!(
+        home.post(&Incoming {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            post: &post,
+        }),
+        Err(ROOM_STORE)
+    );
+    assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
 }

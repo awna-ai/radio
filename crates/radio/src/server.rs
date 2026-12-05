@@ -1,6 +1,7 @@
 mod network_links;
 mod relay_ops;
 mod relay_push;
+mod room_home;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
@@ -96,6 +97,7 @@ pub struct Server {
     /// Holds the exclusive socket lock until the server is dropped.
     _lock: fs::File,
     store: RoomStore,
+    rooms_db_path: PathBuf,
     host: String,
     link_dir: Option<PathBuf>,
     clients_dir: Option<PathBuf>,
@@ -242,6 +244,7 @@ impl Server {
             listener,
             _lock: lock,
             store,
+            rooms_db_path: rooms_db.to_path_buf(),
             host,
             link_dir: None,
             clients_dir: None,
@@ -404,6 +407,23 @@ impl Server {
         self
     }
 
+    fn room_home(&mut self) -> Result<Option<Arc<dyn radio_link::room::RoomHome>>, String> {
+        if self.shared_computer()? {
+            return Ok(None);
+        }
+        drop(self.fleet_db()?);
+        let fleet = self
+            .fleet_db
+            .as_ref()
+            .ok_or("the link is not set up")?
+            .clone();
+        Ok(Some(Arc::new(room_home::Home::open(
+            &self.rooms_db_path,
+            self.host.clone(),
+            fleet,
+        )?)))
+    }
+
     fn start_link(&mut self) -> Result<(), String> {
         if self.link.as_ref().is_some_and(|node| node.running()) {
             return Ok(());
@@ -430,6 +450,7 @@ impl Server {
                 rooms_only: shared,
                 shared: self.shared.clone(),
                 deliveries: None,
+                rooms: self.room_home()?,
                 name: self.host.clone(),
                 clients: if shared {
                     None
