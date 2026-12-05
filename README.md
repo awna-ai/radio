@@ -462,6 +462,10 @@ section per app.
   it and move their link to the homes it names; a member at minor 8 keeps its old record until a
   later step catches it up.
 
+- Link minor 10 carries a member computer's room post to the room's home over the personal link.
+  The home numbers it and answers its seq; an older computer resets the unknown request, which
+  the sender reads as not delivered.
+
 ### Sending files
 
 Your app can send a file to itself on another computer of the network.
