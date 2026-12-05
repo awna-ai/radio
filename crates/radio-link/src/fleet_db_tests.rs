@@ -7403,6 +7403,20 @@ fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
 }
 
 #[test]
+fn later_personal_refuses_an_internal_networks_id() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "a".repeat(64);
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(
+        db.add_later_personal(&id, "grove", 7401),
+        Err("already in that personal network")
+    );
+    assert!(db.later_personals().unwrap().is_empty());
+    assert_eq!(db.network(&id).unwrap().scope, Scope::Internal);
+}
+
+#[test]
 fn later_personal_ports_and_ids_are_reserved_without_partial_rows() {
     let temp = Temp::new();
     let (mut db, _) = temp.found();

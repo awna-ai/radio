@@ -978,7 +978,7 @@ impl FleetDb {
             .map_err(|_| WRITE)?;
         let joined: bool = tx
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM networks WHERE id = ?1 AND scope = 'personal' UNION ALL SELECT 1 FROM later_personal WHERE id = ?1)",
+                "SELECT EXISTS (SELECT 1 FROM networks WHERE id = ?1 UNION ALL SELECT 1 FROM later_personal WHERE id = ?1)",
                 [id],
                 |row| row.get(0),
             )

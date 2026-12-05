@@ -1,6 +1,6 @@
 use super::*;
 use radio_link::{fleet::FleetRecord, fleet_db::Network, node::Node};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
 const REBIND_GRACE: Duration = Duration::from_secs(2);
@@ -21,6 +21,7 @@ struct LaterLink {
 #[derive(Default)]
 pub(super) struct NetworkLinks {
     later: HashMap<String, LaterLink>,
+    leaving: HashSet<String>,
     links: HashMap<String, RunningLink>,
     pushing: HashMap<String, usize>,
 }
@@ -231,12 +232,17 @@ impl NetworkLinks {
     }
 
     pub(super) fn take_later(&mut self, id: &str, log: &Log) -> Option<(Node, Vec<SocketAddr>)> {
-        self.later_node(id)?;
+        self.leaving.insert(id.to_owned());
         let link = self.later.remove(id)?;
         log.event("network", "link_stop", &[("network", Field::Text(id))]);
-        Some((link.node, link.addrs))
+        link.node.running().then_some((link.node, link.addrs))
     }
 
+    pub(super) fn finish_later_leave(&mut self, id: &str) {
+        self.leaving.remove(id);
+    }
+
+    #[cfg(test)]
     pub(super) fn later_node(&self, id: &str) -> Option<&Node> {
         self.later
             .get(id)
@@ -263,6 +269,7 @@ impl NetworkLinks {
                 ),
             ],
         );
+        self.leaving.remove(&id);
         self.later.insert(id, LaterLink { node, addrs });
     }
 
@@ -281,13 +288,16 @@ impl NetworkLinks {
         let stopped: Vec<_> = self
             .later
             .keys()
-            .filter(|id| !eligible.contains(id.as_str()))
+            .filter(|id| !self.leaving.contains(id.as_str()) && !eligible.contains(id.as_str()))
             .cloned()
             .collect();
         for id in stopped {
             self.stop_one(&id, &config.log);
         }
         for row in rows.iter().filter(|row| eligible.contains(row.id.as_str())) {
+            if self.leaving.contains(&row.id) {
+                continue;
+            }
             let addrs: Vec<_> = addresses
                 .iter()
                 .map(|ip| SocketAddr::new(*ip, row.direct_port))
@@ -617,4 +627,74 @@ pub(super) fn start_later(
         radio_link::admit::Limits::default(),
         Arc::new(radio_link::handler::NoHandlers),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_later_leave_blocks_background_restart_until_cleanup_finishes() {
+        let path = std::env::temp_dir().join(format!(
+            "radio-later-leave-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let log_path = path.join("audit.log");
+        let log = Log::open(&log_path).unwrap();
+        let config = NetworkSync {
+            links: Arc::default(),
+            link_dir: path.join("link"),
+            index_path: path.join("fleet.db"),
+            host: "garden".into(),
+            sha: "a".repeat(64),
+            log: log.clone(),
+            handlers: Arc::new(radio_link::handler::NoHandlers),
+            deliveries: Arc::new(Mutex::new(
+                radio_link::fleet_db::FleetDb::open(&path.join("fleet.db")).unwrap(),
+            )),
+            clients: None,
+            shared: Arc::default(),
+        };
+        let row = radio_link::fleet_db::LaterPersonal {
+            id: "b".repeat(64),
+            name: "orchard".into(),
+            direct_port: 7400,
+        };
+        config
+            .deliveries
+            .lock()
+            .unwrap()
+            .add_later_personal(&row.id, &row.name, row.direct_port)
+            .unwrap();
+        let mut links = NetworkLinks::default();
+        assert!(links.take_later(&row.id, &log).is_none());
+        links.sync_later(
+            std::slice::from_ref(&row),
+            &["127.0.0.1".parse().unwrap()],
+            true,
+            &config,
+        );
+        assert!(
+            fs::read_to_string(&log_path).unwrap().is_empty(),
+            "sync tried to restart the membership during leave"
+        );
+        links.finish_later_leave(&row.id);
+        links.sync_later(
+            std::slice::from_ref(&row),
+            &["127.0.0.1".parse().unwrap()],
+            true,
+            &config,
+        );
+        assert!(
+            fs::read_to_string(&log_path).unwrap().contains("link_off"),
+            "sync did not resume after leave cleanup"
+        );
+        drop(config);
+        fs::remove_dir_all(path).unwrap();
+    }
 }

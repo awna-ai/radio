@@ -1502,6 +1502,14 @@ impl Server {
         match request {
             Request::Join { code } => {
                 let code = radio_link::code::JoinCode::parse(&code)?;
+                if self
+                    .fleet_db()?
+                    .later_personals()?
+                    .iter()
+                    .any(|row| row.id == code.fleet)
+                {
+                    return Err("already in that personal network".into());
+                }
                 self.mark_membership(shared, false)?;
                 if self.fleet_db()?.fleet()?.is_some() {
                     return Err("already in a fleet".into());
@@ -1708,6 +1716,7 @@ impl Server {
                 });
             }
             Request::NetworkList {} => {
+                self.prune_removed_later()?;
                 return Ok(Response {
                     shared: Some(self.shared_computer()?),
                     networks: Some({
@@ -1721,8 +1730,8 @@ impl Server {
                             .map_or(0, |at| at + 1);
                         let additions = later
                             .into_iter()
-                            .map(|row| self.later_personal_info(&row))
-                            .collect::<Result<Vec<_>, _>>()?;
+                            .map(|row| self.later_personal_row(&row))
+                            .collect::<Vec<_>>();
                         infos.splice(at..at, additions);
                         infos
                     }),
@@ -1764,6 +1773,7 @@ impl Server {
                 shared: join_shared,
                 port,
             } => {
+                self.prune_removed_later()?;
                 shared = join_shared;
                 if let Ok(code) = radio_link::code::NetworkCode::parse(&code) {
                     if port.is_some() {
@@ -1772,9 +1782,6 @@ impl Server {
                     return self.join_scoped_network(code, shared, now);
                 }
                 let personal = radio_link::code::JoinCode::parse(&code)?;
-                if port.is_some() && !shared {
-                    return Err(LATER_PORT_ONLY.into());
-                }
                 if port.is_some()
                     && self.fleet_db.is_none()
                     && self.fleet_db_path.as_deref().is_none_or(|path| {
@@ -1782,6 +1789,17 @@ impl Server {
                             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
                     })
                 {
+                    return Err(LATER_PORT_ONLY.into());
+                }
+                if self
+                    .fleet_db()?
+                    .later_personals()?
+                    .iter()
+                    .any(|row| row.id == personal.fleet)
+                {
+                    return Err("already in that personal network".into());
+                }
+                if port.is_some() && !shared {
                     return Err(LATER_PORT_ONLY.into());
                 }
                 let first = self.fleet_db()?.fleet()?;
@@ -1901,6 +1919,7 @@ impl Server {
                 return self.network_relay_known(url, known, now);
             }
             Request::NetworkLeave { network } => {
+                self.prune_removed_later()?;
                 if self
                     .fleet_db()?
                     .later_personals()?
@@ -1930,6 +1949,7 @@ impl Server {
                 (Some(network), Request::Leave {})
             }
             Request::NetworkForget { network } => {
+                self.prune_removed_later()?;
                 radio_link::fleet_db::network_store_path(Path::new(""), &network)
                     .map_err(|_| "not a network")?;
                 if self
@@ -2182,6 +2202,74 @@ impl Server {
         Ok(())
     }
 
+    fn prune_removed_later(&mut self) -> Result<(), String> {
+        if self.fleet_db.is_none()
+            && self.fleet_db_path.as_deref().is_none_or(|path| {
+                fs::symlink_metadata(path).is_err_and(|error| {
+                    error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ENOTDIR)
+                })
+            })
+        {
+            return Ok(());
+        }
+        let rows = self.fleet_db()?.later_personals()?;
+        let mut removed = false;
+        for row in rows {
+            let gone = self
+                .network_store_reader(&row.id)
+                .and_then(|db| db.fleet().map_err(String::from))
+                .is_ok_and(|record| record.is_none_or(|record| record.body.id != row.id));
+            if !gone {
+                continue;
+            }
+            self.network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .stop_one(&row.id, &self.log);
+            self.fleet_db()?.remove_later_personal(&row.id)?;
+            removed = true;
+            self.log.event(
+                "network",
+                "later_removed",
+                &[("network", Field::Text(&row.id))],
+            );
+        }
+        if removed {
+            let networks = self.fleet_db()?.networks()?;
+            let later = self.fleet_db()?.later_personals()?;
+            remove_orphan_network_files(
+                self.link_dir.as_deref().ok_or("the link is not set up")?,
+                self.fleet_db_path
+                    .as_deref()
+                    .ok_or("the link is not set up")?,
+                &networks,
+                &later,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn later_personal_row(
+        &self,
+        row: &radio_link::fleet_db::LaterPersonal,
+    ) -> radio_client::NetworkInfo {
+        self.later_personal_info(row)
+            .unwrap_or_else(|_| radio_client::NetworkInfo {
+                id: row.id.clone(),
+                name: row.name.clone(),
+                scope: "personal".into(),
+                state: "member".into(),
+                work_together: false,
+                direct_port: Some(row.direct_port),
+                version: None,
+                founder: None,
+                admitters: None,
+                relays: None,
+                relay_weights: None,
+            })
+    }
+
     fn later_personal_info(
         &self,
         row: &radio_link::fleet_db::LaterPersonal,
@@ -2314,47 +2402,59 @@ impl Server {
             .find(|row| row.id == id)
             .ok_or("no such network")?;
         let info = self.later_personal_info(&row)?;
-        let (node, addrs) = {
+        let taken = {
             let mut links = self
                 .network_links
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            links.take_later(id, &self.log).ok_or("the link stopped")?
+            links.take_later(id, &self.log)
         };
-        let outcome = node.leave(now);
-        if let Err(error) = outcome
-            && error != radio_link::node::STILL_TELLING
-        {
-            self.network_links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert_later(id.to_owned(), node, addrs, &self.log);
-            return Err(error.into());
-        }
-        drop(node);
-        // A timed-out leave must not leave an index row whose background task
-        // can erase its fleet record. Dropping the node ends that task first.
-        let index = self
-            .fleet_db_path
-            .as_deref()
-            .ok_or("the link is not set up")?;
-        let mut db = radio_link::fleet_db::FleetDb::open_existing(index)?;
-        db.remove_later_personal(id)?;
-        let networks = db.networks()?;
-        let later = db.later_personals()?;
-        remove_orphan_network_files(
-            self.link_dir.as_deref().ok_or("the link is not set up")?,
-            index,
-            &networks,
-            &later,
-        )?;
-        let delivered = outcome
-            .map_err(|_| "left the personal network; delivery to peers was not confirmed")?;
-        Ok(Response {
-            network: Some(info),
-            delivered: Some(delivered as u64),
-            ..success()
-        })
+        let result = (|| {
+            let outcome = if let Some((node, addrs)) = taken {
+                let outcome = node.leave(now);
+                if let Err(error) = outcome
+                    && error != radio_link::node::STILL_TELLING
+                {
+                    self.network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert_later(id.to_owned(), node, addrs, &self.log);
+                    return Err(error.into());
+                }
+                drop(node);
+                outcome
+            } else {
+                Ok(0)
+            };
+            // A timed-out leave must not leave an index row whose background task
+            // can erase its fleet record. Dropping the node ends that task first.
+            let index = self
+                .fleet_db_path
+                .as_deref()
+                .ok_or("the link is not set up")?;
+            let mut db = radio_link::fleet_db::FleetDb::open_existing(index)?;
+            db.remove_later_personal(id)?;
+            let networks = db.networks()?;
+            let later = db.later_personals()?;
+            remove_orphan_network_files(
+                self.link_dir.as_deref().ok_or("the link is not set up")?,
+                index,
+                &networks,
+                &later,
+            )?;
+            let delivered = outcome
+                .map_err(|_| "left the personal network; delivery to peers was not confirmed")?;
+            Ok(Response {
+                network: Some(info),
+                delivered: Some(delivered as u64),
+                ..success()
+            })
+        })();
+        self.network_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .finish_later_leave(id);
+        result
     }
 
     fn join_scoped_network(
