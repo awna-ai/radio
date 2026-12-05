@@ -816,12 +816,7 @@ async fn serve_stream(
         let _ = send.reset(BAD_FRAME.into());
         return;
     }
-    let deadline = started
-        + match &request {
-            Request::App { .. } => gate.limits.frame + gate.limits.handler + gate.limits.frame,
-            Request::Room { .. } => gate.limits.frame * 3,
-            _ => gate.limits.frame,
-        };
+    let deadline = started + request_wait(&request, &gate.limits);
     let result = timeout_at(deadline, async {
         let from = connection.remote_id();
         match request {
@@ -1622,11 +1617,7 @@ impl Peer {
     }
 
     async fn request(&self, request: &Request) -> Result<Answer, &'static str> {
-        let wait = if matches!(request, Request::App { .. }) {
-            self.gate.limits.frame + self.gate.limits.handler + self.gate.limits.frame
-        } else {
-            self.gate.limits.frame
-        };
+        let wait = request_wait(request, &self.gate.limits);
         timeout(wait, async {
             let (mut send, mut recv) = self.connection.open_bi().await.map_err(|_| UNANSWERED)?;
             let result = async {
@@ -1644,6 +1635,15 @@ impl Peer {
         .await
         .map_err(|_| UNANSWERED)?
         .map_err(|_| UNANSWERED)
+    }
+}
+
+/// How long one request may take, the same on the serving and the asking side.
+fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
+    match request {
+        Request::App { .. } => limits.frame + limits.handler + limits.frame,
+        Request::Room { .. } => limits.frame * 3,
+        _ => limits.frame,
     }
 }
 
@@ -2152,6 +2152,29 @@ mod together_tests {
 #[cfg(test)]
 mod room_tests {
     use super::*;
+
+    #[test]
+    fn room_request_wait_matches_server_budget() {
+        let limits = Limits::default();
+        let room: Request = serde_json::from_value(serde_json::json!({
+            "type":"room", "post":{"room":"garden","id":"a".repeat(32),
+            "author_kind":"human","author":"wren","body":"hello","sent":0,"at":0}
+        }))
+        .unwrap();
+        assert_eq!(request_wait(&room, &limits), limits.frame * 3);
+        let app = Request::App {
+            to: String::new(),
+            app: String::new(),
+            body: String::new(),
+            id: String::new(),
+            sent: 0,
+        };
+        assert_eq!(
+            request_wait(&app, &limits),
+            limits.frame + limits.handler + limits.frame
+        );
+        assert_eq!(request_wait(&Request::Heartbeat {}, &limits), limits.frame);
+    }
 
     #[test]
     fn room_post_answers_keep_the_sequence_and_fixed_refusals() {
