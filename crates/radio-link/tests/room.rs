@@ -475,6 +475,8 @@ async fn the_room_client_rejects_other_answer_kinds() {
             frame::write(&mut send, &answer, CONTROL_CAP).await.unwrap();
             send.finish().unwrap();
         }
+        // Dropping the connection closes it and can discard the last answer before it is read.
+        connection
     });
     let peer = bounded(sender.dial(target.id(), &target.addrs()))
         .await
@@ -486,7 +488,7 @@ async fn the_room_client_rejects_other_answer_kinds() {
             Err(wire::BAD_REPLY)
         );
     }
-    bounded(responder).await.unwrap();
+    let _connection = bounded(responder).await.unwrap();
     bounded(target.close()).await;
     bounded(sender.close()).await;
 }
