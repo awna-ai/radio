@@ -55,6 +55,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::WorkTogether { record } => record.verify().is_ok(),
                 Request::Network { record } => record.verify().is_ok(),
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
+                Request::Room { post } => radio_link::wire::valid_room_post(&post),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
         }
@@ -64,6 +65,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
+                | Answer::Posted { .. }
                 | Answer::Ok => true,
             });
         }
@@ -152,7 +154,7 @@ mod tests {
         computer_record::{self, ComputerBody},
         fleet,
         membership::{self, JoinAnswer, RecordBody},
-        wire::{Answer, Hello, JoinRequest, Protocol, Request},
+        wire::{Answer, Hello, JoinRequest, Protocol, Request, RoomPost},
         work_together::{self, WorkTogetherBody},
     };
     use std::collections::BTreeMap;
@@ -199,6 +201,17 @@ mod tests {
             name: "garden".into(),
         }
     }
+    fn room_post() -> RoomPost {
+        RoomPost {
+            room: "lobby".into(),
+            id: "0123456789abcdef0123456789abcdef".into(),
+            author_kind: "person".into(),
+            author: "garden".into(),
+            body: "hello".into(),
+            sent: 1,
+            at: 1,
+        }
+    }
     fn framed(json: Vec<u8>) -> Vec<u8> {
         let mut bytes = (json.len() as u32).to_be_bytes().to_vec();
         bytes.extend(json);
@@ -218,7 +231,9 @@ mod tests {
                 key: node().public().to_string(),
             })
             .unwrap(),
+            serde_json::to_vec(&Request::Room { post: room_post() }).unwrap(),
             serde_json::to_vec(&Answer::Ok).unwrap(),
+            serde_json::to_vec(&Answer::Posted { seq: 1 }).unwrap(),
             serde_json::to_vec(&Answer::Computer { record: computer() }).unwrap(),
             serde_json::to_vec(&JoinRequest {
                 code: code().encode(),
@@ -244,6 +259,21 @@ mod tests {
             frame(&framed(
                 serde_json::to_vec(&Request::Fetch {
                     key: "garden".into(),
+                })
+                .unwrap()
+            )),
+            0
+        );
+    }
+    #[test]
+    fn a_room_post_with_a_bad_room_is_decoded_but_not_checked() {
+        assert_eq!(
+            frame(&framed(
+                serde_json::to_vec(&Request::Room {
+                    post: RoomPost {
+                        room: "a room".into(),
+                        ..room_post()
+                    },
                 })
                 .unwrap()
             )),

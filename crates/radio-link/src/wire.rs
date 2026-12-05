@@ -272,7 +272,7 @@ impl std::fmt::Debug for RoomPost {
     }
 }
 
-pub(crate) fn valid_room_post(post: &RoomPost) -> bool {
+pub fn valid_room_post(post: &RoomPost) -> bool {
     !post.room.is_empty()
         && post.room.len() <= 64
         && post
