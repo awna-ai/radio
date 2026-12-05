@@ -2766,7 +2766,8 @@ fn an_answering_daemon_is_kept_without_asking_disabled() {
 
 #[test]
 fn a_failed_disabled_query_starts_a_first_install() {
-    let f = Fixture::new();
+    // Two quiet answers use up the default 12 ms wait when a loaded machine oversleeps a 1 ms poll.
+    let f = Fixture::new().with_hello_wait(Duration::from_secs(2), Duration::from_millis(10));
     {
         let mut state = f.fake.state.lock().unwrap();
         state.disabled = Some(Err(ManagerError::Failed {
