@@ -75,7 +75,7 @@ An app installed on several of your computers talks to its own copy on each one 
 | **Send a message to its copy on another computer and get the answer back.** Radio hands it to the program the app installed there, says which computer it came from, and never reads it. | ✅ built |
 | **Tell its other copies about itself.** Each computer signs a short card that every one of your computers holds, and each app can add its own details to it. | ✅ built |
 | **Keep its other computers within reach,** so the next file or message goes straight out. | ✅ built |
-| **Work in the same rooms on every computer,** with the same history, posts and status lines, so agents on your laptop and your desktop, from the same app or different apps, share one conversation. Rooms in your personal network reach every one of your computers; a computer that is not a room's home keeps a 30-day copy. | ✅ built |
+| **Work in the same rooms on every computer,** with the same history, posts and status lines, so agents on your laptop and your desktop, from the same app or different apps, share one conversation. Rooms in your personal network reach every one of your computers; a computer that is not a room's home keeps the last 30 days of it, trimmed while Radio runs. | ✅ built |
 
 Both computers have to be on, and able to reach each other, for a file or a direct app message
 to go through. Those are not kept to resend, so the app tries again later. A room post or status edit
