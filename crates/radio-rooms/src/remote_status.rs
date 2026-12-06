@@ -19,9 +19,27 @@ pub enum StatusEdit {
 }
 
 impl RoomStore {
-    /// Checks the same ownership rule as a local status edit.
-    pub fn require_status_owner(&self, room: &str, key: &str, by: &Author) -> Result<(), String> {
-        require_owner(&self.conn, room, key, by)
+    /// Checks the local ownership rule against the room's live line, as a local edit would after
+    /// dropping expired lines; an expired line is no one's.
+    pub fn require_status_owner(
+        &self,
+        room: &str,
+        key: &str,
+        by: &Author,
+        now: f64,
+    ) -> Result<(), String> {
+        let by = clean_author(by)?;
+        let now = finite(now)?;
+        let live: bool = self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_status WHERE room = ?1 AND key = ?2 AND (expires_at IS NULL OR expires_at > ?3))")
+            .and_then(|mut stmt| stmt.query_row(params![room, key, now], |row| row.get(0)))
+            .map_err(|_| UNREADABLE)?;
+        if live {
+            require_owner(&self.conn, room, key, &by)
+        } else {
+            Ok(())
+        }
     }
 
     /// Applies a member's status change at its home and remembers retries.

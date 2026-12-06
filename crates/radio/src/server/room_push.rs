@@ -119,7 +119,10 @@ impl Pusher {
             &mut self.store,
             now,
             Instant::now,
-            |key, post| link.post(key, post),
+            |key, outgoing| match outgoing {
+                super::room_outbox::Outgoing::Post(post) => link.post(key, post).map(Some),
+                super::room_outbox::Outgoing::Status(edit) => link.status(key, edit),
+            },
             |key| link.connected(key),
         );
     }

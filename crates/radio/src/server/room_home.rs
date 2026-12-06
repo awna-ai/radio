@@ -1,9 +1,9 @@
 use radio_link::{
     fleet_db::FleetDb,
-    room::{Incoming, RoomHome},
+    room::{Incoming, IncomingStatus, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
 };
-use radio_rooms::{Author, MESSAGE_INVALID, POST_REUSED, RoomStore};
+use radio_rooms::{Author, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit};
 use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc::SyncSender},
@@ -32,22 +32,36 @@ impl Home {
     }
 }
 
+impl Home {
+    /// The personal network a member's room write arrived on, when this computer holds rooms in it.
+    fn network(&self, arrived_on: &str) -> Result<String, &'static str> {
+        let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
+        if fleet.shared_computer().map_err(|_| ROOM_STORE)? {
+            return Err(NO_ROOM);
+        }
+        let row = fleet
+            .personal_network()
+            .map_err(|_| ROOM_STORE)?
+            .ok_or(NO_ROOM)?;
+        if row.state != "member" || arrived_on != row.id {
+            return Err(NO_ROOM);
+        }
+        Ok(row.id)
+    }
+
+    fn woken<T>(&self, result: Result<T, &'static str>) -> Result<T, &'static str> {
+        if result.is_ok()
+            && let Some(wake) = &self.wake
+        {
+            let _ = wake.try_send(());
+        }
+        result
+    }
+}
+
 impl RoomHome for Home {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
-        let network = {
-            let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
-            if fleet.shared_computer().map_err(|_| ROOM_STORE)? {
-                return Err(NO_ROOM);
-            }
-            let row = fleet
-                .personal_network()
-                .map_err(|_| ROOM_STORE)?
-                .ok_or(NO_ROOM)?;
-            if row.state != "member" || incoming.network != row.id {
-                return Err(NO_ROOM);
-            }
-            row.id
-        };
+        let network = self.network(incoming.network)?;
         let post = incoming.post;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
@@ -73,11 +87,52 @@ impl RoomHome for Home {
                 | "not a time" => BAD_POST,
                 _ => ROOM_STORE,
             });
-        if result.is_ok()
-            && let Some(wake) = &self.wake
-        {
-            let _ = wake.try_send(());
-        }
-        result
+        self.woken(result)
+    }
+
+    fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
+        let network = self.network(incoming.network)?;
+        let edit = incoming.edit;
+        let author = Author::member(&edit.author_kind, &edit.author);
+        let change = match &edit.line {
+            Some(line) => StatusEdit::Set {
+                key: edit.key.clone(),
+                line: line.clone(),
+                expires_at: edit.expires.map(|at| at as f64 / 1000.0),
+            },
+            None => StatusEdit::Clear {
+                key: edit.key.clone(),
+            },
+        };
+        let now = super::now().map_err(|_| ROOM_STORE)?;
+        let result = self
+            .store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .status_from_member(
+                &edit.room,
+                &network,
+                &self.host,
+                &incoming.from.to_string(),
+                &edit.id,
+                incoming.from_name,
+                &author,
+                change,
+                now,
+            )
+            .map_err(|error| match error.as_str() {
+                "no such room" => NO_ROOM,
+                OWNED
+                | POST_REUSED
+                | "the room has too much status"
+                | "not a status key"
+                | "the status line is empty or too long"
+                | "the expiry is not in the future"
+                | "not a name"
+                | "not a member kind"
+                | "not a time" => BAD_POST,
+                _ => ROOM_STORE,
+            });
+        self.woken(result)
     }
 }

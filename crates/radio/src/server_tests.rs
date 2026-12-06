@@ -11428,7 +11428,7 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
         }
         assert_eq!(
             server.dispatch(value).unwrap_err(),
-            if op == "post" {
+            if matches!(op, "post" | "status_set" | "status_clear") {
                 SHARED_NO_MEMBERS
             } else {
                 "the room is homed on another computer"

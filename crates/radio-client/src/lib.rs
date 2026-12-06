@@ -10,7 +10,7 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 30;
+pub const PROTOCOL_MINOR: u32 = 31;
 
 /// The ops major 1, minor 30 serves, in this order.
 pub const OPS: &[&str] = &[
@@ -733,13 +733,28 @@ pub struct Message {
     pub delivered_at: Option<f64>,
 }
 
-/// A cached room's post while it waits for the home's numbered message.
+fn post_kind() -> String {
+    "post".into()
+}
+
+/// A cached room's post or status edit while it waits for the home's numbered message.
 /// Show a waiting post as "sent, not delivered yet". Once `seq` is set, show it as
 /// delivered: the numbered message arrives with the next push. When `unreachable`
 /// is true, show "room unreachable" instead.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutboxPost {
+    /// `post`, `status_set` or `status_clear`; an older daemon that omits it means `post`.
+    /// A waiting status edit shows as "sent, not delivered yet" too; once the home numbers it,
+    /// the line arrives with the next push.
+    #[serde(default = "post_kind")]
+    pub kind: String,
+    /// The status key of a status edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// When a queued status line expires, in seconds since the Unix epoch, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<f64>,
     /// The stable retry id of this post, 32 lowercase hex characters.
     pub post_id: String,
     /// The computer where the post was queued.
@@ -915,12 +930,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 30);
+        assert_eq!(PROTOCOL_MINOR, 31);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 30);
+        assert_eq!(PROTOCOL_MINOR, 31);
         assert_eq!(
             &OPS[39..],
             &[
@@ -1001,7 +1016,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 30);
+        assert_eq!(PROTOCOL_MINOR, 31);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1038,7 +1053,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 30);
+        assert_eq!(PROTOCOL_MINOR, 31);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1066,7 +1081,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 30);
+        assert_eq!(PROTOCOL_MINOR, 31);
         assert_eq!(
             &OPS[20..23],
             &[

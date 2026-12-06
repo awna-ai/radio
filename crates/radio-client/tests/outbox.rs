@@ -17,7 +17,7 @@ fn cached_read_outbox_round_trips_all_states() {
         (Some(3), Some(2.0), false),
         (None, None, true),
     ] {
-        posts.push(json!({"post_id":"b".repeat(32),"author_host":"birch","author":{"kind":"human","name":"member"},"body":"Ready","sent_at":1.0,"seq":seq,"delivered_at":delivered_at,"unreachable":unreachable}));
+        posts.push(json!({"kind":"post","post_id":"b".repeat(32),"author_host":"birch","author":{"kind":"human","name":"member"},"body":"Ready","sent_at":1.0,"seq":seq,"delivered_at":delivered_at,"unreachable":unreachable}));
     }
     let value = json!({"ok":true,"outbox":posts});
     let response: Response = serde_json::from_value(value.clone()).unwrap();
@@ -74,4 +74,12 @@ fn status_outbox_fields_round_trip_and_refuse_unknown_fields() {
         value["extra"] = json!(true);
         assert!(serde_json::from_value::<radio_client::OutboxPost>(value).is_err());
     }
+}
+
+#[test]
+fn an_outbox_entry_without_a_kind_is_a_post() {
+    let post = json!({"post_id":"e".repeat(32),"author_host":"birch","author":{"kind":"human","name":"member"},"body":"Ready","sent_at":1.0,"seq":null,"delivered_at":null,"unreachable":false});
+    let parsed: radio_client::OutboxPost = serde_json::from_value(post).unwrap();
+    assert_eq!(parsed.kind, "post");
+    assert_eq!(parsed.key, None);
 }

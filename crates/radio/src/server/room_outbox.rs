@@ -1,8 +1,8 @@
 use radio_link::{
     EndpointId,
-    wire::{BAD_POST, NO_ROOM, RoomPost, valid_room_post},
+    wire::{BAD_POST, NO_ROOM, RoomPost, RoomStatusEdit, valid_room_post, valid_room_status_edit},
 };
-use radio_rooms::RoomStore;
+use radio_rooms::{QueuedKind, RoomStore};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -13,6 +13,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// The most posts one home is sent in a cycle; each home is read on its own, so a full queue to
 /// one home never hides another home's posts.
 const PER_HOME: usize = 100;
+
+/// One queued write on its way to the room's home.
+pub(super) enum Outgoing<'a> {
+    Post(&'a RoomPost),
+    Status(&'a RoomStatusEdit),
+}
 
 #[derive(Default)]
 pub(super) struct Outbox {
@@ -28,7 +34,7 @@ impl Outbox {
         store: &mut RoomStore,
         now: f64,
         mut clock: impl FnMut() -> Instant,
-        mut send: impl FnMut(EndpointId, &RoomPost) -> Result<u64, &'static str>,
+        mut send: impl FnMut(EndpointId, Outgoing<'_>) -> Result<Option<u64>, &'static str>,
         mut connected: impl FnMut(&EndpointId) -> bool,
     ) -> Result<(), String> {
         let started = clock();
@@ -63,32 +69,62 @@ impl Outbox {
                     store.refuse_queued(&row.post_id, at)?;
                     continue;
                 }
-                let post = RoomPost {
-                    room: row.room,
-                    id: row.post_id,
-                    author_kind: row.author.kind,
-                    author: row.author.name,
-                    body: row.body,
-                    // A clock stepped back after queueing must not send a time the home calls the future.
-                    sent: (row.queued_at.min(at) * 1000.0) as u64,
-                    at: (at * 1000.0) as u64,
+                let post_id = row.post_id.clone();
+                // A clock stepped back after queueing must not send a time the home calls the future.
+                let sent = (row.queued_at.min(at) * 1000.0) as u64;
+                let attempt = (at * 1000.0) as u64;
+                let answer = if row.kind == QueuedKind::Post {
+                    let post = RoomPost {
+                        room: row.room,
+                        id: row.post_id,
+                        author_kind: row.author.kind,
+                        author: row.author.name,
+                        body: row.body,
+                        sent,
+                        at: attempt,
+                    };
+                    if !valid_room_post(&post) {
+                        store.refuse_queued(&post_id, at)?;
+                        continue;
+                    }
+                    send(key, Outgoing::Post(&post))
+                } else {
+                    let set = row.kind == QueuedKind::StatusSet;
+                    let edit = RoomStatusEdit {
+                        room: row.room,
+                        id: row.post_id,
+                        author_kind: row.author.kind,
+                        author: row.author.name,
+                        key: row.status_key.unwrap_or_default(),
+                        line: set.then_some(row.body),
+                        expires: row
+                            .expires_at
+                            .filter(|_| set)
+                            .map(|expires| (expires * 1000.0) as u64),
+                        sent,
+                        at: attempt,
+                    };
+                    if !valid_room_status_edit(&edit) {
+                        store.refuse_queued(&post_id, at)?;
+                        continue;
+                    }
+                    send(key, Outgoing::Status(&edit))
                 };
-                if !valid_room_post(&post) {
-                    store.refuse_queued(&post.id, at)?;
-                    continue;
-                }
-                let answer = send(key, &post);
                 let answered = clock();
                 let answered_at = now + answered.saturating_duration_since(started).as_secs_f64();
                 match answer {
-                    Ok(seq) if i64::try_from(seq).is_err() => {
-                        store.refuse_queued(&post.id, answered_at)?
+                    Ok(Some(seq)) if i64::try_from(seq).is_err() => {
+                        store.refuse_queued(&post_id, answered_at)?
                     }
-                    Ok(seq) => {
-                        store.delivered(&post.id, seq, answered_at)?;
+                    Ok(Some(seq)) => {
+                        store.delivered(&post_id, seq, answered_at)?;
                         self.failures.remove(&key);
                     }
-                    Err(BAD_POST | NO_ROOM) => store.refuse_queued(&post.id, answered_at)?,
+                    Ok(None) => {
+                        store.applied(&post_id)?;
+                        self.failures.remove(&key);
+                    }
+                    Err(BAD_POST | NO_ROOM) => store.refuse_queued(&post_id, answered_at)?,
                     Err(_) => {
                         let delay = self.failures.get(&key).map_or(FIRST_BACKOFF, |failure| {
                             (failure.delay * 2).min(MAX_BACKOFF)
@@ -173,6 +209,15 @@ mod tests {
             )
             .unwrap();
     }
+    /// Adapts a post-only sender; a status edit reaching it fails the test.
+    fn posts(
+        mut send: impl FnMut(EndpointId, &RoomPost) -> Result<u64, &'static str>,
+    ) -> impl FnMut(EndpointId, Outgoing<'_>) -> Result<Option<u64>, &'static str> {
+        move |key, outgoing| match outgoing {
+            Outgoing::Post(post) => send(key, post).map(Some),
+            Outgoing::Status(_) => panic!("only posts were queued"),
+        }
+    }
     fn frozen() -> impl FnMut() -> Instant {
         let at = Instant::now();
         move || at
@@ -192,11 +237,11 @@ mod tests {
                 &mut store,
                 NOW,
                 || clock.get(),
-                |_, _| {
+                posts(|_, _| {
                     sent += 1;
                     clock.set(start + Duration::from_secs(2));
                     Ok(10 + sent)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -223,10 +268,10 @@ mod tests {
                 &mut store,
                 NOW,
                 || clock.get(),
-                |_, _| {
+                posts(|_, _| {
                     clock.set(start + Duration::from_secs(45));
                     Err("temporary failure")
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -251,11 +296,11 @@ mod tests {
                 &mut store,
                 NOW,
                 || clock.get(),
-                |_, post| {
+                posts(|_, post| {
                     attempts.push((post.sent, post.at));
                     clock.set(start + Duration::from_secs(180));
                     Ok(10 + attempts.len() as u64)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -281,12 +326,12 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |to, post| {
+                posts(|to, post| {
                     assert_eq!(to, key());
                     assert_eq!(post.at, (NOW * 1000.0) as u64);
                     sent.push((post.id.clone(), post.sent));
                     Ok(10 + sent.len() as u64)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -322,10 +367,10 @@ mod tests {
                 &mut store,
                 NOW,
                 || clock,
-                |_, post| {
+                posts(|_, post| {
                     sent.push(post.id.clone());
                     Err("the computer did not answer")
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -339,7 +384,7 @@ mod tests {
                 &mut store,
                 NOW + 1.0,
                 || clock + Duration::from_secs(1),
-                |_, _| panic!("backoff must hold"),
+                posts(|_, _| panic!("backoff must hold")),
                 |_| false,
             )
             .unwrap();
@@ -348,10 +393,10 @@ mod tests {
                 &mut store,
                 NOW + 2.0,
                 || clock + Duration::from_secs(2),
-                |_, post| {
+                posts(|_, post| {
                     sent.push(post.id.clone());
                     Ok(10 + sent.len() as u64)
-                },
+                }),
                 |_| true,
             )
             .unwrap();
@@ -378,14 +423,14 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, post| {
+                posts(|_, post| {
                     sent.push(post.id.clone());
                     if sent.len() == 1 {
                         Err(BAD_POST)
                     } else {
                         Ok(3)
                     }
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -402,7 +447,7 @@ mod tests {
                 &mut store,
                 NOW + 1.0,
                 frozen(),
-                |_, _| panic!("a refused post must not be retried"),
+                posts(|_, _| panic!("a refused post must not be retried")),
                 |_| true,
             )
             .unwrap();
@@ -451,14 +496,14 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |to, _| {
+                posts(|to, _| {
                     reached.push(to);
                     if to == other {
                         Ok(1)
                     } else {
                         Err("the link stopped")
                     }
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -479,7 +524,7 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, _| Ok(answers.next().unwrap()),
+                posts(|_, _| Ok(answers.next().unwrap())),
                 |_| false,
             )
             .expect("one bad answer must not stop the step");
@@ -510,10 +555,10 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, post| {
+                posts(|_, post| {
                     sent.push(post.id.clone());
                     Ok(3)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -535,10 +580,10 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, post| {
+                posts(|_, post| {
                     times.push((post.sent, post.at));
                     Ok(3)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -554,7 +599,7 @@ mod tests {
             .execute("DELETE FROM room_cache", [])
             .unwrap();
         Outbox::default()
-            .step(&mut store, NOW, frozen(), |_, _| Ok(3), |_| false)
+            .step(&mut store, NOW, frozen(), posts(|_, _| Ok(3)), |_| false)
             .unwrap();
         assert!(
             store.outbox("garden").unwrap().is_empty(),
@@ -567,7 +612,13 @@ mod tests {
         let mut store = files.store();
         queue(&mut store, 1, NOW);
         Outbox::default()
-            .step(&mut store, NOW, frozen(), |_, _| Err(NO_ROOM), |_| false)
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                posts(|_, _| Err(NO_ROOM)),
+                |_| false,
+            )
             .unwrap();
         assert_eq!(
             store.outbox("garden").unwrap()[0].failed_at,
@@ -591,7 +642,7 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, _| panic!("an invalid key must not be dialed"),
+                posts(|_, _| panic!("an invalid key must not be dialed")),
                 |_| false,
             )
             .unwrap();
@@ -632,10 +683,10 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, _| {
+                posts(|_, _| {
                     sent += 1;
                     Ok(10 + sent)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -686,10 +737,10 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |key, _| {
+                posts(|key, _| {
                     sent.push(key);
                     Ok(10 + sent.len() as u64)
-                },
+                }),
                 |_| false,
             )
             .unwrap();
@@ -719,7 +770,7 @@ mod tests {
                     &mut store,
                     NOW,
                     || clock + Duration::from_secs(elapsed),
-                    |_, _| Err("temporary failure"),
+                    posts(|_, _| Err("temporary failure")),
                     |_| false,
                 )
                 .unwrap();
@@ -736,7 +787,7 @@ mod tests {
                 &mut store,
                 NOW,
                 || clock + Duration::from_secs(elapsed),
-                |_, _| Ok(2),
+                posts(|_, _| Ok(2)),
                 |_| false,
             )
             .unwrap();
@@ -755,7 +806,7 @@ mod tests {
                 &mut store,
                 NOW,
                 frozen(),
-                |_, _| panic!("expired posts must not be sent"),
+                posts(|_, _| panic!("expired posts must not be sent")),
                 |_| false,
             )
             .unwrap();
@@ -764,5 +815,132 @@ mod tests {
             Some(NOW),
             "the worker must expire posts before sending"
         );
+    }
+
+    fn queue_status(store: &mut RoomStore, id: u32, line: Option<&str>) {
+        let by = Author::member("helper", "member");
+        let post_id = format!("{id:032x}");
+        match line {
+            Some(line) => store.queue_status_set(
+                "garden",
+                "member",
+                &by,
+                "work",
+                line,
+                Some(NOW + 600.0),
+                &post_id,
+                NOW,
+            ),
+            None => store.queue_status_clear("garden", "member", &by, "work", &post_id, NOW),
+        }
+        .unwrap();
+    }
+
+    #[test]
+    fn status_edits_share_the_post_queue_and_an_eventless_answer_removes_them() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue_status(&mut store, 1, Some("Ready"));
+        queue(&mut store, 2, NOW);
+        queue_status(&mut store, 3, None);
+        let mut sent = vec![];
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |to, outgoing| {
+                    assert_eq!(to, key());
+                    match outgoing {
+                        Outgoing::Post(post) => {
+                            sent.push(format!("post {}", post.id));
+                            Ok(Some(5))
+                        }
+                        Outgoing::Status(edit) => {
+                            assert_eq!(edit.key, "work");
+                            assert_eq!(edit.author, "member");
+                            sent.push(format!(
+                                "status {} {:?} {:?}",
+                                edit.id, edit.line, edit.expires
+                            ));
+                            Ok(edit.line.as_ref().map(|_| 4))
+                        }
+                    }
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(
+            sent,
+            [
+                format!(
+                    "status {:032x} Some(\"Ready\") Some({})",
+                    1,
+                    ((NOW + 600.0) * 1000.0) as u64
+                ),
+                format!("post {:032x}", 2),
+                format!("status {:032x} None None", 3),
+            ],
+            "every kind goes to the home in queue order, with its own shape"
+        );
+        let left: Vec<_> = store
+            .outbox("garden")
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.post_id, row.seq))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                (format!("{:032x}", 1), Some(4)),
+                (format!("{:032x}", 2), Some(5))
+            ],
+            "numbered edits wait for the push; a clear with no event is gone"
+        );
+    }
+
+    #[test]
+    fn a_failed_status_edit_holds_the_post_behind_it_and_a_refused_one_does_not() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue_status(&mut store, 1, Some("Ready"));
+        queue(&mut store, 2, NOW);
+        let mut outbox = Outbox::default();
+        let mut posts = 0;
+        outbox
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, outgoing| match outgoing {
+                    Outgoing::Status(_) => Err("temporary failure"),
+                    Outgoing::Post(_) => {
+                        posts += 1;
+                        Ok(Some(5))
+                    }
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(posts, 0, "a later post must wait behind a failed edit");
+        outbox
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, outgoing| match outgoing {
+                    Outgoing::Status(_) => Err(BAD_POST),
+                    Outgoing::Post(_) => {
+                        posts += 1;
+                        Ok(Some(5))
+                    }
+                },
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(posts, 1, "a refused edit must not hold the post behind it");
+        let rows = store.outbox("garden").unwrap();
+        assert!(rows[0].failed_at.is_some(), "a refused edit is unreachable");
+        assert_eq!(rows[1].seq, Some(5));
     }
 }

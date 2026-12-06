@@ -71,7 +71,7 @@ fn member_status_edits_enforce_ownership_and_remember_numbered_and_empty_retries
         assert_eq!(store.tail("room", 10).unwrap().len(), 1);
     }
     assert_eq!(
-        store.require_status_owner("room", "work", &other),
+        store.require_status_owner("room", "work", &other, NOW),
         Err(OWNED.into())
     );
     assert_eq!(

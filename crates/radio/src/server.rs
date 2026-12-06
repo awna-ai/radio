@@ -734,7 +734,10 @@ impl Server {
                 Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
             );
         if let Some((room, true)) = existing_room_write
-            && !matches!(&request, Request::Post { .. })
+            && !matches!(
+                &request,
+                Request::Post { .. } | Request::StatusSet { .. } | Request::StatusClear { .. }
+            )
             && self.store.is_cached(room)?
         {
             return Err(radio_rooms::HOMED_ELSEWHERE.into());
@@ -1252,6 +1255,9 @@ impl Server {
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
+                            kind: row.kind.word().into(),
+                            key: row.status_key,
+                            expires_at: row.expires_at,
                             post_id: row.post_id,
                             author_host: row.author_host,
                             author: member(row.author),
@@ -1319,16 +1325,7 @@ impl Server {
                 let author = self.member(author)?;
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
                 if networks && self.store.is_cached(&room)? {
-                    let row = self.store.room(&room)?.ok_or("no such room")?;
-                    self.require_room_network(&row.network)?;
-                    let mut random = [0; 16];
-                    getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
-                    let post_id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-                    // The home's link counts a name in bytes; refuse here what it would refuse, so
-                    // one post never holds the queue behind it.
-                    if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {
-                        return Err(NOT_A_NAME.into());
-                    }
+                    let post_id = self.queued_write(&room, &author)?;
                     self.store
                         .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
                     response.post_id = Some(post_id);
@@ -1353,11 +1350,21 @@ impl Server {
                 radio_rooms::validate_status_set(
                     &key, &line, &self.host, &author, expires_at, now,
                 )?;
-                self.require_writable_room(&room, networks)?;
-                let seq = self.store.set_status_visible(
-                    &room, &key, &line, &self.host, &author, expires_at, now, networks,
-                )?;
-                response.seq = Some(seq);
+                if networks && self.store.is_cached(&room)? {
+                    self.store.require_status_owner(&room, &key, &author, now)?;
+                    let post_id = self.queued_write(&room, &author)?;
+                    self.store.queue_status_set(
+                        &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
+                    )?;
+                    response.post_id = Some(post_id);
+                    response.queued = Some(true);
+                } else {
+                    self.require_writable_room(&room, networks)?;
+                    let seq = self.store.set_status_visible(
+                        &room, &key, &line, &self.host, &author, expires_at, now, networks,
+                    )?;
+                    response.seq = Some(seq);
+                }
             }
             Request::DeliberationConvene {
                 room,
@@ -1454,12 +1461,21 @@ impl Server {
             } => {
                 let author = self.member(author)?;
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
-                self.require_writable_room(&room, networks)?;
-                let seq = self
-                    .store
-                    .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
-                response.removed = Some(seq.is_some());
-                response.seq = seq;
+                if networks && self.store.is_cached(&room)? {
+                    self.store.require_status_owner(&room, &key, &author, now)?;
+                    let post_id = self.queued_write(&room, &author)?;
+                    self.store
+                        .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
+                    response.post_id = Some(post_id);
+                    response.queued = Some(true);
+                } else {
+                    self.require_writable_room(&room, networks)?;
+                    let seq = self
+                        .store
+                        .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
+                    response.removed = Some(seq.is_some());
+                    response.seq = seq;
+                }
             }
         }
         if room_write {
@@ -2307,6 +2323,20 @@ impl Server {
             .filter(|row| networks || row.network == "local")
             .ok_or_else(|| "no such room".to_owned())
             .map(|_| ())
+    }
+
+    /// The checks every write queued for a cached room's home shares, and its fresh retry id.
+    fn queued_write(&mut self, room: &str, author: &radio_rooms::Author) -> Result<String, String> {
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        self.require_room_network(&row.network)?;
+        // The home's link counts a name in bytes; refuse here what it would refuse, so one
+        // write never holds the queue behind it.
+        if radio_rooms::clean_author(author)?.name.len() > NAME_MAX_BYTES {
+            return Err(NOT_A_NAME.into());
+        }
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
+        Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
