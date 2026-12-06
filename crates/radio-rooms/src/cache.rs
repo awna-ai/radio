@@ -73,7 +73,12 @@ impl RoomStore {
                 u64::try_from(through).map_err(|_| UNREADABLE)?
             }
             Some(_) => return Err(ROOM_HELD.into()),
-            None => 0,
+            None => {
+                tx.prepare_cached("DELETE FROM outbox WHERE room = ?1")
+                    .and_then(|mut stmt| stmt.execute([&push.room]))
+                    .map_err(|_| UNWRITABLE)?;
+                0
+            }
         };
         if push.after != held && !(held == 0 && push.from_start) {
             return Ok(held);
@@ -155,6 +160,7 @@ impl RoomStore {
         }
         tx.prepare_cached("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET through = excluded.through, cached_at = excluded.cached_at")
             .and_then(|mut stmt| stmt.execute(params![push.room, home_key, through as i64, now])).map_err(|_| UNWRITABLE)?;
+        super::outbox::remove_cached(&tx)?;
         prune(&tx, now)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(through)

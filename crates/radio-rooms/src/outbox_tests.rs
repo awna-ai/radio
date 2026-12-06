@@ -1,0 +1,420 @@
+use super::*;
+use crate::store::tests::Store;
+
+const NOW: f64 = 4_000_000.0;
+const NETWORK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+fn key() -> String {
+    "a".repeat(64)
+}
+fn id(n: usize) -> String {
+    format!("{n:032x}")
+}
+fn cache(store: &mut RoomStore, room: &str, home_key: &str) {
+    store
+        .cache_push(
+            NETWORK,
+            "home",
+            home_key,
+            &CachedPush {
+                room: room.into(),
+                title: "Room".into(),
+                created: NOW,
+                after: 0,
+                from_start: true,
+                messages: vec![Message {
+                    seq: 1,
+                    kind: MessageKind::Post,
+                    author_host: "home".into(),
+                    author: Author::human("member"),
+                    body: "First".into(),
+                    sent_at: NOW,
+                    delivered_at: None,
+                }],
+                status: vec![],
+            },
+            NOW,
+        )
+        .unwrap();
+}
+fn queue(store: &mut RoomStore, room: &str, n: usize, now: f64) -> Result<(), String> {
+    store.queue_post(
+        room,
+        "member-computer",
+        &Author::human("member"),
+        "A post\0",
+        &id(n),
+        now,
+    )
+}
+
+#[test]
+fn outbox_migration_keeps_legacy_waiting_post() {
+    let fixture = Store::new("outbox-migration");
+    fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+    let conn = Connection::open(fixture.path()).unwrap();
+    for version in 0..8 {
+        conn.execute_batch(&migration_sql(version)).unwrap();
+    }
+    conn.execute_batch("INSERT INTO schema_version VALUES (8); INSERT INTO outbox VALUES (7, 'old-room', 'home', 'human', 'member', 'Kept', 2.0);").unwrap();
+    drop(conn);
+    let store = fixture.open();
+    let row = store
+        .conn
+        .prepare_cached("SELECT post_id, seq, delivered_at, failed_at FROM outbox WHERE id = 7")
+        .and_then(|mut stmt| {
+            stmt.query_row([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                ))
+            })
+        });
+    assert!(
+        row.is_ok(),
+        "migration must retain legacy rows with delivery fields"
+    );
+    let (post_id, seq, delivered_at, failed_at) = row.unwrap();
+    assert_eq!(post_id.len(), 32);
+    assert!(
+        post_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!((seq, delivered_at, failed_at), (None, None, None));
+}
+
+#[test]
+fn queue_post_cleans_and_requires_cached_room() {
+    let fixture = Store::new("outbox-queue");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    assert_eq!(
+        queue(&mut store, "room", 1, NOW),
+        Ok(()),
+        "a cached post must queue"
+    );
+    let rows = store.outbox("room").unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(
+        (
+            &row.post_id,
+            row.home.as_str(),
+            row.home_key.as_str(),
+            row.body.as_str(),
+            row.author_host.as_str()
+        ),
+        (&id(1), "home", key().as_str(), "A post", "member-computer")
+    );
+    assert_eq!(
+        (row.seq, row.delivered_at, row.failed_at),
+        (None, None, None)
+    );
+    assert_eq!(row.author, Author::human("member"));
+    assert_eq!(row.queued_at, NOW);
+    store
+        .create_room("local-room", "member", "Room", NOW, "local")
+        .unwrap();
+    for room in ["local-room", "missing"] {
+        assert_eq!(queue(&mut store, room, 2, NOW), Err("no such room".into()));
+        assert!(store.outbox(room).unwrap().is_empty());
+    }
+    for (by, body) in [
+        (Author::human("member"), "\0"),
+        (Author::member("BAD", "member"), "text"),
+    ] {
+        assert!(
+            store
+                .queue_post("room", "member-computer", &by, body, &id(3), NOW)
+                .is_err()
+        );
+    }
+    assert_eq!(store.outbox("room").unwrap().len(), 1);
+}
+
+#[test]
+fn waiting_posts_keep_queue_order_and_bound_home_key() {
+    let fixture = Store::new("outbox-order");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    for n in [3, 1, 2] {
+        queue(&mut store, "room", n, NOW).unwrap();
+    }
+    let rows = store.waiting(2).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.post_id.clone()).collect::<Vec<_>>(),
+        [id(3), id(1)],
+        "waiting must preserve insertion order and limit"
+    );
+    assert!(rows.iter().all(|r| r.home_key == key()));
+    assert!(store.waiting(0).unwrap().is_empty());
+}
+
+#[test]
+fn delivered_posts_remain_until_cache_reaches_their_number() {
+    let fixture = Store::new("outbox-delivered");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW).unwrap();
+    store.delivered(&id(1), 2, NOW + 1.0).unwrap();
+    let row = store.outbox("room").unwrap().remove(0);
+    assert_eq!(
+        (row.seq, row.delivered_at),
+        (Some(2), Some(NOW + 1.0)),
+        "delivery must record the home's number and time"
+    );
+    assert!(store.waiting(10).unwrap().is_empty());
+    store.delivered(&id(1), 3, NOW + 2.0).unwrap();
+    assert_eq!(store.outbox("room").unwrap()[0].seq, Some(2));
+    let push = CachedPush {
+        room: "room".into(),
+        title: "Room".into(),
+        created: NOW,
+        after: 1,
+        from_start: false,
+        messages: vec![Message {
+            seq: 2,
+            kind: MessageKind::Post,
+            author_host: "member-computer".into(),
+            author: Author::human("member"),
+            body: "A post".into(),
+            sent_at: NOW,
+            delivered_at: Some(NOW + 1.0),
+        }],
+        status: vec![],
+    };
+    store
+        .cache_push(NETWORK, "home", &key(), &push, NOW + 2.0)
+        .unwrap();
+    assert!(
+        store.outbox("room").unwrap().is_empty(),
+        "a pushed number must replace the outbox row atomically"
+    );
+    queue(&mut store, "room", 2, NOW + 2.0).unwrap();
+    store.delivered(&id(2), 1, NOW + 3.0).unwrap();
+    assert!(
+        store.outbox("room").unwrap().is_empty(),
+        "an already cached number must be removed immediately"
+    );
+}
+
+#[test]
+fn waiting_posts_expire_after_twenty_four_hours() {
+    let fixture = Store::new("outbox-expire");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW - 86401.0).unwrap();
+    queue(&mut store, "room", 2, NOW - 86399.0).unwrap();
+    assert_eq!(
+        store.expire_outbox(NOW),
+        Ok(1),
+        "one post older than twenty four hours must expire"
+    );
+    let rows = store.outbox("room").unwrap();
+    assert_eq!(rows[0].failed_at, Some(NOW));
+    assert_eq!(rows[1].failed_at, None);
+    assert_eq!(
+        store
+            .waiting(10)
+            .unwrap()
+            .iter()
+            .map(|r| r.post_id.clone())
+            .collect::<Vec<_>>(),
+        [id(2)]
+    );
+    assert!(store.expire_outbox(f64::NAN).is_err());
+}
+
+#[test]
+fn refused_posts_are_retained_then_removed_with_abandoned_rooms() {
+    let fixture = Store::new("outbox-refuse");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW).unwrap();
+    store.refuse_queued(&id(1), NOW + 1.0).unwrap();
+    assert_eq!(
+        store.outbox("room").unwrap()[0].failed_at,
+        Some(NOW + 1.0),
+        "a refusal must make the row unreachable"
+    );
+    store.refuse_queued(&id(1), NOW + 2.0).unwrap();
+    store.delivered(&id(1), 2, NOW + 2.0).unwrap();
+    assert_eq!(store.outbox("room").unwrap()[0].seq, None);
+    assert!(store.waiting(10).unwrap().is_empty());
+    assert_eq!(
+        store.expire_outbox(NOW + 1.0 + super::super::cache::CACHE_AGE),
+        Ok(0)
+    );
+    assert_eq!(
+        store.expire_outbox(NOW + 2.0 + super::super::cache::CACHE_AGE),
+        Ok(1)
+    );
+    assert!(store.outbox("room").unwrap().is_empty());
+    queue(&mut store, "room", 2, NOW).unwrap();
+    store
+        .conn
+        .execute("DELETE FROM room_cache WHERE room = 'room'", [])
+        .unwrap();
+    assert_eq!(store.expire_outbox(NOW), Ok(1));
+    assert!(store.outbox("room").unwrap().is_empty());
+}
+
+#[test]
+fn queue_limit_counts_only_waiting_posts_for_the_bound_home() {
+    let fixture = Store::new("outbox-limit");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    cache(&mut store, "same-home", &key());
+    cache(&mut store, "other-home", &"c".repeat(64));
+    for n in 1..=1000 {
+        queue(&mut store, "room", n, NOW).unwrap();
+    }
+    assert_eq!(
+        queue(&mut store, "same-home", 1001, NOW),
+        Err(ROOM_UNREACHABLE.into()),
+        "the next waiting post to the same home must refuse"
+    );
+    assert!(store.outbox("same-home").unwrap().is_empty());
+    assert_eq!(queue(&mut store, "other-home", 1001, NOW), Ok(()));
+    store.delivered(&id(1), 2, NOW).unwrap();
+    assert_eq!(queue(&mut store, "same-home", 1002, NOW), Ok(()));
+    store.refuse_queued(&id(2), NOW).unwrap();
+    assert_eq!(queue(&mut store, "same-home", 1003, NOW), Ok(()));
+    store
+        .conn
+        .execute(
+            "UPDATE outbox SET queued_at = ?1 WHERE post_id = ?2",
+            params![NOW - 86401.0, id(3)],
+        )
+        .unwrap();
+    assert_eq!(
+        queue(&mut store, "same-home", 1004, NOW),
+        Ok(()),
+        "queueing must expire old waiting posts before counting"
+    );
+    assert_eq!(store.outbox("room").unwrap()[2].failed_at, Some(NOW));
+}
+
+#[test]
+fn a_rebound_room_never_sends_an_old_outbox_to_the_new_home() {
+    for removal in ["prune", "delete"] {
+        let fixture = Store::new("outbox-rebound");
+        let mut store = fixture.open();
+        cache(&mut store, "room", &key());
+        let later = NOW + super::super::cache::CACHE_AGE + 1.0;
+        queue(&mut store, "room", 1, later).unwrap();
+        if removal == "prune" {
+            assert_eq!(store.prune_cache(later), Ok(1));
+        } else {
+            store
+                .conn
+                .execute("DELETE FROM rooms WHERE id = 'room'", [])
+                .unwrap();
+        }
+        let new_key = "c".repeat(64);
+        let push = CachedPush {
+            room: "room".into(),
+            title: "New room".into(),
+            created: later,
+            after: 0,
+            from_start: true,
+            messages: vec![Message {
+                seq: 1,
+                kind: MessageKind::Post,
+                author_host: "new-home".into(),
+                author: Author::human("member"),
+                body: "New history".into(),
+                sent_at: later,
+                delivered_at: None,
+            }],
+            status: vec![],
+        };
+        store
+            .cache_push(NETWORK, "new-home", &new_key, &push, later)
+            .unwrap();
+        assert!(
+            store.outbox("room").unwrap().is_empty(),
+            "rebinding after {removal} must discard the old home's queue"
+        );
+        assert!(
+            store.waiting(10).unwrap().is_empty(),
+            "an old queued post must never acquire the new home's key"
+        );
+    }
+}
+
+#[test]
+fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let fixture = Store::new("outbox-read-snapshot");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW).unwrap();
+    store.delivered(&id(1), 2, NOW + 1.0).unwrap();
+    let mut writer = fixture.open();
+    let pushed = Arc::new(AtomicBool::new(false));
+    let observed = pushed.clone();
+    store.conn.flush_prepared_statement_cache();
+    store
+        .conn
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "room_cache",
+                    ..
+                }
+            ) && !pushed.swap(true, Ordering::SeqCst)
+            {
+                let push = CachedPush {
+                    room: "room".into(),
+                    title: "Room".into(),
+                    created: NOW,
+                    after: 1,
+                    from_start: false,
+                    messages: vec![Message {
+                        seq: 2,
+                        kind: MessageKind::Post,
+                        author_host: "member-computer".into(),
+                        author: Author::human("member"),
+                        body: "A post".into(),
+                        sent_at: NOW,
+                        delivered_at: Some(NOW + 1.0),
+                    }],
+                    status: vec![],
+                };
+                writer
+                    .cache_push(NETWORK, "home", &key(), &push, NOW + 2.0)
+                    .unwrap();
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    let (messages, outbox) = store.read_with_outbox("room", None, 32).unwrap();
+    assert!(
+        observed.load(Ordering::SeqCst),
+        "the writer must push between the message and outbox queries"
+    );
+    assert!(
+        messages.iter().any(|m| m.seq == 2)
+            || outbox.as_ref().unwrap().iter().any(|p| p.seq == Some(2)),
+        "a concurrent push must not make the post disappear from both messages and outbox"
+    );
+    store
+        .conn
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let (messages, outbox) = store.read_with_outbox("room", Some(1), 1).unwrap();
+    assert_eq!(messages[0].seq, 2);
+    assert!(outbox.unwrap().is_empty());
+    store
+        .create_room("own", "member", "Room", NOW, "local")
+        .unwrap();
+    assert!(store.read_with_outbox("own", None, 32).unwrap().1.is_none());
+}

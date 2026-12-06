@@ -531,7 +531,7 @@ fn cache_migration_keeps_previous_rooms_and_messages() {
     conn.execute_batch("INSERT INTO schema_version VALUES (7); INSERT INTO rooms VALUES ('room', 'home', 'Room', 1.0, 'local'); INSERT INTO messages VALUES ('room', 1, 'home', 'human', 'member', 'Kept', 2.0, NULL, 'post');").unwrap();
     drop(conn);
     let store = fixture.open();
-    assert_eq!(schema_version(store.conn()), Ok(8));
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     assert_eq!(store.tail("room", 32).unwrap()[0].body, "Kept");
     for table in ["room_cache", "room_pushes"] {
         let exists: bool = store

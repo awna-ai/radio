@@ -1,0 +1,175 @@
+use super::*;
+
+/// A room whose home cannot currently receive another queued post.
+pub const ROOM_UNREACHABLE: &str = "the room is unreachable";
+
+/// A queued post and its delivery state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queued {
+    /// The stable retry identifier.
+    pub post_id: String,
+    /// The room identifier.
+    pub room: String,
+    /// The room home's display name.
+    pub home: String,
+    /// The key bound to the room's cache.
+    pub home_key: String,
+    /// The posting member.
+    pub author: Author,
+    /// The computer that queued the post.
+    pub author_host: String,
+    /// The cleaned message body.
+    pub body: String,
+    /// When the post was queued, in seconds since the epoch.
+    pub queued_at: f64,
+    /// The home's sequence number, when delivered.
+    pub seq: Option<u64>,
+    /// When the home numbered the post.
+    pub delivered_at: Option<f64>,
+    /// When delivery became unreachable.
+    pub failed_at: Option<f64>,
+}
+
+impl RoomStore {
+    /// Reads messages and the cached room's outbox from one consistent snapshot.
+    pub fn read_with_outbox(
+        &self,
+        room: &str,
+        since: Option<u64>,
+        limit: usize,
+    ) -> Result<(Vec<Message>, Option<Vec<Queued>>), String> {
+        let tx = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
+        let messages = match since {
+            Some(after) => self.since(room, after, limit)?,
+            None => self.tail(room, limit)?,
+        };
+        let outbox = if self.is_cached(room)? {
+            Some(self.outbox(room)?)
+        } else {
+            None
+        };
+        tx.commit().map_err(|_| UNREADABLE)?;
+        Ok((messages, outbox))
+    }
+
+    /// Queues a cleaned post for the home's bound key.
+    pub fn queue_post(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let home: Option<(String, String)> = tx.prepare_cached("SELECT rooms.home, room_cache.home_key FROM rooms JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
+            .and_then(|mut stmt| stmt.query_map([room], |r| Ok((r.get(0)?, r.get(1)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
+        let (home, home_key) = home.ok_or("no such room")?;
+        expire(&tx, now, Some(&home_key))?;
+        let waiting: i64 = tx.prepare_cached("SELECT COUNT(*) FROM outbox o JOIN room_cache c ON c.room = o.room WHERE c.home_key = ?1 AND o.seq IS NULL AND o.failed_at IS NULL")
+            .and_then(|mut stmt| stmt.query_row([home_key], |r| r.get(0))).map_err(|_| UNREADABLE)?;
+        if waiting >= 1000 {
+            return Err(ROOM_UNREACHABLE.into());
+        }
+        tx.prepare_cached("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
+            .and_then(|mut stmt| stmt.execute(params![post_id, room, home, author_host, author.kind, author.name, body, now])).map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(())
+    }
+    /// Lists every retained outbox state for a room in queue order.
+    pub fn outbox(&self, room: &str) -> Result<Vec<Queued>, String> {
+        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
+            .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
+    }
+    /// Lists waiting posts in queue order.
+    pub fn waiting(&self, limit: usize) -> Result<Vec<Queued>, String> {
+        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at FROM outbox o JOIN room_cache c ON c.room = o.room WHERE o.seq IS NULL AND o.failed_at IS NULL ORDER BY o.id LIMIT ?1")
+            .and_then(|mut stmt| stmt.query_map([limit.min(i64::MAX as usize) as i64], queued)?.collect()).map_err(|_| UNREADABLE.into())
+    }
+    /// Expires old waiting posts and removes abandoned outbox rows.
+    pub fn expire_outbox(&mut self, now: f64) -> Result<usize, String> {
+        let now = finite(now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let mut changed = expire(&tx, now, None)?;
+        changed += tx.prepare_cached("DELETE FROM outbox WHERE failed_at < ?1 OR NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room)")
+            .and_then(|mut stmt| stmt.execute([now - super::cache::CACHE_AGE])).map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(changed)
+    }
+    /// Records a waiting post's number and removes it when already cached.
+    pub fn delivered(&mut self, post_id: &str, seq: u64, now: f64) -> Result<(), String> {
+        let now = finite(now)?;
+        let seq = i64::try_from(seq).map_err(|_| UNWRITABLE)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("UPDATE outbox SET seq = ?2, delivered_at = ?3 WHERE post_id = ?1 AND seq IS NULL AND failed_at IS NULL")
+            .and_then(|mut stmt| stmt.execute(params![post_id, seq, now])).map_err(|_| UNWRITABLE)?;
+        remove_cached(&tx)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(())
+    }
+    /// Permanently refuses a waiting post.
+    pub fn refuse_queued(&mut self, post_id: &str, now: f64) -> Result<(), String> {
+        let now = finite(now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("UPDATE outbox SET failed_at = ?2 WHERE post_id = ?1 AND seq IS NULL AND failed_at IS NULL")
+            .and_then(|mut stmt| stmt.execute(params![post_id, now])).map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "outbox_tests.rs"]
+mod tests;
+
+fn queued(row: &Row<'_>) -> rusqlite::Result<Queued> {
+    let seq: Option<i64> = row.get(9)?;
+    let seq = seq
+        .map(|seq| {
+            u64::try_from(seq).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    9,
+                    rusqlite::types::Type::Integer,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()?;
+    Ok(Queued {
+        post_id: row.get(0)?,
+        room: row.get(1)?,
+        home: row.get(2)?,
+        home_key: row.get(3)?,
+        author: Author::member(row.get::<_, String>(4)?, row.get::<_, String>(5)?),
+        author_host: row.get(6)?,
+        body: row.get(7)?,
+        queued_at: row.get(8)?,
+        seq,
+        delivered_at: row.get(10)?,
+        failed_at: row.get(11)?,
+    })
+}
+
+pub(super) fn remove_cached(conn: &Connection) -> Result<usize, String> {
+    conn.prepare_cached("DELETE FROM outbox WHERE seq IS NOT NULL AND EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room AND c.through >= outbox.seq)")
+        .and_then(|mut stmt| stmt.execute([])).map_err(|_| UNWRITABLE.into())
+}
+
+fn expire(conn: &Connection, now: f64, home_key: Option<&str>) -> Result<usize, String> {
+    conn.prepare_cached("UPDATE outbox SET failed_at = ?1 WHERE seq IS NULL AND failed_at IS NULL AND queued_at < ?2 AND (?3 IS NULL OR EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room AND c.home_key = ?3))")
+        .and_then(|mut stmt| stmt.execute(params![now, now - 86400.0, home_key])).map_err(|_| UNWRITABLE.into())
+}

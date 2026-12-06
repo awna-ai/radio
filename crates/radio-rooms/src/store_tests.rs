@@ -1141,7 +1141,7 @@ fn check_earlier(version: usize) {
         store
             .conn()
             .execute(
-                "INSERT INTO outbox VALUES (8, 'room', 'node-a', 'Bad', 'wren', 'bad', 6.0)",
+                "INSERT INTO outbox (id, post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES (8, '11111111111111111111111111111111', 'room', 'node-a', 'node-a', 'Bad', 'wren', 'bad', 6.0)",
                 []
             )
             .is_err()
@@ -1228,7 +1228,7 @@ fn author_kinds_are_checked_everywhere() {
         for sql in [
             "INSERT INTO messages (room, seq, author_host, author_kind, author, body, sent_at, kind) VALUES ('room', 999, 'node-a', ?1, 'wren', 'hi', 1.0, 'post')",
             "INSERT INTO room_status (room, key, line, set_by, set_at, set_by_kind) VALUES ('room', 'raw', 'hi', 'wren', 1.0, ?1)",
-            "INSERT INTO outbox VALUES (999, 'room', 'node-a', ?1, 'wren', 'hi', 1.0)",
+            "INSERT INTO outbox (id, post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES (999, '11111111111111111111111111111111', 'room', 'node-a', 'node-a', ?1, 'wren', 'hi', 1.0)",
             "INSERT INTO members VALUES ('lantern', ?1, 'wren')",
         ] {
             store.conn().execute_batch("SAVEPOINT kind_case").unwrap();
@@ -3291,7 +3291,7 @@ fn member_post_migration_keeps_the_previous_store_and_messages() {
         )
         .unwrap();
     assert!(exists, "the previous store gains the remote post index");
-    assert_eq!(schema_version(store.conn()), Ok(8));
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     assert_eq!(store.room("room").unwrap().unwrap().network, "local");
     assert_eq!(store.tail("room", 10).unwrap()[0].body, "kept");
 }

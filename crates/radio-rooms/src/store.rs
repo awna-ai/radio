@@ -142,6 +142,21 @@ const MIGRATIONS: &[&str] = &[
         through INTEGER NOT NULL, PRIMARY KEY (member, room)
     ) STRICT, WITHOUT ROWID;
 ",
+    "
+    CREATE TABLE outbox_new (
+        id INTEGER PRIMARY KEY,
+        post_id TEXT NOT NULL UNIQUE CHECK (length(post_id) = 32 AND post_id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL, home TEXT NOT NULL, author_host TEXT NOT NULL,
+        author_kind TEXT NOT NULL CHECK (@author_kind@),
+        author TEXT NOT NULL, body TEXT NOT NULL, queued_at REAL NOT NULL,
+        seq INTEGER, delivered_at REAL, failed_at REAL
+    ) STRICT;
+    INSERT INTO outbox_new (id, post_id, room, home, author_host, author_kind, author, body, queued_at)
+        SELECT id, lower(hex(randomblob(16))), room, home, '', author_kind, author, body, queued_at FROM outbox;
+    DROP TABLE outbox;
+    ALTER TABLE outbox_new RENAME TO outbox;
+    CREATE INDEX outbox_room ON outbox (room, id);
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -270,6 +285,10 @@ pub struct StatusLine {
 
 #[path = "push.rs"]
 mod push;
+
+#[path = "outbox.rs"]
+mod outbox;
+pub use outbox::{Queued, ROOM_UNREACHABLE};
 
 #[path = "cache.rs"]
 mod cache;
