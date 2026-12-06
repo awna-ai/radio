@@ -584,6 +584,27 @@ pub struct RoomPusher {
 
 impl RoomPusher {
     pub fn push(&self, key: EndpointId, push: &crate::wire::RoomPush) -> Result<u64, &'static str> {
+        let push = push.clone();
+        self.request(
+            key,
+            move |peer| async move { peer.send_room_push(&push).await },
+        )
+    }
+
+    pub fn post(&self, key: EndpointId, post: &crate::wire::RoomPost) -> Result<u64, &'static str> {
+        let post = post.clone();
+        self.request(
+            key,
+            move |peer| async move { peer.send_room_post(&post).await },
+        )
+    }
+
+    /// Dials an accepted computer at its stored addresses and waits, bounded, for one room answer.
+    fn request<F, Fut>(&self, key: EndpointId, send: F) -> Result<u64, &'static str>
+    where
+        F: FnOnce(crate::link::Peer) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<u64, &'static str>> + Send,
+    {
         if !self.running() {
             return Err("the link stopped");
         }
@@ -596,11 +617,11 @@ impl RoomPusher {
             computer.addrs
         };
         let (sender, receiver) = sync_channel(1);
-        let (link, push, timeout) = (self.link.clone(), push.clone(), self.timeout);
+        let (link, timeout) = (self.link.clone(), self.timeout);
         let task = self.runtime.spawn(async move {
             let result = tokio::time::timeout(timeout, async {
                 let peer = link.peer(key, &addrs).await?;
-                peer.send_room_push(&push).await
+                send(peer).await
             })
             .await
             .unwrap_or(Err(crate::wire::ROOM_STORE));
