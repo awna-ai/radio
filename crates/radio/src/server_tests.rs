@@ -549,7 +549,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":28},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":29},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5197,6 +5197,8 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         fleet_db_path: Some(fixture.0.join("fleet.db")),
         fleet_db: None,
         link: None,
+        room_push: None,
+        room_push_wake: None,
         network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
         shared: Arc::default(),
         link_port: radio_link::endpoint::PORT,
@@ -10996,4 +10998,341 @@ fn a_member_posts_to_the_real_home_over_a_real_link() {
         "the author's computer comes from the link's admission"
     );
     assert_eq!(messages[0].body, post.body);
+}
+
+fn serve_room_test(mut server: Server) -> (Arc<AtomicBool>, JoinHandle<()>) {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stopped = stopping.clone();
+    server.listener.set_nonblocking(true).unwrap();
+    let worker = thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            match server.listener.accept() {
+                Ok((stream, _)) => server.serve_one(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("socket accept failed: {error}"),
+            }
+        }
+    });
+    (stopping, worker)
+}
+
+#[test]
+fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
+    let home_files = Fixture::new();
+    let mut home = Server::bind(&home_files.socket(), &home_files.db(), "birch".into())
+        .unwrap()
+        .with_link_dir(home_files.0.join("link"))
+        .with_fleet_db(home_files.0.join("fleet.db"))
+        .with_link_port(0);
+    home.apply(Request::LinkAddressAdd {
+        address: "127.0.0.1".into(),
+    })
+    .unwrap();
+    home.apply(Request::FleetInit {
+        name: "garden".into(),
+    })
+    .unwrap();
+    let network = home
+        .fleet_db()
+        .unwrap()
+        .personal_network()
+        .unwrap()
+        .unwrap()
+        .id;
+    home.dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    home.apply(Request::CreateRoom {
+        room: "private".into(),
+        title: "Private".into(),
+        network: None,
+    })
+    .unwrap();
+    let key = radio_link::key::load_or_create(&home_files.0.join("link")).unwrap();
+    let hints = radio_link::code::Hints {
+        direct: home.link.as_ref().unwrap().addrs(),
+    };
+    let code = home
+        .fleet_db()
+        .unwrap()
+        .create_code(&key, None, None, hints, now().unwrap())
+        .unwrap()
+        .0;
+    let member_files = Fixture::new();
+    let mut member = member_files
+        .bind()
+        .with_link_dir(member_files.0.join("link"))
+        .with_fleet_db(member_files.0.join("fleet.db"))
+        .with_link_port(0);
+    member
+        .apply(Request::LinkAddressAdd {
+            address: "127.0.0.1".into(),
+        })
+        .unwrap();
+    member
+        .apply(Request::Join {
+            code: code.encode(),
+        })
+        .unwrap();
+    let (home_stop, home_worker) = serve_room_test(home);
+    let (member_stop, member_worker) = serve_room_test(member);
+    let run = std::panic::catch_unwind(|| {
+        let who = serde_json::json!({"kind":"human","name":"wren"});
+        let socket_request = |socket: &std::path::Path, value: serde_json::Value| {
+            request(socket, &serde_json::from_value::<Request>(value).unwrap()).unwrap()
+        };
+        for room in ["garden", "private"] {
+            let response = socket_request(
+                &home_files.socket(),
+                serde_json::json!({
+                    "op":"post","room":room,"networks":true,"author":who,"body":"A fresh message"
+                }),
+            );
+            assert!(response.ok, "home post: {:?}", response.error);
+        }
+        let response = socket_request(
+            &home_files.socket(),
+            serde_json::json!({
+                "op":"status_set","room":"garden","networks":true,"author":who,"key":"work","line":"Ready"
+            }),
+        );
+        assert!(response.ok, "home status: {:?}", response.error);
+        let await_messages = |expected: usize| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                let response = socket_request(
+                    &member_files.socket(),
+                    serde_json::json!({
+                        "op":"read","room":"garden","networks":true
+                    }),
+                );
+                if response
+                    .messages
+                    .as_ref()
+                    .is_some_and(|messages| messages.len() == expected)
+                {
+                    return response.messages.unwrap();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the home must push both room messages to the member cache"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let messages = await_messages(2);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let rooms = socket_request(
+            &member_files.socket(),
+            serde_json::json!({"op":"list_rooms","networks":true}),
+        );
+        let room = rooms
+            .rooms
+            .unwrap()
+            .into_iter()
+            .find(|room| room.id == "garden")
+            .unwrap();
+        assert_eq!(
+            room.home, "birch",
+            "the cache records the admitted home's name"
+        );
+        let status = socket_request(
+            &member_files.socket(),
+            serde_json::json!({"op":"status","room":"garden","networks":true}),
+        );
+        assert_eq!(status.status.unwrap()[0].line, "Ready");
+        let refused = socket_request(
+            &member_files.socket(),
+            serde_json::json!({"op":"post","room":"garden","networks":true,"author":who,"body":"A local write"}),
+        );
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("the room is homed on another computer")
+        );
+        let private = socket_request(
+            &member_files.socket(),
+            serde_json::json!({"op":"read","room":"private","networks":true}),
+        );
+        assert_eq!(
+            private.error.as_deref(),
+            Some("no such room"),
+            "local rooms never leave the home"
+        );
+        let connection = rusqlite::Connection::open(member_files.db()).unwrap();
+        connection
+            .execute_batch("PRAGMA foreign_keys=ON; DELETE FROM rooms WHERE id='garden';")
+            .unwrap();
+        let response = socket_request(
+            &home_files.socket(),
+            serde_json::json!({
+                "op":"post","room":"garden","networks":true,"author":who,"body":"After the cache reset"
+            }),
+        );
+        assert!(response.ok);
+        let recovered = await_messages(3);
+        assert_eq!(
+            recovered
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "a wiped cache catches up from the start"
+        );
+    });
+    home_stop.store(true, Ordering::Release);
+    member_stop.store(true, Ordering::Release);
+    home_worker.join().unwrap();
+    member_worker.join().unwrap();
+    if let Err(error) = run {
+        std::panic::resume_unwind(error);
+    }
+}
+
+pub(super) fn pushed_room() -> radio_link::wire::RoomPush {
+    let at = (now().unwrap() * 1000.0) as u64;
+    radio_link::wire::RoomPush {
+        room: "garden".into(),
+        title: "Garden".into(),
+        created: at,
+        after: 0,
+        from_start: true,
+        at,
+        messages: vec![radio_link::wire::PushedMessage {
+            seq: 1,
+            kind: "post".into(),
+            author_host: "birch".into(),
+            author_kind: "human".into(),
+            author: "wren".into(),
+            body: "A message".into(),
+            sent_at: at,
+            delivered_at: None,
+        }],
+        status: vec![],
+    }
+}
+
+#[test]
+fn a_shared_computer_keeps_a_personal_room_cache() {
+    use radio_link::room::IncomingPush;
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let cache = server.room_cache().unwrap();
+    let mut push = pushed_room();
+    push.status.push(radio_link::wire::PushedStatus {
+        key: "work".into(),
+        line: "Ready".into(),
+        set_by_kind: "human".into(),
+        set_by: "wren".into(),
+        set_at: push.at,
+        expires_at: None,
+    });
+    assert_eq!(
+        cache.push(&IncomingPush {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        }),
+        Ok(1),
+        "a shared computer accepts its personal room cache"
+    );
+    let read = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"read","room":"garden","networks":true,
+        }))
+        .unwrap();
+    assert_eq!(read.room_network.as_deref(), Some(network.as_str()));
+    let messages = read.messages.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].body, "A message");
+    assert_eq!(messages[0].author_host, "birch");
+    assert_eq!(messages[0].author.name, "wren");
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true}))
+        .unwrap();
+    let rooms = listed.rooms.unwrap();
+    let cached = rooms.iter().find(|room| room.id == "garden").unwrap();
+    assert_eq!(cached.home, "birch");
+    assert_eq!(cached.network.as_deref(), Some(network.as_str()));
+    assert_eq!(cached.scope.as_deref(), Some("personal"));
+    let status = server
+        .dispatch(serde_json::json!({"v":1,"op":"status","room":"garden","networks":true}))
+        .unwrap();
+    let status = status.status.unwrap();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].line, "Ready");
+    assert_eq!(status[0].set_by.name, "wren");
+    for op in ["read", "status"] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":op,"room":"garden"}))
+                .unwrap_err(),
+            "no such room",
+            "{op}"
+        );
+    }
+    let hidden = server
+        .dispatch(serde_json::json!({"v":1,"op":"list_rooms"}))
+        .unwrap();
+    assert!(!hidden.rooms.unwrap().iter().any(|room| room.id == "garden"));
+    assert_eq!(
+        server
+            .apply(Request::CreateRoom {
+                room: "garden".into(),
+                title: "Garden".into(),
+                network: Some(network.clone()),
+            })
+            .unwrap_err(),
+        "the room already exists",
+        "a cached identifier is already held on a shared computer",
+    );
+    assert_eq!(
+        server
+            .apply(Request::CreateRoom {
+                room: "another-room".into(),
+                title: "Another room".into(),
+                network: None,
+            })
+            .unwrap_err(),
+        SHARED_NO_ROOMS,
+        "a shared computer still opens no room of its own",
+    );
+    for op in [
+        "post",
+        "status_set",
+        "status_clear",
+        "deliberation_turn",
+        "deliberation_time_box",
+        "deliberation_step",
+    ] {
+        let mut value = serde_json::json!({"v":1,"op":op,"room":"garden","networks":true,"author":{"kind":"human","name":"wren"}});
+        match op {
+            "post" | "deliberation_turn" => value["body"] = serde_json::json!("A write"),
+            "status_set" => {
+                value["key"] = serde_json::json!("work");
+                value["line"] = serde_json::json!("Ready");
+            }
+            "status_clear" => value["key"] = serde_json::json!("work"),
+            "deliberation_time_box" => value["time_box"] = serde_json::json!("15m"),
+            _ => {}
+        }
+        assert_eq!(
+            server.dispatch(value).unwrap_err(),
+            "the room is homed on another computer",
+            "{op}"
+        );
+    }
 }

@@ -6,13 +6,14 @@ use radio_link::{
 use radio_rooms::{Author, MESSAGE_INVALID, POST_REUSED, RoomStore};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc::SyncSender},
 };
 
 pub(super) struct Home {
     store: Mutex<RoomStore>,
     host: String,
     fleet: Arc<Mutex<FleetDb>>,
+    wake: Option<SyncSender<()>>,
 }
 
 impl Home {
@@ -20,11 +21,13 @@ impl Home {
         path: &Path,
         host: String,
         fleet: Arc<Mutex<FleetDb>>,
+        wake: Option<SyncSender<()>>,
     ) -> Result<Self, String> {
         Ok(Self {
             store: Mutex::new(RoomStore::open(path)?),
             host,
             fleet,
+            wake,
         })
     }
 }
@@ -48,7 +51,8 @@ impl RoomHome for Home {
         let post = incoming.post;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
-        self.store
+        let result = self
+            .store
             .lock()
             .map_err(|_| ROOM_STORE)?
             .post_from_member(
@@ -68,6 +72,12 @@ impl RoomHome for Home {
                 MESSAGE_INVALID | POST_REUSED | "not a name" | "not a member kind"
                 | "not a time" => BAD_POST,
                 _ => ROOM_STORE,
-            })
+            });
+        if result.is_ok()
+            && let Some(wake) = &self.wake
+        {
+            let _ = wake.try_send(());
+        }
+        result
     }
 }

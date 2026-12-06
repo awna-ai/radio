@@ -1,0 +1,276 @@
+use radio_link::{
+    fleet_db::FleetDb,
+    room::{IncomingPush, RoomCache},
+    wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE},
+};
+use radio_rooms::{
+    Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, RoomStore, StatusLine,
+};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+pub(super) struct Cache {
+    store: Mutex<RoomStore>,
+    fleet: Arc<Mutex<FleetDb>>,
+}
+
+impl Cache {
+    pub(super) fn open(path: &Path, fleet: Arc<Mutex<FleetDb>>) -> Result<Self, String> {
+        Ok(Self {
+            store: Mutex::new(RoomStore::open(path)?),
+            fleet,
+        })
+    }
+}
+
+impl RoomCache for Cache {
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<u64, &'static str> {
+        let network = {
+            let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
+            let row = fleet
+                .personal_network()
+                .map_err(|_| ROOM_STORE)?
+                .ok_or(NO_ROOM)?;
+            if row.state != "member" || row.id != incoming.network {
+                return Err(NO_ROOM);
+            }
+            row.id
+        };
+        let push = incoming.push;
+        let messages = push
+            .messages
+            .iter()
+            .map(|message| {
+                let kind = match message.kind.as_str() {
+                    "post" => MessageKind::Post,
+                    "status_set" => MessageKind::StatusSet,
+                    "status_clear" => MessageKind::StatusClear,
+                    _ => return Err(BAD_POST),
+                };
+                Ok(Message {
+                    seq: message.seq,
+                    kind,
+                    author_host: message.author_host.clone(),
+                    author: Author::member(&message.author_kind, &message.author),
+                    body: message.body.clone(),
+                    sent_at: seconds(message.sent_at),
+                    delivered_at: message.delivered_at.map(seconds),
+                })
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        let push = CachedPush {
+            room: push.room.clone(),
+            title: push.title.clone(),
+            created: seconds(push.created),
+            after: push.after,
+            from_start: push.from_start,
+            messages,
+            status: push
+                .status
+                .iter()
+                .map(|line| StatusLine {
+                    key: line.key.clone(),
+                    line: line.line.clone(),
+                    set_by: Author::member(&line.set_by_kind, &line.set_by),
+                    set_at: seconds(line.set_at),
+                    expires_at: line.expires_at.map(seconds),
+                })
+                .collect(),
+        };
+        self.store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .cache_push(
+                &network,
+                incoming.from_name,
+                &incoming.from.to_string(),
+                &push,
+                super::now().map_err(|_| ROOM_STORE)?,
+            )
+            .map_err(|error| match error.as_str() {
+                radio_rooms::ROOM_HELD | "no such room" => ROOM_HELD,
+                MESSAGE_INVALID
+                | "not a name"
+                | "not a member kind"
+                | "not a time"
+                | "not a status key"
+                | "the status line is empty or too long"
+                | "the room has too much status"
+                | "not a room id"
+                | "the room needs a title"
+                | "the expiry is not in the future" => BAD_POST,
+                _ => ROOM_STORE,
+            })
+    }
+}
+
+fn seconds(at: u64) -> f64 {
+    at as f64 / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radio_link::wire::{BAD_POST, ROOM_HELD, ROOM_STORE};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            Self(std::env::temp_dir().join(format!(
+                "radio-cache-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )))
+        }
+        fn fleet(&self) -> Arc<Mutex<FleetDb>> {
+            Arc::new(Mutex::new(FleetDb::open(&self.0.join("fleet.db")).unwrap()))
+        }
+        fn rooms(&self) -> PathBuf {
+            self.0.join("rooms.db")
+        }
+        fn found(&self, fleet: &Arc<Mutex<FleetDb>>) -> String {
+            let mut fleet = fleet.lock().unwrap();
+            fleet
+                .found(
+                    &radio_link::SecretKey::generate(),
+                    "garden",
+                    &self.0.join("link"),
+                )
+                .unwrap();
+            fleet.personal_network().unwrap().unwrap().id
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn cached_room_pushes_bind_admission_and_require_current_personal_membership() {
+        let fixture = Fixture::new();
+        let fleet = fixture.fleet();
+        let cache = Cache::open(&fixture.rooms(), fleet.clone()).unwrap();
+        let push = crate::server::tests::pushed_room();
+        let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+        let wrong = "ab".repeat(32);
+        let mut incoming = IncomingPush {
+            from,
+            from_name: "birch",
+            network: &wrong,
+            push: &push,
+        };
+        assert_eq!(
+            cache.push(&incoming),
+            Err(NO_ROOM),
+            "a missing personal row is refused"
+        );
+        let network = fixture.found(&fleet);
+        assert_eq!(
+            cache.push(&incoming),
+            Err(NO_ROOM),
+            "a different personal network is refused"
+        );
+        incoming.network = &network;
+        assert_eq!(
+            cache.push(&incoming),
+            Ok(1),
+            "an admitted home populates the member cache"
+        );
+        let store = RoomStore::open(&fixture.rooms()).unwrap();
+        let row = store.room("garden").unwrap().unwrap();
+        assert_eq!(row.home, "birch");
+        assert_eq!(row.network, network);
+        let conn = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+        conn.execute("UPDATE networks SET state='left' WHERE id=?1", [&network])
+            .unwrap();
+        assert_eq!(
+            cache.push(&incoming),
+            Err(NO_ROOM),
+            "a left personal row is refused"
+        );
+    }
+
+    #[test]
+    fn cached_room_pushes_map_cleaning_held_and_store_failures() {
+        let fixture = Fixture::new();
+        let fleet = fixture.fleet();
+        let network = fixture.found(&fleet);
+        let cache = Cache::open(&fixture.rooms(), fleet).unwrap();
+        let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+        let mut push = crate::server::tests::pushed_room();
+        push.messages[0].body = " ".into();
+        assert_eq!(
+            cache.push(&IncomingPush {
+                from,
+                from_name: "birch",
+                network: &network,
+                push: &push
+            }),
+            Err(BAD_POST),
+            "store cleaning maps to bad_post"
+        );
+        let mut store = RoomStore::open(&fixture.rooms()).unwrap();
+        assert!(store.room("garden").unwrap().is_none());
+        push.messages[0].body = "A message".into();
+        store
+            .create_room(
+                "garden",
+                "test-host",
+                "Garden",
+                crate::server::now().unwrap(),
+                &network,
+            )
+            .unwrap();
+        assert_eq!(
+            cache.push(&IncomingPush {
+                from,
+                from_name: "birch",
+                network: &network,
+                push: &push
+            }),
+            Err(ROOM_HELD)
+        );
+        push.room = "orchard".into();
+        rusqlite::Connection::open(fixture.rooms())
+            .unwrap()
+            .execute_batch("DROP TABLE room_cache")
+            .unwrap();
+        assert_eq!(
+            cache.push(&IncomingPush {
+                from,
+                from_name: "birch",
+                network: &network,
+                push: &push
+            }),
+            Err(ROOM_STORE)
+        );
+    }
+
+    #[test]
+    fn a_shared_computer_applies_its_personal_room_cache() {
+        let fixture = Fixture::new();
+        let fleet = fixture.fleet();
+        let network = fixture.found(&fleet);
+        fleet.lock().unwrap().set_shared_computer(true).unwrap();
+        let cache = Cache::open(&fixture.rooms(), fleet).unwrap();
+        let push = crate::server::tests::pushed_room();
+        assert_eq!(
+            cache.push(&IncomingPush {
+                from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+                from_name: "birch",
+                network: &network,
+                push: &push
+            }),
+            Ok(1),
+            "a shared computer accepts its personal room cache"
+        );
+    }
+}

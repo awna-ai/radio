@@ -1,7 +1,9 @@
 mod network_links;
 mod relay_ops;
 mod relay_push;
+mod room_cache;
 mod room_home;
+mod room_push;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
@@ -50,6 +52,7 @@ pub const SHARED_FOUNDS_NONE: &str = "a shared computer founds no network";
 pub const SHARED_HAS_OWN: &str =
     "this computer holds rooms or members of its own; it can't be shared";
 const NOT_MEMBER: &str = "not a member";
+const ROOM_EXISTS: &str = "the room already exists";
 const NOT_LINK_NAME: &str =
     "this computer's name breaks the computer-name rule; restart Radio with --name";
 
@@ -117,6 +120,8 @@ pub struct Server {
     fleet_db_path: Option<PathBuf>,
     fleet_db: Option<Arc<Mutex<radio_link::fleet_db::FleetDb>>>,
     link: Option<radio_link::node::Node>,
+    room_push: Option<room_push::Worker>,
+    room_push_wake: Option<std::sync::mpsc::SyncSender<()>>,
     network_links: Arc<Mutex<network_links::NetworkLinks>>,
     shared: Arc<radio_link::admit::Shared>,
     link_port: u16,
@@ -264,6 +269,8 @@ impl Server {
             fleet_db_path: None,
             fleet_db: None,
             link: None,
+            room_push: None,
+            room_push_wake: None,
             network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
             shared: Arc::default(),
             link_port: radio_link::endpoint::PORT,
@@ -421,14 +428,30 @@ impl Server {
             &self.rooms_db_path,
             self.host.clone(),
             fleet,
+            self.room_push_wake.clone(),
         )?)))
+    }
+
+    fn room_cache(&mut self) -> Result<Arc<dyn radio_link::room::RoomCache>, String> {
+        drop(self.fleet_db()?);
+        let fleet = self
+            .fleet_db
+            .as_ref()
+            .ok_or("the link is not set up")?
+            .clone();
+        Ok(Arc::new(room_cache::Cache::open(
+            &self.rooms_db_path,
+            fleet,
+        )?))
     }
 
     fn start_link(&mut self) -> Result<(), String> {
         if self.link.as_ref().is_some_and(|node| node.running()) {
             return Ok(());
         }
-        self.link.take();
+        self.stop_link();
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        self.room_push_wake = Some(wake.clone());
         let result = (|| -> Result<_, String> {
             self.link_dir.as_ref().ok_or("the link is not set up")?;
             self.fleet_db_path
@@ -447,6 +470,7 @@ impl Server {
             let key = radio_link::key::load_or_create(self.link_dir.as_deref().unwrap())?;
             let shared = self.shared_computer()?;
             let local = radio_link::link::Local {
+                room_cache: Some(self.room_cache()?),
                 rooms_only: shared,
                 shared: self.shared.clone(),
                 deliveries: None,
@@ -463,7 +487,7 @@ impl Server {
             let node = radio_link::node::Node::start(
                 key,
                 &addrs,
-                db,
+                db.clone(),
                 local,
                 radio_link::admit::Limits::default(),
                 if shared {
@@ -472,11 +496,21 @@ impl Server {
                     self.handlers.clone()
                 },
             )?;
-            Ok((node, addrs.len()))
+            let worker = room_push::Worker::start(
+                &self.rooms_db_path,
+                db,
+                self.host.clone(),
+                node.id(),
+                node.room_pusher(),
+                wake,
+                receiver,
+            )?;
+            Ok((node, worker, addrs.len()))
         })();
         match result {
-            Ok((node, count)) => {
+            Ok((node, worker, count)) => {
                 self.link = Some(node);
+                self.room_push = Some(worker);
                 self.log.event(
                     "link",
                     "start",
@@ -488,6 +522,7 @@ impl Server {
                 Ok(())
             }
             Err(error) => {
+                self.room_push_wake.take();
                 self.log
                     .event("link", "off", &[("error", Field::Text(&error))]);
                 Err(error)
@@ -506,8 +541,24 @@ impl Server {
         Ok(())
     }
 
-    fn restart_link(&mut self) {
+    fn stop_link(&mut self) {
+        let worker = self.room_push.take();
+        if let Some(worker) = &worker {
+            worker.stop();
+        }
+        self.room_push_wake.take();
         self.link.take();
+        drop(worker);
+    }
+
+    fn wake_rooms(&self) {
+        if let Some(wake) = &self.room_push_wake {
+            let _ = wake.try_send(());
+        }
+    }
+
+    fn restart_link(&mut self) {
+        self.stop_link();
         let _ = self.start_link();
     }
 
@@ -663,6 +714,25 @@ impl Server {
 
     fn apply(&mut self, request: Request) -> Result<Response, String> {
         let now = now()?;
+        let existing_room_write = match &request {
+            Request::Post { room, networks, .. }
+            | Request::StatusSet { room, networks, .. }
+            | Request::StatusClear { room, networks, .. }
+            | Request::DeliberationTurn { room, networks, .. }
+            | Request::DeliberationTimeBox { room, networks, .. }
+            | Request::DeliberationStep { room, networks, .. } => Some((room, *networks)),
+            _ => None,
+        };
+        let room_write = existing_room_write.is_some()
+            || matches!(
+                &request,
+                Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
+            );
+        if let Some((room, true)) = existing_room_write
+            && self.store.is_cached(room)?
+        {
+            return Err(radio_rooms::HOMED_ELSEWHERE.into());
+        }
         if matches!(
             &request,
             Request::Post { networks: true, .. }
@@ -1213,6 +1283,9 @@ impl Server {
                 title,
                 network,
             } => {
+                if self.store.is_cached(&room)? {
+                    return Err(ROOM_EXISTS.into());
+                }
                 if self.shared_computer()? {
                     return Err(SHARED_NO_ROOMS.into());
                 }
@@ -1355,6 +1428,9 @@ impl Server {
                 response.removed = Some(seq.is_some());
                 response.seq = seq;
             }
+        }
+        if room_write {
+            self.wake_rooms();
         }
         // The label was read before the write, so its lookup cannot fail after it.
         if let Some((network, scope)) = label {
@@ -2201,7 +2277,7 @@ impl Server {
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
-        self.require_room(room, networks)?;
+        self.store.require_writable(room, networks)?;
         let row = self.store.room(room)?.ok_or("no such room")?;
         self.require_room_network(&row.network)
     }
@@ -2235,6 +2311,7 @@ impl Server {
         };
         if writable && record.expire(now) {
             self.store.replace_deliberation(room, &record.to_json()?)?;
+            self.wake_rooms();
         }
         Ok(record)
     }
@@ -2651,3 +2728,9 @@ mod tests;
 #[cfg(test)]
 #[path = "contract_tests.rs"]
 mod contract_tests;
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop_link();
+    }
+}
