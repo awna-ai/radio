@@ -494,3 +494,26 @@ fn room_request_debug_hides_body() {
     assert!(debug.contains("garden"));
     assert!(debug.contains("body_len"));
 }
+
+#[test]
+fn room_status_request_round_trips_and_refuses_unknown_fields() {
+    for line in [Some("a private status line"), None] {
+        let value = json!({"type":"room_status", "edit": {
+            "room":"garden", "id":"a".repeat(32), "author_kind":"helper",
+            "author":"a member", "key":"progress", "line":line,
+            "expires":null, "sent":0, "at":0
+        }});
+        let request = serde_json::from_value::<Request>(value.clone());
+        assert!(request.is_ok(), "a room status request must be understood");
+        assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
+        for nested in [false, true] {
+            let mut extra = value.clone();
+            if nested {
+                extra["edit"]["extra"] = json!(true);
+            } else {
+                extra["extra"] = json!(true);
+            }
+            assert!(serde_json::from_value::<Request>(extra).is_err());
+        }
+    }
+}

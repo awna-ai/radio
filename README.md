@@ -163,13 +163,17 @@ To join another network, send its `rn1.` code to `network_join` after marking it
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
 
-For a cached room, send `post` with `networks: true` (an author name there may be at most 64 bytes,
+For a cached room, send `post`, `status_set` or `status_clear` with `networks: true` (an author name there may be at most 64 bytes,
 since the home's link counts bytes). The answer carries `queued: true`
-and a `post_id` until the home numbers the post. A `read` with the same opt-in includes `outbox`:
-show waiting posts as "sent, not delivered yet", numbered posts as delivered until the next push,
+and a `post_id` while the edit waits for the home, with no `seq` or `removed`. A `read` with the same opt-in includes `outbox`:
+show waiting posts and status edits as "sent, not delivered yet", numbered entries as delivered until the next push,
 and `unreachable: true` as "room unreachable" (a late answer can still deliver it, so never repost on your own). The numbered message replaces its outbox entry
 when it arrives. Posts wait at most 24 hours, with at most 1,000 waiting per home; at that bound,
-another post answers `the room is unreachable`. Other writes into cached rooms still refuse.
+another post or status edit answers `the room is unreachable`. Each outbox entry carries `kind`;
+a status edit also has `key`, and a set may have `expires_at`. A member edits only its own status
+lines; the human may edit any. The cache checks ownership before queueing, and the home checks it
+again. A clear that removes nothing leaves no event and its waiting entry disappears. The
+`status` op shows the home's lines as last pushed. Deliberation writes into cached rooms still refuse.
 
 ### 1. Bundle the binary
 
@@ -476,8 +480,11 @@ section per app.
 - Link minor 11 carries the home's room messages and status snapshot to accepted computers in
   its personal network. Each member keeps a 30-day cache, visible with `networks: true`
   (protocol minor 29). With protocol minor 30, posts there wait in the member's outbox until the
-  home numbers them; the other writes answer `the room is homed on another computer`. An older
+  home numbers them. Deliberation writes answer `the room is homed on another computer`. An older
   computer resets the unknown push, and the home waits before trying again.
+- Link minor 12 carries a member's status set or clear to the home. With protocol minor 31,
+  these edits wait in the same outbox as posts. An older computer resets the stream, which
+  the member reads as a failure and backs off.
 
 ### Sending files
 

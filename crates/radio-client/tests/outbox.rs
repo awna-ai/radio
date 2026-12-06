@@ -50,3 +50,28 @@ fn outbox_posts_refuse_unknown_fields() {
     post["author"]["extra"] = json!(true);
     assert!(serde_json::from_value::<radio_client::OutboxPost>(post).is_err());
 }
+
+#[test]
+fn status_outbox_fields_round_trip_and_refuse_unknown_fields() {
+    for (kind, line, expires) in [
+        ("status_set", "Ready", Some(12.0)),
+        ("status_clear", "state", None),
+    ] {
+        let mut value = json!({
+            "kind":kind,"key":"state","post_id":"d".repeat(32),
+            "author_host":"birch","author":{"kind":"human","name":"member"},
+            "body":line,"sent_at":1.0,"seq":null,"delivered_at":null,"unreachable":false
+        });
+        if let Some(expires) = expires {
+            value["expires_at"] = json!(expires);
+        }
+        let parsed = serde_json::from_value::<radio_client::OutboxPost>(value.clone());
+        assert!(
+            parsed.is_ok(),
+            "a waiting status edit accepts its kind, key and expiry"
+        );
+        assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), value);
+        value["extra"] = json!(true);
+        assert!(serde_json::from_value::<radio_client::OutboxPost>(value).is_err());
+    }
+}
