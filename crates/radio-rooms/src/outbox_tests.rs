@@ -240,8 +240,6 @@ fn refused_posts_are_retained_then_removed_with_abandoned_rooms() {
         "a refusal must make the row unreachable"
     );
     store.refuse_queued(&id(1), NOW + 2.0).unwrap();
-    store.delivered(&id(1), 2, NOW + 2.0).unwrap();
-    assert_eq!(store.outbox("room").unwrap()[0].seq, None);
     assert!(store.waiting(10).unwrap().is_empty());
     assert_eq!(
         store.expire_outbox(NOW + 1.0 + super::super::cache::CACHE_AGE),
@@ -417,4 +415,20 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
         .create_room("own", "member", "Room", NOW, "local")
         .unwrap();
     assert!(store.read_with_outbox("own", None, 32).unwrap().1.is_none());
+}
+
+#[test]
+fn a_late_answer_numbers_a_post_already_given_up_on() {
+    let fixture = Store::new("outbox-late-answer");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW).unwrap();
+    store.refuse_queued(&id(1), NOW + 1.0).unwrap();
+    store.delivered(&id(1), 2, NOW + 2.0).unwrap();
+    let row = store.outbox("room").unwrap().remove(0);
+    assert_eq!(
+        (row.seq, row.failed_at),
+        (Some(2), None),
+        "a post the home numbered is delivered, never shown as unreachable"
+    );
 }

@@ -163,10 +163,11 @@ To join another network, send its `rn1.` code to `network_join` after marking it
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
 
-For a cached room, send `post` with `networks: true`. The answer carries `queued: true`
+For a cached room, send `post` with `networks: true` (an author name there may be at most 64 bytes,
+since the home's link counts bytes). The answer carries `queued: true`
 and a `post_id` until the home numbers the post. A `read` with the same opt-in includes `outbox`:
-show waiting posts as “sent, not delivered yet”, numbered posts as delivered until the next push,
-and `unreachable: true` as “room unreachable”. The numbered message replaces its outbox entry
+show waiting posts as "sent, not delivered yet", numbered posts as delivered until the next push,
+and `unreachable: true` as "room unreachable". The numbered message replaces its outbox entry
 when it arrives. Posts wait at most 24 hours, with at most 1,000 waiting per home; at that bound,
 another post answers `the room is unreachable`. Other writes into cached rooms still refuse.
 

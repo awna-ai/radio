@@ -104,7 +104,7 @@ impl RoomStore {
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(changed)
     }
-    /// Records a waiting post's number and removes it when already cached.
+    /// Records a post's number, even one already given up on, and removes it when already cached.
     pub fn delivered(&mut self, post_id: &str, seq: u64, now: f64) -> Result<(), String> {
         let now = finite(now)?;
         let seq = i64::try_from(seq).map_err(|_| UNWRITABLE)?;
@@ -112,7 +112,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        tx.prepare_cached("UPDATE outbox SET seq = ?2, delivered_at = ?3 WHERE post_id = ?1 AND seq IS NULL AND failed_at IS NULL")
+        tx.prepare_cached("UPDATE outbox SET seq = ?2, delivered_at = ?3, failed_at = NULL WHERE post_id = ?1 AND seq IS NULL")
             .and_then(|mut stmt| stmt.execute(params![post_id, seq, now])).map_err(|_| UNWRITABLE)?;
         remove_cached(&tx)?;
         tx.commit().map_err(|_| UNWRITABLE)?;

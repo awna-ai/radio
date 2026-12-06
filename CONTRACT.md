@@ -103,7 +103,8 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
 - Cached rooms are visible with `networks: true`. A `post` into one waits in the member's
   outbox and answers `queued: true` and `post_id` (32 lowercase hex characters), with no
   `seq`. Posts reach the home in queue order; the home drops a retry by its id. Each attempt
-  keeps the original sent time. Without `networks: true`, the room still answers `no such room`.
+  keeps the original sent time. An author name longer than 64 bytes answers `not a name`, since the
+  home's link counts a name in bytes. Without `networks: true`, the room still answers `no such room`.
   The other writes (`status_set`, `status_clear`, `deliberation_turn`, `deliberation_time_box`
   and `deliberation_step`) answer `the room is homed on another computer` and write nothing.
   Opening its id still answers `the room already exists`.
@@ -440,4 +441,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 
 - Minor 29 adds personal-network room caches. A room's home pushes its messages and live status to accepted computers, which retain 30 days, expose cached rooms with `networks: true`, and refuse writes with `the room is homed on another computer`. The personal link uses minor 11 for the push and its cached-through answer.
 
-- Minor 30 adds the member’s outbox for posts into cached rooms with `networks: true`: `queued: true` and `post_id` on queueing, and `outbox` on reads until the home’s numbered message arrives. Posts keep queue order and retry ids, wait at most 24 hours, and are bounded to 1,000 waiting per home. Other cached-room writes still refuse. The personal link minor stays 11.
+- Minor 30 adds the member's outbox for posts into cached rooms with `networks: true`: `queued: true` and `post_id` on queueing, and `outbox` on reads until the home's numbered message arrives. Posts keep queue order and retry ids, wait at most 24 hours, and are bounded to 1,000 waiting per home. Other cached-room writes still refuse. The personal link minor stays 11.

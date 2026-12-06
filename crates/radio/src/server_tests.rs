@@ -11490,4 +11490,23 @@ fn cached_room_posts_wait_in_the_outbox_and_keep_other_writes_refused() {
         .unwrap();
     assert!(serde_json::to_value(local).unwrap().get("outbox").is_none());
     assert_eq!(answer["queued"], true);
+    let waiting = server.store.outbox("garden").unwrap().len();
+    rusqlite::Connection::open(fixture.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE networks SET state = 'left' WHERE id = ?1",
+            [&network],
+        )
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":"garden","networks":true,
+                "author":who,"body":"After leaving"
+            }))
+            .unwrap_err(),
+        "that network was left",
+        "a cached room of a left network takes no queued post"
+    );
+    assert_eq!(server.store.outbox("garden").unwrap().len(), waiting);
 }

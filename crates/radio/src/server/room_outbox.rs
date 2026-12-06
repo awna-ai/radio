@@ -69,7 +69,8 @@ impl Outbox {
                     author_kind: row.author.kind,
                     author: row.author.name,
                     body: row.body,
-                    sent: (row.queued_at * 1000.0) as u64,
+                    // A clock stepped back after queueing must not send a time the home calls the future.
+                    sent: (row.queued_at.min(at) * 1000.0) as u64,
                     at: (at * 1000.0) as u64,
                 };
                 if !valid_room_post(&post) {
@@ -522,6 +523,43 @@ mod tests {
             "only the valid post is sent"
         );
         assert_eq!(store.outbox("garden").unwrap()[0].failed_at, Some(NOW));
+    }
+    #[test]
+    fn a_post_queued_ahead_of_a_stepped_back_clock_is_sent_with_the_send_time() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW + 600.0);
+        let mut times = vec![];
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, post| {
+                    times.push((post.sent, post.at));
+                    Ok(3)
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(times, vec![((NOW * 1000.0) as u64, (NOW * 1000.0) as u64)]);
+    }
+    #[test]
+    fn each_step_clears_posts_whose_room_lost_its_cache() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW);
+        rusqlite::Connection::open(files.0.join("rooms.db"))
+            .unwrap()
+            .execute("DELETE FROM room_cache", [])
+            .unwrap();
+        Outbox::default()
+            .step(&mut store, NOW, frozen(), |_, _| Ok(3), |_| false)
+            .unwrap();
+        assert!(
+            store.outbox("garden").unwrap().is_empty(),
+            "the step must clear a post whose room is no longer cached"
+        );
     }
     #[test]
     fn a_missing_room_is_a_permanent_refusal() {
