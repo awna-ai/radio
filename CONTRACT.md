@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 28
+Protocol minor: 29
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -94,8 +94,22 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   existing-room op's successful answer carries top-level `room_network` and `room_scope`.
   The id is `local` for a local room; its scope is `local`, otherwise the index's `personal`,
   `internal` or `external`, or `unknown` if its network has no index row. Without the opt-in,
-  local answers keep their existing byte shape. Binding a room to a network does not yet carry
-  it between computers.
+  local answers keep their existing byte shape.
+- The home of a personal-network room sends its messages and live status lines to every accepted
+  computer of that personal network. Local rooms and rooms of other networks are not sent. A
+  member's cached room keeps the home's computer name as `home` and belongs to the member's own
+  personal network. The link supplies that name and network, and the first push binds the room
+  to the sending computer's key; another sender or an id held by a room opened here is refused.
+- Cached rooms are visible with `networks: true`. Writing into one with `post`, `status_set`,
+  `status_clear`, `deliberation_turn`, `deliberation_time_box` or `deliberation_step` answers
+  `the room is homed on another computer` and writes nothing. Opening its id still answers
+  `the room already exists`.
+- A member keeps cached messages for 30 days, pruning after each applied push and once an hour.
+  A cached room is removed when its newest message is older than 30 days, or when it has no
+  messages and its last applied push is older than 30 days. Rooms opened here are untouched.
+  A new cache starts at the first message sent within the last 30 days, then receives every
+  following sequence number in order. A missing batch changes neither messages nor status;
+  the member answers how far it holds so the home can resume there.
 - Room ids are shared across networks, so opening an id another network's room holds is refused
   even when that room is not shown.
 
@@ -408,3 +422,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 27 adds `network_direct_set` and optional `network.direct_port`, off by default and internal only. Each direct membership uses its own fixed UDP port on this computer's link addresses, plus its network's relays; scope-to-external and leave clear the mark.
 
 - Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused; peers' sectioned computer records are still stored and served there. The mark is set before joining and stays if the join fails; a second personal membership is not added.
+
+- Minor 29 adds personal-network room caches. A room's home pushes its messages and live status to accepted computers, which retain 30 days, expose cached rooms with `networks: true`, and refuse writes with `the room is homed on another computer`. The personal link uses minor 11 for the push and its cached-through answer.

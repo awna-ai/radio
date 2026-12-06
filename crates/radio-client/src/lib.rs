@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 28;
+pub const PROTOCOL_MINOR: u32 = 29;
 
-/// The ops major 1, minor 28 serves, in this order.
+/// The ops major 1, minor 29 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -881,12 +881,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 28);
+        assert_eq!(PROTOCOL_MINOR, 29);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 28);
+        assert_eq!(PROTOCOL_MINOR, 29);
         assert_eq!(
             &OPS[39..],
             &[
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 28);
+        assert_eq!(PROTOCOL_MINOR, 29);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 28);
+        assert_eq!(PROTOCOL_MINOR, 29);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1032,7 +1032,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 28);
+        assert_eq!(PROTOCOL_MINOR, 29);
         assert_eq!(
             &OPS[20..23],
             &[

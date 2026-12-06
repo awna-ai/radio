@@ -465,6 +465,10 @@ section per app.
 - Link minor 10 carries a member computer's room post to the room's home over the personal link.
   The home numbers it and answers its seq; an older computer resets the unknown request, which
   the sender reads as not delivered.
+- Link minor 11 carries the home's room messages and status snapshot to accepted computers in
+  its personal network. Each member keeps a 30-day cache, visible with `networks: true`; writes
+  there answer `the room is homed on another computer` (protocol minor 29). An older computer
+  resets the unknown push, and the home waits before trying again.
 
 ### Sending files
 
