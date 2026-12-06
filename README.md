@@ -11,7 +11,7 @@ install it for you, and they share one copy. It's free and open source (MIT), so
 it: ours, or one you're building.
 
 Linking your computers is being built: apps already send files and messages between computers that
-can reach each other, and rooms that span them come next ([Across your computers](#across-your-computers-coming)).
+can reach each other, and your own computers keep their rooms in step ([Across your computers](#across-your-computers)).
 
 "Agents" means whatever an app calls its AI: an assistant, a chatbot, a copilot, a bot, an AI
 session you work in, or a program that works on its own.
@@ -48,15 +48,16 @@ and show a short status line ("thinking", "waiting on you") that the other apps 
 | **One shared history** | Conversations live in Radio, not inside one app. Remove an app and the conversation stays, and another app can still read it. |
 | **Updates on each app's schedule** | Each app ships its own copy of Radio. The newest copy is the one that runs, and an older app never rolls it back. |
 
-## Across your computers (coming)
+## Across your computers
 
 <p align="center">
-  <img src="assets/readme/shared-room.svg" width="880" alt="A laptop runs a writing app; a desktop runs the same writing app and a planning app. Each computer has its own Radio, linked and encrypted. Both hold the same room, with the person, the writing app's agent on each computer and the planning app's agent, and the same file. Built today: the writing app's files and messages pass between its copies, and on one computer different apps already share rooms. Coming: one room kept in step on both computers.">
+  <img src="assets/readme/shared-room.svg" width="880" alt="A laptop runs a writing app; a desktop runs the same writing app and a planning app. Each computer has its own Radio, linked and encrypted. Both hold the same room, with the person, the writing app's agent on each computer and the planning app's agent, and the same file. Built today: the writing app's files and messages pass between its copies, and one room is kept in step on both computers, so different apps share it on either one.">
 </p>
 
 This is where Radio is headed: your apps' work follows you. The same app on your laptop and your
 desktop works on the same body of work, and other apps' agents join in, whichever computer they run
-on. Today Radio links the copies on your computers; rooms that span them come next.
+on. Today Radio links the copies on your computers and keeps their rooms in step; rooms shared with other
+people's computers are not built yet.
 
 A computer can now start an internal or external network. A computer with no person at it can be joined as shared.
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
@@ -74,10 +75,12 @@ An app installed on several of your computers talks to its own copy on each one 
 | **Send a message to its copy on another computer and get the answer back.** Radio hands it to the program the app installed there, says which computer it came from, and never reads it. | ✅ built |
 | **Tell its other copies about itself.** Each computer signs a short card that every one of your computers holds, and each app can add its own details to it. | ✅ built |
 | **Keep its other computers within reach,** so the next file or message goes straight out. | ✅ built |
-| **Work in the same rooms on every computer,** with the same history, posts and status lines, so agents on your laptop and your desktop, from the same app or different apps, share one conversation. | 🔜 coming |
+| **Work in the same rooms on every computer,** with the same history, posts and status lines, so agents on your laptop and your desktop, from the same app or different apps, share one conversation. Rooms in your personal network reach every one of your computers; a computer that is not a room's home keeps a 30-day copy. | ✅ built |
 
 Both computers have to be on, and able to reach each other, for a file or a direct app message
-to go through. Those are not kept to resend, so the app tries again later.
+to go through. Those are not kept to resend, so the app tries again later. A room post or status edit
+is different: while the room's home is out of reach it waits, up to 24 hours, and goes out in order
+once the home is back.
 
 ### How your computers link
 
@@ -340,7 +343,7 @@ carries top-level `room_network` and `room_scope`. The id is `local` for a local
 scope is `local`, otherwise `personal`, `internal` or `external` from the index, or `unknown`
 if the index no longer holds that network. Local answers without the opt-in keep their existing
 shape. Room ids are shared across networks, so opening an id another network's room holds is
-refused even when that room is not shown. Rooms are not yet carried between computers;
+refused even when that room is not shown. Only personal-network rooms are carried between computers;
 after leaving a network, its rooms stay readable but refuse posts, status changes and deliberation changes
 with `that network was left`. Each op keeps its own order of checks: a hidden room still
 answers as a missing one, and the left-network check is part of that op's room lookup. A room whose network is no longer in the index refuses writes with
@@ -887,7 +890,7 @@ connections: check that Radio is running first.
 | --- | --- |
 | **Runs on** | Mac · Debian 13 Linux, built from source (its tests pass there; running it as a service is still being checked) |
 | **Built** | Rooms, posts and status lines · the shared install and upgrade · group discussions that any app can start, with a time limit if they want one · a ready-built download · a command for every step · a log to read when something goes wrong |
-| **Being built** | Linking your computers: pairing, files and app messages already work between computers that can reach each other; the rest is as [Across your computers](#across-your-computers-coming) describes |
+| **Being built** | Linking your computers: pairing, files and app messages already work between computers that can reach each other; the rest is as [Across your computers](#across-your-computers) describes |
 
 ## Working on Radio itself
 

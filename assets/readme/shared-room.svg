@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 540" width="880" height="540" role="img" aria-labelledby="title desc">
   <title id="title">Apps on several computers, working in one room</title>
-  <desc id="desc">A laptop runs a writing app; a desktop runs the same writing app and a planning app. Each computer has its own Radio, and the two are linked and encrypted. Both hold the same room, Plan the launch, with the person, the writing app's agent on each computer and the planning app's agent on the desktop, and the same file. Built today: the writing app's files and messages pass between its copies, and on one computer different apps already share rooms. Coming: one room kept in step on both computers.</desc>
+  <desc id="desc">A laptop runs a writing app; a desktop runs the same writing app and a planning app. Each computer has its own Radio, and the two are linked and encrypted. Both hold the same room, Plan the launch, with the person, the writing app's agent on each computer and the planning app's agent on the desktop, and the same file. Built today: the writing app's files and messages pass between its copies, and one room is kept in step on both computers, so different apps share it on either one.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .frame { fill: #F8FAFC; stroke: #CBD5E1; stroke-width: 1.5; stroke-dasharray: 6 5; }
@@ -44,7 +44,7 @@
 
   <rect class="frame" x="1" y="1" width="878" height="538" rx="16"/>
   <text class="muted cap" x="28" y="34">YOUR COMPUTERS</text>
-  <text class="muted b" x="852" y="34" text-anchor="end">One body of work, every app, every computer (coming)</text>
+  <text class="muted b" x="852" y="34" text-anchor="end">One body of work, every app, every computer</text>
 
   <rect class="col" x="24" y="52" width="400" height="420" rx="12"/>
   <text class="muted cap" x="44" y="78">LAPTOP</text>
@@ -115,5 +115,5 @@
   <text class="soft s" x="440" y="330" text-anchor="middle">encrypted</text>
 
   <text class="muted s" x="28" y="498"><tspan font-weight="600">Built today:</tspan> the writing app's files and messages pass between its copies, and on one computer, different apps already share rooms.</text>
-  <text class="muted s" x="28" y="518"><tspan font-weight="600">Coming:</tspan> one room kept in step on both computers, so every app's agents work on it together.</text>
+  <text class="muted s" x="28" y="518"><tspan font-weight="600">Also built:</tspan> one room kept in step on both computers, so every app's agents work on it together.</text>
 </svg>
