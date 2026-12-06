@@ -1,6 +1,6 @@
 use radio_link::{
     EndpointId,
-    wire::{BAD_POST, NO_ROOM, RoomPost},
+    wire::{BAD_POST, NO_ROOM, RoomPost, valid_room_post},
 };
 use radio_rooms::RoomStore;
 use std::{
@@ -10,6 +10,9 @@ use std::{
 
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// The most posts one home is sent in a cycle; each home is read on its own, so a full queue to
+/// one home never hides another home's posts.
+const PER_HOME: usize = 100;
 
 #[derive(Default)]
 pub(super) struct Outbox {
@@ -32,7 +35,7 @@ impl Outbox {
         store.expire_outbox(now)?;
         let mut homes: Vec<(String, Vec<radio_rooms::Queued>)> = Vec::new();
         let mut indices = HashMap::new();
-        for row in store.waiting(1000)? {
+        for row in store.waiting(PER_HOME)? {
             let index = *indices.entry(row.home_key.clone()).or_insert_with(|| {
                 homes.push((row.home_key.clone(), Vec::new()));
                 homes.len() - 1
@@ -54,7 +57,7 @@ impl Outbox {
             {
                 continue;
             }
-            for row in rows.into_iter().take(100) {
+            for row in rows {
                 let at = now + clock().saturating_duration_since(started).as_secs_f64();
                 if at - row.queued_at > 86400.0 {
                     store.refuse_queued(&row.post_id, at)?;
@@ -69,10 +72,17 @@ impl Outbox {
                     sent: (row.queued_at * 1000.0) as u64,
                     at: (at * 1000.0) as u64,
                 };
+                if !valid_room_post(&post) {
+                    store.refuse_queued(&post.id, at)?;
+                    continue;
+                }
                 let answer = send(key, &post);
                 let answered = clock();
                 let answered_at = now + answered.saturating_duration_since(started).as_secs_f64();
                 match answer {
+                    Ok(seq) if i64::try_from(seq).is_err() => {
+                        store.refuse_queued(&post.id, answered_at)?
+                    }
                     Ok(seq) => {
                         store.delivered(&post.id, seq, answered_at)?;
                         self.failures.remove(&key);
@@ -395,6 +405,123 @@ mod tests {
                 |_| true,
             )
             .unwrap();
+    }
+    #[test]
+    fn a_full_home_does_not_starve_another_home() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        for id in 0..1000 {
+            queue(&mut store, id, NOW);
+        }
+        let other = radio_link::SecretKey::from_bytes(&[72; 32]).public();
+        let push = CachedPush {
+            room: "porch".into(),
+            title: "Porch".into(),
+            created: NOW,
+            after: 0,
+            from_start: true,
+            messages: vec![Message {
+                seq: 1,
+                kind: MessageKind::Post,
+                author_host: "other".into(),
+                author: Author::human("member"),
+                body: "Earlier".into(),
+                sent_at: NOW,
+                delivered_at: None,
+            }],
+            status: vec![],
+        };
+        store
+            .cache_push(&"b".repeat(64), "other", &other.to_string(), &push, NOW)
+            .unwrap();
+        store
+            .queue_post(
+                "porch",
+                "member",
+                &Author::human("member"),
+                "A post",
+                &format!("{:032x}", 5000),
+                NOW,
+            )
+            .unwrap();
+        let mut reached = vec![];
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |to, _| {
+                    reached.push(to);
+                    if to == other {
+                        Ok(1)
+                    } else {
+                        Err("the link stopped")
+                    }
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(
+            reached.contains(&other),
+            "a home holding a full queue must not keep another home's posts from being sent"
+        );
+    }
+    #[test]
+    fn an_out_of_range_number_refuses_only_that_post() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW);
+        queue(&mut store, 2, NOW);
+        let mut answers = vec![u64::MAX, 3].into_iter();
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, _| Ok(answers.next().unwrap()),
+                |_| false,
+            )
+            .expect("one bad answer must not stop the step");
+        let rows = store.outbox("garden").unwrap();
+        assert_eq!(
+            rows[0].failed_at,
+            Some(NOW),
+            "an unstorable number refuses the post"
+        );
+        assert_eq!(rows[1].seq, Some(3), "the next post is still sent");
+    }
+    #[test]
+    fn a_post_the_link_would_refuse_is_never_sent() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW);
+        queue(&mut store, 2, NOW);
+        rusqlite::Connection::open(files.0.join("rooms.db"))
+            .unwrap()
+            .execute(
+                "UPDATE outbox SET author = ?1 WHERE post_id = ?2",
+                rusqlite::params!["é".repeat(33), format!("{:032x}", 1)],
+            )
+            .unwrap();
+        let mut sent = vec![];
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, post| {
+                    sent.push(post.id.clone());
+                    Ok(3)
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(
+            sent,
+            vec![format!("{:032x}", 2)],
+            "only the valid post is sent"
+        );
+        assert_eq!(store.outbox("garden").unwrap()[0].failed_at, Some(NOW));
     }
     #[test]
     fn a_missing_room_is_a_permanent_refusal() {

@@ -55,6 +55,9 @@ pub const SHARED_HAS_OWN: &str =
 const NOT_MEMBER: &str = "not a member";
 const ROOM_EXISTS: &str = "the room already exists";
 const QUEUE_FAILED: &str = "the post could not be queued";
+const NOT_A_NAME: &str = "not a name";
+/// The longest author name the home's link takes in a member's post.
+const NAME_MAX_BYTES: usize = 64;
 const NOT_LINK_NAME: &str =
     "this computer's name breaks the computer-name rule; restart Radio with --name";
 
@@ -1321,6 +1324,11 @@ impl Server {
                     let mut random = [0; 16];
                     getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
                     let post_id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+                    // The home's link counts a name in bytes; refuse here what it would refuse, so
+                    // one post never holds the queue behind it.
+                    if author.name.len() > NAME_MAX_BYTES {
+                        return Err(NOT_A_NAME.into());
+                    }
                     self.store
                         .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
                     response.post_id = Some(post_id);
