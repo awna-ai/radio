@@ -141,3 +141,30 @@ fn refusal(error: &str) -> &'static str {
         _ => ROOM_STORE,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_store_fault_is_retried() {
+        for (error, wire) in [
+            ("no such room", NO_ROOM),
+            (HOMED_ELSEWHERE, NO_ROOM),
+            (MESSAGE_INVALID, BAD_POST),
+            (POST_REUSED, BAD_POST),
+            (OWNED, BAD_POST),
+            ("the room has too many messages", BAD_POST),
+            ("the room has too much status", BAD_POST),
+            ("not a status key", BAD_POST),
+            ("the status line is empty or too long", BAD_POST),
+            ("the expiry is not in the future", BAD_POST),
+            ("not a name", BAD_POST),
+            ("not a member kind", BAD_POST),
+            ("not a time", BAD_POST),
+            ("the room store could not be written", ROOM_STORE),
+        ] {
+            assert_eq!(refusal(error), wire, "{error}");
+        }
+    }
+}
