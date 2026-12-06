@@ -617,6 +617,9 @@ pub(super) fn start_later(
         addrs,
         Arc::new(Mutex::new(store)),
         radio_link::link::Local {
+            // A later membership carries no rooms: room requests answer `no_room`.
+            rooms: None,
+            room_cache: None,
             rooms_only: true,
             shared,
             deliveries: None,
