@@ -2,7 +2,7 @@ use radio_link::{
     EndpointId,
     fleet_db::{FleetDb, State},
     node::RoomPusher,
-    wire::{PushedMessage, PushedStatus, Request, RoomPush},
+    wire::{BAD_POST, PushedMessage, PushedStatus, ROOM_HELD, Request, RoomPush},
 };
 use radio_rooms::{Batch, RoomStore};
 use std::{
@@ -18,6 +18,7 @@ use std::{
 };
 
 const TICK: Duration = Duration::from_secs(5);
+const BATCHES: usize = 20;
 const PRUNE: Duration = Duration::from_secs(3600);
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
@@ -51,6 +52,7 @@ impl Worker {
             stop: stop.clone(),
             receiver,
             failures: HashMap::new(),
+            refused: HashMap::new(),
             pruned: Instant::now(),
         };
         let thread = std::thread::Builder::new()
@@ -87,6 +89,8 @@ struct Pusher {
     stop: Arc<AtomicBool>,
     receiver: Receiver<()>,
     failures: HashMap<EndpointId, Failure>,
+    /// Rooms a member refused, each backing off on its own.
+    refused: HashMap<(EndpointId, String), Failure>,
     pruned: Instant,
 }
 
@@ -155,24 +159,48 @@ impl Pusher {
 
     fn send_batches(&mut self, key: EndpointId, network: &str) -> Result<(), String> {
         let member = key.to_string();
-        for _ in 0..20 {
-            if !self.running() {
-                break;
-            }
+        // Rooms are taken in id order; a room the member refuses is passed over, so it never holds back the rest.
+        let mut after_room = String::new();
+        let mut sent = 0;
+        while sent < BATCHES && self.running() {
             let now = super::now()?;
-            let Some(batch) = self
-                .store
-                .push_batch(&member, network, &self.host, now, 32)?
+            let Some(batch) =
+                self.store
+                    .push_batch(&member, network, &self.host, now, 32, &after_room)?
             else {
                 break;
             };
+            let room = (key, batch.room.clone());
+            if self
+                .refused
+                .get(&room)
+                .is_some_and(|failure| Instant::now() < failure.next)
+            {
+                after_room = batch.room;
+                continue;
+            }
             let push = frame(batch, millis(now))?;
-            let through = self.link.push(key, &push).map_err(str::to_owned)?;
-            self.failures.remove(&key);
-            self.store.pushed(&member, &push.room, through)?;
+            sent += 1;
+            match self.link.push(key, &push) {
+                Ok(through) => {
+                    self.refused.remove(&room);
+                    self.store.pushed(&member, &push.room, through)?;
+                }
+                Err(reason) if refuses_room(reason) => {
+                    let failure = Failure::advance(self.refused.get(&room), Instant::now());
+                    self.refused.insert(room, failure);
+                    after_room = push.room;
+                }
+                Err(reason) => return Err(reason.to_owned()),
+            }
         }
         Ok(())
     }
+}
+
+/// A refusal about one room's content or id, which says nothing about the member's other rooms.
+fn refuses_room(reason: &str) -> bool {
+    matches!(reason, ROOM_HELD | BAD_POST)
 }
 
 fn frame(batch: Batch, at: u64) -> Result<RoomPush, String> {
@@ -305,6 +333,21 @@ mod tests {
         assert_eq!(push.created, 1_000);
         assert_eq!(push.messages[0].sent_at, 1_000);
         assert_eq!(push.messages[0].delivered_at, Some(2_000));
+    }
+
+    #[test]
+    fn only_a_room_refusal_passes_over_that_room() {
+        for reason in [ROOM_HELD, BAD_POST] {
+            assert!(refuses_room(reason), "{reason} is about one room");
+        }
+        for reason in [
+            radio_link::wire::NO_ROOM,
+            radio_link::wire::ROOM_STORE,
+            radio_link::wire::CLOCK,
+            radio_link::wire::BAD_REPLY,
+        ] {
+            assert!(!refuses_room(reason), "{reason} is about the computer");
+        }
     }
 
     #[test]

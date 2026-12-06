@@ -403,7 +403,7 @@ fn push_batch_starts_recent_then_continues_without_age_filter() {
         .cache_push(NETWORK, "home", &key(), &cached, NOW)
         .unwrap();
     let first = store
-        .push_batch(&member, NETWORK, "home", NOW, 1)
+        .push_batch(&member, NETWORK, "home", NOW, 1, "")
         .unwrap()
         .expect("a recent batch must be sent");
     assert_eq!(
@@ -417,7 +417,7 @@ fn push_batch_starts_recent_then_continues_without_age_filter() {
     assert_eq!(first.status[0].line, "Ready");
     store.pushed(&member, "shared-room", 2).unwrap();
     let next = store
-        .push_batch(&member, NETWORK, "home", NOW, 1)
+        .push_batch(&member, NETWORK, "home", NOW, 1, "")
         .unwrap()
         .unwrap();
     assert_eq!((next.after, next.from_start), (2, false));
@@ -425,7 +425,7 @@ fn push_batch_starts_recent_then_continues_without_age_filter() {
     store.pushed(&member, "shared-room", u64::MAX).unwrap();
     assert!(
         store
-            .push_batch(&member, NETWORK, "home", NOW, 32)
+            .push_batch(&member, NETWORK, "home", NOW, 32, "")
             .unwrap()
             .is_none()
     );
@@ -433,14 +433,14 @@ fn push_batch_starts_recent_then_continues_without_age_filter() {
         .post("shared-room", "home", &by, "A later post", NOW)
         .unwrap();
     let clamped = store
-        .push_batch(&member, NETWORK, "home", NOW, 32)
+        .push_batch(&member, NETWORK, "home", NOW, 32, "")
         .unwrap()
         .expect("a clamped position must leave later messages eligible");
     assert_eq!(clamped.after, 4);
     assert_eq!(clamped.messages[0].seq, 5);
     store.pushed(&member, "shared-room", 0).unwrap();
     let again = store
-        .push_batch(&member, NETWORK, "home", NOW, 32)
+        .push_batch(&member, NETWORK, "home", NOW, 32, "")
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -450,16 +450,44 @@ fn push_batch_starts_recent_then_continues_without_age_filter() {
     assert!(again.from_start);
     assert!(
         store
-            .push_batch(&member, "local", "home", NOW, 32)
+            .push_batch(&member, "local", "home", NOW, 32, "")
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .push_batch(&member, NETWORK, "home", NOW, 0)
+            .push_batch(&member, NETWORK, "home", NOW, 0, "")
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn push_batch_moves_past_a_room_the_member_refused() {
+    let fixture = Store::new("push-batch-after-room");
+    let mut store = fixture.open();
+    let member = key();
+    let by = Author::human("wren");
+    for room in ["apple", "birch", "cedar"] {
+        store
+            .create_room(room, "home", "Room", 1.0, NETWORK)
+            .unwrap();
+        store.post(room, "home", &by, "A post", NOW).unwrap();
+    }
+    let rooms = |after: &str| {
+        store
+            .push_batch(&member, NETWORK, "home", NOW, 32, after)
+            .unwrap()
+            .map(|batch| batch.room)
+    };
+    assert_eq!(rooms("").as_deref(), Some("apple"));
+    assert_eq!(
+        rooms("apple").as_deref(),
+        Some("birch"),
+        "a refused room must not hide the rooms after it"
+    );
+    assert_eq!(rooms("birch").as_deref(), Some("cedar"));
+    assert_eq!(rooms("cedar"), None);
 }
 
 #[test]

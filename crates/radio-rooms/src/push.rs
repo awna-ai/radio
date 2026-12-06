@@ -3,7 +3,7 @@ use super::*;
 use super::cache::CACHE_AGE;
 
 impl RoomStore {
-    /// Returns the first home room with a batch still owed to this member.
+    /// Returns the first home room after `after_room` (by id) with a batch still owed to this member.
     pub fn push_batch(
         &self,
         member: &str,
@@ -11,6 +11,7 @@ impl RoomStore {
         home: &str,
         now: f64,
         max_messages: usize,
+        after_room: &str,
     ) -> Result<Option<Batch>, String> {
         if network == "local" || max_messages == 0 {
             return Ok(None);
@@ -22,10 +23,10 @@ impl RoomStore {
                     COALESCE((SELECT MAX(seq) FROM messages WHERE room = rooms.id), 0) AS last_seq,
                     COALESCE((SELECT through FROM room_pushes WHERE member = ?1 AND room = rooms.id), 0) AS through,
                     (SELECT MIN(seq) FROM messages WHERE room = rooms.id AND sent_at >= ?4) AS start
-                FROM rooms WHERE network = ?2 AND home = ?3
+                FROM rooms WHERE network = ?2 AND home = ?3 AND id > ?5
                     AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id)
             ) WHERE last_seq > through AND (through > 0 OR start IS NOT NULL) ORDER BY id LIMIT 1"
-        ).and_then(|mut stmt| stmt.query_map(params![member, network, home, now - CACHE_AGE], |row| Ok((room_row(row)?, row.get(6)?, row.get(7)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
+        ).and_then(|mut stmt| stmt.query_map(params![member, network, home, now - CACHE_AGE, after_room], |row| Ok((room_row(row)?, row.get(6)?, row.get(7)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
         let Some((room, through, start)) = row else {
             return Ok(None);
         };
