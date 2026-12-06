@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-struct Store(PathBuf);
+pub(super) struct Store(PathBuf);
 
 impl Store {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(std::env::temp_dir().join(format!(
             "radio-rooms-{name}-{}-{}",
@@ -16,11 +16,11 @@ impl Store {
         )))
     }
 
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         self.0.join("rooms/rooms.db")
     }
 
-    fn open(&self) -> RoomStore {
+    pub(super) fn open(&self) -> RoomStore {
         RoomStore::open(&self.path()).unwrap()
     }
 
@@ -2174,7 +2174,7 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
+    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
     drop(store);
     let store = target.open();
     assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
@@ -3291,7 +3291,7 @@ fn member_post_migration_keeps_the_previous_store_and_messages() {
         )
         .unwrap();
     assert!(exists, "the previous store gains the remote post index");
-    assert_eq!(schema_version(store.conn()), Ok(7));
+    assert_eq!(schema_version(store.conn()), Ok(8));
     assert_eq!(store.room("room").unwrap().unwrap().network, "local");
     assert_eq!(store.tail("room", 10).unwrap()[0].body, "kept");
 }

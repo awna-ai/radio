@@ -130,6 +130,18 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX remote_posts_received ON remote_posts (received_at);
 ",
+    "
+    CREATE TABLE room_cache (
+        room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+        home_key TEXT NOT NULL CHECK (length(home_key) = 64 AND home_key NOT GLOB '*[^0-9a-f]*'),
+        through INTEGER NOT NULL, cached_at REAL NOT NULL
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE room_pushes (
+        member TEXT NOT NULL CHECK (length(member) = 64 AND member NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        through INTEGER NOT NULL, PRIMARY KEY (member, room)
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -255,6 +267,13 @@ pub struct StatusLine {
     /// When the status expires, in seconds since the Unix epoch, if set.
     pub expires_at: Option<f64>,
 }
+
+#[path = "push.rs"]
+mod push;
+
+#[path = "cache.rs"]
+mod cache;
+pub use cache::{Batch, CachedPush, HOMED_ELSEWHERE, ROOM_HELD};
 
 #[path = "import.rs"]
 mod import;
@@ -447,6 +466,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
+        cache::require_home(&tx, room)?;
         if network == "local" {
             return Err("no such room".into());
         }
@@ -539,15 +559,19 @@ impl RoomStore {
 
     /// Replaces a room's deliberation record without a post.
     pub fn replace_deliberation(&mut self, room: &str, record: &str) -> Result<(), String> {
-        let updated = self
+        let tx = self
             .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        cache::require_home(&tx, room)?;
+        let updated = tx
             .prepare_cached("UPDATE deliberations SET record = ?2 WHERE room = ?1")
             .and_then(|mut stmt| stmt.execute(params![room, record]))
             .map_err(|_| UNWRITABLE)?;
         if updated != 1 {
             return Err("not a deliberation".into());
         }
-        Ok(())
+        tx.commit().map_err(|_| UNWRITABLE.into())
     }
 
     /// Appends a turn as a post and replaces the room's deliberation record, in one transaction.
@@ -565,6 +589,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
+        cache::require_home(&tx, room)?;
         let updated = tx
             .prepare_cached("UPDATE deliberations SET record = ?2 WHERE room = ?1")
             .and_then(|mut stmt| stmt.execute(params![room, record]))
@@ -1086,7 +1111,7 @@ fn require_room(conn: &Connection, room: &str, networks: bool) -> Result<(), Str
         .and_then(|mut stmt| stmt.query_row(params![room, networks], |row| row.get(0)))
         .map_err(|_| UNREADABLE)?;
     if exists {
-        Ok(())
+        cache::require_home(conn, room)
     } else {
         Err("no such room".into())
     }

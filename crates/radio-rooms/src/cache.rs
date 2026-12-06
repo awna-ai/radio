@@ -1,0 +1,192 @@
+use super::*;
+
+/// A room identifier already belongs to a different home or network.
+pub const ROOM_HELD: &str = "room_held";
+/// Cached rooms can only be written at their home.
+pub const HOMED_ELSEWHERE: &str = "the room is homed on another computer";
+
+/// A contiguous batch of messages and the home's current status snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedPush {
+    /// The room identifier.
+    pub room: String,
+    /// The room title.
+    pub title: String,
+    /// When the home created the room, in seconds since the epoch.
+    pub created: f64,
+    /// The sequence immediately preceding this batch.
+    pub after: u64,
+    /// Whether this batch begins the retained history.
+    pub from_start: bool,
+    /// Messages with the home's sequence numbers.
+    pub messages: Vec<Message>,
+    /// The complete live status snapshot.
+    pub status: Vec<StatusLine>,
+}
+
+/// An outgoing batch, in the same store representation as an incoming push.
+pub type Batch = CachedPush;
+
+impl RoomStore {
+    /// Whether a room is a cache belonging to another computer.
+    pub fn is_cached(&self, room: &str) -> Result<bool, String> {
+        cached(&self.conn, room)
+    }
+
+    /// Checks room visibility and whether writes belong on this computer.
+    pub fn require_writable(&self, room: &str, networks: bool) -> Result<(), String> {
+        require_room(&self.conn, room, networks)
+    }
+
+    /// Removes cached history older than thirty days, returning the number of rooms removed.
+    pub fn prune_cache(&mut self, now: f64) -> Result<usize, String> {
+        let now = finite(now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let removed = prune(&tx, now)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(removed)
+    }
+
+    /// Applies a home's contiguous batch, or answers the position already held.
+    pub fn cache_push(
+        &mut self,
+        network: &str,
+        home_name: &str,
+        home_key: &str,
+        push: &CachedPush,
+        now: f64,
+    ) -> Result<u64, String> {
+        let now = finite(now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let room: Option<(String, Option<String>, Option<i64>)> = tx.prepare_cached("SELECT rooms.network, room_cache.home_key, room_cache.through FROM rooms LEFT JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
+            .and_then(|mut stmt| stmt.query_map([&push.room], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
+        let held = match room {
+            Some((stored_network, Some(stored_key), Some(through)))
+                if stored_network == network && stored_key == home_key =>
+            {
+                u64::try_from(through).map_err(|_| UNREADABLE)?
+            }
+            Some(_) => return Err(ROOM_HELD.into()),
+            None => 0,
+        };
+        if push.after != held && !(held == 0 && push.from_start) {
+            return Ok(held);
+        }
+        let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
+        if push.messages.is_empty() || push.messages.len() > 32 {
+            return Err(MESSAGE_INVALID.into());
+        }
+        let mut expected = push.after;
+        let mut messages = Vec::with_capacity(push.messages.len());
+        for message in &push.messages {
+            expected = expected
+                .checked_add(1)
+                .filter(|seq| *seq <= i64::MAX as u64)
+                .ok_or(MESSAGE_INVALID)?;
+            if message.seq != expected {
+                return Err(MESSAGE_INVALID.into());
+            }
+            let (author_host, author, body, sent_at) = clean_message(
+                &message.author_host,
+                &message.author,
+                &message.body,
+                message.sent_at,
+            )?;
+            messages.push(Message {
+                seq: message.seq,
+                kind: message.kind,
+                author_host,
+                author,
+                body,
+                sent_at,
+                delivered_at: message.delivered_at.map(finite).transpose()?,
+            });
+        }
+        let mut status = Vec::with_capacity(push.status.len().min(STATUS_MAX_KEYS));
+        let mut keys = std::collections::BTreeSet::new();
+        let mut bytes = 0;
+        if push.status.len() > STATUS_MAX_KEYS {
+            return Err("the room has too much status".into());
+        }
+        for line in &push.status {
+            let (_, line) = prepare_status_set(
+                &line.key,
+                &line.line,
+                home_name,
+                &line.set_by,
+                line.expires_at,
+                line.set_at,
+            )?;
+            bytes += line.line.len();
+            if bytes > STATUS_MAX_BYTES || !keys.insert(line.key.clone()) {
+                return Err("the room has too much status".into());
+            }
+            status.push(line);
+        }
+        tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
+            .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network])).map_err(|_| UNWRITABLE)?;
+        let through = push
+            .messages
+            .last()
+            .map_or(push.after, |message| message.seq);
+        for message in &messages {
+            tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")
+                .and_then(|mut stmt| stmt.execute(params![push.room, message.seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at])).map_err(|_| UNWRITABLE)?;
+        }
+        tx.prepare_cached("DELETE FROM room_status WHERE room = ?1")
+            .and_then(|mut stmt| stmt.execute([&push.room]))
+            .map_err(|_| UNWRITABLE)?;
+        for status in &status {
+            tx.prepare_cached("INSERT INTO room_status (room, key, line, set_by_kind, set_by, set_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
+                .and_then(|mut stmt| stmt.execute(params![push.room, status.key, status.line, status.set_by.kind, status.set_by.name, status.set_at, status.expires_at])).map_err(|_| UNWRITABLE)?;
+        }
+        tx.prepare_cached("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET through = excluded.through, cached_at = excluded.cached_at")
+            .and_then(|mut stmt| stmt.execute(params![push.room, home_key, through as i64, now])).map_err(|_| UNWRITABLE)?;
+        prune(&tx, now)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(through)
+    }
+}
+
+#[cfg(test)]
+#[path = "cache_tests.rs"]
+mod tests;
+
+fn cached(conn: &Connection, room: &str) -> Result<bool, String> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM room_cache WHERE room = ?1)")
+        .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+        .map_err(|_| UNREADABLE.into())
+}
+
+pub(super) fn require_home(conn: &Connection, room: &str) -> Result<(), String> {
+    if cached(conn, room)? {
+        Err(HOMED_ELSEWHERE.into())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) const CACHE_AGE: f64 = 30.0 * 86400.0;
+
+fn prune(conn: &Connection, now: f64) -> Result<usize, String> {
+    let cutoff = now - CACHE_AGE;
+    // Keep the newest-message decision before pruning erases its evidence.
+    let expired: Vec<String> = conn.prepare_cached("SELECT room FROM room_cache WHERE COALESCE((SELECT MAX(sent_at) FROM messages WHERE messages.room = room_cache.room), cached_at) < ?1")
+        .and_then(|mut stmt| stmt.query_map([cutoff], |row| row.get(0))?.collect()).map_err(|_| UNREADABLE)?;
+    conn.prepare_cached("DELETE FROM messages WHERE sent_at < ?1 AND EXISTS(SELECT 1 FROM room_cache WHERE room_cache.room = messages.room)")
+        .and_then(|mut stmt| stmt.execute([cutoff])).map_err(|_| UNWRITABLE)?;
+    let mut remove = conn
+        .prepare_cached("DELETE FROM rooms WHERE id = ?1")
+        .map_err(|_| UNWRITABLE)?;
+    let mut removed = 0;
+    for room in expired {
+        removed += remove.execute([room]).map_err(|_| UNWRITABLE)?;
+    }
+    Ok(removed)
+}
