@@ -602,6 +602,49 @@ mod tests {
         );
     }
     #[test]
+    fn the_cap_counts_a_home_across_its_rooms() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        let mut push = CachedPush {
+            room: "shed".into(),
+            title: "Shed".into(),
+            created: NOW,
+            after: 0,
+            from_start: true,
+            messages: store.tail("garden", 1).unwrap(),
+            status: vec![],
+        };
+        push.messages[0].author_host = "home".into();
+        let home = key().to_string();
+        store
+            .cache_push(&"b".repeat(64), "home", &home, &push, NOW)
+            .unwrap();
+        for id in 1..=60 {
+            queue(&mut store, id, NOW);
+            let (author, post) = (Author::human("member"), format!("{:032x}", 1000 + id));
+            store
+                .queue_post("shed", "member", &author, "A post", &post, NOW)
+                .unwrap();
+        }
+        let mut sent = 0;
+        Outbox::default()
+            .step(
+                &mut store,
+                NOW,
+                frozen(),
+                |_, _| {
+                    sent += 1;
+                    Ok(10 + sent)
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert_eq!(
+            sent, 100,
+            "one home sends at most a hundred posts a cycle, whatever its rooms"
+        );
+    }
+    #[test]
     fn each_home_sends_at_most_a_hundred_posts_per_cycle() {
         let files = Fixture::new();
         let mut store = files.store();

@@ -167,7 +167,7 @@ For a cached room, send `post` with `networks: true` (an author name there may b
 since the home's link counts bytes). The answer carries `queued: true`
 and a `post_id` until the home numbers the post. A `read` with the same opt-in includes `outbox`:
 show waiting posts as "sent, not delivered yet", numbered posts as delivered until the next push,
-and `unreachable: true` as "room unreachable". The numbered message replaces its outbox entry
+and `unreachable: true` as "room unreachable" (a late answer can still deliver it, so never repost on your own). The numbered message replaces its outbox entry
 when it arrives. Posts wait at most 24 hours, with at most 1,000 waiting per home; at that bound,
 another post answers `the room is unreachable`. Other writes into cached rooms still refuse.
 

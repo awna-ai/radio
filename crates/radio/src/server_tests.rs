@@ -11474,6 +11474,15 @@ fn cached_room_posts_wait_in_the_outbox_and_keep_other_writes_refused() {
         "not a name",
         "a name the home's link would refuse must not wait in the outbox"
     );
+    assert!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":"garden","networks":true,
+                "author":{"kind":"human","name":"é".repeat(32)},"body":"A post"
+            }))
+            .is_ok(),
+        "a 64-byte name still queues"
+    );
     let local = server
         .dispatch(serde_json::json!({
             "v":1,"op":"post","room":"test-host","author":who,"body":"A local post"

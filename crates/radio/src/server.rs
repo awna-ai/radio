@@ -1326,7 +1326,7 @@ impl Server {
                     let post_id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
                     // The home's link counts a name in bytes; refuse here what it would refuse, so
                     // one post never holds the queue behind it.
-                    if author.name.len() > NAME_MAX_BYTES {
+                    if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {
                         return Err(NOT_A_NAME.into());
                     }
                     self.store

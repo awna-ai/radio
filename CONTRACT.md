@@ -112,7 +112,8 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   `limit`. Each entry has `post_id`, `author_host`, `author`, `body`, `sent_at`, nullable `seq`
   and `delivered_at`, and `unreachable`. With no sequence number and `unreachable: false`, show
   *sent, not delivered yet*. With a sequence number, show *delivered*: the numbered message
-  arrives with the next push. With `unreachable: true`, show *room unreachable*. A delivered
+  arrives with the next push. With `unreachable: true`, show *room unreachable*; a late answer from the home can still turn
+  such an entry delivered, so a client offers no automatic repost. A delivered
   entry disappears atomically when the cache holds its numbered message, so reads never show
   both. Other rooms omit `outbox`, and their posts keep the existing answer with only `seq`.
 - A waiting post becomes unreachable after 24 hours, or when the home permanently refuses it;
