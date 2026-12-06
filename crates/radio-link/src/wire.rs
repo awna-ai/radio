@@ -366,6 +366,8 @@ impl std::fmt::Debug for PushedStatus {
 pub fn valid_room_push(push: &RoomPush) -> bool {
     // A cleaned title holds 120 characters and may end with an ellipsis.
     const TITLE_BYTES: usize = 120 * 4 + 3;
+    // The home's store caps a member name at 64 characters, not bytes.
+    let name = |value: &str| (1..=64).contains(&value.chars().count());
     let key = |value: &str, cap: usize| {
         !value.is_empty()
             && value.len() <= cap
@@ -385,7 +387,7 @@ pub fn valid_room_push(push: &RoomPush) -> bool {
                 )
                 && (1..=64).contains(&message.author_host.len())
                 && (1..=40).contains(&message.author_kind.len())
-                && (1..=64).contains(&message.author.len())
+                && name(&message.author)
                 && (1..=4096).contains(&message.body.len())
         })
         && push.status.len() <= 20
@@ -393,6 +395,6 @@ pub fn valid_room_push(push: &RoomPush) -> bool {
             key(&line.key, 40)
                 && (1..=800).contains(&line.line.len())
                 && (1..=40).contains(&line.set_by_kind.len())
-                && (1..=64).contains(&line.set_by.len())
+                && name(&line.set_by)
         })
 }

@@ -2,7 +2,7 @@ use radio_link::{
     EndpointId,
     fleet_db::{FleetDb, State},
     node::RoomPusher,
-    wire::{BAD_POST, PushedMessage, PushedStatus, ROOM_HELD, Request, RoomPush},
+    wire::{BAD_POST, PushedMessage, PushedStatus, ROOM_HELD, Request, RoomPush, valid_room_push},
 };
 use radio_rooms::{Batch, RoomStore};
 use std::{
@@ -181,7 +181,13 @@ impl Pusher {
             }
             let push = frame(batch, millis(now))?;
             sent += 1;
-            match self.link.push(key, &push) {
+            // A frame its members would reset is refused here, so it backs off that room alone.
+            let answer = if valid_room_push(&push) {
+                self.link.push(key, &push)
+            } else {
+                Err(BAD_POST)
+            };
+            match answer {
                 Ok(through) => {
                     self.refused.remove(&room);
                     self.store.pushed(&member, &push.room, through)?;

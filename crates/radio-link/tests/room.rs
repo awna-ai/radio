@@ -915,3 +915,27 @@ fn room_push_shape_limits_are_inclusive() {
         .collect();
     assert!(wire::valid_room_push(&valid));
 }
+
+#[test]
+fn room_push_names_are_capped_in_characters_like_the_store() {
+    let mut valid: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
+    valid.messages[0].author = "😀".repeat(64);
+    valid.status = vec![wire::PushedStatus {
+        key: "work".into(),
+        line: "Ready".into(),
+        set_by_kind: "human".into(),
+        set_by: "😀".repeat(64),
+        set_at: 1,
+        expires_at: None,
+    }];
+    assert!(
+        wire::valid_room_push(&valid),
+        "a name the home's store accepts must reach its members"
+    );
+    let mut long_author = valid.clone();
+    long_author.messages[0].author = "😀".repeat(65);
+    let mut long_setter = valid.clone();
+    long_setter.status[0].set_by = "😀".repeat(65);
+    assert!(!wire::valid_room_push(&long_author));
+    assert!(!wire::valid_room_push(&long_setter));
+}
