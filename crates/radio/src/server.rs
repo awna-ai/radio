@@ -1351,8 +1351,8 @@ impl Server {
                     &key, &line, &self.host, &author, expires_at, now,
                 )?;
                 if networks && self.store.is_cached(&room)? {
-                    self.store.require_status_owner(&room, &key, &author, now)?;
                     let post_id = self.queued_write(&room, &author)?;
+                    self.store.require_status_owner(&room, &key, &author, now)?;
                     self.store.queue_status_set(
                         &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
                     )?;
@@ -1462,8 +1462,8 @@ impl Server {
                 let author = self.member(author)?;
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
                 if networks && self.store.is_cached(&room)? {
-                    self.store.require_status_owner(&room, &key, &author, now)?;
                     let post_id = self.queued_write(&room, &author)?;
+                    self.store.require_status_owner(&room, &key, &author, now)?;
                     self.store
                         .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
                     response.post_id = Some(post_id);

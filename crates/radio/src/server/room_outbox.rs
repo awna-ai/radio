@@ -73,6 +73,7 @@ impl Outbox {
                 // A clock stepped back after queueing must not send a time the home calls the future.
                 let sent = (row.queued_at.min(at) * 1000.0) as u64;
                 let attempt = (at * 1000.0) as u64;
+                let numbered = row.kind != QueuedKind::StatusClear;
                 let answer = if row.kind == QueuedKind::Post {
                     let post = RoomPost {
                         room: row.room,
@@ -120,6 +121,8 @@ impl Outbox {
                         store.delivered(&post_id, seq, answered_at)?;
                         self.failures.remove(&key);
                     }
+                    // Only a clear may leave no event; a post or a set answered so is refused.
+                    Ok(None) if numbered => store.refuse_queued(&post_id, answered_at)?,
                     Ok(None) => {
                         store.applied(&post_id)?;
                         self.failures.remove(&key);
@@ -942,5 +945,18 @@ mod tests {
         let rows = store.outbox("garden").unwrap();
         assert!(rows[0].failed_at.is_some(), "a refused edit is unreachable");
         assert_eq!(rows[1].seq, Some(5));
+    }
+
+    #[test]
+    fn a_set_answered_with_no_event_is_refused() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue_status(&mut store, 1, Some("Ready"));
+        Outbox::default()
+            .step(&mut store, NOW, frozen(), |_, _| Ok(None), |_| false)
+            .unwrap();
+        let rows = store.outbox("garden").unwrap();
+        assert_eq!(rows.len(), 1, "a set the home did not number is kept");
+        assert!(rows[0].failed_at.is_some(), "and shown as unreachable");
     }
 }

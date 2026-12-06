@@ -57,6 +57,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::RoomPush { push } => radio_link::wire::valid_room_push(&push),
                 Request::Room { post } => radio_link::wire::valid_room_post(&post),
+                Request::RoomStatus { edit } => radio_link::wire::valid_room_status_edit(&edit),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
         }
@@ -234,6 +235,20 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::Room { post: room_post() }).unwrap(),
+            serde_json::to_vec(&Request::RoomStatus {
+                edit: radio_link::wire::RoomStatusEdit {
+                    room: "garden".into(),
+                    id: "a".repeat(32),
+                    author_kind: "helper".into(),
+                    author: "a member".into(),
+                    key: "work".into(),
+                    line: Some("Ready".into()),
+                    expires: None,
+                    sent: 0,
+                    at: 0,
+                },
+            })
+            .unwrap(),
             serde_json::to_vec(&Answer::Ok).unwrap(),
             serde_json::to_vec(&Answer::Posted { seq: 1 }).unwrap(),
             serde_json::to_vec(&Answer::Computer { record: computer() }).unwrap(),

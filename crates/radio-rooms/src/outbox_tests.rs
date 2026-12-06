@@ -442,8 +442,37 @@ fn status_outbox_migration_keeps_a_waiting_post_and_enforces_edit_shapes() {
         conn.execute_batch(&migration_sql(version)).unwrap();
     }
     conn.execute_batch("INSERT INTO schema_version VALUES (9); INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES ('11111111111111111111111111111111', 'room', 'home', 'computer', 'helper', 'member', 'Kept', 2.0);").unwrap();
+    conn.execute_batch("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at, seq, delivered_at) VALUES ('22222222222222222222222222222222', 'room', 'home', 'computer', 'helper', 'member', 'Numbered', 3.0, 7, 4.0); INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at, failed_at) VALUES ('33333333333333333333333333333333', 'room', 'home', 'computer', 'helper', 'member', 'Refused', 5.0, 6.0);").unwrap();
     drop(conn);
     let store = fixture.open();
+    let states: Vec<_> = store
+        .outbox("room")
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.post_id, row.seq, row.delivered_at, row.failed_at))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("1".repeat(32), None, None, None),
+            ("2".repeat(32), Some(7), Some(4.0), None),
+            ("3".repeat(32), None, None, Some(6.0)),
+        ],
+        "the migration keeps every delivery state"
+    );
+    let indexed: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'outbox_room')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(indexed, "the rebuilt outbox keeps its room index");
+    store
+        .conn
+        .execute_batch("DELETE FROM outbox WHERE post_id <> '11111111111111111111111111111111'")
+        .unwrap();
     let rows = store.outbox("room");
     assert!(rows.is_ok(), "a legacy outbox row must still be readable");
     let shape = store

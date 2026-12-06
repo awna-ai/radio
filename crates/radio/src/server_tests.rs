@@ -10876,6 +10876,82 @@ fn member_room_posts_map_cleaning_and_store_failures() {
 }
 
 #[test]
+fn member_room_status_edits_map_refusals_and_answers() {
+    use radio_link::{
+        room::IncomingStatus,
+        wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
+    };
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    server
+        .store
+        .create_room("garden", "test-host", "Garden", 1.0, &network)
+        .unwrap();
+    server
+        .store
+        .set_status(
+            "garden",
+            "taken",
+            "Mine",
+            "test-host",
+            &radio_rooms::Author::member("helper", "cedar"),
+            None,
+            now().unwrap(),
+        )
+        .unwrap();
+    let home = server.room_home().unwrap().unwrap();
+    let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+    let mut next = 0;
+    let mut edit = |room: &str, key: &str, line: Option<&str>, expires: Option<u64>| {
+        next += 1;
+        RoomStatusEdit {
+            room: room.into(),
+            id: format!("{next:032x}"),
+            author_kind: "helper".into(),
+            author: "wren".into(),
+            key: key.into(),
+            line: line.map(Into::into),
+            expires,
+            sent: (now().unwrap() * 1000.0) as u64,
+            at: (now().unwrap() * 1000.0) as u64,
+        }
+    };
+    let apply = |edit: RoomStatusEdit| {
+        home.status(&IncomingStatus {
+            from,
+            from_name: "birch",
+            network: &network,
+            edit: &edit,
+        })
+    };
+    let first = apply(edit("garden", "work", Some("Ready"), None));
+    assert!(matches!(first, Ok(Some(_))), "{first:?}");
+    assert_eq!(apply(edit("garden", "absent", None, None)), Ok(None));
+    for refused in [
+        edit("garden", "taken", Some("Changed"), None),
+        edit("garden", "taken", None, None),
+        edit("garden", "work", Some("Late"), Some(1)),
+        edit("garden", "not a key", Some("Ready"), None),
+    ] {
+        assert_eq!(apply(refused), Err(BAD_POST), "a refusal for good");
+    }
+    assert_eq!(
+        apply(edit("orchard", "work", Some("Ready"), None)),
+        Err(NO_ROOM)
+    );
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute_batch("DROP TABLE remote_edits")
+        .unwrap();
+    assert_eq!(
+        apply(edit("garden", "work", Some("Again"), None)),
+        Err(ROOM_STORE),
+        "only a store fault is worth a retry"
+    );
+}
+
+#[test]
 fn member_room_post_reuse_maps_to_bad_post() {
     use radio_link::{room::Incoming, wire::BAD_POST};
     let fixture = Fixture::new();

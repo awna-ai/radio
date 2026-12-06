@@ -235,3 +235,40 @@ fn member_status_retry_records_expire_after_forty_eight_hours() {
         .unwrap();
     assert_eq!(ids, [id(2)]);
 }
+
+#[test]
+fn the_owner_check_ignores_an_expired_line() {
+    let fixture = Store::new("member-status-owner-expiry");
+    let mut store = fixture.open();
+    room(&mut store);
+    let other = Author::member("helper", "other-member");
+    store
+        .set_status(
+            "room",
+            "work",
+            "Ready",
+            "home",
+            &member(),
+            Some(NOW + 60.0),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        store.require_status_owner("room", "work", &other, NOW + 59.0),
+        Err(OWNED.into()),
+        "a live line belongs to its owner"
+    );
+    assert_eq!(
+        store.require_status_owner("room", "work", &other, NOW + 60.0),
+        Ok(()),
+        "an expired line is no one's"
+    );
+    assert_eq!(
+        store.require_status_owner("room", "work", &member(), NOW),
+        Ok(())
+    );
+    assert_eq!(
+        store.require_status_owner("room", "work", &Author::human("member"), NOW),
+        Ok(())
+    );
+}

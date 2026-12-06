@@ -3,7 +3,9 @@ use radio_link::{
     room::{Incoming, IncomingStatus, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
 };
-use radio_rooms::{Author, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit};
+use radio_rooms::{
+    Author, HOMED_ELSEWHERE, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit,
+};
 use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc::SyncSender},
@@ -81,12 +83,7 @@ impl RoomHome for Home {
                 post.sent as f64 / 1000.0,
                 now,
             )
-            .map_err(|error| match error.as_str() {
-                "no such room" => NO_ROOM,
-                MESSAGE_INVALID | POST_REUSED | "not a name" | "not a member kind"
-                | "not a time" => BAD_POST,
-                _ => ROOM_STORE,
-            });
+            .map_err(|error| refusal(&error));
         self.woken(result)
     }
 
@@ -120,19 +117,27 @@ impl RoomHome for Home {
                 change,
                 now,
             )
-            .map_err(|error| match error.as_str() {
-                "no such room" => NO_ROOM,
-                OWNED
-                | POST_REUSED
-                | "the room has too much status"
-                | "not a status key"
-                | "the status line is empty or too long"
-                | "the expiry is not in the future"
-                | "not a name"
-                | "not a member kind"
-                | "not a time" => BAD_POST,
-                _ => ROOM_STORE,
-            });
+            .map_err(|error| refusal(&error));
         self.woken(result)
+    }
+}
+
+/// The wire refusal for a store error on a member's room write. Only a store fault is worth a
+/// retry; anything the home will refuse again must not hold the member's queue behind it.
+fn refusal(error: &str) -> &'static str {
+    match error {
+        "no such room" | HOMED_ELSEWHERE => NO_ROOM,
+        MESSAGE_INVALID
+        | POST_REUSED
+        | OWNED
+        | "the room has too many messages"
+        | "the room has too much status"
+        | "not a status key"
+        | "the status line is empty or too long"
+        | "the expiry is not in the future"
+        | "not a name"
+        | "not a member kind"
+        | "not a time" => BAD_POST,
+        _ => ROOM_STORE,
     }
 }
