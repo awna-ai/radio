@@ -12482,6 +12482,25 @@ fn later_unreadable_store_is_listed_and_kept() {
 }
 
 #[test]
+fn later_unreadable_store_can_still_be_left() {
+    let fixture = Fixture::new();
+    let (mut server, id, path, _) = later_cleanup_fixture(&fixture, true);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let answer = server.apply(Request::NetworkLeave { network: id }).unwrap();
+    assert_eq!(answer.delivered, Some(0));
+    assert_eq!(answer.network.unwrap().name, "orchard");
+    assert!(
+        server
+            .fleet_db()
+            .unwrap()
+            .later_personals()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn later_stopped_link_leaves_locally() {
     let fixture = Fixture::new();
     let (mut server, id, path, key) = later_cleanup_fixture(&fixture, true);

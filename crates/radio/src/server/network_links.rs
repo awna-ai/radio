@@ -616,25 +616,49 @@ pub(super) fn start_later(
         key,
         addrs,
         Arc::new(Mutex::new(store)),
-        radio_link::link::Local {
-            // A later membership carries no rooms: room requests answer `no_room`.
-            rooms: None,
-            room_cache: None,
-            rooms_only: true,
-            shared,
-            deliveries: None,
-            name: host.to_owned(),
-            clients: None,
-            sha: sha.to_owned(),
-        },
+        later_local(host, sha, shared),
         radio_link::admit::Limits::default(),
         Arc::new(radio_link::handler::NoHandlers),
     )
 }
 
+/// A later membership's link: no rooms (room requests answer `no_room`), no clients,
+/// and peers' sectioned computer records neither stored nor served.
+fn later_local(
+    host: &str,
+    sha: &str,
+    shared: Arc<radio_link::admit::Shared>,
+) -> radio_link::link::Local {
+    radio_link::link::Local {
+        rooms: None,
+        room_cache: None,
+        rooms_only: true,
+        shared,
+        deliveries: None,
+        name: host.to_owned(),
+        clients: None,
+        sha: sha.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_link_carries_no_rooms_clients_or_sections() {
+        let local = later_local("garden", &"a".repeat(64), Arc::default());
+        assert!(local.rooms.is_none(), "a later link must answer no_room");
+        assert!(
+            local.room_cache.is_none(),
+            "a later link must refuse room pushes"
+        );
+        assert!(
+            local.rooms_only,
+            "a later link must refuse sectioned records"
+        );
+        assert!(local.clients.is_none() && local.deliveries.is_none());
+    }
 
     #[test]
     fn a_later_leave_blocks_background_restart_until_cleanup_finishes() {

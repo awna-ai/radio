@@ -2401,7 +2401,7 @@ impl Server {
             .into_iter()
             .find(|row| row.id == id)
             .ok_or("no such network")?;
-        let info = self.later_personal_info(&row)?;
+        let info = self.later_personal_row(&row);
         let taken = {
             let mut links = self
                 .network_links

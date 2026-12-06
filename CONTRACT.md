@@ -451,7 +451,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 
 - Minor 27 adds `network_direct_set` and optional `network.direct_port`, off by default and internal only. Each direct membership uses its own fixed UDP port on this computer's link addresses, plus its network's relays; scope-to-external and leave clear the mark.
 
-- Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused; peers' sectioned computer records are still stored and served there. The mark is set before joining and stays if the join fails; a second personal membership is not added.
+- Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused; a later change at the same minor stopped storing and serving peers' sectioned computer records there. The mark is set before joining and stays if the join fails; a second personal membership is not added.
 
 - Minor 29 adds personal-network room caches. A room's home pushes its messages and live status to accepted computers, which retain 30 days, expose cached rooms with `networks: true`, and refuse writes with `the room is homed on another computer`. The personal link uses minor 11 for the push and its cached-through answer.
 
