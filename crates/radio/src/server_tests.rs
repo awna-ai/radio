@@ -12313,12 +12313,15 @@ fn later_personal_join_at_the_cap_makes_no_files() {
         },
     )
     .unwrap();
-    assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code.encode(),"shared":true,"port":7499}))
-            .unwrap_err(),
-        LATER_PERSONAL_FULL
-    );
+    for port in [Some(7499), Some(7341), Some(7400), None] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code.encode(),"shared":true,"port":port}))
+                .unwrap_err(),
+            LATER_PERSONAL_FULL,
+            "{port:?}"
+        );
+    }
     assert_eq!(
         server.fleet_db().unwrap().later_personals().unwrap(),
         before

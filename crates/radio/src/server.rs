@@ -1819,6 +1819,11 @@ impl Server {
                     {
                         return Err("already in that personal network".into());
                     }
+                    if self.fleet_db()?.later_personals()?.len()
+                        >= radio_link::fleet_db::LATER_PERSONAL_MAX
+                    {
+                        return Err(radio_link::fleet_db::LATER_PERSONAL_FULL.into());
+                    }
                     let port = port.ok_or(LATER_NEEDS_PORT)?;
                     self.check_later_port(port)?;
                     return self.join_later_personal(personal, port, now);
@@ -2301,12 +2306,7 @@ impl Server {
         port: u16,
         now: f64,
     ) -> Result<Response, String> {
-        use radio_link::fleet_db::{
-            FleetDb, LATER_PERSONAL_FULL, LATER_PERSONAL_MAX, network_store_path,
-        };
-        if self.fleet_db()?.later_personals()?.len() >= LATER_PERSONAL_MAX {
-            return Err(LATER_PERSONAL_FULL.into());
-        }
+        use radio_link::fleet_db::{FleetDb, network_store_path};
         if code.hints.direct.is_empty() {
             return Err("the join code has no address to dial".into());
         }
