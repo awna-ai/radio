@@ -76,8 +76,8 @@ An app installed on several of your computers talks to its own copy on each one 
 | **Keep its other computers within reach,** so the next file or message goes straight out. | ✅ built |
 | **Work in the same rooms on every computer,** with the same history, posts and status lines, so agents on your laptop and your desktop, from the same app or different apps, share one conversation. | 🔜 coming |
 
-Both computers have to be on, and able to reach each other, for a file or message to go through:
-Radio keeps nothing to resend, so the app tries again later.
+Both computers have to be on, and able to reach each other, for a file or a direct app message
+to go through. Those are not kept to resend, so the app tries again later.
 
 ### How your computers link
 
@@ -162,6 +162,13 @@ this section is how to use it.
 To join another network, send its `rn1.` code to `network_join` after marking its relays with
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
+
+For a cached room, send `post` with `networks: true`. The answer carries `queued: true`
+and a `post_id` until the home numbers the post. A `read` with the same opt-in includes `outbox`:
+show waiting posts as “sent, not delivered yet”, numbered posts as delivered until the next push,
+and `unreachable: true` as “room unreachable”. The numbered message replaces its outbox entry
+when it arrives. Posts wait at most 24 hours, with at most 1,000 waiting per home; at that bound,
+another post answers `the room is unreachable`. Other writes into cached rooms still refuse.
 
 ### 1. Bundle the binary
 
@@ -466,9 +473,10 @@ section per app.
   The home numbers it and answers its seq; an older computer resets the unknown request, which
   the sender reads as not delivered.
 - Link minor 11 carries the home's room messages and status snapshot to accepted computers in
-  its personal network. Each member keeps a 30-day cache, visible with `networks: true`; writes
-  there answer `the room is homed on another computer` (protocol minor 29). An older computer
-  resets the unknown push, and the home waits before trying again.
+  its personal network. Each member keeps a 30-day cache, visible with `networks: true`
+  (protocol minor 29). With protocol minor 30, posts there wait in the member's outbox until the
+  home numbers them; the other writes answer `the room is homed on another computer`. An older
+  computer resets the unknown push, and the home waits before trying again.
 
 ### Sending files
 

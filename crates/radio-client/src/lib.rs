@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 29;
+pub const PROTOCOL_MINOR: u32 = 30;
 
-/// The ops major 1, minor 29 serves, in this order.
+/// The ops major 1, minor 30 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -487,6 +487,12 @@ pub struct Response {
     /// The message sequence number within its room, including logged status changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// The retry id of a queued post, absent for a post numbered locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_id: Option<String>,
+    /// True when a post into a cached room waits in the outbox; absent for a post numbered locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
     /// Whether a status line, join code or link address was there and is now gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
@@ -496,6 +502,9 @@ pub struct Response {
     /// The requested messages in ascending sequence order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages: Option<Vec<Message>>,
+    /// The cached room's queued posts in queue order, including delivered and unreachable posts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbox: Option<Vec<OutboxPost>>,
     /// The live status lines in key order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Vec<StatusLine>>,
@@ -724,6 +733,31 @@ pub struct Message {
     pub delivered_at: Option<f64>,
 }
 
+/// A cached room's post while it waits for the home's numbered message.
+/// Show a waiting post as "sent, not delivered yet". Once `seq` is set, show it as
+/// delivered: the numbered message arrives with the next push. When `unreachable`
+/// is true, show "room unreachable" instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxPost {
+    /// The stable retry id of this post, 32 lowercase hex characters.
+    pub post_id: String,
+    /// The computer where the post was queued.
+    pub author_host: String,
+    /// The member who wrote the post.
+    pub author: Member,
+    /// The cleaned message text.
+    pub body: String,
+    /// When the post was queued, in seconds since the Unix epoch.
+    pub sent_at: f64,
+    /// The home's message number once delivered; absent while waiting or unreachable.
+    pub seq: Option<u64>,
+    /// When the home numbered the post, in seconds since the Unix epoch.
+    pub delivered_at: Option<f64>,
+    /// Whether the home refused this post or it waited more than 24 hours.
+    pub unreachable: bool,
+}
+
 /// A live room status line returned by the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusLine {
@@ -881,12 +915,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 29);
+        assert_eq!(PROTOCOL_MINOR, 30);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 29);
+        assert_eq!(PROTOCOL_MINOR, 30);
         assert_eq!(
             &OPS[39..],
             &[
@@ -967,7 +1001,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 29);
+        assert_eq!(PROTOCOL_MINOR, 30);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1004,7 +1038,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 29);
+        assert_eq!(PROTOCOL_MINOR, 30);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1032,7 +1066,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 29);
+        assert_eq!(PROTOCOL_MINOR, 30);
         assert_eq!(
             &OPS[20..23],
             &[

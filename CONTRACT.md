@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 29
+Protocol minor: 30
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -100,10 +100,25 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   member's cached room keeps the home's computer name as `home` and belongs to the member's own
   personal network. The link supplies that name and network, and the first push binds the room
   to the sending computer's key; another sender or an id held by a room opened here is refused.
-- Cached rooms are visible with `networks: true`. Writing into one with `post`, `status_set`,
-  `status_clear`, `deliberation_turn`, `deliberation_time_box` or `deliberation_step` answers
-  `the room is homed on another computer` and writes nothing. Opening its id still answers
-  `the room already exists`.
+- Cached rooms are visible with `networks: true`. A `post` into one waits in the member's
+  outbox and answers `queued: true` and `post_id` (32 lowercase hex characters), with no
+  `seq`. Posts reach the home in queue order; the home drops a retry by its id. Each attempt
+  keeps the original sent time. Without `networks: true`, the room still answers `no such room`.
+  The other writes (`status_set`, `status_clear`, `deliberation_turn`, `deliberation_time_box`
+  and `deliberation_step`) answer `the room is homed on another computer` and write nothing.
+  Opening its id still answers `the room already exists`.
+- A cached room's `read` always includes `outbox`, in queue order, independent of `since` and
+  `limit`. Each entry has `post_id`, `author_host`, `author`, `body`, `sent_at`, nullable `seq`
+  and `delivered_at`, and `unreachable`. With no sequence number and `unreachable: false`, show
+  *sent, not delivered yet*. With a sequence number, show *delivered*: the numbered message
+  arrives with the next push. With `unreachable: true`, show *room unreachable*. A delivered
+  entry disappears atomically when the cache holds its numbered message, so reads never show
+  both. Other rooms omit `outbox`, and their posts keep the existing answer with only `seq`.
+- A waiting post becomes unreachable after 24 hours, or when the home permanently refuses it;
+  it is never sent again. At most 1,000 posts may wait across rooms bound to the same home key;
+  another post answers `the room is unreachable` and writes nothing. Delivered and unreachable
+  entries do not count toward that bound. Unreachable entries are removed after 30 days, and
+  outbox entries whose room is no longer cached are removed.
 - A member keeps cached messages for 30 days, pruning after each applied push and once an hour.
   A cached room is removed when its newest message is older than 30 days, or when it has no
   messages and its last applied push is older than 30 days. Rooms opened here are untouched.
@@ -214,11 +229,11 @@ Other phrases and refusal markings stay the same.
 | `hello` | none | `radio`, `protocol`, `majors`, `ops` | Names the daemon's version, protocol and ops (above) |
 | `register` | `app`, `app_version`, `members: [member]` | none | An app says who its local members are (at most 256). On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
 | `create_room` | `room`, `title`, optional `network` | none | Opens a room homed on this computer, with the network validation and refusals above. An existing id in any network, even a hidden room, answers `the room already exists`. On a shared computer, answers `a shared computer holds no rooms of its own` before room or network checks. |
-| `post` | `room`, `author: member`, `body`, optional `networks` | `seq` | Adds a message (at most 4 KiB) to a room |
+| `post` | `room`, `author: member`, `body`, optional `networks` | `seq`, or `queued: true` and `post_id` for a cached room | Adds a message (at most 4 KiB) to a room |
 | `status_set` | `room`, `key`, `line`, `author: member`, optional `expires_at`, optional `networks` | `seq` | Sets one status line in a room, and logs it as a message |
 | `status_clear` | `room`, `key`, `author: member`, optional `networks` | `removed`, `seq` when removed | Clears it, and logs that |
 | `list_rooms` | optional `after`, optional `limit` (1 to 500), optional `networks` | `rooms: [{id, home, title, created, last_seq, network?, scope?}]` | The visible rooms by id, those after `after` when given, at most `limit` (500 by default); page with the last id |
-| `read` | `room`, optional `since`, optional `limit` (1 to 500), optional `networks` | `messages: [{seq, kind, author_host, author, body, sent_at, delivered_at?}]`, `room_network?`, `room_scope?` | The newest `limit` messages (50 by default), or with `since` those numbered after it (500 by default), oldest first |
+| `read` | `room`, optional `since`, optional `limit` (1 to 500), optional `networks` | `messages: [{seq, kind, author_host, author, body, sent_at, delivered_at?}]`, `room_network?`, `room_scope?`, `outbox?` | The newest `limit` messages (50 by default), or with `since` those numbered after it (500 by default), oldest first |
 | `status` | `room`, optional `networks` | `status: [{key, line, set_by, set_at, expires_at?}]` | The room's live status lines |
 | `id` | none | `id` | This computer's link id: the public half of its key, 64 lowercase hex characters. The first call makes the key |
 | `fleet_init` | `name` | `fleet: {id, name, version, founder}`, `recovery_file` | Makes a fleet with this computer as its founding member (its key is made if missing). `name` is 1 to 32 characters: a lowercase letter, then lowercase letters, digits or `-`. Writes the fleet's recovery key, once, to the file named in `recovery_file` (0600): move it into a password manager and delete the file. Fails when this computer is already in a fleet. A shared computer holding a membership answers `a shared computer founds no network`; with no fleet or network row, a valid founding clears the shared mark. |
@@ -424,3 +439,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 28 adds the shared mark: optional `shared` on `network_join` and `shared` on `network_list`, no own members or rooms on a shared computer, and rooms-only personal memberships. Its personal link has no app handlers or clients folder, so peers' app messages and files are refused; peers' sectioned computer records are still stored and served there. The mark is set before joining and stays if the join fails; a second personal membership is not added.
 
 - Minor 29 adds personal-network room caches. A room's home pushes its messages and live status to accepted computers, which retain 30 days, expose cached rooms with `networks: true`, and refuse writes with `the room is homed on another computer`. The personal link uses minor 11 for the push and its cached-through answer.
+
+- Minor 30 adds the member’s outbox for posts into cached rooms with `networks: true`: `queued: true` and `post_id` on queueing, and `outbox` on reads until the home’s numbered message arrives. Posts keep queue order and retry ids, wait at most 24 hours, and are bounded to 1,000 waiting per home. Other cached-room writes still refuse. The personal link minor stays 11.

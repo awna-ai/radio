@@ -1,0 +1,52 @@
+use radio_client::Response;
+use serde_json::json;
+
+#[test]
+fn queued_post_answer_round_trips() {
+    let value = json!({"ok":true,"queued":true,"post_id":"a".repeat(32)});
+    let parsed = serde_json::from_value::<Response>(value.clone());
+    assert!(parsed.is_ok(), "a queued post accepts its queued flag");
+    assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), value);
+}
+
+#[test]
+fn cached_read_outbox_round_trips_all_states() {
+    let mut posts = Vec::new();
+    for (seq, delivered_at, unreachable) in [
+        (None, None, false),
+        (Some(3), Some(2.0), false),
+        (None, None, true),
+    ] {
+        posts.push(json!({"post_id":"b".repeat(32),"author_host":"birch","author":{"kind":"human","name":"member"},"body":"Ready","sent_at":1.0,"seq":seq,"delivered_at":delivered_at,"unreachable":unreachable}));
+    }
+    let value = json!({"ok":true,"outbox":posts});
+    let response: Response = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        value,
+        "a cached read preserves every outbox state"
+    );
+}
+
+#[test]
+fn empty_outbox_and_ordinary_answers_keep_distinct_shapes() {
+    for value in [
+        json!({"ok":true,"outbox":[]}),
+        json!({"ok":true,"seq":3}),
+        json!({"ok":true,"delivered":2}),
+    ] {
+        let response: Response = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), value);
+    }
+}
+
+#[test]
+fn outbox_posts_refuse_unknown_fields() {
+    let mut post = json!({"post_id":"c".repeat(32),"author_host":"birch","author":{"kind":"human","name":"member"},"body":"Ready","sent_at":1.0,"seq":null,"delivered_at":null,"unreachable":false});
+    assert!(serde_json::from_value::<radio_client::OutboxPost>(post.clone()).is_ok());
+    post["extra"] = json!(true);
+    assert!(serde_json::from_value::<radio_client::OutboxPost>(post.clone()).is_err());
+    post.as_object_mut().unwrap().remove("extra");
+    post["author"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<radio_client::OutboxPost>(post).is_err());
+}
