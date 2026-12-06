@@ -870,8 +870,9 @@ rest as it is built:
   status lines to the person's other accepted computers, which keep the last 30 days of it; read
   them with `networks: true`. A post or status edit there waits in that computer's outbox and
   answers `queued: true` and a `post_id`. A read shows the entry until the home's numbered message
-  arrives, or marks it unreachable after 24 hours. Deliberation turns are written on the home only.
-  CONTRACT.md's *Rooms* section has the exact rules.
+  arrives. It is marked unreachable after 24 hours, or when the home refuses it for good, and a late
+  answer from the home can still turn it delivered. Deliberation writes (turns, time boxes and steps)
+  are made on the home only. CONTRACT.md's *Rooms* section has the exact rules.
 - **Radio remembers where each computer answered.** Every dial tries first the address that
   computer's last connection used, then the others it gave, so two computers find each other again
   after a restart with no new code.
