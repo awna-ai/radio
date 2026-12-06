@@ -844,9 +844,11 @@ while any app still uses it.
 | Joining, removing and leaving over them (`network_join`, `network_computer_remove`, `network_leave`) | built |
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
+| Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |
 
-An app can count on this, today for files and its own messages, and for the rest as it is built:
+An app can count on this, today for files, its own messages and personal-network rooms, and for the
+rest as it is built:
 
 - **It arrives as minors of protocol major 1.** The link ops only add to the contract, and `hello`
   lists them once a Radio serves them, so an app built today keeps working unchanged.
@@ -864,6 +866,12 @@ An app can count on this, today for files and its own messages, and for the rest
   with the identity of the computer that sent it, to the handler your app recorded at install
   (`--handler`); the handler's reply goes back. The handler's path only ever comes from that
   install record, never from a message.
+- **Rooms in the personal network follow the person.** A room's home sends its messages and live
+  status lines to the person's other accepted computers, which keep the last 30 days of it; read
+  them with `networks: true`. A post or status edit there waits in that computer's outbox and
+  answers `queued: true` and a `post_id`. A read shows the entry until the home's numbered message
+  arrives, or marks it unreachable after 24 hours. Deliberation turns are written on the home only.
+  CONTRACT.md's *Rooms* section has the exact rules.
 - **Radio remembers where each computer answered.** Every dial tries first the address that
   computer's last connection used, then the others it gave, so two computers find each other again
   after a restart with no new code.
