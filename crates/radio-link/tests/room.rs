@@ -7,8 +7,8 @@ use radio_link::{
     frame::{self, CONTROL_CAP},
     handler::NoHandlers,
     link::{Link, Local},
-    room::{Incoming, RoomHome},
-    wire::{self, RoomPost},
+    room::{Incoming, IncomingStatus, RoomHome},
+    wire::{self, RoomPost, RoomStatusEdit},
 };
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +18,13 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
+}
+fn status_edit(line: Option<&str>) -> serde_json::Value {
+    serde_json::json!({"type":"room_status", "edit": {
+        "room":"garden", "id":"b".repeat(32), "author_kind":"helper",
+        "author":"a member", "key":"work", "line":line, "expires":null,
+        "sent":now(), "at":now()
+    }})
 }
 fn post() -> serde_json::Value {
     serde_json::json!({"type":"room", "post": {
@@ -180,9 +187,12 @@ async fn room_clock_and_sent_windows_are_checked_before_the_home() {
 
 type Call = (radio_link::EndpointId, String, String, RoomPost);
 
+type StatusCall = (radio_link::EndpointId, String, String, RoomStatusEdit);
+
 #[derive(Default)]
 struct Fake {
     calls: std::sync::Mutex<Vec<Call>>,
+    status_calls: std::sync::Mutex<Vec<StatusCall>>,
     refusal: std::sync::Mutex<Option<&'static str>>,
     pause: std::sync::atomic::AtomicBool,
     panic: std::sync::atomic::AtomicBool,
@@ -202,6 +212,20 @@ impl RoomHome for Fake {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
         self.refusal.lock().unwrap().map_or(Ok(17), Err)
+    }
+
+    fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
+        self.status_calls.lock().unwrap().push((
+            incoming.from,
+            incoming.from_name.into(),
+            incoming.network.into(),
+            incoming.edit.clone(),
+        ));
+        match *self.refusal.lock().unwrap() {
+            Some(reason) => Err(reason),
+            // A clear stands for one that found no line; a set is numbered.
+            None => Ok(incoming.edit.line.as_ref().map(|_| 18)),
+        }
     }
 }
 struct NamedBook {
@@ -448,7 +472,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 11));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 12));
 }
 
 #[tokio::test]
@@ -938,4 +962,101 @@ fn room_push_names_are_capped_in_characters_like_the_store() {
     long_setter.status[0].set_by = "😀".repeat(65);
     assert!(!wire::valid_room_push(&long_author));
     assert!(!wire::valid_room_push(&long_setter));
+}
+
+#[tokio::test]
+async fn an_accepted_room_status_edit_uses_admission_and_answers_its_event() {
+    let fake = Arc::new(Fake::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_home(Some(fake.clone()), true, false, Limits::default()).await;
+    assert_eq!(
+        request(&connection, &status_edit(Some("Ready"))).await,
+        Ok(serde_json::json!({"type":"posted", "seq":18}))
+    );
+    assert_eq!(
+        request(&connection, &status_edit(None)).await,
+        Ok(serde_json::json!({"type":"ok"}))
+    );
+    {
+        let calls = fake.status_calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].1, "orchard");
+        assert_eq!(calls[0].2, common::FLEET);
+        assert_eq!(calls[0].3.line.as_deref(), Some("Ready"));
+        assert_eq!(calls[1].3.line, None);
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn malformed_or_misplaced_room_status_edits_never_reach_the_home() {
+    let fake = Arc::new(Fake::default());
+    let (target, sender, connection, _, _) =
+        fixture_home(Some(fake.clone()), true, false, Limits::default()).await;
+    for (field, value) in [
+        ("key", serde_json::json!("")),
+        ("key", serde_json::json!("k".repeat(161))),
+        ("line", serde_json::json!("")),
+        ("line", serde_json::json!("x".repeat(801))),
+        ("id", serde_json::json!("a".repeat(31))),
+        ("author", serde_json::json!("x".repeat(65))),
+        ("extra", serde_json::json!(true)),
+    ] {
+        let mut invalid = status_edit(Some("Ready"));
+        invalid["edit"][field] = value;
+        assert_reset(&connection, &invalid).await;
+    }
+    let mut expiring_clear = status_edit(None);
+    expiring_clear["edit"]["expires"] = (now() + 60_000).into();
+    assert_reset(&connection, &expiring_clear).await;
+    for (field, value, reason) in [
+        ("at", now() - 121_000, "clock"),
+        ("sent", now() - 25 * 60 * 60 * 1000 - 1000, "too_old"),
+    ] {
+        let mut late = status_edit(Some("Ready"));
+        late["edit"][field] = value.into();
+        assert_eq!(
+            request(&connection, &late).await,
+            Ok(serde_json::json!({"type":"refused", "reason":reason}))
+        );
+    }
+    assert!(fake.status_calls.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+    let (target, sender, connection, _, _) =
+        fixture_home(Some(fake.clone()), true, true, Limits::default()).await;
+    assert_reset(&connection, &status_edit(Some("Ready"))).await;
+    assert!(fake.status_calls.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn the_room_client_maps_status_answers() {
+    let fake = Arc::new(Fake::default());
+    let (target, sender, _, _, _) =
+        fixture_home(Some(fake.clone()), true, false, Limits::default()).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let set: RoomStatusEdit =
+        serde_json::from_value(status_edit(Some("Ready"))["edit"].clone()).unwrap();
+    let clear: RoomStatusEdit = serde_json::from_value(status_edit(None)["edit"].clone()).unwrap();
+    assert_eq!(bounded(peer.send_room_status(&set)).await, Ok(Some(18)));
+    assert_eq!(bounded(peer.send_room_status(&clear)).await, Ok(None));
+    for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+        *fake.refusal.lock().unwrap() = Some(reason);
+        assert_eq!(bounded(peer.send_room_status(&set)).await, Err(reason));
+    }
+    *fake.refusal.lock().unwrap() = Some("unknown");
+    assert_eq!(
+        bounded(peer.send_room_status(&set)).await,
+        Err(wire::BAD_REPLY)
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
 }

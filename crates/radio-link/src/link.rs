@@ -882,20 +882,9 @@ async fn serve_stream(
                 if !wire::valid_room_post(&post) {
                     return Err(UNANSWERED);
                 }
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64;
-                let answer = if post.at.abs_diff(now) > 120_000 {
+                let answer = if let Some(reason) = room_clock(post.sent, post.at) {
                     Answer::Refused {
-                        reason: wire::CLOCK.into(),
-                    }
-                } else if post.sent.saturating_sub(now) > 120_000
-                    || now.saturating_sub(post.sent) > 25 * 60 * 60 * 1000
-                {
-                    Answer::Refused {
-                        reason: wire::TOO_OLD.into(),
+                        reason: reason.into(),
                     }
                 } else if let (Some(from_name), Some(home)) =
                     (gate.admission.name(&from), local.rooms.as_ref())
@@ -913,6 +902,52 @@ async fn serve_stream(
                     .await
                     {
                         Ok(seq) => Answer::Posted { seq },
+                        Err(reason) => Answer::Refused {
+                            reason: reason.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::NO_ROOM.into(),
+                    }
+                };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::RoomStatus { edit } => {
+                if !matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                if !wire::valid_room_status_edit(&edit) {
+                    return Err(UNANSWERED);
+                }
+                let answer = if let Some(reason) = room_clock(edit.sent, edit.at) {
+                    Answer::Refused {
+                        reason: reason.into(),
+                    }
+                } else if let (Some(from_name), Some(home)) =
+                    (gate.admission.name(&from), local.rooms.as_ref())
+                {
+                    let network = gate.admission.fleet().unwrap_or_default();
+                    let home = home.clone();
+                    match crate::room::deliver(local.shared.clone(), gate.limits.frame, move || {
+                        home.status(&crate::room::IncomingStatus {
+                            from,
+                            from_name: &from_name,
+                            network: &network,
+                            edit: &edit,
+                        })
+                    })
+                    .await
+                    {
+                        Ok(Some(seq)) => Answer::Posted { seq },
+                        Ok(None) => Answer::Ok,
                         Err(reason) => Answer::Refused {
                             reason: reason.into(),
                         },
@@ -1581,6 +1616,16 @@ impl Peer {
         room_post_answer(self.request(&Request::Room { post: post.clone() }).await?)
     }
 
+    pub async fn send_room_status(
+        &self,
+        edit: &wire::RoomStatusEdit,
+    ) -> Result<Option<u64>, &'static str> {
+        room_status_answer(
+            self.request(&Request::RoomStatus { edit: edit.clone() })
+                .await?,
+        )
+    }
+
     pub async fn send_app(&self, app: &str, body: &str) -> Result<Reply, &'static str> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| UNANSWERED)?;
@@ -1700,7 +1745,9 @@ impl Peer {
 fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
     match request {
         Request::App { .. } => limits.frame + limits.handler + limits.frame,
-        Request::Room { .. } | Request::RoomPush { .. } => limits.frame * 3,
+        Request::Room { .. } | Request::RoomStatus { .. } | Request::RoomPush { .. } => {
+            limits.frame * 3
+        }
         _ => limits.frame,
     }
 }
@@ -1709,6 +1756,32 @@ fn room_post_answer(answer: Answer) -> Result<u64, &'static str> {
     match answer {
         Answer::Posted { seq } => Ok(seq),
         other => room_refusal(other),
+    }
+}
+
+fn room_status_answer(answer: Answer) -> Result<Option<u64>, &'static str> {
+    match answer {
+        Answer::Posted { seq } => Ok(Some(seq)),
+        Answer::Ok => Ok(None),
+        other => room_refusal(other).map(Some),
+    }
+}
+
+/// The refusal for a member's room write whose times the home will not take: the attempt
+/// time within two minutes of this clock, and a sent time no more than two minutes ahead
+/// or 25 hours behind.
+fn room_clock(sent: u64, at: u64) -> Option<&'static str> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64;
+    if at.abs_diff(now) > 120_000 {
+        Some(wire::CLOCK)
+    } else if sent.saturating_sub(now) > 120_000 || now.saturating_sub(sent) > 25 * 60 * 60 * 1000 {
+        Some(wire::TOO_OLD)
+    } else {
+        None
     }
 }
 

@@ -599,11 +599,23 @@ impl RoomPusher {
         )
     }
 
+    pub fn status(
+        &self,
+        key: EndpointId,
+        edit: &crate::wire::RoomStatusEdit,
+    ) -> Result<Option<u64>, &'static str> {
+        let edit = edit.clone();
+        self.request(key, move |peer| async move {
+            peer.send_room_status(&edit).await
+        })
+    }
+
     /// Dials an accepted computer at its stored addresses and waits, bounded, for one room answer.
-    fn request<F, Fut>(&self, key: EndpointId, send: F) -> Result<u64, &'static str>
+    fn request<T, F, Fut>(&self, key: EndpointId, send: F) -> Result<T, &'static str>
     where
+        T: Send + 'static,
         F: FnOnce(crate::link::Peer) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<u64, &'static str>> + Send,
+        Fut: std::future::Future<Output = Result<T, &'static str>> + Send,
     {
         if !self.running() {
             return Err("the link stopped");

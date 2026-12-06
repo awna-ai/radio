@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 11);
+    assert_eq!(LINK_MINOR, 12);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 11);
+    assert_eq!(LINK_MINOR, 12);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 11);
+    assert_eq!(LINK_MINOR, 12);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 11);
+    assert_eq!(LINK_MINOR, 12);
 }
 
 #[test]
@@ -516,4 +516,65 @@ fn room_status_request_round_trips_and_refuses_unknown_fields() {
             assert!(serde_json::from_value::<Request>(extra).is_err());
         }
     }
+}
+
+fn status_edit(line: Option<&str>) -> RoomStatusEdit {
+    RoomStatusEdit {
+        room: "garden".into(),
+        id: "a".repeat(32),
+        author_kind: "helper".into(),
+        author: "a member".into(),
+        key: "work".into(),
+        line: line.map(Into::into),
+        expires: None,
+        sent: 0,
+        at: 0,
+    }
+}
+
+#[test]
+fn room_status_edit_bounds_are_inclusive() {
+    assert!(valid_room_status_edit(&status_edit(Some("Ready"))));
+    assert!(valid_room_status_edit(&status_edit(None)));
+    for (key, ok) in [(0, false), (1, true), (160, true), (161, false)] {
+        let mut edit = status_edit(Some("Ready"));
+        edit.key = "k".repeat(key);
+        assert_eq!(valid_room_status_edit(&edit), ok, "key of {key} bytes");
+    }
+    for (line, ok) in [(0, false), (1, true), (800, true), (801, false)] {
+        let edit = status_edit(Some(&"x".repeat(line)));
+        assert_eq!(valid_room_status_edit(&edit), ok, "line of {line} bytes");
+    }
+    let mut expiring_set = status_edit(Some("Ready"));
+    expiring_set.expires = Some(1);
+    assert!(valid_room_status_edit(&expiring_set));
+    let mut expiring_clear = status_edit(None);
+    expiring_clear.expires = Some(1);
+    assert!(!valid_room_status_edit(&expiring_clear));
+    let mut edit = status_edit(Some("Ready"));
+    edit.room = "room/path".into();
+    assert!(!valid_room_status_edit(&edit), "room");
+    let mut edit = status_edit(Some("Ready"));
+    edit.id = "A".repeat(32);
+    assert!(!valid_room_status_edit(&edit), "id");
+    let mut edit = status_edit(Some("Ready"));
+    edit.author_kind = String::new();
+    assert!(!valid_room_status_edit(&edit), "author kind");
+    let mut edit = status_edit(Some("Ready"));
+    edit.author = String::new();
+    assert!(!valid_room_status_edit(&edit), "author");
+}
+
+#[test]
+fn room_status_debug_hides_the_line_and_the_author() {
+    let debug = format!(
+        "{:?}",
+        Request::RoomStatus {
+            edit: status_edit(Some("distinctive private status line")),
+        }
+    );
+    assert!(!debug.contains("distinctive private status line"));
+    assert!(!debug.contains("a member"));
+    assert!(debug.contains("garden"));
+    assert!(debug.contains("line_len"));
 }

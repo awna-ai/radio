@@ -10,9 +10,21 @@ pub struct Incoming<'a> {
     pub post: &'a RoomPost,
 }
 
+pub struct IncomingStatus<'a> {
+    pub from: EndpointId,
+    /// The sender's member name from admission, never from the frame.
+    pub from_name: &'a str,
+    /// The personal link's network id.
+    pub network: &'a str,
+    pub edit: &'a crate::wire::RoomStatusEdit,
+}
+
 pub trait RoomHome: Send + Sync + 'static {
     /// Numbers an accepted post and answers its seq, or a refusal phrase from wire.rs.
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str>;
+    /// Applies an accepted status edit and answers its event's seq, none for a clear that found
+    /// no line, or a refusal phrase from wire.rs.
+    fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str>;
 }
 
 pub struct IncomingPush<'a> {
@@ -27,11 +39,11 @@ pub trait RoomCache: Send + Sync + 'static {
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<u64, &'static str>;
 }
 
-pub(crate) async fn deliver(
+pub(crate) async fn deliver<T: Send + 'static>(
     shared: Arc<crate::admit::Shared>,
     wait: Duration,
-    work: impl FnOnce() -> Result<u64, &'static str> + Send + 'static,
-) -> Result<u64, &'static str> {
+    work: impl FnOnce() -> Result<T, &'static str> + Send + 'static,
+) -> Result<T, &'static str> {
     let permit = shared
         .room_slots
         .clone()
@@ -85,6 +97,10 @@ mod tests {
     impl RoomHome for BlockedHome {
         fn post(&self, _incoming: &Incoming<'_>) -> Result<u64, &'static str> {
             self.wait()
+        }
+
+        fn status(&self, _incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
+            self.wait().map(Some)
         }
     }
 

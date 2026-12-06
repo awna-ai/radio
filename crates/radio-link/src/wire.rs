@@ -14,7 +14,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// unknown variant's stream, which the sender reads as not delivered.
 /// Minor 11 adds `Request::RoomPush` and `Answer::Cached` on the personal link; an
 /// older computer resets the stream, which the home reads as a failure and backs off.
-pub const LINK_MINOR: u32 = 11;
+/// Minor 12 adds `Request::RoomStatus` on the personal link; an older computer resets the
+/// stream, which the member reads as a failure and backs off.
+pub const LINK_MINOR: u32 = 12;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -67,6 +69,9 @@ pub enum Request {
     },
     Room {
         post: RoomPost,
+    },
+    RoomStatus {
+        edit: RoomStatusEdit,
     },
     Heartbeat {},
     Fetch {
@@ -286,16 +291,58 @@ impl std::fmt::Debug for RoomPost {
 }
 
 pub fn valid_room_post(post: &RoomPost) -> bool {
-    !post.room.is_empty()
-        && post.room.len() <= 64
-        && post
-            .room
+    valid_room_write(&post.room, &post.id, &post.author_kind, &post.author)
+        && (1..=4096).contains(&post.body.len())
+}
+
+/// A member's status set (`line` present) or clear (`line` absent) for a room homed elsewhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomStatusEdit {
+    pub room: String,
+    pub id: String,
+    pub author_kind: String,
+    pub author: String,
+    pub key: String,
+    pub line: Option<String>,
+    pub expires: Option<u64>,
+    pub sent: u64,
+    pub at: u64,
+}
+
+impl std::fmt::Debug for RoomStatusEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomStatusEdit")
+            .field("room", &self.room)
+            .field("id", &self.id)
+            .field("author_kind", &self.author_kind)
+            .field("key", &self.key)
+            .field("expires", &self.expires)
+            .field("sent", &self.sent)
+            .field("at", &self.at)
+            .field("line_len", &self.line.as_ref().map(String::len))
+            .finish()
+    }
+}
+
+pub fn valid_room_status_edit(edit: &RoomStatusEdit) -> bool {
+    valid_room_write(&edit.room, &edit.id, &edit.author_kind, &edit.author)
+        && (1..=160).contains(&edit.key.len())
+        && match &edit.line {
+            Some(line) => (1..=800).contains(&line.len()),
+            None => edit.expires.is_none(),
+        }
+}
+
+fn valid_room_write(room: &str, id: &str, author_kind: &str, author: &str) -> bool {
+    !room.is_empty()
+        && room.len() <= 64
+        && room
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        && message_id(&post.id)
-        && (1..=40).contains(&post.author_kind.len())
-        && (1..=64).contains(&post.author.len())
-        && (1..=4096).contains(&post.body.len())
+        && message_id(id)
+        && (1..=40).contains(&author_kind.len())
+        && (1..=64).contains(&author.len())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
