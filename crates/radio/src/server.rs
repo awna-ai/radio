@@ -2159,7 +2159,9 @@ impl Server {
             }
             .into());
         }
-        if db.fleet()?.is_some_and(|record| record.body.id == id) {
+        if db.fleet()?.is_some_and(|record| record.body.id == id)
+            || db.later_personals()?.iter().any(|row| row.id == id)
+        {
             return Err("already a member of that network".into());
         }
         if rows
@@ -2299,7 +2301,12 @@ impl Server {
         port: u16,
         now: f64,
     ) -> Result<Response, String> {
-        use radio_link::fleet_db::{FleetDb, network_store_path};
+        use radio_link::fleet_db::{
+            FleetDb, LATER_PERSONAL_FULL, LATER_PERSONAL_MAX, network_store_path,
+        };
+        if self.fleet_db()?.later_personals()?.len() >= LATER_PERSONAL_MAX {
+            return Err(LATER_PERSONAL_FULL.into());
+        }
         if code.hints.direct.is_empty() {
             return Err("the join code has no address to dial".into());
         }

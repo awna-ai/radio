@@ -8567,7 +8567,9 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
 
 #[test]
 fn network_join_checks_index_hints_and_name_before_asking() {
-    for case in ["member", "left", "personal", "no hints", "cap", "name"] {
+    for case in [
+        "member", "left", "personal", "later", "no hints", "cap", "name",
+    ] {
         let source = NetworkJoinFixture::new();
         let fixture = Fixture::new();
         let mut joiner = source
@@ -8601,6 +8603,14 @@ fn network_join_checks_index_hints_and_name_before_asking() {
                     .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"orchard"}))
                     .unwrap();
                 code.network = answer.network.unwrap().id;
+                "already a member of that network"
+            }
+            "later" => {
+                joiner
+                    .fleet_db()
+                    .unwrap()
+                    .add_later_personal(&code.network, "grove", 7400)
+                    .unwrap();
                 "already a member of that network"
             }
             "no hints" => {
@@ -12270,6 +12280,51 @@ fn later_personal_join_duplicates_and_ports_leave_no_files_or_rows() {
         assert!(!fixture.0.join("networks").exists());
         assert!(!fixture.0.join("link/networks").exists());
     }
+}
+
+#[test]
+fn later_personal_join_at_the_cap_makes_no_files() {
+    use radio_link::fleet_db::{LATER_PERSONAL_FULL, LATER_PERSONAL_MAX};
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    for n in 0..LATER_PERSONAL_MAX {
+        server
+            .fleet_db()
+            .unwrap()
+            .add_later_personal(&format!("{n:064x}"), "orchard", 7400 + n as u16)
+            .unwrap();
+    }
+    let before = server.fleet_db().unwrap().later_personals().unwrap();
+    let code = radio_link::code::JoinCode::new(
+        "cd".repeat(32),
+        radio_link::SecretKey::generate().public(),
+        radio_link::code::Hints {
+            direct: vec!["127.0.0.1:7341".parse().unwrap()],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_join","code":code.encode(),"shared":true,"port":7499}))
+            .unwrap_err(),
+        LATER_PERSONAL_FULL
+    );
+    assert_eq!(
+        server.fleet_db().unwrap().later_personals().unwrap(),
+        before
+    );
+    assert!(!fixture.0.join("networks").exists());
+    assert!(!fixture.0.join("link/networks").exists());
 }
 
 #[test]

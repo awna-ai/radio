@@ -427,7 +427,13 @@ when applying it.
   The mark is read from the index store at each check and never creates it; a store that
   exists but can't be read refuses the checked op (fails closed).
   Later personal memberships have separate keys, stores and direct endpoints on their own ports.
-  Coverage: `later_personal_memberships_are_isolated_and_restart_and_leave`.
+  At most 8 later personal memberships are held (`LATER_PERSONAL_MAX`), refused before any file is
+  made, and an internal join refuses a later membership's id in the server check and inside the
+  index store's transaction.
+  Coverage: `later_personal_memberships_are_isolated_and_restart_and_leave`,
+  `later_personal_join_at_the_cap_makes_no_files`, `later_personals_are_ordered_persistent_capped_and_separate`,
+  `add_network_refuses_a_later_personal_id` and the `later` case of
+  `network_join_checks_index_hints_and_name_before_asking`.
   Still owed: N15's prompt.
   A shared computer's personal link neither stores nor serves a computer record that carries
   app sections (by `computer`, `fetch`, the gossip fetch-and-apply, or a join answer it

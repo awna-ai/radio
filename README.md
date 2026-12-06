@@ -165,7 +165,7 @@ this section is how to use it.
 To join another network, send its `rn1.` code to `network_join` after marking its relays with
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
-A shared computer joins each later personal network with `radio network join --shared --port <port>` (the code on standard input), using its own fixed port, never 7341 or a port another membership holds.
+A shared computer joins each later personal network with `radio network join --shared --port <port>` (the code on standard input), using its own fixed port, never 7341 or a port another membership holds; it holds at most 8 later personal networks.
 
 For a cached room, send `post`, `status_set` or `status_clear` with `networks: true` (an author name there may be at most 64 bytes,
 since the home's link counts bytes). The answer carries `queued: true`

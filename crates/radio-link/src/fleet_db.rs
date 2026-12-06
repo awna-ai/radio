@@ -183,6 +183,9 @@ CREATE TABLE membership_records (
 ";
 
 pub const NETWORKS_OTHER_MAX: usize = 8;
+/// A shared computer's later personal memberships, counted apart from the other networks.
+pub const LATER_PERSONAL_MAX: usize = 8;
+pub const LATER_PERSONAL_FULL: &str = "too many personal networks; at most 8 besides the first one";
 
 const SCHEMA_13: &str = "
 CREATE TABLE relay_outbox (
@@ -986,6 +989,12 @@ impl FleetDb {
         if joined {
             return Err("already in that personal network");
         }
+        let held: i64 = tx
+            .query_row("SELECT COUNT(*) FROM later_personal", [], |row| row.get(0))
+            .map_err(|_| READ)?;
+        if held >= LATER_PERSONAL_MAX as i64 {
+            return Err(LATER_PERSONAL_FULL);
+        }
         if port == endpoint::PORT {
             return Err(endpoint::NETWORK_PORT);
         }
@@ -1163,6 +1172,16 @@ impl FleetDb {
             return Err("not a personal fleet");
         }
         if load_network(&tx, id)?.is_some() {
+            return Err("already in that network");
+        }
+        let later: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM later_personal WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)?;
+        if later {
             return Err("already in that network");
         }
         let count: i64 = tx

@@ -7444,16 +7444,25 @@ fn later_personal_ports_and_ids_are_reserved_without_partial_rows() {
 }
 
 #[test]
-fn later_personals_are_ordered_persistent_uncapped_and_separate() {
+fn later_personals_are_ordered_persistent_capped_and_separate() {
     let temp = Temp::new();
     let mut db = temp.open();
-    for n in (0..12).rev() {
+    for n in (0..LATER_PERSONAL_MAX).rev() {
         db.add_later_personal(&format!("{n:064x}"), "grove", 7400 + n as u16).unwrap();
     }
     let before = db.later_personals().unwrap();
-    assert_eq!(before.len(), 12);
+    assert_eq!(before.len(), LATER_PERSONAL_MAX);
     assert_eq!(before.first().unwrap().id, "0".repeat(64));
-    assert_eq!(before.last().unwrap().id, format!("{:064x}", 11));
+    assert_eq!(before.last().unwrap().id, format!("{:064x}", LATER_PERSONAL_MAX - 1));
+    assert_eq!(
+        db.add_later_personal(&format!("{:064x}", 99), "grove", 7499),
+        Err(LATER_PERSONAL_FULL)
+    );
+    assert_eq!(
+        db.add_later_personal(&"0".repeat(64), "grove", 7499),
+        Err("already in that personal network")
+    );
+    assert_eq!(db.later_personals().unwrap(), before);
     assert!(db.networks().unwrap().is_empty());
     assert!(db.personal_network().unwrap().is_none());
     for n in 20..20 + NETWORKS_OTHER_MAX {
@@ -7463,6 +7472,21 @@ fn later_personals_are_ordered_persistent_uncapped_and_separate() {
     let db = temp.open();
     assert_eq!(db.later_personals().unwrap(), before);
     assert_eq!(db.networks().unwrap().len(), NETWORKS_OTHER_MAX);
+}
+
+#[test]
+fn add_network_refuses_a_later_personal_id() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "a".repeat(64);
+    db.add_later_personal(&id, "grove", 7401).unwrap();
+    let before = db.later_personals().unwrap();
+    assert_eq!(
+        db.add_network(&id, "orchard", Scope::Internal),
+        Err("already in that network")
+    );
+    assert!(db.networks().unwrap().is_empty());
+    assert_eq!(db.later_personals().unwrap(), before);
 }
 
 #[test]
