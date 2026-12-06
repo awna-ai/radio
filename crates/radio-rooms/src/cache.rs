@@ -79,6 +79,7 @@ impl RoomStore {
             return Ok(held);
         }
         let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
+        not_ahead(created, now)?;
         if push.messages.is_empty() || push.messages.len() > 32 {
             return Err(MESSAGE_INVALID.into());
         }
@@ -98,6 +99,11 @@ impl RoomStore {
                 &message.body,
                 message.sent_at,
             )?;
+            not_ahead(sent_at, now)?;
+            let delivered_at = message.delivered_at.map(finite).transpose()?;
+            if let Some(delivered_at) = delivered_at {
+                not_ahead(delivered_at, now)?;
+            }
             messages.push(Message {
                 seq: message.seq,
                 kind: message.kind,
@@ -105,7 +111,7 @@ impl RoomStore {
                 author,
                 body,
                 sent_at,
-                delivered_at: message.delivered_at.map(finite).transpose()?,
+                delivered_at,
             });
         }
         let mut status = Vec::with_capacity(push.status.len().min(STATUS_MAX_KEYS));
@@ -115,6 +121,7 @@ impl RoomStore {
             return Err("the room has too much status".into());
         }
         for line in &push.status {
+            not_ahead(line.set_at, now)?;
             let (_, line) = prepare_status_set(
                 &line.key,
                 &line.line,
@@ -164,6 +171,15 @@ fn cached(conn: &Connection, room: &str) -> Result<bool, String> {
         .map_err(|_| UNREADABLE.into())
 }
 
+/// Refuses a home's time further ahead of this clock than two computers' clocks may differ.
+fn not_ahead(at: f64, now: f64) -> Result<(), String> {
+    if at > now + FUTURE_SKEW {
+        Err("not a time".into())
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn require_home(conn: &Connection, room: &str) -> Result<(), String> {
     if cached(conn, room)? {
         Err(HOMED_ELSEWHERE.into())
@@ -173,6 +189,9 @@ pub(super) fn require_home(conn: &Connection, room: &str) -> Result<(), String> 
 }
 
 pub(super) const CACHE_AGE: f64 = 30.0 * 86400.0;
+/// How far ahead of this clock a home's time may be: a member's 120 s post window plus the link's 120 s push window,
+/// with a minute to spare. A later time would keep a cached message past the thirty-day prune.
+pub(super) const FUTURE_SKEW: f64 = 300.0;
 
 fn prune(conn: &Connection, now: f64) -> Result<usize, String> {
     let cutoff = now - CACHE_AGE;

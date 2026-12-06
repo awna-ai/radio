@@ -223,6 +223,36 @@ fn cache_push_cleans_atomically() {
 }
 
 #[test]
+fn cache_push_refuses_times_past_the_clock_skew() {
+    let fixture = Store::new("cache-future");
+    let mut store = fixture.open();
+    let late = NOW + FUTURE_SKEW + 1.0;
+    for field in 0..4 {
+        let mut bad = push();
+        match field {
+            0 => bad.messages[0].sent_at = late,
+            1 => bad.messages[0].delivered_at = Some(late),
+            2 => bad.created = late,
+            _ => bad.status[0].set_at = late,
+        }
+        assert_eq!(
+            store.cache_push(NETWORK, "home", &key(), &bad, NOW),
+            Err("not a time".into()),
+            "a time from the future would keep field {field} past the thirty-day prune"
+        );
+        assert!(store.room(&bad.room).unwrap().is_none());
+    }
+    let mut skewed = push();
+    skewed.messages[0].sent_at = NOW + FUTURE_SKEW;
+    skewed.created = NOW + FUTURE_SKEW;
+    assert_eq!(
+        store.cache_push(NETWORK, "home", &key(), &skewed, NOW),
+        Ok(7),
+        "the clocks of two computers may differ within the skew"
+    );
+}
+
+#[test]
 fn cached_rooms_refuse_every_write() {
     let fixture = Store::new("cache-writes");
     let mut store = fixture.open();
