@@ -52,6 +52,7 @@ impl Worker {
             stop: stop.clone(),
             receiver,
             failures: HashMap::new(),
+            outbox: super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
             pruned: Instant::now(),
         };
@@ -89,6 +90,7 @@ struct Pusher {
     stop: Arc<AtomicBool>,
     receiver: Receiver<()>,
     failures: HashMap<EndpointId, Failure>,
+    outbox: super::room_outbox::Outbox,
     /// Rooms a member refused, each backing off on its own.
     refused: HashMap<(EndpointId, String), Failure>,
     pruned: Instant,
@@ -110,6 +112,19 @@ impl Pusher {
     }
 
     fn cycle(&mut self) {
+        self.push_cycle();
+        let Ok(now) = super::now() else { return };
+        let link = &self.link;
+        let _ = self.outbox.step(
+            &mut self.store,
+            now,
+            Instant::now,
+            |key, post| link.post(key, post),
+            |key| link.connected(key),
+        );
+    }
+
+    fn push_cycle(&mut self) {
         let Ok(now) = super::now() else { return };
         if self.pruned.elapsed() >= PRUNE && self.store.prune_cache(now).is_ok() {
             self.pruned = Instant::now();

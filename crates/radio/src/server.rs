@@ -3,6 +3,7 @@ mod relay_ops;
 mod relay_push;
 mod room_cache;
 mod room_home;
+mod room_outbox;
 mod room_push;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
@@ -53,6 +54,7 @@ pub const SHARED_HAS_OWN: &str =
     "this computer holds rooms or members of its own; it can't be shared";
 const NOT_MEMBER: &str = "not a member";
 const ROOM_EXISTS: &str = "the room already exists";
+const QUEUE_FAILED: &str = "the post could not be queued";
 const NOT_LINK_NAME: &str =
     "this computer's name breaks the computer-name rule; restart Radio with --name";
 
@@ -729,6 +731,7 @@ impl Server {
                 Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
             );
         if let Some((room, true)) = existing_room_write
+            && !matches!(&request, Request::Post { .. })
             && self.store.is_cached(room)?
         {
             return Err(radio_rooms::HOMED_ELSEWHERE.into());
@@ -1241,12 +1244,22 @@ impl Server {
                 if limit.is_some_and(|limit| limit == 0 || limit as usize > READ_MAX) {
                     return Err("not a limit".into());
                 }
-                let messages = match since {
-                    Some(since) => self
-                        .store
-                        .since(&room, since, limit.unwrap_or(500) as usize)?,
-                    None => self.store.tail(&room, limit.unwrap_or(50) as usize)?,
-                };
+                let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
+                let (messages, outbox) = self.store.read_with_outbox(&room, since, limit)?;
+                response.outbox = outbox.map(|rows| {
+                    rows.into_iter()
+                        .map(|row| radio_client::OutboxPost {
+                            post_id: row.post_id,
+                            author_host: row.author_host,
+                            author: member(row.author),
+                            body: row.body,
+                            sent_at: row.queued_at,
+                            seq: row.seq,
+                            delivered_at: row.delivered_at,
+                            unreachable: row.failed_at.is_some(),
+                        })
+                        .collect()
+                });
                 response.messages = Some(
                     messages
                         .into_iter()
@@ -1302,11 +1315,23 @@ impl Server {
             } => {
                 let author = self.member(author)?;
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
-                self.require_writable_room(&room, networks)?;
-                let seq = self
-                    .store
-                    .post_visible(&room, &self.host, &author, &body, now, networks)?;
-                response.seq = Some(seq);
+                if networks && self.store.is_cached(&room)? {
+                    let row = self.store.room(&room)?.ok_or("no such room")?;
+                    self.require_room_network(&row.network)?;
+                    let mut random = [0; 16];
+                    getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
+                    let post_id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+                    self.store
+                        .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
+                    response.post_id = Some(post_id);
+                    response.queued = Some(true);
+                } else {
+                    self.require_writable_room(&room, networks)?;
+                    response.seq = Some(
+                        self.store
+                            .post_visible(&room, &self.host, &author, &body, now, networks)?,
+                    );
+                }
             }
             Request::StatusSet {
                 room,

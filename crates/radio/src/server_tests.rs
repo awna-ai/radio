@@ -549,7 +549,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":29},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":30},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -11034,6 +11034,7 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
         name: "garden".into(),
     })
     .unwrap();
+    home.start_link().expect("the home link must start");
     let network = home
         .fleet_db()
         .unwrap()
@@ -11148,14 +11149,36 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
             serde_json::json!({"op":"status","room":"garden","networks":true}),
         );
         assert_eq!(status.status.unwrap()[0].line, "Ready");
-        let refused = socket_request(
+        let queued = socket_request(
             &member_files.socket(),
-            serde_json::json!({"op":"post","room":"garden","networks":true,"author":who,"body":"A local write"}),
+            serde_json::json!({"op":"post","room":"garden","networks":true,"author":who,"body":"A member post"}),
         );
-        assert_eq!(
-            refused.error.as_deref(),
-            Some("the room is homed on another computer")
-        );
+        assert!(queued.ok, "a member post must queue: {:?}", queued.error);
+        let queued = serde_json::to_value(queued).unwrap();
+        assert_eq!(queued["queued"], true);
+        assert!(queued["post_id"].is_string());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let response = socket_request(
+                &member_files.socket(),
+                serde_json::json!({"op":"read","room":"garden","networks":true}),
+            );
+            let answer = serde_json::to_value(response).unwrap();
+            if answer["messages"]
+                .as_array()
+                .is_some_and(|messages| messages.len() == 3)
+                && answer["outbox"] == serde_json::json!([])
+            {
+                assert_eq!(answer["messages"][2]["seq"], 3);
+                assert_eq!(answer["messages"][2]["body"], "A member post");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the queued post must wake the worker and reach the member cache within four seconds: {answer}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
         let private = socket_request(
             &member_files.socket(),
             serde_json::json!({"op":"read","room":"private","networks":true}),
@@ -11176,13 +11199,13 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
             }),
         );
         assert!(response.ok);
-        let recovered = await_messages(3);
+        let recovered = await_messages(4);
         assert_eq!(
             recovered
                 .iter()
                 .map(|message| message.seq)
                 .collect::<Vec<_>>(),
-            vec![1, 2, 3],
+            vec![1, 2, 3, 4],
             "a wiped cache catches up from the start"
         );
     });
@@ -11331,8 +11354,130 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
         }
         assert_eq!(
             server.dispatch(value).unwrap_err(),
-            "the room is homed on another computer",
+            if op == "post" {
+                SHARED_NO_MEMBERS
+            } else {
+                "the room is homed on another computer"
+            },
             "{op}"
         );
     }
+}
+
+#[test]
+fn cached_room_posts_wait_in_the_outbox_and_keep_other_writes_refused() {
+    use radio_link::room::IncomingPush;
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    let cache = server.room_cache().unwrap();
+    let push = pushed_room();
+    cache
+        .push(&IncomingPush {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let who = serde_json::json!({"kind":"human","name":"wren"});
+    let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+    server.room_push_wake = Some(wake);
+    let log_path = fixture.0.join("events");
+    server = server.with_log(Log::open(&log_path).unwrap());
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "v":1,"op":"post","room":"garden","networks":true,
+        "author":who,"body":"A queued post"
+    }))
+    .unwrap();
+    line.push(b'\n');
+    client.write_all(&line).unwrap();
+    server.serve_one(stream);
+    let mut line = String::new();
+    BufReader::new(client).read_line(&mut line).unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(answer["ok"], true, "a cached room post must wait: {answer}");
+    let logged = fs::read_to_string(log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "a successful queued post must not be logged"
+    );
+    assert!(!logged.contains("A queued post"));
+    assert!(!logged.contains("wren"));
+    assert!(
+        receiver.try_recv().is_ok(),
+        "a queued post must wake the room worker"
+    );
+    assert!(answer.get("seq").is_none());
+    let id = answer["post_id"].as_str().unwrap();
+    assert_eq!(id.len(), 32);
+    assert!(
+        id.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+    let response = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"read","room":"garden","networks":true,"since":999,"limit":1
+        }))
+        .unwrap();
+    let read = serde_json::to_value(response).unwrap();
+    assert_eq!(read["messages"], serde_json::json!([]));
+    assert_eq!(read["outbox"].as_array().unwrap().len(), 1);
+    assert_eq!(read["outbox"][0]["post_id"], id);
+    assert_eq!(read["outbox"][0]["body"], "A queued post");
+    assert_eq!(read["outbox"][0]["author_host"], "test-host");
+    assert_eq!(read["outbox"][0]["unreachable"], false);
+    assert!(read["outbox"][0].get("seq").is_none_or(|seq| seq.is_null()));
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"status_set","room":"garden","networks":true,
+                "author":who,"key":"work","line":"Ready"
+            }))
+            .unwrap_err(),
+        "the room is homed on another computer"
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":"garden","author":who,"body":"Hidden"
+            }))
+            .unwrap_err(),
+        "no such room"
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":"garden","networks":true,
+                "author":who,"body":" "
+            }))
+            .unwrap_err(),
+        radio_rooms::MESSAGE_INVALID
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":"garden","networks":true,
+                "author":{"kind":"helper","name":"unregistered"},"body":"A post"
+            }))
+            .unwrap_err(),
+        NOT_MEMBER
+    );
+    let local = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"post","room":"test-host","author":who,"body":"A local post"
+        }))
+        .unwrap();
+    let local = serde_json::to_value(local).unwrap();
+    assert!(local["seq"].is_number());
+    assert!(local.get("queued").is_none());
+    assert!(local.get("post_id").is_none());
+    let local = server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"read","room":"test-host"
+        }))
+        .unwrap();
+    assert!(serde_json::to_value(local).unwrap().get("outbox").is_none());
+    assert_eq!(answer["queued"], true);
 }

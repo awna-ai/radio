@@ -2563,6 +2563,7 @@ name = "radio"
 version = "0.3.0"
 dependencies = [
  "awna-launch",
+ "getrandom 0.4.3",
  "libc",
  "radio-client",
  "radio-link",
