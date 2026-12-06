@@ -3,11 +3,52 @@ use super::*;
 /// A room whose home cannot currently receive another queued post.
 pub const ROOM_UNREACHABLE: &str = "the room is unreachable";
 
+/// The kind of write waiting for its room's home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedKind {
+    /// A room post.
+    Post,
+    /// A status line set.
+    StatusSet,
+    /// A status line clear.
+    StatusClear,
+}
+
+impl QueuedKind {
+    /// Returns the kind's wire word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Post => "post",
+            Self::StatusSet => "status_set",
+            Self::StatusClear => "status_clear",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        [Self::Post, Self::StatusSet, Self::StatusClear]
+            .into_iter()
+            .find(|kind| kind.word() == word)
+    }
+}
+
+/// What a queued row carries besides a post's fields.
+struct Edit<'a> {
+    kind: QueuedKind,
+    key: Option<&'a str>,
+    expires_at: Option<f64>,
+}
+
 /// A queued post and its delivery state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
     /// The stable retry identifier.
     pub post_id: String,
+    /// The queued write kind.
+    pub kind: QueuedKind,
+    /// The status key, for a status edit.
+    pub status_key: Option<String>,
+    /// The status line expiry, for a status set.
+    pub expires_at: Option<f64>,
     /// The room identifier.
     pub room: String,
     /// The room home's display name.
@@ -31,6 +72,71 @@ pub struct Queued {
 }
 
 impl RoomStore {
+    /// Queues a status set for the home's bound key, cleaned as a local set is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_status_set(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        by: &Author,
+        key: &str,
+        line: &str,
+        expires_at: Option<f64>,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        let (author_host, status) =
+            prepare_status_set(key, line, author_host, by, expires_at, now)?;
+        self.enqueue(
+            room,
+            &author_host,
+            &status.set_by,
+            &status.line,
+            Edit {
+                kind: QueuedKind::StatusSet,
+                key: Some(key),
+                expires_at: status.expires_at,
+            },
+            post_id,
+            status.set_at,
+        )
+    }
+
+    /// Queues a status clear for the home's bound key; its body is the key.
+    pub fn queue_status_clear(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        by: &Author,
+        key: &str,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        let (author_host, by, now) = prepare_status_clear(key, author_host, by, now)?;
+        self.enqueue(
+            room,
+            &author_host,
+            &by,
+            key,
+            Edit {
+                kind: QueuedKind::StatusClear,
+                key: Some(key),
+                expires_at: None,
+            },
+            post_id,
+            now,
+        )
+    }
+
+    /// Removes an edit the home applied without an event, whatever its waiting state.
+    pub fn applied(&mut self, post_id: &str) -> Result<(), String> {
+        self.conn
+            .prepare_cached("DELETE FROM outbox WHERE post_id = ?1 AND seq IS NULL")
+            .and_then(|mut stmt| stmt.execute([post_id]))
+            .map(|_| ())
+            .map_err(|_| UNWRITABLE.into())
+    }
+
     /// Reads messages and the cached room's outbox from one consistent snapshot.
     pub fn read_with_outbox(
         &self,
@@ -63,6 +169,33 @@ impl RoomStore {
         now: f64,
     ) -> Result<(), String> {
         let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        self.enqueue(
+            room,
+            &author_host,
+            &author,
+            &body,
+            Edit {
+                kind: QueuedKind::Post,
+                key: None,
+                expires_at: None,
+            },
+            post_id,
+            now,
+        )
+    }
+
+    /// Stores one cleaned write behind the per-home cap, after expiring that home's old rows.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        edit: Edit<'_>,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -76,19 +209,19 @@ impl RoomStore {
         if waiting >= 1000 {
             return Err(ROOM_UNREACHABLE.into());
         }
-        tx.prepare_cached("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
-            .and_then(|mut stmt| stmt.execute(params![post_id, room, home, author_host, author.kind, author.name, body, now])).map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at, kind, status_key, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
+            .and_then(|mut stmt| stmt.execute(params![post_id, room, home, author_host, author.kind, author.name, body, now, edit.kind.word(), edit.key, edit.expires_at])).map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(())
     }
     /// Lists every retained outbox state for a room in queue order.
     pub fn outbox(&self, room: &str) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
+        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
             .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Lists waiting posts in queue order, at most `per_home` for each home key.
     pub fn waiting(&self, per_home: usize) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room WHERE o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
+        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room WHERE o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
             .and_then(|mut stmt| stmt.query_map([per_home.min(i64::MAX as usize) as i64], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Expires old waiting posts and removes abandoned outbox rows.
@@ -137,6 +270,14 @@ impl RoomStore {
 mod tests;
 
 fn queued(row: &Row<'_>) -> rusqlite::Result<Queued> {
+    let word: String = row.get(12)?;
+    let kind = QueuedKind::from_word(&word).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            12,
+            rusqlite::types::Type::Text,
+            "not an outbox kind".into(),
+        )
+    })?;
     let seq: Option<i64> = row.get(9)?;
     let seq = seq
         .map(|seq| {
@@ -151,6 +292,9 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<Queued> {
         .transpose()?;
     Ok(Queued {
         post_id: row.get(0)?,
+        kind,
+        status_key: row.get(13)?,
+        expires_at: row.get(14)?,
         room: row.get(1)?,
         home: row.get(2)?,
         home_key: row.get(3)?,

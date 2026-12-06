@@ -432,3 +432,161 @@ fn a_late_answer_numbers_a_post_already_given_up_on() {
         "a post the home numbered is delivered, never shown as unreachable"
     );
 }
+
+#[test]
+fn status_outbox_migration_keeps_a_waiting_post_and_enforces_edit_shapes() {
+    let fixture = Store::new("status-outbox-migration");
+    fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+    let conn = Connection::open(fixture.path()).unwrap();
+    for version in 0..9 {
+        conn.execute_batch(&migration_sql(version)).unwrap();
+    }
+    conn.execute_batch("INSERT INTO schema_version VALUES (9); INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES ('11111111111111111111111111111111', 'room', 'home', 'computer', 'helper', 'member', 'Kept', 2.0);").unwrap();
+    drop(conn);
+    let store = fixture.open();
+    let rows = store.outbox("room");
+    assert!(rows.is_ok(), "a legacy outbox row must still be readable");
+    let shape = store
+        .conn
+        .prepare_cached("SELECT kind, status_key, expires_at FROM outbox")
+        .and_then(|mut stmt| {
+            stmt.query_row([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                ))
+            })
+        });
+    assert!(
+        shape.is_ok(),
+        "the status migration must add the edit columns"
+    );
+    assert_eq!(shape.unwrap(), ("post".into(), None, None));
+    for (kind, key, expiry) in [
+        ("post", Some("key"), None),
+        ("status_set", None, None),
+        ("status_clear", Some("key"), Some(3.0)),
+    ] {
+        assert!(
+            store
+                .conn
+                .execute(
+                    "UPDATE outbox SET kind = ?1, status_key = ?2, expires_at = ?3",
+                    params![kind, key, expiry]
+                )
+                .is_err(),
+            "invalid outbox edit shapes must refuse"
+        );
+    }
+}
+
+#[test]
+fn queued_status_edits_keep_shapes_order_and_share_the_waiting_limit() {
+    let fixture = Store::new("status-outbox");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    let by = Author::member("helper", "member");
+    assert_eq!(
+        store.queue_status_set(
+            "room",
+            "computer",
+            &by,
+            "work",
+            "Ready\nnow\0",
+            Some(NOW + 60.0),
+            &id(3),
+            NOW
+        ),
+        Ok(()),
+        "a cached status set must queue"
+    );
+    assert_eq!(
+        store.queue_status_clear("room", "computer", &by, "work", &id(1), NOW),
+        Ok(())
+    );
+    queue(&mut store, "room", 2, NOW).unwrap();
+    let rows = store.outbox("room").unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.post_id.clone())
+            .collect::<Vec<_>>(),
+        [id(3), id(1), id(2)]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [
+            QueuedKind::StatusSet,
+            QueuedKind::StatusClear,
+            QueuedKind::Post
+        ]
+    );
+    assert_eq!(
+        (
+            &rows[0].body,
+            rows[0].status_key.as_deref(),
+            rows[0].expires_at
+        ),
+        (&"Ready now".to_string(), Some("work"), Some(NOW + 60.0))
+    );
+    assert_eq!(
+        (
+            &rows[1].body,
+            rows[1].status_key.as_deref(),
+            rows[1].expires_at
+        ),
+        (&"work".to_string(), Some("work"), None)
+    );
+    assert_eq!(
+        (rows[2].status_key.as_deref(), rows[2].expires_at),
+        (None, None)
+    );
+    store
+        .create_room("local-room", "member", "Room", NOW, "local")
+        .unwrap();
+    for room in ["local-room", "missing"] {
+        assert_eq!(
+            store.queue_status_set(room, "computer", &by, "work", "Ready", None, &id(4), NOW),
+            Err("no such room".into())
+        );
+        assert_eq!(
+            store.queue_status_clear(room, "computer", &by, "work", &id(4), NOW),
+            Err("no such room".into())
+        );
+        assert!(store.outbox(room).unwrap().is_empty());
+    }
+    for n in 4..=1000 {
+        queue(&mut store, "room", n, NOW).unwrap();
+    }
+    assert_eq!(
+        store.queue_status_clear("room", "computer", &by, "work", &id(1001), NOW),
+        Err(ROOM_UNREACHABLE.into())
+    );
+    assert_eq!(
+        store.queue_status_set(
+            "room",
+            "computer",
+            &by,
+            "work",
+            "Ready",
+            None,
+            &id(1001),
+            NOW
+        ),
+        Err(ROOM_UNREACHABLE.into())
+    );
+    assert_eq!(
+        queue(&mut store, "room", 1001, NOW),
+        Err(ROOM_UNREACHABLE.into())
+    );
+    assert_eq!(store.applied(&id(1)), Ok(()));
+    assert_eq!(store.outbox("room").unwrap().len(), 999);
+    assert!(
+        !store
+            .outbox("room")
+            .unwrap()
+            .iter()
+            .any(|row| row.post_id == id(1))
+    );
+    assert_eq!(queue(&mut store, "room", 1001, NOW), Ok(()));
+}

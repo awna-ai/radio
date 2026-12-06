@@ -157,6 +157,33 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE outbox_new RENAME TO outbox;
     CREATE INDEX outbox_room ON outbox (room, id);
 ",
+    "
+    CREATE TABLE outbox_new (
+        id INTEGER PRIMARY KEY,
+        post_id TEXT NOT NULL UNIQUE CHECK (length(post_id) = 32 AND post_id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL, home TEXT NOT NULL, author_host TEXT NOT NULL,
+        author_kind TEXT NOT NULL CHECK (@author_kind@),
+        author TEXT NOT NULL, body TEXT NOT NULL, queued_at REAL NOT NULL,
+        seq INTEGER, delivered_at REAL, failed_at REAL,
+        kind TEXT NOT NULL DEFAULT 'post' CHECK (kind IN ('post', 'status_set', 'status_clear')),
+        status_key TEXT, expires_at REAL,
+        CHECK ((kind = 'post') = (status_key IS NULL)),
+        CHECK (expires_at IS NULL OR kind = 'status_set')
+    ) STRICT;
+    INSERT INTO outbox_new (id, post_id, room, home, author_host, author_kind, author, body, queued_at, seq, delivered_at, failed_at)
+        SELECT id, post_id, room, home, author_host, author_kind, author, body, queued_at, seq, delivered_at, failed_at FROM outbox;
+    DROP TABLE outbox;
+    ALTER TABLE outbox_new RENAME TO outbox;
+    CREATE INDEX outbox_room ON outbox (room, id);
+    CREATE TABLE remote_edits (
+        sender TEXT NOT NULL CHECK (length(sender) = 64 AND sender NOT GLOB '*[^0-9a-f]*'),
+        id TEXT NOT NULL CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL, seq INTEGER, received_at REAL NOT NULL,
+        PRIMARY KEY (sender, id),
+        FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX remote_edits_received ON remote_edits (received_at);
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -288,7 +315,11 @@ mod push;
 
 #[path = "outbox.rs"]
 mod outbox;
-pub use outbox::{Queued, ROOM_UNREACHABLE};
+pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
+
+#[path = "remote_status.rs"]
+mod remote_status;
+pub use remote_status::StatusEdit;
 
 #[path = "cache.rs"]
 mod cache;
@@ -485,10 +516,7 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        cache::require_home(&tx, room)?;
-        if network == "local" {
-            return Err("no such room".into());
-        }
+        require_member_room(&tx, room, network, home)?;
         let previous: Option<(String, i64)> = tx
             .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
             .and_then(|mut stmt| {
@@ -502,15 +530,6 @@ impl RoomStore {
                 return Err(POST_REUSED.into());
             }
             return u64::try_from(seq).map_err(|_| UNREADABLE.into());
-        }
-        let exists: bool = tx
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND network = ?2 AND home = ?3 AND network <> 'local')",
-            )
-            .and_then(|mut stmt| stmt.query_row(params![room, network, home], |row| row.get(0)))
-            .map_err(|_| UNREADABLE)?;
-        if !exists {
-            return Err("no such room".into());
         }
         let (author_host, author, body, sent_at) =
             clean_message(author_host, author, body, sent_at)?;
@@ -672,29 +691,7 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_room(&tx, room, networks)?;
-        drop_expired(&tx, room, now)?;
-        require_owner(&tx, room, key, &by)?;
-        let (keys, bytes): (i64, i64) = tx.prepare_cached("SELECT COUNT(*), COALESCE(SUM(length(CAST(line AS BLOB))), 0) FROM room_status WHERE room = ?1 AND key != ?2")
-            .and_then(|mut stmt| stmt.query_row(params![room, key], |row| Ok((row.get(0)?, row.get(1)?))))
-            .map_err(|_| UNREADABLE)?;
-        if keys >= STATUS_MAX_KEYS as i64 || bytes + line.len() as i64 > STATUS_MAX_BYTES as i64 {
-            return Err("the room has too much status".into());
-        }
-        let (by_kind, by_name) = by.parts();
-        tx.prepare_cached("INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (room, key) DO UPDATE SET line = excluded.line, set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = excluded.set_at, expires_at = excluded.expires_at")
-            .and_then(|mut stmt| stmt.execute(params![room, key, line, by_name, by_kind, now, expires_at]))
-            .map_err(|_| UNWRITABLE)?;
-        let event = format!("{key}: {line}");
-        let seq = append(
-            &tx,
-            room,
-            &author_host,
-            &by,
-            MessageKind::StatusSet,
-            &event,
-            now,
-            None,
-        )?;
+        let seq = apply_status_set(&tx, room, key, &line, &author_host, &by, expires_at, now)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
@@ -728,26 +725,7 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_room(&tx, room, networks)?;
-        drop_expired(&tx, room, now)?;
-        require_owner(&tx, room, key, &by)?;
-        let removed = tx
-            .prepare_cached("DELETE FROM room_status WHERE room = ?1 AND key = ?2")
-            .and_then(|mut stmt| stmt.execute(params![room, key]))
-            .map_err(|_| UNWRITABLE)?;
-        let seq = if removed == 0 {
-            None
-        } else {
-            Some(append(
-                &tx,
-                room,
-                &author_host,
-                &by,
-                MessageKind::StatusClear,
-                key,
-                now,
-                None,
-            )?)
-        };
+        let seq = apply_status_clear(&tx, room, key, &author_host, &by, now)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
@@ -1079,6 +1057,98 @@ fn append(
         .and_then(|mut stmt| stmt.execute(params![room, seq, kind.word(), author_host, author_kind, author_name, body, now, delivered_at]))
         .map_err(|_| UNWRITABLE)?;
     Ok(seq as u64)
+}
+
+/// Sets a cleaned status line inside the caller's transaction, after the caller's room check.
+#[allow(clippy::too_many_arguments)]
+fn apply_status_set(
+    conn: &Connection,
+    room: &str,
+    key: &str,
+    line: &str,
+    author_host: &str,
+    by: &Author,
+    expires_at: Option<f64>,
+    now: f64,
+) -> Result<u64, String> {
+    drop_expired(conn, room, now)?;
+    require_owner(conn, room, key, by)?;
+    let (keys, bytes): (i64, i64) = conn.prepare_cached("SELECT COUNT(*), COALESCE(SUM(length(CAST(line AS BLOB))), 0) FROM room_status WHERE room = ?1 AND key != ?2")
+        .and_then(|mut stmt| stmt.query_row(params![room, key], |row| Ok((row.get(0)?, row.get(1)?))))
+        .map_err(|_| UNREADABLE)?;
+    if keys >= STATUS_MAX_KEYS as i64 || bytes + line.len() as i64 > STATUS_MAX_BYTES as i64 {
+        return Err("the room has too much status".into());
+    }
+    let (by_kind, by_name) = by.parts();
+    conn.prepare_cached("INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (room, key) DO UPDATE SET line = excluded.line, set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = excluded.set_at, expires_at = excluded.expires_at")
+        .and_then(|mut stmt| stmt.execute(params![room, key, line, by_name, by_kind, now, expires_at]))
+        .map_err(|_| UNWRITABLE)?;
+    let event = format!("{key}: {line}");
+    append(
+        conn,
+        room,
+        author_host,
+        by,
+        MessageKind::StatusSet,
+        &event,
+        now,
+        None,
+    )
+}
+
+/// Clears a status line inside the caller's transaction, answering its event or none when no line was there.
+fn apply_status_clear(
+    conn: &Connection,
+    room: &str,
+    key: &str,
+    author_host: &str,
+    by: &Author,
+    now: f64,
+) -> Result<Option<u64>, String> {
+    drop_expired(conn, room, now)?;
+    require_owner(conn, room, key, by)?;
+    let removed = conn
+        .prepare_cached("DELETE FROM room_status WHERE room = ?1 AND key = ?2")
+        .and_then(|mut stmt| stmt.execute(params![room, key]))
+        .map_err(|_| UNWRITABLE)?;
+    if removed == 0 {
+        return Ok(None);
+    }
+    append(
+        conn,
+        room,
+        author_host,
+        by,
+        MessageKind::StatusClear,
+        key,
+        now,
+        None,
+    )
+    .map(Some)
+}
+
+/// Requires a networked room homed here, by this name, on the sender's network.
+fn require_member_room(
+    conn: &Connection,
+    room: &str,
+    network: &str,
+    home: &str,
+) -> Result<(), String> {
+    cache::require_home(conn, room)?;
+    if network == "local" {
+        return Err("no such room".into());
+    }
+    let exists: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND network = ?2 AND home = ?3 AND network <> 'local')",
+        )
+        .and_then(|mut stmt| stmt.query_row(params![room, network, home], |row| row.get(0)))
+        .map_err(|_| UNREADABLE)?;
+    if exists {
+        Ok(())
+    } else {
+        Err("no such room".into())
+    }
 }
 
 fn drop_expired(conn: &Connection, room: &str, now: f64) -> Result<(), String> {

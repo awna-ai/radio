@@ -2174,7 +2174,7 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
+    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS remote_edits; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
     drop(store);
     let store = target.open();
     assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
