@@ -54,6 +54,7 @@ impl Computer {
             db.clone(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
@@ -84,6 +85,7 @@ impl Computer {
             db.clone(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,

@@ -15,14 +15,22 @@ pub trait RoomHome: Send + Sync + 'static {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str>;
 }
 
+pub struct IncomingPush<'a> {
+    pub from: EndpointId,
+    /// The home's name from admission, never from the frame.
+    pub from_name: &'a str,
+    pub network: &'a str,
+    pub push: &'a crate::wire::RoomPush,
+}
+
+pub trait RoomCache: Send + Sync + 'static {
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<u64, &'static str>;
+}
+
 pub(crate) async fn deliver(
-    home: Arc<dyn RoomHome>,
-    from: EndpointId,
-    from_name: String,
-    network: String,
-    post: RoomPost,
     shared: Arc<crate::admit::Shared>,
     wait: Duration,
+    work: impl FnOnce() -> Result<u64, &'static str> + Send + 'static,
 ) -> Result<u64, &'static str> {
     let permit = shared
         .room_slots
@@ -31,12 +39,7 @@ pub(crate) async fn deliver(
         .map_err(|_| crate::wire::ROOM_STORE)?;
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        home.post(&Incoming {
-            from,
-            from_name: &from_name,
-            network: &network,
-            post: &post,
-        })
+        work()
     });
     match tokio::time::timeout(wait, worker).await {
         Ok(Ok(result)) => result,
@@ -67,8 +70,8 @@ mod tests {
         }
     }
 
-    impl RoomHome for BlockedHome {
-        fn post(&self, _incoming: &Incoming<'_>) -> Result<u64, &'static str> {
+    impl BlockedHome {
+        fn wait(&self) -> Result<u64, &'static str> {
             self.started.fetch_add(1, Ordering::SeqCst);
             let mut released = self.released.lock().unwrap();
             while !*released {
@@ -76,6 +79,18 @@ mod tests {
             }
             self.completed.fetch_add(1, Ordering::SeqCst);
             Ok(7)
+        }
+    }
+
+    impl RoomHome for BlockedHome {
+        fn post(&self, _incoming: &Incoming<'_>) -> Result<u64, &'static str> {
+            self.wait()
+        }
+    }
+
+    impl RoomCache for BlockedHome {
+        fn push(&self, _incoming: &IncomingPush<'_>) -> Result<u64, &'static str> {
+            self.wait()
         }
     }
 
@@ -112,25 +127,53 @@ mod tests {
             sent: 1,
             at: 1,
         };
-        let request = || {
-            deliver(
-                home.clone(),
-                from,
-                "member".into(),
-                "a".repeat(64),
-                post.clone(),
-                shared.clone(),
-                Duration::from_millis(100),
-            )
+        let request = |cache: bool| {
+            let home = home.clone();
+            let post = post.clone();
+            deliver(shared.clone(), Duration::from_millis(100), move || {
+                if cache {
+                    home.push(&IncomingPush {
+                        from,
+                        from_name: "member",
+                        network: &"a".repeat(64),
+                        push: &crate::wire::RoomPush {
+                            room: post.room.clone(),
+                            title: "A shared room".into(),
+                            created: 1,
+                            after: 0,
+                            from_start: true,
+                            messages: vec![crate::wire::PushedMessage {
+                                seq: 1,
+                                kind: "post".into(),
+                                author_host: "member".into(),
+                                author_kind: post.author_kind.clone(),
+                                author: post.author.clone(),
+                                body: post.body.clone(),
+                                sent_at: 1,
+                                delivered_at: None,
+                            }],
+                            status: vec![],
+                            at: 1,
+                        },
+                    })
+                } else {
+                    home.post(&Incoming {
+                        from,
+                        from_name: "member",
+                        network: &"a".repeat(64),
+                        post: &post,
+                    })
+                }
+            })
         };
 
         for expected in 1..=4 {
-            let worker = tokio::spawn(request());
+            let worker = tokio::spawn(request(expected % 2 == 0));
             wait_for_count(&home.started, expected).await;
             assert_eq!(worker.await.unwrap(), Err(crate::wire::ROOM_STORE));
         }
         assert_eq!(home.completed.load(Ordering::SeqCst), 0);
-        assert_eq!(request().await, Err(crate::wire::ROOM_STORE));
+        assert_eq!(request(true).await, Err(crate::wire::ROOM_STORE));
         assert_eq!(
             home.started.load(Ordering::SeqCst),
             4,
@@ -141,7 +184,7 @@ mod tests {
         wait_for_count(&home.completed, 4).await;
         let seq = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                match request().await {
+                match request(true).await {
                     Ok(seq) => break seq,
                     Err(crate::wire::ROOM_STORE) => tokio::task::yield_now().await,
                     Err(reason) => panic!("unexpected room refusal: {reason}"),

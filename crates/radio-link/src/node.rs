@@ -86,6 +86,7 @@ pub fn ask_network(
             limits,
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
@@ -148,6 +149,7 @@ impl Node {
             limits.clone(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared,
                 deliveries,
@@ -241,6 +243,16 @@ impl Node {
     /// Re-reads agreement after the daemon changes the membership store.
     pub fn refresh_together(&self) {
         self.link.refresh_together_from(&self.db);
+    }
+
+    pub fn room_pusher(&self) -> RoomPusher {
+        RoomPusher {
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            db: self.db.clone(),
+            ended: self.ended.clone(),
+            timeout: self.limits.dial + self.limits.frame * 3 + Duration::from_secs(5),
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -557,6 +569,56 @@ impl Node {
 
     pub fn publish(&self, record: ComputerRecord) {
         let _ = self.publish.send(Some(record));
+    }
+}
+
+/// A blocking room sender for a worker outside the link's runtime.
+#[derive(Clone)]
+pub struct RoomPusher {
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    db: Arc<Mutex<FleetDb>>,
+    ended: Arc<AtomicBool>,
+    timeout: Duration,
+}
+
+impl RoomPusher {
+    pub fn push(&self, key: EndpointId, push: &crate::wire::RoomPush) -> Result<u64, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let addrs = {
+            let db = self.db.lock().map_err(|_| crate::wire::ROOM_STORE)?;
+            let computer = db.computer(&key.to_string())?;
+            if computer.state != State::Accepted {
+                return Err("the computer is not let in");
+            }
+            computer.addrs
+        };
+        let (sender, receiver) = sync_channel(1);
+        let (link, push, timeout) = (self.link.clone(), push.clone(), self.timeout);
+        let task = self.runtime.spawn(async move {
+            let result = tokio::time::timeout(timeout, async {
+                let peer = link.peer(key, &addrs).await?;
+                peer.send_room_push(&push).await
+            })
+            .await
+            .unwrap_or(Err(crate::wire::ROOM_STORE));
+            let _ = sender.send(result);
+        });
+        let result = wait(receiver, timeout, crate::wire::ROOM_STORE);
+        if result.is_err() {
+            task.abort();
+        }
+        result?
+    }
+
+    pub fn connected(&self, key: &EndpointId) -> bool {
+        self.link.connected_to(key)
+    }
+
+    pub fn running(&self) -> bool {
+        !self.ended.load(Ordering::Acquire)
     }
 }
 

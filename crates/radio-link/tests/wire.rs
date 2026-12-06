@@ -94,7 +94,7 @@ async fn hello_preserves_authenticated_sender_and_messages_need_a_handler() {
     assert_eq!(answer.sha, SHA);
     assert_eq!(answer.fleet, FLEET);
     assert_eq!(answer.arch, std::env::consts::ARCH);
-    assert_eq!((answer.protocol.major, answer.protocol.minor), (1, 10));
+    assert_eq!((answer.protocol.major, answer.protocol.minor), (1, 11));
     match bounded(events.recv()).await.unwrap() {
         Event::Hello {
             from,
@@ -180,6 +180,7 @@ async fn hook_refuses_unknown_and_removed_keys_with_empty_reasons() {
             Limits::default(),
             radio_link::link::Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
@@ -591,6 +592,7 @@ async fn closed_key_cannot_deliver_events_after_the_channel_drains() {
         Limits::default(),
         radio_link::link::Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -653,6 +655,7 @@ async fn refused_key_cannot_deliver_events_after_the_channel_drains() {
         Limits::default(),
         radio_link::link::Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -721,6 +724,7 @@ async fn blocked_hello_events_bound_stream_tasks_and_recover_after_draining() {
         },
         radio_link::link::Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -842,6 +846,7 @@ async fn join_rechecks_the_code_before_handing_out_the_connection() {
         Limits::default(),
         radio_link::link::Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,

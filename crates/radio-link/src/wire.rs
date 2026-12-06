@@ -12,7 +12,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// older member resets it, so it keeps its record until the catch-up.
 /// Minor 10 adds `Request::Room` on the personal link; an older computer resets the
 /// unknown variant's stream, which the sender reads as not delivered.
-pub const LINK_MINOR: u32 = 10;
+/// Minor 11 adds `Request::RoomPush` and `Answer::Cached` on the personal link; an
+/// older computer resets the stream, which the home reads as a failure and backs off.
+pub const LINK_MINOR: u32 = 11;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -30,6 +32,7 @@ pub const SPACE: &str = "space";
 pub const NO_ROOM: &str = "no_room";
 pub const BAD_POST: &str = "bad_post";
 pub const ROOM_STORE: &str = "room_store";
+pub const ROOM_HELD: &str = "room_held";
 pub const TOO_OLD: &str = "too_old";
 pub const FOLDER_FILES: usize = 64;
 pub const FOLDER_BYTES: u64 = 1 << 30;
@@ -59,6 +62,9 @@ impl std::fmt::Debug for JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RoomPush {
+        push: RoomPush,
+    },
     Room {
         post: RoomPost,
     },
@@ -104,6 +110,9 @@ pub enum Request {
     from = "AnswerFields"
 )]
 pub enum Answer {
+    Cached {
+        through: u64,
+    },
     Posted {
         seq: u64,
     },
@@ -126,6 +135,9 @@ pub enum Answer {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AnswerFields {
+    Cached {
+        through: u64,
+    },
     Posted {
         seq: u64,
     },
@@ -148,6 +160,7 @@ enum AnswerFields {
 impl From<AnswerFields> for Answer {
     fn from(fields: AnswerFields) -> Self {
         match fields {
+            AnswerFields::Cached { through } => Self::Cached { through },
             AnswerFields::Posted { seq } => Self::Posted { seq },
             AnswerFields::Computer { record } => Self::Computer { record },
             AnswerFields::Reply { reply, exit } => Self::Reply { reply, exit },
@@ -283,4 +296,103 @@ pub fn valid_room_post(post: &RoomPost) -> bool {
         && (1..=40).contains(&post.author_kind.len())
         && (1..=64).contains(&post.author.len())
         && (1..=4096).contains(&post.body.len())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomPush {
+    pub room: String,
+    pub title: String,
+    pub created: u64,
+    pub after: u64,
+    pub from_start: bool,
+    pub messages: Vec<PushedMessage>,
+    pub status: Vec<PushedStatus>,
+    pub at: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushedMessage {
+    pub seq: u64,
+    pub kind: String,
+    pub author_host: String,
+    pub author_kind: String,
+    pub author: String,
+    pub body: String,
+    pub sent_at: u64,
+    pub delivered_at: Option<u64>,
+}
+
+impl std::fmt::Debug for PushedMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushedMessage")
+            .field("seq", &self.seq)
+            .field("kind", &self.kind)
+            .field("author_host", &self.author_host)
+            .field("author_kind", &self.author_kind)
+            .field("author", &self.author)
+            .field("body_len", &self.body.len())
+            .field("sent_at", &self.sent_at)
+            .field("delivered_at", &self.delivered_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushedStatus {
+    pub key: String,
+    pub line: String,
+    pub set_by_kind: String,
+    pub set_by: String,
+    pub set_at: u64,
+    pub expires_at: Option<u64>,
+}
+
+impl std::fmt::Debug for PushedStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushedStatus")
+            .field("key", &self.key)
+            .field("line_len", &self.line.len())
+            .field("set_by_kind", &self.set_by_kind)
+            .field("set_by", &self.set_by)
+            .field("set_at", &self.set_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+pub fn valid_room_push(push: &RoomPush) -> bool {
+    // A cleaned title holds 120 characters and may end with an ellipsis.
+    const TITLE_BYTES: usize = 120 * 4 + 3;
+    let key = |value: &str, cap: usize| {
+        !value.is_empty()
+            && value.len() <= cap
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    };
+    key(&push.room, 64)
+        && !push.title.is_empty()
+        && push.title.len() <= TITLE_BYTES
+        && (1..=32).contains(&push.messages.len())
+        && push.messages.iter().enumerate().all(|(index, message)| {
+            push.after.checked_add(index as u64 + 1) == Some(message.seq)
+                && matches!(
+                    message.kind.as_str(),
+                    "post" | "status_set" | "status_clear"
+                )
+                && (1..=64).contains(&message.author_host.len())
+                && (1..=40).contains(&message.author_kind.len())
+                && (1..=64).contains(&message.author.len())
+                && (1..=4096).contains(&message.body.len())
+        })
+        && push.status.len() <= 20
+        && push.status.iter().all(|line| {
+            key(&line.key, 40)
+                && (1..=800).contains(&line.line.len())
+                && (1..=40).contains(&line.set_by_kind.len())
+                && (1..=64).contains(&line.set_by.len())
+        })
 }

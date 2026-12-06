@@ -151,6 +151,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
             Limits::default(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,
@@ -251,6 +252,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
             Limits::default(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,

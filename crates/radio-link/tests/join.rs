@@ -94,6 +94,7 @@ async fn with_handlers_rooms_only(
             limits,
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only,
                 shared: Arc::default(),
                 deliveries: None,
@@ -603,6 +604,7 @@ async fn a_forged_record_is_reset_without_an_event() {
         Limits::default(),
         Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,

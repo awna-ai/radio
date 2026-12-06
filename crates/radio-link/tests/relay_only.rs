@@ -27,6 +27,7 @@ async fn network(
         Limits::default(),
         Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -223,6 +224,7 @@ async fn direct_network_links_take_an_ip_path() {
             Limits::default(),
             Local {
                 rooms: None,
+                room_cache: None,
                 rooms_only: false,
                 shared: Arc::default(),
                 deliveries: None,

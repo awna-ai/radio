@@ -55,6 +55,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::WorkTogether { record } => record.verify().is_ok(),
                 Request::Network { record } => record.verify().is_ok(),
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
+                Request::RoomPush { push } => radio_link::wire::valid_room_push(&push),
                 Request::Room { post } => radio_link::wire::valid_room_post(&post),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
@@ -65,6 +66,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
+                | Answer::Cached { .. }
                 | Answer::Posted { .. }
                 | Answer::Ok => true,
             });
@@ -253,6 +255,27 @@ mod tests {
             assert!(frame(&framed(json)) >= 1);
         }
     }
+    #[test]
+    fn room_push_and_cached_frames_are_checked() {
+        for value in [
+            serde_json::json!({"type":"room_push","push":{
+                "room":"lobby","title":"A shared room","created":1,
+                "after":0,"from_start":true,"messages":[{
+                    "seq":1,"kind":"post","author_host":"garden",
+                    "author_kind":"human","author":"a member","body":"hello",
+                    "sent_at":1,"delivered_at":null
+                }],"status":[],"at":1
+            }}),
+            serde_json::json!({"type":"cached","through":1}),
+        ] {
+            assert_eq!(
+                frame(&framed(serde_json::to_vec(&value).unwrap())),
+                1,
+                "room push and cached frames pass a valid-frame check"
+            );
+        }
+    }
+
     #[test]
     fn a_fetch_with_a_bad_key_is_decoded_but_not_checked() {
         assert_eq!(

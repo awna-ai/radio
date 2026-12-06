@@ -91,6 +91,7 @@ async fn try_bind(
         limits,
         Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,

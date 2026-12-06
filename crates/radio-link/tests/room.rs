@@ -53,6 +53,18 @@ async fn fixture_home(
     network: bool,
     limits: Limits,
 ) -> Fixture {
+    fixture_rooms(home, None, named, network, limits).await
+}
+async fn fixture_cache(cache: Option<Arc<FakeCache>>, named: bool, network: bool) -> Fixture {
+    fixture_rooms(None, cache, named, network, Limits::default()).await
+}
+async fn fixture_rooms(
+    home: Option<Arc<Fake>>,
+    cache: Option<Arc<FakeCache>>,
+    named: bool,
+    network: bool,
+    limits: Limits,
+) -> Fixture {
     async fn bind(
         book: Arc<dyn radio_link::admit::Admission>,
         local: Local,
@@ -91,6 +103,7 @@ async fn fixture_home(
     let book = Book::new();
     let local = Local {
         rooms: home.map(|home| home as Arc<dyn RoomHome>),
+        room_cache: cache.map(|cache| cache as Arc<dyn radio_link::room::RoomCache>),
         rooms_only: false,
         shared: Arc::default(),
         deliveries: None,
@@ -115,6 +128,7 @@ async fn fixture_home(
         sender_book.clone(),
         Local {
             rooms: None,
+            room_cache: None,
             ..local
         },
         network,
@@ -434,7 +448,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 10));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 11));
 }
 
 #[tokio::test]
@@ -447,6 +461,7 @@ async fn the_room_client_rejects_other_answer_kinds() {
         Limits::default(),
         Local {
             rooms: None,
+            room_cache: None,
             rooms_only: false,
             shared: Arc::default(),
             deliveries: None,
@@ -491,4 +506,412 @@ async fn the_room_client_rejects_other_answer_kinds() {
     let _connection = bounded(responder).await.unwrap();
     bounded(target.close()).await;
     bounded(sender.close()).await;
+}
+
+#[test]
+fn cached_answers_round_trip_and_refuse_unknown_fields() {
+    let value = serde_json::json!({"type":"cached", "through":17});
+    let answer = serde_json::from_value::<radio_link::wire::Answer>(value.clone());
+    assert!(answer.is_ok(), "a cached answer is part of the wire");
+    assert_eq!(serde_json::to_value(answer.unwrap()).unwrap(), value);
+    for value in [
+        serde_json::json!({"type":"cached", "through":17, "extra":true}),
+        serde_json::json!({"type":"cached"}),
+        serde_json::json!({"type":"cached", "through":-1}),
+    ] {
+        assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
+    }
+}
+
+fn push() -> serde_json::Value {
+    serde_json::json!({"type":"room_push", "push": {
+        "room":"garden", "title":"A shared room", "created":1000,
+        "after":0, "from_start":true,
+        "messages":[{"seq":1,"kind":"post","author_host":"garden",
+            "author_kind":"human","author":"a member","body":"hello",
+            "sent_at":now(),"delivered_at":null}],
+        "status":[], "at":now()
+    }})
+}
+
+#[tokio::test]
+async fn a_personal_link_without_a_room_cache_refuses() {
+    let (target, sender, connection, _, _) = fixture().await;
+    assert_eq!(
+        request(&connection, &push()).await,
+        Ok(serde_json::json!({"type":"refused", "reason":"no_room"})),
+        "a valid push without a cache answers no_room"
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[test]
+fn push_frames_round_trip_and_hide_message_and_status_text() {
+    let mut value = push();
+    value["push"]["messages"][0]["body"] = "private message text".into();
+    value["push"]["status"] = serde_json::json!([{
+        "key":"progress", "line":"private status text", "set_by_kind":"human",
+        "set_by":"a member", "set_at":1000,"expires_at":null
+    }]);
+    let request = serde_json::from_value::<wire::Request>(value.clone());
+    assert!(request.is_ok(), "a room push is part of the wire");
+    let request = request.unwrap();
+    let debug = format!("{request:?}");
+    assert!(!debug.contains("private message text"));
+    assert!(!debug.contains("private status text"));
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+    for level in 0..3 {
+        let mut invalid = value.clone();
+        match level {
+            0 => invalid["push"]["extra"] = true.into(),
+            1 => invalid["push"]["messages"][0]["extra"] = true.into(),
+            _ => invalid["push"]["status"][0]["extra"] = true.into(),
+        }
+        assert!(serde_json::from_value::<wire::Request>(invalid).is_err());
+    }
+}
+
+type PushCall = (radio_link::EndpointId, String, String, wire::RoomPush);
+#[derive(Default)]
+struct FakeCache {
+    calls: std::sync::Mutex<Vec<PushCall>>,
+    refusal: std::sync::Mutex<Option<&'static str>>,
+    pause: std::sync::atomic::AtomicBool,
+}
+impl radio_link::room::RoomCache for FakeCache {
+    fn push(&self, incoming: &radio_link::room::IncomingPush<'_>) -> Result<u64, &'static str> {
+        self.calls.lock().unwrap().push((
+            incoming.from,
+            incoming.from_name.into(),
+            incoming.network.into(),
+            incoming.push.clone(),
+        ));
+        if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        self.refusal.lock().unwrap().map_or(Ok(17), Err)
+    }
+}
+
+#[tokio::test]
+async fn accepted_room_push_uses_admission_and_emits_no_event() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_cache(Some(fake.clone()), true, false).await;
+    assert_eq!(
+        request(&connection, &push()).await,
+        Ok(serde_json::json!({"type":"cached", "through":17})),
+        "an accepted push reaches the cache and answers its contiguous position"
+    );
+    {
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].1, "orchard");
+        assert_eq!(calls[0].2, common::FLEET);
+        assert_eq!(calls[0].3.messages[0].body, "hello");
+    }
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn room_push_client_maps_cached_and_refusal_phrases() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, _, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let value: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
+    assert_eq!(
+        bounded(peer.send_room_push(&value)).await,
+        Ok(17),
+        "the push client returns the member's cached position"
+    );
+    for reason in [
+        wire::NO_ROOM,
+        wire::ROOM_HELD,
+        wire::BAD_POST,
+        wire::ROOM_STORE,
+        wire::TOO_OLD,
+        wire::CLOCK,
+        wire::NO_HANDLER,
+        wire::REPLAY,
+        wire::TOO_BIG,
+        wire::HANDLER_TIMEOUT,
+        wire::BAD_REPLY,
+        wire::NOT_TOGETHER,
+        wire::NO_FOLDER,
+        wire::EXISTS,
+        wire::BUSY,
+        wire::FOLDER,
+        wire::WRITE,
+        wire::FULL,
+        wire::SPACE,
+    ] {
+        *fake.refusal.lock().unwrap() = Some(reason);
+        assert_eq!(bounded(peer.send_room_push(&value)).await, Err(reason));
+    }
+    *fake.refusal.lock().unwrap() = Some("unknown");
+    assert_eq!(
+        bounded(peer.send_room_push(&value)).await,
+        Err(wire::BAD_REPLY)
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn room_push_clock_and_missing_name_are_checked_before_the_cache() {
+    for named in [true, false] {
+        let fake = Arc::new(FakeCache::default());
+        let (target, sender, connection, _, _) =
+            fixture_cache(Some(fake.clone()), named, false).await;
+        let mut old = push();
+        old["push"]["at"] = (now() - 121_000).into();
+        assert_eq!(
+            request(&connection, &old).await,
+            Ok(serde_json::json!({"type":"refused","reason":"clock"})),
+            "an old push answers clock before consulting the cache"
+        );
+        let mut future = push();
+        future["push"]["at"] = (now() + 121_000).into();
+        assert_eq!(
+            request(&connection, &future).await,
+            Ok(serde_json::json!({"type":"refused","reason":"clock"}))
+        );
+        if !named {
+            assert_eq!(
+                request(&connection, &push()).await,
+                Ok(serde_json::json!({"type":"refused","reason":"no_room"}))
+            );
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+}
+
+#[test]
+fn malformed_room_push_shapes_are_rejected() {
+    let valid: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
+    assert!(wire::valid_room_push(&valid));
+    let mut cases = Vec::new();
+    let mut bad = valid.clone();
+    bad.messages[0].seq = 2;
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.messages = (1..=33)
+        .map(|seq| wire::PushedMessage {
+            seq,
+            ..valid.messages[0].clone()
+        })
+        .collect();
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.messages[0].body = "x".repeat(4097);
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.status = (0..21)
+        .map(|index| wire::PushedStatus {
+            key: format!("key-{index}"),
+            line: "busy".into(),
+            set_by_kind: "human".into(),
+            set_by: "a member".into(),
+            set_at: 1,
+            expires_at: None,
+        })
+        .collect();
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.room = "x".repeat(65);
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.after = u64::MAX;
+    bad.messages[0].seq = 0;
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.messages.clear();
+    cases.push(bad);
+    for (field, text) in [
+        ("kind", "unknown".into()),
+        ("author_host", String::new()),
+        ("author_host", "x".repeat(65)),
+        ("author_kind", String::new()),
+        ("author_kind", "x".repeat(41)),
+        ("author", String::new()),
+        ("author", "x".repeat(65)),
+        ("body", String::new()),
+        ("body", "😀".repeat(1025)),
+    ] {
+        let mut value = push()["push"].clone();
+        value["messages"][0][field] = text.into();
+        cases.push(serde_json::from_value(value).unwrap());
+    }
+    for (field, text) in [
+        ("key", String::new()),
+        ("key", "x".repeat(41)),
+        ("key", "a/b".into()),
+        ("line", String::new()),
+        ("line", "x".repeat(801)),
+        ("set_by_kind", String::new()),
+        ("set_by_kind", "x".repeat(41)),
+        ("set_by", String::new()),
+        ("set_by", "x".repeat(65)),
+    ] {
+        let mut value = push()["push"].clone();
+        value["status"] = serde_json::json!([{
+            "key":"progress","line":"busy","set_by_kind":"human",
+            "set_by":"a member","set_at":1,"expires_at":null
+        }]);
+        value["status"][0][field] = text.into();
+        cases.push(serde_json::from_value(value).unwrap());
+    }
+    for (field, text) in [
+        ("room", "a/b".into()),
+        ("room", String::new()),
+        ("title", String::new()),
+        ("title", "x".repeat(484)),
+    ] {
+        let mut value = push()["push"].clone();
+        value[field] = text.into();
+        cases.push(serde_json::from_value(value).unwrap());
+    }
+    let actual: Vec<_> = cases.iter().map(wire::valid_room_push).collect();
+    assert_eq!(
+        actual,
+        vec![false; cases.len()],
+        "gap, count, body, status, room, overflow and empty pushes must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn revoked_and_network_members_never_reach_the_room_cache() {
+    for network in [false, true] {
+        let fake = Arc::new(FakeCache::default());
+        let (target, sender, connection, book, _) =
+            fixture_cache(Some(fake.clone()), true, network).await;
+        if network {
+            assert_reset(&connection, &push()).await;
+        } else {
+            book.set(sender.id(), Standing::Refused);
+            assert!(request(&connection, &push()).await.is_err());
+            common::closed(&connection, radio_link::link::REFUSED).await;
+        }
+        assert!(fake.calls.lock().unwrap().is_empty());
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+}
+
+#[tokio::test]
+async fn malformed_room_pushes_reset_without_reaching_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
+    let mut cases = Vec::new();
+    let mut bad = push();
+    bad["push"]["messages"][0]["seq"] = 2.into();
+    cases.push(bad);
+    let mut bad = push();
+    bad["push"]["messages"] = serde_json::json!(
+        (1..=33)
+            .map(|seq| {
+                let mut value = push()["push"]["messages"][0].clone();
+                value["seq"] = seq.into();
+                value
+            })
+            .collect::<Vec<_>>()
+    );
+    cases.push(bad);
+    let mut bad = push();
+    bad["push"]["messages"][0]["body"] = "x".repeat(4097).into();
+    cases.push(bad);
+    let mut bad = push();
+    bad["push"]["status"] = serde_json::json!(
+        (0..21)
+            .map(|index| serde_json::json!({
+                "key":format!("key-{index}"),"line":"busy","set_by_kind":"human",
+                "set_by":"a member","set_at":1,"expires_at":null
+            }))
+            .collect::<Vec<_>>()
+    );
+    cases.push(bad);
+    let mut bad = push();
+    bad["push"]["room"] = "x".repeat(65).into();
+    cases.push(bad);
+    for nested in [false, true] {
+        let mut bad = push();
+        if nested {
+            bad["push"]["messages"][0]["extra"] = true.into();
+        } else {
+            bad["push"]["extra"] = true.into();
+        }
+        cases.push(bad);
+    }
+    let mut bad = push();
+    bad["push"]["status"] = serde_json::json!([{
+        "key":"progress","line":"busy","set_by_kind":"human","set_by":"a member",
+        "set_at":1,"expires_at":null,"extra":true
+    }]);
+    cases.push(bad);
+    for bad in cases {
+        assert_reset(&connection, &bad).await;
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_member_revoked_while_the_cache_runs_gets_no_answer() {
+    let fake = Arc::new(FakeCache::default());
+    fake.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (target, sender, connection, book, _) =
+        fixture_cache(Some(fake.clone()), true, false).await;
+    let attempt_connection = connection.clone();
+    let attempt = tokio::spawn(async move { request(&attempt_connection, &push()).await });
+    bounded(async {
+        loop {
+            if !fake.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    book.set(sender.id(), Standing::Refused);
+    assert!(bounded(attempt).await.unwrap().is_err());
+    common::closed(&connection, radio_link::link::REFUSED).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[test]
+fn room_push_shape_limits_are_inclusive() {
+    let mut valid: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
+    valid.room = "x".repeat(64);
+    valid.title = format!("{}…", "😀".repeat(120));
+    valid.messages[0].author_host = "x".repeat(64);
+    valid.messages[0].author_kind = "x".repeat(40);
+    valid.messages[0].author = "x".repeat(64);
+    valid.messages[0].body = "😀".repeat(1024);
+    valid.messages = (1..=32)
+        .map(|seq| wire::PushedMessage {
+            seq,
+            ..valid.messages[0].clone()
+        })
+        .collect();
+    valid.status = (0..20)
+        .map(|_| wire::PushedStatus {
+            key: "x".repeat(40),
+            line: "😀".repeat(200),
+            set_by_kind: "x".repeat(40),
+            set_by: "x".repeat(64),
+            set_at: 1,
+            expires_at: None,
+        })
+        .collect();
+    assert!(wire::valid_room_push(&valid));
 }
