@@ -77,6 +77,14 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "direct", rest @ ..] => ("network_direct_set", 2, rest, &[]),
         ["network", "work-together", rest @ ..] => ("network_work_together_set", 2, rest, &[]),
         ["network", "scope", rest @ ..] => ("network_scope_set", 2, rest, &[]),
+        ["outbox", "list", rest @ ..] => ("outbox_list", 0, rest, &["--network"]),
+        ["outbox", "approve", rest @ ..] => (
+            "outbox_approve",
+            1,
+            rest,
+            &["--body", "--leak-check", "--as"],
+        ),
+        ["outbox", "decline", rest @ ..] => ("outbox_decline", 1, rest, &[]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
         ["network", "join"] => ("network_join", 0, &[], &[]),
         ["network", "join", "--shared"] => {
@@ -204,6 +212,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 room: positionals[0].into(),
                 author: author()?,
                 body: String::new(),
+                drafted_from: None,
+                leak_check: None,
             }
         }
         "deliberation_state" => Request::DeliberationState {
@@ -292,6 +302,18 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 "off" => false,
                 _ => return Err(()),
             },
+        },
+        "outbox_list" => Request::OutboxList {
+            network: seen.get("--network").map(|value| (*value).into()),
+        },
+        "outbox_approve" => Request::OutboxApprove {
+            id: positionals[0].into(),
+            body: seen.get("--body").map(|value| (*value).into()),
+            leak_check: seen.get("--leak-check").map(|value| (*value).into()),
+            as_member: seen.get("--as").map(|value| member(value)).transpose()?,
+        },
+        "outbox_decline" => Request::OutboxDecline {
+            id: positionals[0].into(),
         },
         "network_scope_set" => Request::NetworkScopeSet {
             network: positionals[0].into(),
@@ -477,6 +499,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 room: positionals[0].into(),
                 author: author()?,
                 body: String::new(),
+                drafted_from: None,
+                leak_check: None,
             }
         }
         "read" => Request::Read {
@@ -509,6 +533,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 line: positionals[2].into(),
                 author: author()?,
                 expires_at,
+                drafted_from: None,
+                leak_check: None,
             }
         }
         "clear" => Request::StatusClear {

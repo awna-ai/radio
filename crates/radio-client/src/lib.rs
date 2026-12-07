@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 33;
+pub const PROTOCOL_MINOR: u32 = 34;
 
-/// The ops major 1, minor 33 serves, in this order.
+/// The ops major 1, minor 34 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -76,6 +76,9 @@ pub const OPS: &[&str] = &[
     "network_relay_known",
     "network_work_together_set",
     "network_direct_set",
+    "outbox_list",
+    "outbox_approve",
+    "outbox_decline",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -134,6 +137,13 @@ pub enum Request {
         room: String,
         author: Member,
         body: String,
+        /// The network the app drafted the text from, or `local` (minor 34): a write drafted in a
+        /// network that ranks above the room's is held for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drafted_from: Option<String>,
+        /// The app's leak check result, `passed` or `flagged` (minor 34), kept with a held write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
     },
     /// Sets a status line and logs the change as a message.
     StatusSet {
@@ -147,6 +157,13 @@ pub enum Request {
         /// When the status expires, in seconds since the Unix epoch, if set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<f64>,
+        /// The network the app drafted the text from, or `local` (minor 34): a write drafted in a
+        /// network that ranks above the room's is held for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drafted_from: Option<String>,
+        /// The app's leak check result, `passed` or `flagged` (minor 34), kept with a held write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
     },
     /// Clears a status line and logs its removal when present.
     StatusClear {
@@ -313,6 +330,13 @@ pub enum Request {
         room: String,
         author: Member,
         body: String,
+        /// The network the app drafted the text from, or `local` (minor 34): a write drafted in a
+        /// network that ranks above the room's is held for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drafted_from: Option<String>,
+        /// The app's leak check result, `passed` or `flagged` (minor 34), kept with a held write.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
     },
     /// Reads a deliberation's round, who has posted in the open round, and its outcome.
     DeliberationState {
@@ -436,6 +460,25 @@ pub enum Request {
         #[serde(default)]
         port: Option<u16>,
     },
+    /// Lists the writes held for the person's review, oldest first, every network's or one's.
+    OutboxList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<String>,
+    },
+    /// Sends a held write now, as the person or as a member bound to the room's network.
+    OutboxApprove {
+        id: String,
+        /// Replaces the held text; an edited text needs a new `leak_check`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
+        /// Who sends it: the person (`human`, the default) or a member bound to that network.
+        #[serde(rename = "as", default, skip_serializing_if = "Option::is_none")]
+        as_member: Option<Member>,
+    },
+    /// Drops a held write; it never leaves.
+    OutboxDecline { id: String },
 }
 
 /// A member identified by a kind and a name.
@@ -529,6 +572,18 @@ pub struct Response {
     /// True when a post into a cached room waits in the outbox; absent for a post numbered locally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
+    /// True when the write is held for the person's review and not sent (minor 34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
+    /// The held write's id, 32 lowercase hex characters (minor 34).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_id: Option<String>,
+    /// The writes held for the person's review, oldest first; answered by outbox_list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_posts: Option<Vec<HeldPost>>,
+    /// True when outbox_decline dropped the held write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<bool>,
     /// Whether a status line, join code or link address was there and is now gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
@@ -812,6 +867,36 @@ pub struct OutboxPost {
     pub unreachable: bool,
 }
 
+/// A write held for the person's review (minor 34): nothing is sent until the person approves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldPost {
+    /// The held write's id, 32 lowercase hex characters.
+    pub id: String,
+    /// The room it was written into.
+    pub room: String,
+    /// The room's network id.
+    pub network: String,
+    /// `post`, `status` or `turn`.
+    pub kind: String,
+    /// The member who wrote it.
+    pub author: Member,
+    /// The cleaned text; for a status line, the line.
+    pub body: String,
+    /// The status key, for a status line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// When the status line expires, in seconds since the Unix epoch, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<f64>,
+    /// The network the app drafted it from, or `local`, if it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted_from: Option<String>,
+    /// The app's leak check result: `passed`, `flagged` or `not_run`.
+    pub leak_check: String,
+    /// When it was held, in seconds since the Unix epoch.
+    pub held_at: f64,
+}
+
 /// A live room status line returned by the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusLine {
@@ -969,12 +1054,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 33);
+        assert_eq!(PROTOCOL_MINOR, 34);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 33);
+        assert_eq!(PROTOCOL_MINOR, 34);
         assert_eq!(
             &OPS[39..],
             &[
@@ -1055,7 +1140,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 33);
+        assert_eq!(PROTOCOL_MINOR, 34);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1092,7 +1177,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 33);
+        assert_eq!(PROTOCOL_MINOR, 34);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1120,7 +1205,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 33);
+        assert_eq!(PROTOCOL_MINOR, 34);
         assert_eq!(
             &OPS[20..23],
             &[

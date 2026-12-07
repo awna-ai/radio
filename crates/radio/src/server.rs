@@ -12,7 +12,7 @@ use radio_client::{
     Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
 };
 use radio_panels::TimeBox;
-use radio_rooms::{Author, OWNED, READ_MAX, RoomStore};
+use radio_rooms::{Author, HeldKind, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore};
 use relay_ops::WaitingRelay;
 use std::{
     collections::HashSet,
@@ -58,6 +58,10 @@ const NOT_MEMBER: &str = "not a member";
 const BOUND_ELSEWHERE: &str = "the member is bound to another network";
 const ROOM_EXISTS: &str = "the room already exists";
 const QUEUE_FAILED: &str = "the post could not be queued";
+const NOT_LEAK_CHECK: &str = "not a leak check result";
+const EDIT_NEEDS_CHECK: &str = "an edited post needs its leak check again";
+const NOT_BOUND_THERE: &str = "that member is not bound to that network";
+const TURN_AS_SEAT: &str = "a held turn is sent as its seat";
 const NOT_A_NAME: &str = "not a name";
 /// The longest author name the home's link takes in a member's post.
 const NAME_MAX_BYTES: usize = 64;
@@ -734,7 +738,9 @@ impl Server {
         let room_write = existing_room_write.is_some()
             || matches!(
                 &request,
-                Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
+                Request::CreateRoom { .. }
+                    | Request::DeliberationConvene { .. }
+                    | Request::OutboxApprove { .. }
             );
         if let Some((room, true)) = existing_room_write
             && !matches!(
@@ -1335,23 +1341,34 @@ impl Server {
                 author,
                 body,
                 networks,
+                drafted_from,
+                leak_check,
             } => {
                 let author = self.member(author)?;
+                let held = held_write(HeldKind::Post, drafted_from.as_deref(), leak_check)?;
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
-                    self.store
-                        .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
-                    response.post_id = Some(post_id);
-                    response.queued = Some(true);
+                    if self.must_hold(&room, &author, &held)? {
+                        self.hold(&room, &author, &body, held, now, &mut response)?;
+                    } else {
+                        self.store
+                            .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
+                        response.post_id = Some(post_id);
+                        response.queued = Some(true);
+                    }
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;
-                    response.seq = Some(
-                        self.store
-                            .post_visible(&room, &self.host, &author, &body, now, networks)?,
-                    );
+                    if self.must_hold(&room, &author, &held)? {
+                        self.hold(&room, &author, &body, held, now, &mut response)?;
+                    } else {
+                        response.seq = Some(
+                            self.store
+                                .post_visible(&room, &self.host, &author, &body, now, networks)?,
+                        );
+                    }
                 }
             }
             Request::StatusSet {
@@ -1361,8 +1378,13 @@ impl Server {
                 author,
                 expires_at,
                 networks,
+                drafted_from,
+                leak_check,
             } => {
                 let author = self.member(author)?;
+                let mut held = held_write(HeldKind::Status, drafted_from.as_deref(), leak_check)?;
+                held.key = Some(&key);
+                held.expires_at = expires_at;
                 radio_rooms::validate_status_set(
                     &key, &line, &self.host, &author, expires_at, now,
                 )?;
@@ -1370,18 +1392,27 @@ impl Server {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
-                    self.store.queue_status_set(
-                        &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
-                    )?;
-                    response.post_id = Some(post_id);
-                    response.queued = Some(true);
+                    if self.must_hold(&room, &author, &held)? {
+                        self.hold(&room, &author, &line, held, now, &mut response)?;
+                    } else {
+                        self.store.queue_status_set(
+                            &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
+                        )?;
+                        response.post_id = Some(post_id);
+                        response.queued = Some(true);
+                    }
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;
-                    let seq = self.store.set_status_visible(
-                        &room, &key, &line, &self.host, &author, expires_at, now, networks,
-                    )?;
-                    response.seq = Some(seq);
+                    if self.must_hold(&room, &author, &held)? {
+                        self.store.require_status_owner(&room, &key, &author, now)?;
+                        self.hold(&room, &author, &line, held, now, &mut response)?;
+                    } else {
+                        let seq = self.store.set_status_visible(
+                            &room, &key, &line, &self.host, &author, expires_at, now, networks,
+                        )?;
+                        response.seq = Some(seq);
+                    }
                 }
             }
             Request::DeliberationConvene {
@@ -1424,23 +1455,31 @@ impl Server {
                 author,
                 body,
                 networks,
+                drafted_from,
+                leak_check,
             } => {
                 let author = self.seat(author)?;
+                let held = held_write(HeldKind::Turn, drafted_from.as_deref(), leak_check)?;
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
                 self.require_writable_room(&room, networks)?;
                 self.require_bound_here(&room, &author)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.turn(&author, &body)?;
-                response.seq = Some(self.store.post_turn(
-                    &room,
-                    &self.host,
-                    &author,
-                    &body,
-                    &record.to_json()?,
-                    now,
-                )?);
-                response.deliberation = Some(record.view());
+                if self.must_hold(&room, &author, &held)? {
+                    // The round is taken again at approval; nothing is kept now.
+                    self.hold(&room, &author, &body, held, now, &mut response)?;
+                } else {
+                    response.seq = Some(self.store.post_turn(
+                        &room,
+                        &self.host,
+                        &author,
+                        &body,
+                        &record.to_json()?,
+                        now,
+                    )?);
+                    response.deliberation = Some(record.view());
+                }
             }
             Request::DeliberationState { room, networks } => {
                 response.deliberation = Some(self.deliberation(&room, now, networks)?.view());
@@ -1489,6 +1528,35 @@ impl Server {
                 record.step(&author)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
+            }
+            Request::OutboxList { network } => {
+                if let Some(network) = &network {
+                    if !radio_rooms::is_network_id(network) {
+                        return Err("not a network".into());
+                    }
+                    if self.room_scope(network)? == "unknown" {
+                        return Err("no such network".into());
+                    }
+                }
+                response.held_posts = Some(
+                    self.store
+                        .held_list(network.as_deref())?
+                        .into_iter()
+                        .map(held_post)
+                        .collect(),
+                );
+            }
+            Request::OutboxApprove {
+                id,
+                body,
+                leak_check,
+                as_member,
+            } => self.approve(&id, body, leak_check, as_member, now, &mut response)?,
+            Request::OutboxDecline { id } => {
+                if !self.store.remove_held(&id)? {
+                    return Err(radio_rooms::NO_SUCH_HELD.into());
+                }
+                response.declined = Some(true);
             }
             Request::StatusClear {
                 room,
@@ -2748,9 +2816,7 @@ impl Server {
         if radio_rooms::clean_author(author)?.name.len() > NAME_MAX_BYTES {
             return Err(NOT_A_NAME.into());
         }
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
-        Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+        random_id()
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
@@ -2787,6 +2853,154 @@ impl Server {
     fn require_bound_here(&self, room: &str, author: &Author) -> Result<(), String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
         self.require_bound_to(author, &row.network)
+    }
+
+    /// Whether a member's write into `room` waits for the person (SECURITY N4), asked after the
+    /// bound check: a member with no binding writing into an external room, or into a room of a
+    /// network with no index row, is held, and so is a write drafted in a network that ranks
+    /// above the room's. The person's own writes never are.
+    fn must_hold(
+        &mut self,
+        room: &str,
+        author: &Author,
+        held: &HeldWrite<'_>,
+    ) -> Result<bool, String> {
+        if author.is_human() {
+            return Ok(false);
+        }
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        let scope = self.room_scope(&network)?;
+        if matches!(scope.as_str(), "external" | "unknown")
+            && self.store.bindings(author)?.is_empty()
+        {
+            return Ok(true);
+        }
+        let Some(from) = held.drafted_from else {
+            return Ok(false);
+        };
+        // A draft from a network with no index row ranks highest: it fails closed.
+        let from_rank = match from {
+            "local" => 3,
+            from => match self.room_scope(from)?.as_str() {
+                "unknown" => 3,
+                scope => scope_rank(scope),
+            },
+        };
+        Ok(from_rank > scope_rank(&scope))
+    }
+
+    /// Holds one write for the person and answers `held` and its id.
+    fn hold(
+        &mut self,
+        room: &str,
+        author: &Author,
+        body: &str,
+        held: HeldWrite<'_>,
+        now: f64,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        let id = random_id()?;
+        self.store
+            .hold(&id, room, &self.host, author, body, held, now)?;
+        response.held = Some(true);
+        response.held_id = Some(id);
+        Ok(())
+    }
+
+    /// Sends a held write through the path its op takes now, removing it in the same transaction.
+    fn approve(
+        &mut self,
+        id: &str,
+        body: Option<String>,
+        leak_check: Option<String>,
+        as_member: Option<Member>,
+        now: f64,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        let check = leak_check.as_deref().map(leak_check_word).transpose()?;
+        let held = self.store.held(id)?.ok_or(radio_rooms::NO_SUCH_HELD)?;
+        if body.is_some() && check.is_none() {
+            return Err(EDIT_NEEDS_CHECK.into());
+        }
+        let body = body.unwrap_or_else(|| held.body.clone());
+        let author = match (held.kind, as_member) {
+            (HeldKind::Turn, Some(_)) => return Err(TURN_AS_SEAT.into()),
+            (HeldKind::Turn, None) => held.author.clone(),
+            (_, None) => Author::human(self.host.clone()),
+            (_, Some(member)) if member.kind == radio_rooms::HUMAN => author(member),
+            (_, Some(member)) => {
+                let member = self.member(member)?;
+                if self.store.bindings(&member)? != [held.network.as_str()] {
+                    return Err(NOT_BOUND_THERE.into());
+                }
+                member
+            }
+        };
+        let room = held.room.as_str();
+        if self.store.is_cached(room)? {
+            self.require_room_network(&held.network)?;
+            let post_id = random_id()?;
+            match held.kind {
+                HeldKind::Post => self
+                    .store
+                    .release_queued_post(id, room, &self.host, &author, &body, &post_id, now)?,
+                HeldKind::Status => {
+                    let key = held.key.as_deref().ok_or("not a status key")?;
+                    self.store.require_status_owner(room, key, &author, now)?;
+                    self.store.release_queued_status(
+                        id,
+                        room,
+                        &self.host,
+                        &author,
+                        key,
+                        &body,
+                        held.expires_at,
+                        &post_id,
+                        now,
+                    )?
+                }
+                HeldKind::Turn => return Err(radio_rooms::HOMED_ELSEWHERE.into()),
+            }
+            response.post_id = Some(post_id);
+            response.queued = Some(true);
+            return Ok(());
+        }
+        self.require_writable_room(room, true)?;
+        response.seq = Some(match held.kind {
+            HeldKind::Post => self
+                .store
+                .release_post(id, room, &self.host, &author, &body, now)?,
+            HeldKind::Status => {
+                let key = held.key.as_deref().ok_or("not a status key")?;
+                self.store.release_status(
+                    id,
+                    room,
+                    key,
+                    &body,
+                    &self.host,
+                    &author,
+                    held.expires_at,
+                    now,
+                )?
+            }
+            HeldKind::Turn => {
+                let body = radio_rooms::clean_body(&body);
+                let mut record = self.deliberation(room, now, true)?;
+                record.turn(&author, &body)?;
+                let seq = self.store.release_turn(
+                    id,
+                    room,
+                    &self.host,
+                    &author,
+                    &body,
+                    &record.to_json()?,
+                    now,
+                )?;
+                response.deliberation = Some(record.view());
+                seq
+            }
+        });
+        Ok(())
     }
 
     /// A member, with its name cleaned as the store keeps it, so one member is one seat.
@@ -3158,6 +3372,68 @@ fn computer_record(
 fn author(member: Member) -> Author {
     Author::member(member.kind, member.name)
 }
+/// A fresh retry or held id: 32 lowercase hex characters.
+fn random_id() -> Result<String, String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// How private a room's scope is: a write drafted in a higher one is held in a lower one.
+fn scope_rank(scope: &str) -> u8 {
+    match scope {
+        "local" | "personal" => 3,
+        "internal" => 2,
+        _ => 1,
+    }
+}
+
+/// Reads an app's leak check word; `not_run` is Radio's own, never the app's.
+fn leak_check_word(word: &str) -> Result<LeakCheck, String> {
+    match LeakCheck::from_word(word) {
+        Some(check @ (LeakCheck::Passed | LeakCheck::Flagged)) => Ok(check),
+        _ => Err(NOT_LEAK_CHECK.into()),
+    }
+}
+
+/// Checks a write's `drafted_from` and `leak_check` before anything else.
+fn held_write(
+    kind: HeldKind,
+    drafted_from: Option<&str>,
+    leak_check: Option<String>,
+) -> Result<HeldWrite<'_>, String> {
+    if drafted_from.is_some_and(|from| from != "local" && !radio_rooms::is_network_id(from)) {
+        return Err("not a network".into());
+    }
+    Ok(HeldWrite {
+        kind,
+        key: None,
+        expires_at: None,
+        drafted_from,
+        leak_check: leak_check
+            .as_deref()
+            .map(leak_check_word)
+            .transpose()?
+            .unwrap_or(LeakCheck::NotRun),
+    })
+}
+
+fn held_post(held: radio_rooms::Held) -> radio_client::HeldPost {
+    radio_client::HeldPost {
+        id: held.id,
+        room: held.room,
+        network: held.network,
+        kind: held.kind.word().into(),
+        author: member(held.author),
+        body: held.body,
+        key: held.key,
+        expires_at: held.expires_at,
+        drafted_from: held.drafted_from,
+        leak_check: held.leak_check.word().into(),
+        held_at: held.held_at,
+    }
+}
+
 fn member(author: Author) -> Member {
     Member {
         kind: author.kind,

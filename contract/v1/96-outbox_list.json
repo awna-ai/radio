@@ -1,0 +1,11 @@
+{
+  "request": {
+    "v": 1,
+    "op": "outbox_list"
+  },
+  "response": {
+    "ok": true,
+    "held_posts": []
+  },
+  "exact": true
+}

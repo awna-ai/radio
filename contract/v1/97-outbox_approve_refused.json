@@ -1,0 +1,14 @@
+{
+  "request": {
+    "v": 1,
+    "op": "outbox_approve",
+    "id": "00000000000000000000000000000000",
+    "body": "Edited",
+    "leak_check": "passed"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such held post"
+  },
+  "exact": true
+}

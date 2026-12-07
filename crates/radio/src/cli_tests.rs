@@ -25,6 +25,8 @@ fn post() -> Request {
         room: "garden".into(),
         author: member("helper", "juniper"),
         body: String::new(),
+        drafted_from: None,
+        leak_check: None,
     }
 }
 
@@ -266,6 +268,8 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 line: "--Ready".into(),
                 author: member("helper", "juniper"),
                 expires_at: None,
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -286,6 +290,8 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 line: "Ready".into(),
                 author: member("human", "sam"),
                 expires_at: None,
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -308,6 +314,8 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 line: "Ready".into(),
                 author: member("human", "sam"),
                 expires_at: Some(4102444800.0),
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -330,6 +338,8 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 line: "Ready".into(),
                 author: member("helper", "juniper:scribe"),
                 expires_at: Some(-150.0),
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -656,6 +666,8 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
                     room: "garden".into(),
                     author: member("helper", "juniper"),
                     body: text.clone(),
+                    drafted_from: None,
+                    leak_check: None,
                 })
             );
         }
@@ -680,6 +692,8 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
             room: "garden".into(),
             author: member("helper", "juniper"),
             body: text.into(),
+            drafted_from: None,
+            leak_check: None,
         })
     );
 }
@@ -743,7 +757,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 33);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 34);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1426,6 +1440,8 @@ fn deliberation_commands_build_their_requests() {
             room: "council".into(),
             author: member("helper", "juniper"),
             body: "a turn".into(),
+            drafted_from: None,
+            leak_check: None,
         }
     );
     assert_eq!(
@@ -1961,5 +1977,68 @@ fn network_join_port_requires_shared_and_u16() {
         ],
     ] {
         assert!(parse(&args(&words)).is_err(), "{words:?}");
+    }
+}
+
+#[test]
+fn outbox_commands_list_approve_and_decline_held_writes() {
+    let id = "0".repeat(32);
+    assert_eq!(
+        parse(&args(&["outbox", "list"])).unwrap().request,
+        Request::OutboxList { network: None }
+    );
+    assert_eq!(
+        parse(&args(&["outbox", "list", "--network", "garden"]))
+            .unwrap()
+            .request,
+        Request::OutboxList {
+            network: Some("garden".into())
+        }
+    );
+    assert_eq!(
+        parse(&args(&["outbox", "approve", &id])).unwrap().request,
+        Request::OutboxApprove {
+            id: id.clone(),
+            body: None,
+            leak_check: None,
+            as_member: None,
+        }
+    );
+    assert_eq!(
+        parse(&args(&[
+            "outbox",
+            "approve",
+            &id,
+            "--body",
+            "Edited",
+            "--leak-check",
+            "passed",
+            "--as",
+            "helper:juniper",
+        ]))
+        .unwrap()
+        .request,
+        Request::OutboxApprove {
+            id: id.clone(),
+            body: Some("Edited".into()),
+            leak_check: Some("passed".into()),
+            as_member: Some(Member {
+                kind: "helper".into(),
+                name: "juniper".into(),
+            }),
+        }
+    );
+    assert_eq!(
+        parse(&args(&["outbox", "decline", &id])).unwrap().request,
+        Request::OutboxDecline { id: id.clone() }
+    );
+    for bad in [
+        &["outbox", "approve"][..],
+        &["outbox", "decline"],
+        &["outbox", "approve", &id, "--as", "juniper"],
+        &["outbox", "list", "--as", "helper:juniper"],
+        &["outbox", "purge"],
+    ] {
+        assert!(parse(&args(bad)).is_err(), "{bad:?}");
     }
 }

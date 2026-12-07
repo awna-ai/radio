@@ -1,0 +1,12 @@
+{
+  "request": {
+    "v": 1,
+    "op": "outbox_decline",
+    "id": "00000000000000000000000000000000"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such held post"
+  },
+  "exact": true
+}
