@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "usage: radio serve [--name <name>]\n       radio install --app <name> --app-version <version> --handler <path> [--rooms <path>]\n       radio uninstall --app <name>\n       radio status\n       radio hello\n       radio id\n       radio network list\n       radio network scope <network> <internal|external>\n       radio network work-together <network> on|off\n       radio outbox list [--network <network>]\n       radio outbox approve <id> [--body <text>] [--leak-check passed|flagged] [--as <kind>:<name>]\n       radio outbox decline <id>\n       radio about\n       radio log [--after <n>] [--limit <n>]\n       radio network init <name> [--scope internal|external]\n       radio network code create <network> [--name <name>] [--ttl <seconds>|<n>m|<n>h] [--uses <count>]\n       radio network code list <network>\n       radio network code revoke <network> <id>\n       radio network admitter add <network> <computer>\n       radio network admitter remove <network> <computer>\n       radio network relay add <network> <url> [--weight <n>] (reads the token on standard input)\n       radio network relay weight <network> <url> <n>\n       radio network relay remove <network> <url>\n       radio network relay list <network>\n       radio network relay known [<url>] [--unmark]\n       radio network computer list <network>\n       radio network computer accept <network> <computer>\n       radio network computer block <network> <computer>\n       radio network computer trust <network> <computer>\n       radio network join [--shared [--port <port>]] (reads the code on standard input)\n       radio network computer remove <network> <computer>\n       radio network leave <network>\n       radio network forget <network>\n       radio message <computer> --app <app> (reads the body on standard input)\n       radio keep [<computer>]... --app <app>\n       radio kept --app <app>\n       radio send <computer> <file> --app <app> [--name <name>]\n       radio delivery folder set <folder> --app <app>\n       radio delivery folder clear --app <app>\n       radio deliveries --app <app> [--after <id>] [--limit <n>]\n       radio resign --app <app> [--section <text> | --section-file <path|->] [--roles <role>,...]\n       radio computer records --app <app>\n       radio link address add <address>\n       radio link address list\n       radio link address remove <address>\n       radio register --app <app> --app-version <version> [--member <kind>:<name>]...\n       radio room create <room> --title <title>\n       radio rooms [--after <room>] [--limit <n>]\n       radio post <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio read <room> [--since <seq>] [--limit <n>]\n       radio line list <room>\n       radio line set <room> <key> <line> --as <kind>:<name> [--expires-at <seconds>]\n       radio line clear <room> <key> --as <kind>:<name>\n       radio deliberation convene <room> --title <title> --as <kind>:<name> --kind list|text [--n <n>] --seat <kind>:<name>... [--time-box 15m|1h|deadlock]\n       radio deliberation turn <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio deliberation state <room>\n       radio deliberation time-box <room> --as <kind>:<name> --time-box 15m|1h|deadlock\n       radio deliberation step <room> --as <kind>:<name>\n       radio deliberation result <room>\n";
+const USAGE: &str = "usage: radio serve [--name <name>]\n       radio install --app <name> --app-version <version> --handler <path> [--rooms <path>]\n       radio uninstall --app <name>\n       radio status\n       radio restart\n       radio hello\n       radio id\n       radio network list\n       radio network scope <network> <internal|external>\n       radio network work-together <network> on|off\n       radio outbox list [--network <network>]\n       radio outbox approve <id> [--body <text>] [--leak-check passed|flagged] [--as <kind>:<name>]\n       radio outbox decline <id>\n       radio about\n       radio log [--after <n>] [--limit <n>]\n       radio network init <name> [--scope internal|external]\n       radio network code create <network> [--name <name>] [--ttl <seconds>|<n>m|<n>h] [--uses <count>]\n       radio network code list <network>\n       radio network code revoke <network> <id>\n       radio network admitter add <network> <computer>\n       radio network admitter remove <network> <computer>\n       radio network relay add <network> <url> [--weight <n>] (reads the token on standard input)\n       radio network relay weight <network> <url> <n>\n       radio network relay remove <network> <url>\n       radio network relay list <network>\n       radio network relay known [<url>] [--unmark]\n       radio network computer list <network>\n       radio network computer accept <network> <computer>\n       radio network computer block <network> <computer>\n       radio network computer trust <network> <computer>\n       radio network join [--shared [--port <port>]] (reads the code on standard input)\n       radio network computer remove <network> <computer>\n       radio network leave <network>\n       radio network forget <network>\n       radio message <computer> --app <app> (reads the body on standard input)\n       radio keep [<computer>]... --app <app>\n       radio kept --app <app>\n       radio send <computer> <file> --app <app> [--name <name>]\n       radio delivery folder set <folder> --app <app>\n       radio delivery folder clear --app <app>\n       radio deliveries --app <app> [--after <id>] [--limit <n>]\n       radio resign --app <app> [--section <text> | --section-file <path|->] [--roles <role>,...]\n       radio computer records --app <app>\n       radio link address add <address>\n       radio link address list\n       radio link address remove <address>\n       radio register --app <app> --app-version <version> [--member <kind>:<name>]...\n       radio room create <room> --title <title>\n       radio rooms [--after <room>] [--limit <n>]\n       radio post <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio read <room> [--since <seq>] [--limit <n>]\n       radio line list <room>\n       radio line set <room> <key> <line> --as <kind>:<name> [--expires-at <seconds>]\n       radio line clear <room> <key> --as <kind>:<name>\n       radio deliberation convene <room> --title <title> --as <kind>:<name> --kind list|text [--n <n>] --seat <kind>:<name>... [--time-box 15m|1h|deadlock]\n       radio deliberation turn <room> --as <kind>:<name> (--body <text> | --body-file <path|->)\n       radio deliberation state <room>\n       radio deliberation time-box <room> --as <kind>:<name> --time-box 15m|1h|deadlock\n       radio deliberation step <room> --as <kind>:<name>\n       radio deliberation result <room>\n";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(target_os = "macos")]
@@ -435,6 +435,47 @@ fn install_status_and_uninstall_by_two_apps() {
 }
 
 #[test]
+fn restart_restarts_the_installed_radio() {
+    let f = Fixture::new();
+    assert_output(
+        &f.run(&["restart"]),
+        1,
+        "",
+        "radio: Radio is not installed\n",
+    );
+    assert!(!f.state().exists());
+    f.install("gardenapp");
+    f.hello();
+    let pid = f.pid().unwrap();
+    assert_output(
+        &f.run(&["restart"]),
+        0,
+        &format!("Radio restarted (version {VERSION})\n"),
+        "",
+    );
+    assert!(!live(pid));
+    assert_ne!(f.pid(), Some(pid));
+    f.hello();
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    #[cfg(target_os = "macos")]
+    let restart = format!("kickstart -k gui/{uid}/ai.awna.radio");
+    #[cfg(target_os = "linux")]
+    let restart = {
+        let _ = uid;
+        "--user restart ai.awna.radio.service".to_owned()
+    };
+    let calls = fs::read_to_string(f.service_log()).unwrap();
+    assert_eq!(calls.lines().filter(|line| *line == restart).count(), 1);
+    assert!(
+        calls
+            .lines()
+            .last()
+            .is_some_and(|line| !changes_service(line))
+    );
+}
+
+#[test]
 fn install_imports_an_older_rooms_store() {
     let f = Fixture::new();
     let source = f.old_store();
@@ -561,6 +602,8 @@ fn usage_errors_print_only_usage() {
         vec!["uninstall", "--app", "gardenapp", "extra"],
         vec!["uninstall", "--other", "gardenapp"],
         vec!["status", "extra"],
+        vec!["restart", "extra"],
+        vec!["restart", "--app", "gardenapp"],
     ];
     for flag in [
         "--app",

@@ -34,6 +34,34 @@ pub fn request_line(socket: &Path, request: &Request) -> Result<(Response, Strin
     exchange(stream, &value, answer_wait(request))
 }
 
+/// Parses a host's JSON request for one op into a typed [`Request`] and sends it.
+///
+/// The op must be one of [`crate::OPS`], the request a JSON object, and any `op` key in it must equal `op`.
+/// A field the op does not take is refused, as [`Request`] refuses it, and only the re-serialized typed
+/// request is sent, never the caller's JSON. This is not an allowlist: a host that forwards requests for
+/// another program decides which ops it forwards before calling this.
+pub fn call_json(socket: &Path, op: &str, request: serde_json::Value) -> Result<Response, String> {
+    self::request(socket, &typed_request(op, request)?)
+}
+
+fn typed_request(op: &str, request: serde_json::Value) -> Result<Request, String> {
+    if !crate::OPS.contains(&op) {
+        return Err("unknown op".into());
+    }
+    let serde_json::Value::Object(mut fields) = request else {
+        return Err("the request must be an object".into());
+    };
+    if fields
+        .get("op")
+        .is_some_and(|named| named.as_str() != Some(op))
+    {
+        return Err("the request names another op".into());
+    }
+    fields.insert("op".into(), op.into());
+    serde_json::from_value(serde_json::Value::Object(fields))
+        .map_err(|_| format!("not a request for {op}"))
+}
+
 fn answer_wait(request: &Request) -> Duration {
     match request {
         // The daemon answers a send within 135 s.

@@ -45,6 +45,7 @@ struct State {
     fail_attempts: usize,
     stuck: bool,
     failed_kickstart: bool,
+    pid_after_restart: Option<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -127,6 +128,9 @@ impl Manager for Fake {
         self.record(&["restart", label]);
         let mut state = self.state.lock().unwrap();
         state.quiet_until_kickstart = false;
+        if let Some(pid) = state.pid_after_restart {
+            state.service_state = Some(Ok(ServiceState::Running { pid: Some(pid) }));
+        }
         Ok(state.loaded.is_some() && !state.failed_kickstart)
     }
     fn load(&self, path: &Path) -> Result<bool, ManagerError> {
@@ -2964,4 +2968,140 @@ fn about_caps_the_records_and_the_apps_it_reads() {
     assert_eq!(walk(ABOUT_SCAN - 1).len(), 1);
     assert!(walk(ABOUT_SCAN).is_empty());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+fn restart_calls(calls: &[&str]) -> Vec<Vec<String>> {
+    calls
+        .iter()
+        .map(|call| match *call {
+            "session_ok" => vec![call.to_string()],
+            _ => vec![call.to_string(), LABEL.to_owned()],
+        })
+        .collect()
+}
+
+#[test]
+fn a_restart_restarts_the_loaded_daemon_and_waits_for_its_answer() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    f.fake.state.lock().unwrap().quiet_until_kickstart = true;
+    assert_eq!(f.installer("9.9.9").restart_service().unwrap(), "1.2.3");
+    assert_eq!(
+        f.calls(),
+        restart_calls(&["session_ok", "state", "restart"])
+    );
+}
+
+#[test]
+fn a_restart_waits_for_a_new_process() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.service_state = Some(Ok(ServiceState::Running { pid: Some(7) }));
+        state.pid_after_restart = Some(8);
+    }
+    assert_eq!(f.installer("1.2.3").restart_service().unwrap(), "1.2.3");
+    assert_eq!(
+        f.calls(),
+        restart_calls(&["session_ok", "state", "restart", "state"])
+    );
+    f.clear_calls();
+    f.fake.state.lock().unwrap().pid_after_restart = Some(8);
+    let start = Instant::now();
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (1, "Radio could not be restarted")
+    );
+    assert!(start.elapsed() >= f.hello_wait);
+}
+
+#[test]
+fn a_restart_refuses_when_radio_is_not_loaded() {
+    let f = Fixture::new();
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (1, "Radio is not installed")
+    );
+    assert_eq!(f.calls(), restart_calls(&["session_ok", "state"]));
+    assert!(!f.paths().state.exists());
+}
+
+#[test]
+fn a_restart_without_a_session_exits_3_before_any_service_call() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    f.fake.state.lock().unwrap().no_gui = true;
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (3, "no GUI session for this user")
+    );
+    assert_eq!(f.calls(), restart_calls(&["session_ok"]));
+}
+
+#[test]
+fn a_restart_whose_state_cannot_be_read_says_the_manager_failed() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    f.fake.state.lock().unwrap().service_state = Some(Err(ManagerError::Failed {
+        verb: "print",
+        code: Some(1),
+        stderr: "private manager output".into(),
+    }));
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (1, "launchctl could not be run")
+    );
+    assert_eq!(f.calls(), restart_calls(&["session_ok", "state"]));
+}
+
+#[test]
+fn a_failed_or_silent_restart_says_so() {
+    for silent in [false, true] {
+        let f = Fixture::new();
+        f.install("1.2.3", "kiteapp");
+        f.clear_calls();
+        if silent {
+            f.quiet(&["1.2.3"]);
+        } else {
+            f.fake.state.lock().unwrap().failed_kickstart = true;
+        }
+        let failure = f.installer("1.2.3").restart_service().unwrap_err();
+        assert_eq!(
+            (failure.code, failure.message.as_str()),
+            (1, "Radio could not be restarted")
+        );
+        assert_eq!(
+            f.calls(),
+            restart_calls(&["session_ok", "state", "restart"])
+        );
+    }
+}
+
+#[test]
+fn a_restart_waits_for_a_running_install() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    let lock = fs::File::open(f.paths().lock).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let mut i = f.installer("1.2.3");
+    i.timing.lock_wait = Duration::from_millis(10);
+    let failure = i.restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (1, "another install did not finish in time")
+    );
+    assert_eq!(f.calls(), restart_calls(&["session_ok", "state"]));
 }

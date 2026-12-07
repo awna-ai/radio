@@ -264,6 +264,12 @@ computer's key, so the computer stays in its network. To retire a computer, run
 `1` when nothing is installed, or when Radio is installed but doesn't answer with the
 version it recorded (stopped, or not started yet).
 
+`radio restart` restarts the installed Radio through its launch agent (`launchctl kickstart -k`; on Linux,
+`systemctl --user restart`) and waits until a new process answers. It prints `Radio restarted (version <v>)`,
+or exits `1` with `Radio is not installed` or `Radio could not be restarted`, and `3` as `install` does when
+there is no session. It is a command, not a socket op: a screen's Restart button runs the installed binary
+from the app's own backend.
+
 #### On Debian Linux
 
 On Debian 13, Radio installs as a systemd user service in place of a launch agent. It builds there
@@ -317,6 +323,12 @@ def radio(request):
 
 radio({"v": 1, "op": "hello"})
 ```
+
+In Rust, the `radio-client` crate sends typed requests: `radio_client::request(&socket_path(&home),
+&Request::Hello {})`. A host that passes JSON along for another program, such as a screen in a web view,
+uses `radio_client::call_json(socket, op, request)`: it refuses an op Radio doesn't name, a request that
+isn't an object or names another op, and any field the op doesn't take, and it sends only the typed request.
+It is not an allowlist: your host decides which ops it passes along before it calls it.
 
 A first session looks like this:
 

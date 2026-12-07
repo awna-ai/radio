@@ -181,3 +181,103 @@ fn relay_changes_wait_a_minute_but_listing_does_not() {
         serde_json::from_value(json!({"op":"network_relay_list","network":"garden"})).unwrap();
     assert_eq!(answer_wait(&list), Duration::from_secs(5));
 }
+
+fn no_socket() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("rd-none-{}", std::process::id()))
+}
+
+#[test]
+fn call_json_refuses_an_op_radio_does_not_name() {
+    for op in ["", "Hello", "hello ", "fleet", "v"] {
+        assert_eq!(
+            call_json(&no_socket(), op, json!({})).unwrap_err(),
+            "unknown op",
+            "{op:?}"
+        );
+    }
+}
+
+#[test]
+fn call_json_refuses_a_request_that_is_not_an_object() {
+    for request in [json!(null), json!([]), json!("hello"), json!(1)] {
+        assert_eq!(
+            call_json(&no_socket(), "hello", request).unwrap_err(),
+            "the request must be an object"
+        );
+    }
+}
+
+#[test]
+fn call_json_refuses_a_request_that_names_another_op() {
+    for named in [json!("about"), json!("Hello"), json!(1), json!(null)] {
+        assert_eq!(
+            call_json(&no_socket(), "hello", json!({"op": named})).unwrap_err(),
+            "the request names another op"
+        );
+    }
+}
+
+#[test]
+fn call_json_refuses_a_field_the_op_does_not_take() {
+    for (op, request) in [
+        ("hello", json!({"extra": 1})),
+        ("hello", json!({"v": 1})),
+        ("log_read", json!({"limit": 3, "follow": true})),
+        ("log_read", json!({"limit": "3"})),
+        ("read", json!({})),
+    ] {
+        assert_eq!(
+            call_json(&no_socket(), op, request).unwrap_err(),
+            format!("not a request for {op}")
+        );
+    }
+}
+
+#[test]
+fn call_json_sends_only_the_typed_request() {
+    use std::{
+        fs,
+        os::unix::net::UnixListener,
+        sync::atomic::{AtomicU64, Ordering},
+        thread,
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for (op, request, sent) in [
+        (
+            "log_read",
+            json!({"limit": 3, "after": 5}),
+            json!({"v": 1, "op": "log_read", "after": 5, "limit": 3}),
+        ),
+        (
+            "log_read",
+            json!({"op": "log_read", "after": null}),
+            json!({"v": 1, "op": "log_read"}),
+        ),
+        ("about", json!({}), json!({"v": 1, "op": "about"})),
+    ] {
+        let socket = std::env::temp_dir().join(format!(
+            "rd-json-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let worker = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&peer).read_line(&mut line).unwrap();
+            peer.write_all(b"{\"ok\":true,\"radio\":\"9.9.9\"}\n")
+                .unwrap();
+            line
+        });
+        let response = call_json(&socket, op, request).unwrap();
+        let line = worker.join().unwrap();
+        fs::remove_file(socket).unwrap();
+        assert!(response.ok);
+        assert_eq!(response.radio.as_deref(), Some("9.9.9"));
+        assert!(line.ends_with('\n'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            sent
+        );
+    }
+}

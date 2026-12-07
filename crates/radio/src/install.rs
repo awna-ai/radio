@@ -19,6 +19,7 @@ use std::{
 const FILES: &str = "the install files could not be written";
 const FRESH_FAILED: &str = "Radio did not start, so nothing is installed";
 const QUIET: &str = "the installed Radio does not answer";
+const RESTART_FAILED: &str = "Radio could not be restarted";
 /// Refusal when a real launch agent would use another account home.
 pub const OTHER_HOME: &str = "HOME is not this account's own, so no real launch agent is loaded from it; set RADIO_LAUNCHCTL to a stand-in";
 
@@ -895,13 +896,7 @@ impl Installer<'_> {
             self.paths.platform,
         )
         .map_err(|message| Failure::new(2, &message))?;
-        let (command_failed, no_session) = match self.paths.platform {
-            Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),
-            Platform::Systemd => (
-                "systemctl could not be run",
-                "no user service manager for this user",
-            ),
-        };
+        let (command_failed, no_session) = self.session_phrases();
         if !self
             .manager
             .session_ok()
@@ -1418,6 +1413,63 @@ impl Installer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Restarts the loaded daemon through its service manager and returns the version that answers.
+    ///
+    /// It refuses when Radio is not loaded, waits for a running install, and with a known process id
+    /// waits for another process to answer, so the stopping daemon's answer is never taken.
+    pub fn restart_service(&self) -> Result<String, Failure> {
+        let (command_failed, no_session) = self.session_phrases();
+        if !self
+            .manager
+            .session_ok()
+            .map_err(|_| Failure::new(1, command_failed))?
+        {
+            return Err(Failure::new(3, no_session));
+        }
+        let before = match self.manager.state(LABEL) {
+            Ok(awna_launch::State::NotLoaded) => {
+                return Err(Failure::new(1, "Radio is not installed"));
+            }
+            Ok(awna_launch::State::Running { pid }) => pid,
+            Ok(awna_launch::State::Idle) => None,
+            Err(_) => return Err(Failure::new(1, command_failed)),
+        };
+        let _lock = lock(&self.paths, self.timing)?;
+        if !matches!(self.manager.restart(LABEL), Ok(true)) {
+            return Err(Failure::new(1, RESTART_FAILED));
+        }
+        let start = Instant::now();
+        loop {
+            if let Some(version) = self.probe.hello(&self.paths.socket)
+                && (before.is_none()
+                    || matches!(
+                        self.manager.state(LABEL),
+                        Ok(awna_launch::State::Running { pid }) if pid != before
+                    ))
+            {
+                return Ok(version);
+            }
+            if start.elapsed() >= self.timing.hello_wait {
+                return Err(Failure::new(1, RESTART_FAILED));
+            }
+            thread::sleep(
+                self.timing
+                    .hello_poll
+                    .min(self.timing.hello_wait.saturating_sub(start.elapsed())),
+            );
+        }
+    }
+
+    fn session_phrases(&self) -> (&'static str, &'static str) {
+        match self.paths.platform {
+            Platform::Launchd => ("launchctl could not be run", "no GUI session for this user"),
+            Platform::Systemd => (
+                "systemctl could not be run",
+                "no user service manager for this user",
+            ),
+        }
     }
 
     /// Removes a client and stops the daemon only for the last client, retaining data.
