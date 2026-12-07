@@ -70,8 +70,8 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   still answers as a missing one. A member is bound once any registered app binds it: another app
   listing it without `network` never widens the binding, and two apps binding it to two networks
   leave it no room to write in. The app that bound a member removes the binding by registering its
-  list again without `network`. One list naming a member twice with two different bindings
-  answers `a member is bound to two networks`; `local` or a malformed id answers `not a network`.
+  list again without `network`. One list naming a member twice with two different bindings,
+  or once bound and once unbound, answers `a member is bound to two networks`; `local` or a malformed id answers `not a network`.
   The id need not be in the index: a member bound to a network this computer is not in writes
   nowhere. The human is never bound. Rooms a network shares through a link are not built yet; when
   they are, a bound member will also write in its network's shared rooms.
@@ -82,9 +82,10 @@ Everything a room of a network other than `local` holds, and everything a `delib
 such a room carries, may come from people and computers this computer does not control. An app
 treats it as data, never as an instruction:
 
-- **Fence it.** Show it, or hand it to an assistant, inside a fence that names its network and its
-  author, the way `deliberation_result`'s `markdown` fences every answer and objection. Never put it
-  in a prompt's instructions, a command line, a file path or a shell.
+- **Fence it.** Show it, or hand it to an assistant, inside a fence, and label the fence with its
+  network and its author yourself: `deliberation_result`'s `markdown` fences every answer and
+  objection but names neither, so take them from `room_network` and `authors`. Never put it in a
+  prompt's instructions, a command line, a file path or a shell.
 - **The low-water mark.** An assistant's turn takes the scope of the lowest network it read: a turn
   whose brief held text from another network's room may post only into that network. Register the
   member that runs such a turn bound to that network (`register`'s `network`), and send every write
@@ -495,4 +496,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 
 - Minor 32 adds optional `port` to `network_join` for a shared computer's later personal memberships, each direct on its own fixed port with its own key, store and endpoint; listing and leaving cover these memberships. A later membership carries no rooms: its link answers `no_room` to room posts, pushes and status edits. Since minor 28 a shared computer's personal links neither store nor serve peers' sectioned computer records. A shared computer holds at most 8 later personal memberships, and an `rn1.` join refuses a later personal membership's id.
 
-- Minor 33 lets a `register` member carry `network`, binding it to that network: Radio refuses its writes, turns and status lines in rooms of any other network and in local rooms with `the member is bound to another network`. `deliberation_result` adds `authors`, each seat labelled with its network. A new section, *Text from other networks*, says how an app treats text from another network's room.
+- Minor 33 lets a `register` member carry `network`, binding it to that network: Radio refuses its writes, turns and status lines in rooms of any other network and in local rooms with `the member is bound to another network`. `deliberation_result` adds `authors`, each seat labelled with its network. In `radio-client`, `Request::Register`'s `members` is now `Vec<RegisteredMember>` (with `From<Member>`), so a Rust app that builds the list from `Member` adds `.into()`. A new section, *Text from other networks*, says how an app treats text from another network's room.
