@@ -13671,6 +13671,15 @@ fn bound_members_the_person_and_internal_networks_open_rooms_at_once() {
             .unwrap_err(),
         "the member is bound to another network"
     );
+    assert_eq!(server.store.room("cellar").unwrap(), None);
+    // A draft the hold would take is still refused first for a member bound elsewhere.
+    let mut drafted = held_room("cellar", &inside, Some(&juniper));
+    drafted["drafted_from"] = serde_json::json!("local");
+    assert_eq!(
+        server.dispatch(drafted).unwrap_err(),
+        "the member is bound to another network"
+    );
+    assert_eq!(server.store.room("cellar").unwrap(), None);
     assert_eq!(
         server
             .dispatch(held_room(
