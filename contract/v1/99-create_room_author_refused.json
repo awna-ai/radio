@@ -1,0 +1,20 @@
+{
+  "request": {
+    "v": 1,
+    "op": "create_room",
+    "room": "porch",
+    "title": "Porch",
+    "author": {
+      "kind": "helper",
+      "name": "nobody"
+    },
+    "drafted_from": "local",
+    "leak_check": "passed"
+  },
+  "response": {
+    "ok": false,
+    "error": "not a member",
+    "refused": true
+  },
+  "exact": true
+}

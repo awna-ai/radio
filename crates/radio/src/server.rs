@@ -8,11 +8,11 @@ mod room_push;
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
-    Computer, Delivery, Fleet, JoinCodeInfo, Member, Message, OPS, PROTOCOL_MAJOR, PROTOCOL_MINOR,
-    Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
+    Computer, Delivery, Fleet, HeldConvene, JoinCodeInfo, Member, Message, OPS, PROTOCOL_MAJOR,
+    PROTOCOL_MINOR, Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
 };
 use radio_panels::TimeBox;
-use radio_rooms::{Author, HeldKind, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore};
+use radio_rooms::{Author, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore};
 use relay_ops::WaitingRelay;
 use std::{
     collections::HashSet,
@@ -62,6 +62,7 @@ const NOT_LEAK_CHECK: &str = "not a leak check result";
 const EDIT_NEEDS_CHECK: &str = "an edited post needs its leak check again";
 const NOT_BOUND_THERE: &str = "that member is not bound to that network";
 const TURN_AS_SEAT: &str = "a held turn is sent as its seat";
+const ROOM_AS_COMPUTER: &str = "a held room is opened by this computer";
 const NOT_A_NAME: &str = "not a name";
 /// The longest author name the home's link takes in a member's post.
 const NAME_MAX_BYTES: usize = 64;
@@ -1324,6 +1325,9 @@ impl Server {
                 room,
                 title,
                 network,
+                author,
+                drafted_from,
+                leak_check,
             } => {
                 if self.store.is_cached(&room)? {
                     return Err(ROOM_EXISTS.into());
@@ -1333,8 +1337,21 @@ impl Server {
                 }
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
-                self.store
-                    .create_room(&room, &self.host, &title, now, network)?;
+                let held = held_write(HeldKind::Room, drafted_from.as_deref(), leak_check)?;
+                // No author is the person, as before minor 35; a named one is checked as a member.
+                let author = author.map(|author| self.member(author)).transpose()?;
+                if let Some(author) = &author {
+                    self.require_bound_to(author, network)?;
+                }
+                match author {
+                    Some(author) if self.must_hold_in(network, &author, &held)? => {
+                        let write = held_room(&room, network, &title, None, &held);
+                        self.hold_room(&author, write, now, &mut response)?;
+                    }
+                    _ => self
+                        .store
+                        .create_room(&room, &self.host, &title, now, network)?,
+                }
             }
             Request::Post {
                 room,
@@ -1424,31 +1441,40 @@ impl Server {
                 seats,
                 time_box,
                 network,
+                drafted_from,
+                leak_check,
             } => {
                 if self.shared_computer()? {
                     return Err(SHARED_NO_MEMBERS.into());
                 }
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
+                let held = held_write(HeldKind::Convene, drafted_from.as_deref(), leak_check)?;
                 let author = self.member(author)?;
                 self.require_bound_to(&author, network)?;
-                let seats = seats
-                    .into_iter()
-                    .map(|seat| self.seat(seat))
-                    .collect::<Result<Vec<_>, _>>()?;
-                for seat in &seats {
-                    self.require_bound_to(seat, network)?;
+                let terms = HeldConvene {
+                    kind,
+                    n,
+                    seats,
+                    time_box,
+                };
+                let record = self.convene(&terms, network, now)?;
+                if self.must_hold_in(network, &author, &held)? {
+                    // The seats and the time box are taken again at approval; nothing is kept now.
+                    let terms = serde_json::to_string(&terms)
+                        .map_err(|_| "the room store could not be written")?;
+                    let write = held_room(&room, network, &title, Some(&terms), &held);
+                    self.hold_room(&author, write, now, &mut response)?;
+                } else {
+                    self.store.create_deliberation(
+                        &room,
+                        &self.host,
+                        &title,
+                        &record.to_json()?,
+                        now,
+                        network,
+                    )?;
                 }
-                let record =
-                    Record::convene(&kind, n, seats)?.time_boxed(time_box.as_deref(), now)?;
-                self.store.create_deliberation(
-                    &room,
-                    &self.host,
-                    &title,
-                    &record.to_json()?,
-                    now,
-                    network,
-                )?;
             }
             Request::DeliberationTurn {
                 room,
@@ -2865,11 +2891,21 @@ impl Server {
         author: &Author,
         held: &HeldWrite<'_>,
     ) -> Result<bool, String> {
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        self.must_hold_in(&network, author, held)
+    }
+
+    /// [`Self::must_hold`] for a room of `network` that is not opened yet.
+    fn must_hold_in(
+        &mut self,
+        network: &str,
+        author: &Author,
+        held: &HeldWrite<'_>,
+    ) -> Result<bool, String> {
         if author.is_human() {
             return Ok(false);
         }
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
-        let scope = self.room_scope(&network)?;
+        let scope = self.room_scope(network)?;
         if matches!(scope.as_str(), "external" | "unknown")
             && self.store.bindings(author)?.is_empty()
         {
@@ -2907,6 +2943,62 @@ impl Server {
         Ok(())
     }
 
+    /// Holds one room creation for the person and answers `held` and its id.
+    fn hold_room(
+        &mut self,
+        author: &Author,
+        write: HeldRoom<'_>,
+        now: f64,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        let id = random_id()?;
+        self.store.hold_room(&id, &self.host, author, write, now)?;
+        response.held = Some(true);
+        response.held_id = Some(id);
+        Ok(())
+    }
+
+    /// A deliberation's record from its terms: each seat a registered member bound to no network
+    /// but `network`, and the time box counted from `now`.
+    fn convene(&mut self, terms: &HeldConvene, network: &str, now: f64) -> Result<Record, String> {
+        let seats = terms
+            .seats
+            .iter()
+            .map(|seat| self.seat(seat.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for seat in &seats {
+            self.require_bound_to(seat, network)?;
+        }
+        Record::convene(&terms.kind, terms.n, seats)?.time_boxed(terms.time_box.as_deref(), now)
+    }
+
+    /// Opens a held room, or convenes a held deliberation, as this computer, at approval time.
+    fn approve_room(
+        &mut self,
+        held: &radio_rooms::Held,
+        title: &str,
+        as_member: Option<Member>,
+        now: f64,
+    ) -> Result<(), String> {
+        if as_member.is_some() {
+            return Err(ROOM_AS_COMPUTER.into());
+        }
+        if self.shared_computer()? {
+            return Err(SHARED_NO_ROOMS.into());
+        }
+        self.require_room_network(&held.network)?;
+        let record = match &held.terms {
+            Some(terms) => {
+                let terms: HeldConvene =
+                    serde_json::from_str(terms).map_err(|_| "the room store could not be read")?;
+                Some(self.convene(&terms, &held.network, now)?.to_json()?)
+            }
+            None => None,
+        };
+        self.store
+            .release_room(&held.id, &self.host, title, record.as_deref(), now)
+    }
+
     /// Sends a held write through the path its op takes now, removing it in the same transaction.
     fn approve(
         &mut self,
@@ -2923,6 +3015,9 @@ impl Server {
             return Err(EDIT_NEEDS_CHECK.into());
         }
         let body = body.unwrap_or_else(|| held.body.clone());
+        if matches!(held.kind, HeldKind::Room | HeldKind::Convene) {
+            return self.approve_room(&held, &body, as_member, now);
+        }
         let author = match (held.kind, as_member) {
             (HeldKind::Turn, Some(_)) => return Err(TURN_AS_SEAT.into()),
             // The seat is checked again: it may have been unregistered or bound elsewhere since.
@@ -2968,7 +3063,9 @@ impl Server {
                         now,
                     )?
                 }
-                HeldKind::Turn => return Err(radio_rooms::HOMED_ELSEWHERE.into()),
+                HeldKind::Turn | HeldKind::Room | HeldKind::Convene => {
+                    return Err(radio_rooms::HOMED_ELSEWHERE.into());
+                }
             }
             response.post_id = Some(post_id);
             response.queued = Some(true);
@@ -3008,6 +3105,8 @@ impl Server {
                 response.deliberation = Some(record.view());
                 seq
             }
+            // Opened by `approve_room` before the room's own path is taken.
+            HeldKind::Room | HeldKind::Convene => return Err(radio_rooms::NO_SUCH_HELD.into()),
         });
         Ok(())
     }
@@ -3440,6 +3539,27 @@ fn held_post(held: radio_rooms::Held) -> radio_client::HeldPost {
         drafted_from: held.drafted_from,
         leak_check: held.leak_check.word().into(),
         held_at: held.held_at,
+        convene: held
+            .terms
+            .and_then(|terms| serde_json::from_str(&terms).ok()),
+    }
+}
+
+/// A room creation to hold, with the `drafted_from` and `leak_check` [`held_write`] checked.
+fn held_room<'a>(
+    room: &'a str,
+    network: &'a str,
+    title: &'a str,
+    terms: Option<&'a str>,
+    held: &HeldWrite<'a>,
+) -> HeldRoom<'a> {
+    HeldRoom {
+        room,
+        network,
+        title,
+        terms,
+        drafted_from: held.drafted_from,
+        leak_check: held.leak_check,
     }
 }
 

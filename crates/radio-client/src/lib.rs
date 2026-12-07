@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 34;
+pub const PROTOCOL_MINOR: u32 = 35;
 
-/// The ops major 1, minor 34 serves, in this order.
+/// The ops major 1, minor 35 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -128,6 +128,16 @@ pub enum Request {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<String>,
+        /// The member opening it (minor 35); absent means the person. A member with no binding
+        /// opening a room in an external network is held for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<Member>,
+        /// The network the app drafted the title from, or `local` (minor 35).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drafted_from: Option<String>,
+        /// The app's leak check result, `passed` or `flagged` (minor 35), kept with a held room.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
     },
     /// Posts a message as a member.
     Post {
@@ -321,6 +331,12 @@ pub enum Request {
         /// `deadlock` also means until an outcome, and takes no later box.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         time_box: Option<String>,
+        /// The network the app drafted the question from, or `local` (minor 35).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drafted_from: Option<String>,
+        /// The app's leak check result, `passed` or `flagged` (minor 35), kept with a held convene.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leak_check: Option<String>,
     },
     /// Posts a seat's turn: a message holding a deliberation block.
     DeliberationTurn {
@@ -872,15 +888,16 @@ pub struct OutboxPost {
 pub struct HeldPost {
     /// The held write's id, 32 lowercase hex characters.
     pub id: String,
-    /// The room it was written into.
+    /// The room it was written into, or for `room` and `convene` the room it would open.
     pub room: String,
     /// The room's network id.
     pub network: String,
-    /// `post`, `status` or `turn`.
+    /// `post`, `status` or `turn`; from minor 35 also `room` and `convene`.
     pub kind: String,
     /// The member who wrote it.
     pub author: Member,
-    /// The cleaned text; for a status line, the line.
+    /// The cleaned text; for a status line, the line; for a room, its title; for a convene, its
+    /// question.
     pub body: String,
     /// The status key, for a status line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -895,6 +912,24 @@ pub struct HeldPost {
     pub leak_check: String,
     /// When it was held, in seconds since the Unix epoch.
     pub held_at: f64,
+    /// A held convene's terms (minor 35).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convene: Option<HeldConvene>,
+}
+
+/// The terms of a held `deliberation_convene`, as it asked them (minor 35).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldConvene {
+    /// `list` or `text`.
+    pub kind: String,
+    /// The list's length, for a `list` deliberation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<i64>,
+    /// The seats, in the order asked.
+    pub seats: Vec<Member>,
+    /// The time box asked; it counts from the approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_box: Option<String>,
 }
 
 /// A live room status line returned by the daemon.
@@ -1054,12 +1089,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1092,7 +1127,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
         assert_eq!(
             &OPS[62..],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1166,7 +1201,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1203,7 +1238,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1231,7 +1266,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(PROTOCOL_MINOR, 35);
         assert_eq!(
             &OPS[20..23],
             &[

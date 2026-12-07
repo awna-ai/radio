@@ -81,6 +81,9 @@ fn create() -> Request {
         network: None,
         room: "garden".into(),
         title: "Garden".into(),
+        author: None,
+        drafted_from: None,
+        leak_check: None,
     }
 }
 
@@ -392,6 +395,9 @@ fn request_size_limit_includes_the_newline() {
         network: None,
         room: "garden".into(),
         title: String::new(),
+        author: None,
+        drafted_from: None,
+        leak_check: None,
     };
     let overhead = wire(&request).len() + 1;
     let Request::CreateRoom { title, .. } = &mut request else {
@@ -553,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":34},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":35},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -11619,6 +11625,9 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
         room: "private".into(),
         title: "Private".into(),
         network: None,
+        author: None,
+        drafted_from: None,
+        leak_check: None,
     })
     .unwrap();
     let key = radio_link::key::load_or_create(&home_files.0.join("link")).unwrap();
@@ -11962,6 +11971,9 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
                 room: "garden".into(),
                 title: "Garden".into(),
                 network: Some(network.clone()),
+                author: None,
+                drafted_from: None,
+                leak_check: None,
             })
             .unwrap_err(),
         "the room already exists",
@@ -11973,6 +11985,9 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
                 room: "another-room".into(),
                 title: "Another room".into(),
                 network: None,
+                author: None,
+                drafted_from: None,
+                leak_check: None,
             })
             .unwrap_err(),
         SHARED_NO_ROOMS,
@@ -13562,4 +13577,302 @@ fn an_approval_into_a_cached_room_refuses_a_name_its_home_would_refuse() {
     );
     assert!(server.store.outbox("garden").unwrap().is_empty());
     assert_eq!(held_list(&mut server).len(), 1);
+}
+
+fn held_room(room: &str, network: &str, author: Option<&serde_json::Value>) -> serde_json::Value {
+    let mut request =
+        serde_json::json!({"v":1,"op":"create_room","room":room,"title":"Porch","network":network});
+    if let Some(author) = author {
+        request["author"] = author.clone();
+    }
+    request
+}
+
+fn held_convene(room: &str, network: &str, author: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"v":1,"op":"deliberation_convene","room":room,"title":"Which way?",
+        "author":author,"kind":"list","n":2,"seats":[author,{"kind":"human","name":"sam"}],
+        "time_box":"15m","network":network})
+}
+
+#[test]
+fn an_unbound_members_room_and_convene_in_an_external_network_are_held() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let room = held_id(
+        server
+            .dispatch(held_room("porch", &outside, Some(&wren)))
+            .unwrap(),
+    );
+    let convene = held_id(
+        server
+            .dispatch(held_convene("stoop", &outside, &wren))
+            .unwrap(),
+    );
+    for opened in ["porch", "stoop"] {
+        assert_eq!(server.store.room(opened).unwrap(), None, "{opened}");
+        assert_eq!(server.store.deliberation(opened).unwrap(), None);
+    }
+    let listed = held_list(&mut server);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["id"], room);
+    assert_eq!(listed[0]["kind"], "room");
+    assert_eq!(listed[0]["room"], "porch");
+    assert_eq!(listed[0]["network"], outside);
+    assert_eq!(listed[0]["body"], "Porch");
+    assert_eq!(listed[0]["author"], wren);
+    assert!(listed[0].get("convene").is_none());
+    assert_eq!(listed[1]["id"], convene);
+    assert_eq!(listed[1]["kind"], "convene");
+    assert_eq!(listed[1]["body"], "Which way?");
+    assert_eq!(
+        listed[1]["convene"],
+        serde_json::json!({"kind":"list","n":2,"seats":[wren,{"kind":"human","name":"sam"}],"time_box":"15m"})
+    );
+    // A convene its terms refuse is refused, not held, and so is a room id already taken.
+    let mut bad = held_convene("yard", &outside, &wren);
+    bad["n"] = serde_json::json!(99);
+    assert!(server.dispatch(bad).is_err());
+    assert_eq!(
+        server
+            .dispatch(held_room("cedar", &outside, Some(&wren)))
+            .unwrap_err(),
+        "the room already exists"
+    );
+    assert_eq!(held_list(&mut server).len(), 2);
+}
+
+#[test]
+fn bound_members_the_person_and_internal_networks_open_rooms_at_once() {
+    let (_fixture, mut server, outside, inside) = held_fixture();
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    for (room, network, author) in [
+        ("porch", &outside, Some(&juniper)),
+        ("deck", &outside, Some(&sam)),
+        ("shed", &outside, None),
+        ("loft", &inside, Some(&wren)),
+    ] {
+        let answer = server.dispatch(held_room(room, network, author)).unwrap();
+        assert_eq!(answer.held, None, "{room}");
+        assert!(server.store.room(room).unwrap().is_some(), "{room}");
+    }
+    for (room, network, author) in [("stoop", &outside, &juniper), ("attic", &inside, &wren)] {
+        let answer = server
+            .dispatch(held_convene(room, network, author))
+            .unwrap();
+        assert_eq!(answer.held, None, "{room}");
+        assert!(server.store.deliberation(room).unwrap().is_some(), "{room}");
+    }
+    // A named author is checked as a member, and its binding comes before the hold.
+    assert_eq!(
+        server
+            .dispatch(held_room("cellar", &inside, Some(&juniper)))
+            .unwrap_err(),
+        "the member is bound to another network"
+    );
+    assert_eq!(
+        server
+            .dispatch(held_room(
+                "cellar",
+                &outside,
+                Some(&serde_json::json!({"kind":"helper","name":"nobody"}))
+            ))
+            .unwrap_err(),
+        "not a member"
+    );
+    assert!(held_list(&mut server).is_empty());
+}
+
+#[test]
+fn a_room_drafted_in_a_higher_network_is_held() {
+    let (_fixture, mut server, outside, inside) = held_fixture();
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    let mut local = held_room("loft", &inside, Some(&wren));
+    local["drafted_from"] = serde_json::json!("local");
+    local["leak_check"] = serde_json::json!("passed");
+    let id = held_id(server.dispatch(local).unwrap());
+    let mut down = held_convene("stoop", &outside, &juniper);
+    down["drafted_from"] = serde_json::json!(inside);
+    held_id(server.dispatch(down).unwrap());
+    let listed = held_list(&mut server);
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["drafted_from"], "local");
+    assert_eq!(listed[0]["leak_check"], "passed");
+    // The person's own rooms are never held; a room with no author is the person's.
+    for (room, author) in [("attic", Some(&sam)), ("porch", None)] {
+        let mut mine = held_room(room, &inside, author);
+        mine["drafted_from"] = serde_json::json!("local");
+        assert_eq!(server.dispatch(mine).unwrap().held, None);
+    }
+    let mut bad = held_room("yard", &inside, Some(&wren));
+    bad["leak_check"] = serde_json::json!("not_run");
+    assert_eq!(server.dispatch(bad).unwrap_err(), "not a leak check result");
+    let mut bad = held_room("yard", &inside, Some(&wren));
+    bad["drafted_from"] = serde_json::json!("nearby");
+    assert_eq!(server.dispatch(bad).unwrap_err(), "not a network");
+    assert_eq!(held_list(&mut server).len(), 2);
+}
+
+#[test]
+fn approving_a_held_room_opens_it_once_and_declining_drops_it() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let approve = |id: &str| serde_json::json!({"v":1,"op":"outbox_approve","id":id});
+    let room = held_id(
+        server
+            .dispatch(held_room("porch", &outside, Some(&wren)))
+            .unwrap(),
+    );
+    let mut chosen = approve(&room);
+    chosen["as"] = serde_json::json!({"kind":"helper","name":"juniper"});
+    assert_eq!(
+        server.dispatch(chosen).unwrap_err(),
+        "a held room is opened by this computer"
+    );
+    let mut edited = approve(&room);
+    edited["body"] = serde_json::json!("Front porch");
+    assert_eq!(
+        server.dispatch(edited.clone()).unwrap_err(),
+        "an edited post needs its leak check again"
+    );
+    assert_eq!(server.store.room("porch").unwrap(), None);
+    edited["leak_check"] = serde_json::json!("passed");
+    let opened = server.dispatch(edited).unwrap();
+    assert_eq!(opened.seq, None);
+    let row = server.store.room("porch").unwrap().unwrap();
+    assert_eq!(row.title, "Front porch");
+    assert_eq!(row.home, server.host);
+    assert_eq!(row.network, outside);
+    assert_eq!(server.store.deliberation("porch").unwrap(), None);
+    assert_eq!(
+        server.dispatch(approve(&room)).unwrap_err(),
+        "no such held post"
+    );
+    // A held deliberation is convened at approval, its time box counted from then.
+    let convene = held_id(
+        server
+            .dispatch(held_convene("stoop", &outside, &wren))
+            .unwrap(),
+    );
+    let before = now().unwrap();
+    server.dispatch(approve(&convene)).unwrap();
+    assert_eq!(
+        server.store.room("stoop").unwrap().unwrap().title,
+        "Which way?"
+    );
+    let state = server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"deliberation_state","room":"stoop","networks":true}),
+        )
+        .unwrap()
+        .deliberation
+        .unwrap();
+    let state = serde_json::to_value(state).unwrap();
+    assert_eq!(state["kind"], "list");
+    assert_eq!(
+        state["seats"],
+        serde_json::json!([wren, {"kind":"human","name":"sam"}])
+    );
+    assert_eq!(state["time_box"], "15m");
+    let record: serde_json::Value =
+        serde_json::from_str(&server.store.deliberation("stoop").unwrap().unwrap()).unwrap();
+    assert!(
+        record["time_box"]["convened_at"].as_f64().unwrap() >= before,
+        "{record}"
+    );
+    // Declining drops it for good.
+    let dropped = held_id(
+        server
+            .dispatch(held_room("shed", &outside, Some(&wren)))
+            .unwrap(),
+    );
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"outbox_decline","id":dropped}))
+        .unwrap();
+    assert_eq!(
+        server.dispatch(approve(&dropped)).unwrap_err(),
+        "no such held post"
+    );
+    assert_eq!(server.store.room("shed").unwrap(), None);
+    assert!(held_list(&mut server).is_empty());
+}
+
+#[test]
+fn a_refused_room_approval_opens_nothing_and_keeps_the_row() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let approve = |id: &str| serde_json::json!({"v":1,"op":"outbox_approve","id":id});
+    let taken = held_id(
+        server
+            .dispatch(held_room("porch", &outside, Some(&wren)))
+            .unwrap(),
+    );
+    let convene = held_id(
+        server
+            .dispatch(held_convene("stoop", &outside, &wren))
+            .unwrap(),
+    );
+    // The id was taken since.
+    server.dispatch(held_room("porch", &outside, None)).unwrap();
+    assert_eq!(
+        server.dispatch(approve(&taken)).unwrap_err(),
+        "the room already exists"
+    );
+    // A seat unregistered since is refused at approval.
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":[
+                {"kind":"helper","name":"juniper","network":outside}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server.dispatch(approve(&convene)).unwrap_err(),
+        "not a member"
+    );
+    assert_eq!(server.store.room("stoop").unwrap(), None);
+    // A left network refuses it too.
+    server.fleet_db().unwrap().leave_network(&outside).unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.2","members":[
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server.dispatch(approve(&convene)).unwrap_err(),
+        "that network was left"
+    );
+    assert_eq!(server.store.room("stoop").unwrap(), None);
+    assert_eq!(held_list(&mut server).len(), 2);
+}
+
+#[test]
+fn held_rooms_count_toward_their_networks_hundred() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    for _ in 0..radio_rooms::HELD_MAX - 1 {
+        held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    }
+    held_id(
+        server
+            .dispatch(held_room("porch", &outside, Some(&wren)))
+            .unwrap(),
+    );
+    assert_eq!(
+        server
+            .dispatch(held_convene("stoop", &outside, &wren))
+            .unwrap_err(),
+        "too many posts held for that network; at most 100"
+    );
+    assert_eq!(
+        server
+            .dispatch(held_write("post", "cedar", &wren))
+            .unwrap_err(),
+        "too many posts held for that network; at most 100"
+    );
 }

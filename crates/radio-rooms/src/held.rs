@@ -43,7 +43,7 @@ impl HeldKind {
             Self::Convene,
         ]
         .into_iter()
-            .find(|kind| kind.word() == word)
+        .find(|kind| kind.word() == word)
     }
 }
 
@@ -172,7 +172,9 @@ impl RoomStore {
                     prepare_status_set(key, body, author_host, author, write.expires_at, now)?;
                 (host, status.set_by, status.line, now, status.expires_at)
             }
-            HeldKind::Room | HeldKind::Convene => return Err("a held room is held with hold_room".into()),
+            HeldKind::Room | HeldKind::Convene => {
+                return Err("a held room is held with hold_room".into());
+            }
             HeldKind::Post | HeldKind::Turn => {
                 if write.key.is_some() || write.expires_at.is_some() {
                     return Err("only a status line has a key".into());
@@ -292,7 +294,9 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         let held: Option<(String, String, bool)> = tx
-            .prepare_cached("SELECT opens, network, terms IS NOT NULL FROM held WHERE id = ?1 AND room IS NULL")
+            .prepare_cached(
+                "SELECT opens, network, terms IS NOT NULL FROM held WHERE id = ?1 AND room IS NULL",
+            )
             .and_then(|mut stmt| {
                 stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                     .next()

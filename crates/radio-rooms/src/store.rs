@@ -371,9 +371,7 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 
 #[path = "held.rs"]
 mod held;
-pub use held::{
-    HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD,
-};
+pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
 
 #[path = "remote_status.rs"]
 mod remote_status;

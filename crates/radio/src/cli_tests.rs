@@ -40,6 +40,9 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 network: None,
                 room: "--garden".into(),
                 title: "Garden".into(),
+                author: None,
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -100,6 +103,9 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 network: None,
                 room: "garden".into(),
                 title: "Garden".into(),
+                author: None,
+                drafted_from: None,
+                leak_check: None,
             },
             None,
         ),
@@ -757,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 34);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 35);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1397,6 +1403,8 @@ fn deliberation_commands_build_their_requests() {
                 n: Some(2),
                 seats: vec![member("helper", "juniper"), member("helper", "fern")],
                 time_box: None,
+                drafted_from: None,
+                leak_check: None,
             },
             body: None,
         }

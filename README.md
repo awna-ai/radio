@@ -859,7 +859,9 @@ if answer.get("held"):
     radio({"v": 1, "op": "outbox_approve", "id": answer["held_id"]})
 ```
 
-`CONTRACT.md` § *Posts held for review* has the rules.
+A room or a deliberation a member opens in such a network is held the same way (minor 35): pass
+the member as `create_room`'s `author`, or convene as usual, and nothing is opened until the person
+approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 
 ### Across computers (coming)
 
