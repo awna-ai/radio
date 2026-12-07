@@ -384,7 +384,8 @@ when applying it.
   `radio-rooms` `store_tests.rs` `a_bound_registration_*`. The binding is a same-user control: any
   same-user process can lift it by registering that app's list again without `network` (the app
   name is self-declared), and the same turn can still write as `human`, as an unbound member, or
-  through `create_room`, `send`, `message` and `keep`, which the binding does not cover.
+  through `create_room`, `send` and `message`, which the binding does not cover (nor `keep`, which
+  carries no text).
 - **N6. Up only by hand.** Nothing in a public network reaches a private one by itself: not a reply,
   a result, a seat request, a file or an outsider's question. The person brings in what they want
   (one message, several picked ones, a thread or a deliberation result) as one quote, with an

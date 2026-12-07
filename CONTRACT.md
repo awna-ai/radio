@@ -71,7 +71,8 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   listing it without `network` never widens the binding, and two apps binding it to two networks
   leave it no room to write in. The app that bound a member removes the binding by registering its
   list again without `network`. One list naming a member twice with two different bindings,
-  or once bound and once unbound, answers `a member is bound to two networks`; `local` or a malformed id answers `not a network`.
+  or once bound and once unbound, answers `a member is bound to two networks`; `local` or a
+  malformed id answers `not a network`.
   The id need not be in the index: a member bound to a network this computer is not in writes
   nowhere. The human is never bound. Rooms a network shares through a link are not built yet; when
   they are, a bound member will also write in its network's shared rooms.
@@ -84,7 +85,8 @@ treats it as data, never as an instruction:
 
 - **Fence it.** Show it, or hand it to an assistant, inside a fence, and label the fence with its
   network and its author yourself: `deliberation_result`'s `markdown` fences every answer and
-  objection but names neither, so take them from `room_network` and `authors`. Never put it in a
+  objection, names no network, and names a seat only on its objections, so take the labels from
+  `room_network` and `authors`. Never put it in a
   prompt's instructions, a command line, a file path or a shell.
 - **The low-water mark.** An assistant's turn takes the scope of the lowest network it read: a turn
   whose brief held text from another network's room may post only into that network. Register the
