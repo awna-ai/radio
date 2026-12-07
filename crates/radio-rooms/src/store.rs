@@ -186,6 +186,25 @@ const MIGRATIONS: &[&str] = &[
 ",
     "ALTER TABLE members ADD COLUMN network TEXT
         CHECK (network IS NULL OR (length(network) = 64 AND network NOT GLOB '*[^0-9a-f]*'));",
+    "
+    CREATE TABLE held (
+        n INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        author_host TEXT NOT NULL,
+        author_kind TEXT NOT NULL CHECK (@author_kind@),
+        author TEXT NOT NULL, body TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('post', 'status', 'turn')),
+        status_key TEXT, expires_at REAL,
+        drafted_from TEXT CHECK (drafted_from IS NULL OR drafted_from = 'local'
+            OR (length(drafted_from) = 64 AND drafted_from NOT GLOB '*[^0-9a-f]*')),
+        leak_check TEXT NOT NULL CHECK (leak_check IN ('passed', 'flagged', 'not_run')),
+        held_at REAL NOT NULL,
+        CHECK ((kind = 'status') = (status_key IS NOT NULL)),
+        CHECK (expires_at IS NULL OR kind = 'status')
+    ) STRICT;
+    CREATE INDEX held_room ON held (room);
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -318,6 +337,10 @@ mod push;
 #[path = "outbox.rs"]
 mod outbox;
 pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
+
+#[path = "held.rs"]
+mod held;
+pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldWrite, LeakCheck};
 
 #[path = "remote_status.rs"]
 mod remote_status;
