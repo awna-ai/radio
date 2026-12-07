@@ -16,6 +16,10 @@ pub enum HeldKind {
     Status,
     /// A deliberation turn.
     Turn,
+    /// A room to open, held for its title.
+    Room,
+    /// A deliberation to convene, held for its question.
+    Convene,
 }
 
 impl HeldKind {
@@ -25,12 +29,20 @@ impl HeldKind {
             Self::Post => "post",
             Self::Status => "status",
             Self::Turn => "turn",
+            Self::Room => "room",
+            Self::Convene => "convene",
         }
     }
 
     fn from_word(word: &str) -> Option<Self> {
-        [Self::Post, Self::Status, Self::Turn]
-            .into_iter()
+        [
+            Self::Post,
+            Self::Status,
+            Self::Turn,
+            Self::Room,
+            Self::Convene,
+        ]
+        .into_iter()
             .find(|kind| kind.word() == word)
     }
 }
@@ -79,12 +91,29 @@ pub struct HeldWrite<'a> {
     pub leak_check: LeakCheck,
 }
 
+/// A room creation held for the person's review: a room, or a deliberation with its terms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldRoom<'a> {
+    /// The room id it would open.
+    pub room: &'a str,
+    /// The network the room would belong to.
+    pub network: &'a str,
+    /// The room's title, or the deliberation's question.
+    pub title: &'a str,
+    /// A deliberation's terms as its caller keeps them, or `None` for a plain room.
+    pub terms: Option<&'a str>,
+    /// The network the app says the text was drafted from, or `local`.
+    pub drafted_from: Option<&'a str>,
+    /// The app's leak check result.
+    pub leak_check: LeakCheck,
+}
+
 /// A write held for the person's review.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Held {
     /// The held write's identifier.
     pub id: String,
-    /// The room it was written into.
+    /// The room it was written into, or the room a held room or deliberation would open.
     pub room: String,
     /// The room's network.
     pub network: String,
@@ -106,9 +135,13 @@ pub struct Held {
     pub leak_check: LeakCheck,
     /// When it was held, in seconds since the epoch.
     pub held_at: f64,
+    /// A held deliberation's terms, as its caller kept them.
+    pub terms: Option<String>,
 }
 
-const HELD_COLUMNS: &str = "h.id, h.room, r.network, h.kind, h.author_kind, h.author, h.author_host, h.body, h.status_key, h.expires_at, h.drafted_from, h.leak_check, h.held_at";
+// A held room has no room row yet: it names the room it opens and its network itself.
+const HELD_COLUMNS: &str = "h.id, COALESCE(h.room, h.opens), COALESCE(r.network, h.network), h.kind, h.author_kind, h.author, h.author_host, h.body, h.status_key, h.expires_at, h.drafted_from, h.leak_check, h.held_at, h.terms";
+const HELD_FROM: &str = "held h LEFT JOIN rooms r ON r.id = h.room";
 
 impl RoomStore {
     /// Holds one cleaned write for the person's review, behind the per-network cap.
@@ -139,6 +172,7 @@ impl RoomStore {
                     prepare_status_set(key, body, author_host, author, write.expires_at, now)?;
                 (host, status.set_by, status.line, now, status.expires_at)
             }
+            HeldKind::Room | HeldKind::Convene => return Err("a held room is held with hold_room".into()),
             HeldKind::Post | HeldKind::Turn => {
                 if write.key.is_some() || write.expires_at.is_some() {
                     return Err("only a status line has a key".into());
@@ -156,17 +190,57 @@ impl RoomStore {
             .and_then(|mut stmt| stmt.query_map([room], |r| r.get(0))?.next().transpose())
             .map_err(|_| UNREADABLE)?;
         let network = network.ok_or("no such room")?;
-        let waiting: i64 = tx
-            .prepare_cached(
-                "SELECT COUNT(*) FROM held h JOIN rooms r ON r.id = h.room WHERE r.network = ?1",
-            )
-            .and_then(|mut stmt| stmt.query_row([&network], |r| r.get(0)))
-            .map_err(|_| UNREADABLE)?;
-        if waiting >= HELD_MAX as i64 {
-            return Err(HELD_FULL.into());
-        }
+        require_room_for_held(&tx, &network)?;
         tx.prepare_cached("INSERT INTO held (id, room, author_host, author_kind, author, body, kind, status_key, expires_at, drafted_from, leak_check, held_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
             .and_then(|mut stmt| stmt.execute(params![id, room, author_host, author.kind, author.name, body, write.kind.word(), write.key, expires_at, write.drafted_from, write.leak_check.word(), now]))
+            .map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(())
+    }
+
+    /// Holds a room creation for the person's review, behind the per-network cap: the room is
+    /// opened only when [`Self::release_room`] takes it.
+    pub fn hold_room(
+        &mut self,
+        id: &str,
+        author_host: &str,
+        author: &Author,
+        write: HeldRoom<'_>,
+        now: f64,
+    ) -> Result<(), String> {
+        if !is_post_id(id) {
+            return Err("not a held post id".into());
+        }
+        if write.network != "local" && !is_network_id(write.network) {
+            return Err("not a network".into());
+        }
+        if write
+            .drafted_from
+            .is_some_and(|network| network != "local" && !is_network_id(network))
+        {
+            return Err("not a network".into());
+        }
+        let (author_host, title, now) = clean_room(write.room, author_host, write.title, now)?;
+        let author = clean_author(author)?;
+        let kind = if write.terms.is_some() {
+            HeldKind::Convene
+        } else {
+            HeldKind::Room
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let exists: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM rooms WHERE id = ?1)")
+            .and_then(|mut stmt| stmt.query_row([write.room], |r| r.get(0)))
+            .map_err(|_| UNREADABLE)?;
+        if exists {
+            return Err("the room already exists".into());
+        }
+        require_room_for_held(&tx, write.network)?;
+        tx.prepare_cached("INSERT INTO held (id, opens, network, author_host, author_kind, author, body, kind, terms, drafted_from, leak_check, held_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
+            .and_then(|mut stmt| stmt.execute(params![id, write.room, write.network, author_host, author.kind, author.name, title, kind.word(), write.terms, write.drafted_from, write.leak_check.word(), now]))
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(())
@@ -175,7 +249,7 @@ impl RoomStore {
     /// Lists held writes oldest first, every network's or one network's.
     pub fn held_list(&self, network: Option<&str>) -> Result<Vec<Held>, String> {
         let sql = format!(
-            "SELECT {HELD_COLUMNS} FROM held h JOIN rooms r ON r.id = h.room WHERE ?1 IS NULL OR r.network = ?1 ORDER BY h.n"
+            "SELECT {HELD_COLUMNS} FROM {HELD_FROM} WHERE ?1 IS NULL OR COALESCE(r.network, h.network) = ?1 ORDER BY h.n"
         );
         self.conn
             .prepare_cached(&sql)
@@ -185,9 +259,7 @@ impl RoomStore {
 
     /// Reads one held write.
     pub fn held(&self, id: &str) -> Result<Option<Held>, String> {
-        let sql = format!(
-            "SELECT {HELD_COLUMNS} FROM held h JOIN rooms r ON r.id = h.room WHERE h.id = ?1"
-        );
+        let sql = format!("SELECT {HELD_COLUMNS} FROM {HELD_FROM} WHERE h.id = ?1");
         self.conn
             .prepare_cached(&sql)
             .and_then(|mut stmt| stmt.query_map([id], held)?.next().transpose())
@@ -205,6 +277,55 @@ impl RoomStore {
 }
 
 impl RoomStore {
+    /// Opens a held room homed here, with its deliberation's record for a held deliberation,
+    /// removing its held row in the same transaction. `title` is the approved one.
+    pub fn release_room(
+        &mut self,
+        id: &str,
+        home: &str,
+        title: &str,
+        record: Option<&str>,
+        now: f64,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        let held: Option<(String, String, bool)> = tx
+            .prepare_cached("SELECT opens, network, terms IS NOT NULL FROM held WHERE id = ?1 AND room IS NULL")
+            .and_then(|mut stmt| {
+                stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .next()
+                    .transpose()
+            })
+            .map_err(|_| UNREADABLE)?;
+        let (room, network, convene) = held.ok_or(NO_SUCH_HELD)?;
+        if convene != record.is_some() {
+            return Err("not a deliberation".into());
+        }
+        let (home, title, now) = clean_room(&room, home, title, now)?;
+        release(&tx, id)?;
+        tx.prepare_cached(
+            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![room, home, title, now, network]))
+        .map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
+            {
+                "the room already exists".to_owned()
+            }
+            _ => UNWRITABLE.to_owned(),
+        })?;
+        if let Some(record) = record {
+            tx.prepare_cached("INSERT INTO deliberations (room, record) VALUES (?1, ?2)")
+                .and_then(|mut stmt| stmt.execute(params![room, record]))
+                .map_err(|_| UNWRITABLE)?;
+        }
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(())
+    }
+
     /// Posts a held write into a room homed here, removing its held row in the same transaction.
     pub fn release_post(
         &mut self,
@@ -356,6 +477,21 @@ impl RoomStore {
     }
 }
 
+/// Refuses one more held write for `network` once it holds [`HELD_MAX`], held rooms included.
+fn require_room_for_held(conn: &Connection, network: &str) -> Result<(), String> {
+    let waiting: i64 = conn
+        .prepare_cached(&format!(
+            "SELECT COUNT(*) FROM {HELD_FROM} WHERE COALESCE(r.network, h.network) = ?1"
+        ))
+        .and_then(|mut stmt| stmt.query_row([network], |r| r.get(0)))
+        .map_err(|_| UNREADABLE)?;
+    if waiting >= HELD_MAX as i64 {
+        Err(HELD_FULL.into())
+    } else {
+        Ok(())
+    }
+}
+
 /// Removes one held write inside the caller's transaction; a missing one refuses the release.
 pub(super) fn release(conn: &Connection, id: &str) -> Result<(), String> {
     let removed = conn
@@ -399,6 +535,7 @@ fn held(row: &Row<'_>) -> rusqlite::Result<Held> {
         drafted_from: row.get(10)?,
         leak_check: LeakCheck::from_word(&check).ok_or_else(|| bad(11, check.clone()))?,
         held_at: row.get(12)?,
+        terms: row.get(13)?,
     })
 }
 

@@ -237,7 +237,7 @@ fn a_store_from_before_the_hold_gains_an_empty_held_table() {
         .execute_batch(&format!(
             "DROP TABLE held;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);
@@ -460,4 +460,221 @@ fn releasing_into_a_cached_room_queues_it_and_removes_the_row() {
         Err(NO_SUCH_HELD.into())
     );
     assert_eq!(store.outbox("porch").unwrap().len(), 2);
+}
+
+fn porch(terms: Option<&'static str>) -> HeldRoom<'static> {
+    HeldRoom {
+        room: "porch",
+        network: OUTSIDE,
+        title: "Porch\0",
+        terms,
+        drafted_from: None,
+        leak_check: LeakCheck::Flagged,
+    }
+}
+
+const TERMS: &str = r#"{"kind":"text","seats":[{"kind":"helper","name":"juniper"}]}"#;
+
+#[test]
+fn a_held_room_is_listed_and_counted_with_its_network_before_it_exists() {
+    let fixture = Store::new("held-room");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    store
+        .hold_room(&id(1), "member-computer", &helper(), porch(None), NOW)
+        .unwrap();
+    let mut convene = porch(Some(TERMS));
+    convene.room = "stoop";
+    store
+        .hold_room(&id(2), "member-computer", &helper(), convene, NOW + 1.0)
+        .unwrap();
+    assert_eq!(store.room("porch").unwrap(), None);
+    let listed = store.held_list(Some(OUTSIDE)).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, id(1));
+    assert_eq!(listed[0].room, "porch");
+    assert_eq!(listed[0].network, OUTSIDE);
+    assert_eq!(listed[0].kind, HeldKind::Room);
+    assert_eq!(listed[0].body, "Porch");
+    assert_eq!(listed[0].author, helper());
+    assert_eq!(listed[0].leak_check, LeakCheck::Flagged);
+    assert_eq!(listed[0].terms, None);
+    assert_eq!(listed[1].kind, HeldKind::Convene);
+    assert_eq!(listed[1].terms.as_deref(), Some(TERMS));
+    assert_eq!(store.held(&id(2)).unwrap().unwrap(), listed[1]);
+    assert!(store.held_list(Some(OTHER)).unwrap().is_empty());
+    // Held rooms count toward their network's cap with its held posts.
+    for n in 3..=HELD_MAX {
+        hold(&mut store, n, "square", NOW).unwrap();
+    }
+    assert_eq!(
+        hold(&mut store, HELD_MAX + 1, "square", NOW),
+        Err(HELD_FULL.into())
+    );
+    let mut over = porch(None);
+    over.room = "deck";
+    assert_eq!(
+        store.hold_room(&id(HELD_MAX + 1), "member-computer", &helper(), over, NOW),
+        Err(HELD_FULL.into())
+    );
+    hold(&mut store, HELD_MAX + 2, "garden", NOW).unwrap();
+}
+
+#[test]
+fn hold_room_refuses_bad_rooms_and_writes_nothing() {
+    let fixture = Store::new("held-room-bad");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    let mut taken = porch(None);
+    taken.room = "square";
+    let mut bad_id = porch(None);
+    bad_id.room = "not a room";
+    let mut untitled = porch(None);
+    untitled.title = " \0";
+    let mut bad_network = porch(None);
+    bad_network.network = "nearby";
+    let mut bad_draft = porch(None);
+    bad_draft.drafted_from = Some("nearby");
+    for (write, phrase) in [
+        (taken, "the room already exists"),
+        (bad_id, "not a room id"),
+        (untitled, "the room needs a title"),
+        (bad_network, "not a network"),
+        (bad_draft, "not a network"),
+    ] {
+        assert_eq!(
+            store.hold_room(&id(1), "member-computer", &helper(), write, NOW),
+            Err(phrase.into())
+        );
+    }
+    assert_eq!(
+        store.hold_room("short", "member-computer", &helper(), porch(None), NOW),
+        Err("not a held post id".into())
+    );
+    assert!(store.held_list(None).unwrap().is_empty());
+}
+
+#[test]
+fn releasing_a_held_room_opens_it_and_removes_the_row_once() {
+    let fixture = Store::new("held-room-release");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    store
+        .hold_room(&id(1), "member-computer", &helper(), porch(None), NOW)
+        .unwrap();
+    let mut convene = porch(Some(TERMS));
+    convene.room = "stoop";
+    store
+        .hold_room(&id(2), "member-computer", &helper(), convene, NOW)
+        .unwrap();
+    store
+        .release_room(&id(1), "node-a", "Front porch", None, NOW + 5.0)
+        .unwrap();
+    let room = store.room("porch").unwrap().unwrap();
+    assert_eq!(room.title, "Front porch");
+    assert_eq!(room.home, "node-a");
+    assert_eq!(room.network, OUTSIDE);
+    assert_eq!(store.deliberation("porch").unwrap(), None);
+    assert_eq!(
+        store.release_room(&id(1), "node-a", "Again", None, NOW),
+        Err(NO_SUCH_HELD.into())
+    );
+    store
+        .release_room(&id(2), "node-a", "Stoop", Some("{\"record\":1}"), NOW)
+        .unwrap();
+    assert_eq!(
+        store.deliberation("stoop").unwrap().as_deref(),
+        Some("{\"record\":1}")
+    );
+    assert!(store.held_list(None).unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_room_release_opens_nothing_and_keeps_the_row() {
+    let fixture = Store::new("held-room-refused");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    store
+        .hold_room(&id(1), "member-computer", &helper(), porch(None), NOW)
+        .unwrap();
+    hold(&mut store, 2, "square", NOW).unwrap();
+    // The id was taken since, by another room.
+    store
+        .create_room("porch", "node-a", "Taken", NOW, OTHER)
+        .unwrap();
+    assert_eq!(
+        store.release_room(&id(1), "node-a", "Porch", None, NOW),
+        Err("the room already exists".into())
+    );
+    assert_eq!(store.room("porch").unwrap().unwrap().title, "Taken");
+    // A held post is not a held room.
+    assert_eq!(
+        store.release_room(&id(2), "node-a", "Square", None, NOW),
+        Err(NO_SUCH_HELD.into())
+    );
+    assert_eq!(
+        store.release_room(&id(1), "node-a", " ", None, NOW),
+        Err("the room needs a title".into())
+    );
+    assert_eq!(store.held_list(None).unwrap().len(), 2);
+}
+
+#[test]
+fn forgetting_a_network_removes_its_held_rooms() {
+    let fixture = Store::new("held-room-forget");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    store
+        .hold_room(&id(1), "member-computer", &helper(), porch(None), NOW)
+        .unwrap();
+    let mut other = porch(None);
+    other.network = OTHER;
+    other.room = "shed";
+    store
+        .hold_room(&id(2), "member-computer", &helper(), other, NOW)
+        .unwrap();
+    store.delete_network_rooms(OUTSIDE).unwrap();
+    assert_eq!(
+        store
+            .held_list(None)
+            .unwrap()
+            .into_iter()
+            .map(|held| held.id)
+            .collect::<Vec<_>>(),
+        [id(2)]
+    );
+}
+
+#[test]
+fn a_store_with_held_posts_keeps_them_when_rooms_can_be_held() {
+    let fixture = Store::new("held-room-pre");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    let last = MIGRATIONS.len() - 1;
+    store
+        .conn()
+        .execute_batch(&format!(
+            "DROP TABLE held;
+             {}
+             DELETE FROM schema_version; INSERT INTO schema_version VALUES ({last});
+             INSERT INTO held (id, room, author_host, author_kind, author, body, kind, leak_check, held_at)
+                 VALUES ('{}', 'square', 'member-computer', 'helper', 'juniper', 'A post', 'post', 'not_run', {NOW});",
+            migration_sql(last - 1),
+            id(1)
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
+    let listed = store.held_list(None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].kind, HeldKind::Post);
+    assert_eq!(listed[0].room, "square");
+    assert_eq!(listed[0].network, OUTSIDE);
+    store
+        .hold_room(&id(2), "member-computer", &helper(), porch(None), NOW)
+        .unwrap();
+    // A post's held row still goes with its room.
+    store.delete_network_rooms(OUTSIDE).unwrap();
+    assert!(store.held_list(None).unwrap().is_empty());
 }

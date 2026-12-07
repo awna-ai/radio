@@ -205,6 +205,37 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX held_room ON held (room);
 ",
+    "
+    CREATE TABLE held_new (
+        n INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE CHECK (length(id) = 32 AND id NOT GLOB '*[^0-9a-f]*'),
+        room TEXT REFERENCES rooms(id) ON DELETE CASCADE,
+        author_host TEXT NOT NULL,
+        author_kind TEXT NOT NULL CHECK (@author_kind@),
+        author TEXT NOT NULL, body TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('post', 'status', 'turn', 'room', 'convene')),
+        status_key TEXT, expires_at REAL,
+        drafted_from TEXT CHECK (drafted_from IS NULL OR drafted_from = 'local'
+            OR (length(drafted_from) = 64 AND drafted_from NOT GLOB '*[^0-9a-f]*')),
+        leak_check TEXT NOT NULL CHECK (leak_check IN ('passed', 'flagged', 'not_run')),
+        held_at REAL NOT NULL,
+        opens TEXT, network TEXT CHECK (network IS NULL OR network = 'local'
+            OR (length(network) = 64 AND network NOT GLOB '*[^0-9a-f]*')),
+        terms TEXT,
+        CHECK ((kind = 'status') = (status_key IS NOT NULL)),
+        CHECK (expires_at IS NULL OR kind = 'status'),
+        CHECK ((kind IN ('room', 'convene')) = (room IS NULL)),
+        CHECK ((room IS NULL) = (opens IS NOT NULL)),
+        CHECK ((room IS NULL) = (network IS NOT NULL)),
+        CHECK ((kind = 'convene') = (terms IS NOT NULL))
+    ) STRICT;
+    INSERT INTO held_new (n, id, room, author_host, author_kind, author, body, kind, status_key, expires_at, drafted_from, leak_check, held_at)
+        SELECT n, id, room, author_host, author_kind, author, body, kind, status_key, expires_at, drafted_from, leak_check, held_at FROM held;
+    DROP TABLE held;
+    ALTER TABLE held_new RENAME TO held;
+    CREATE INDEX held_room ON held (room);
+    CREATE INDEX held_network ON held (network);
+",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -340,7 +371,9 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 
 #[path = "held.rs"]
 mod held;
-pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldWrite, LeakCheck, NO_SUCH_HELD};
+pub use held::{
+    HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD,
+};
 
 #[path = "remote_status.rs"]
 mod remote_status;
@@ -412,6 +445,9 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE)?;
         let removed = tx
             .execute("DELETE FROM rooms WHERE network = ?1", [network])
+            .map_err(|_| UNWRITABLE)?;
+        // A held room is not a room yet, so its row does not go with the rooms.
+        tx.execute("DELETE FROM held WHERE network = ?1", [network])
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(removed)

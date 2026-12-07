@@ -3628,7 +3628,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
              INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
              INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);
