@@ -728,7 +728,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network scope <network> <internal\|external>` | `network_scope_set` |
 | `radio network work-together <network> on\|off` | `network_work_together_set` |
 | `radio outbox list [--network <network>]` | `outbox_list` |
-| `radio outbox approve <id> [--body <text> --leak-check passed\|flagged] [--as <kind>:<name>]` | `outbox_approve` |
+| `radio outbox approve <id> [--body <text>] [--leak-check passed\|flagged] [--as <kind>:<name>]` | `outbox_approve` |
 | `radio outbox decline <id>` | `outbox_decline` |
 | `radio network direct <network> <port>` / `radio network direct <network> off` | `network_direct_set` |
 | `radio network init <name>` | `network_init` |

@@ -375,7 +375,8 @@ when applying it.
   own seat, since only a seat takes a turn: the person approves its exact text, but the seat that
   drafted it is the poster, unlike a post. At most 100 held writes per network; forgetting a network
   deletes them. Proven by `held_tests.rs` (store) and the `held`, `approval` and `holds_at_most`
-  tests in `server_tests.rs`. **Not built yet:** room titles and convene questions, seat requests
+  tests in `server_tests.rs`, except the read-only-room and moved-on-round refusals, which share
+  the ops' own checks and are proven only by reading. **Not built yet:** room titles and convene questions, seat requests
   and display names (no ops yet), the linked-network exception (N7), serving the chosen poster
   only the approved text and room, and recording an edited approval's leak check result (it is
   required, then not kept, since the row goes with the send).

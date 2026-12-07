@@ -13127,20 +13127,18 @@ fn messages(server: &Server, room: &str) -> Vec<radio_rooms::Message> {
 fn an_unbound_members_write_into_an_external_or_unknown_room_is_held() {
     let (_fixture, mut server, outside, _) = held_fixture();
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
-    for (n, room) in ["cedar"].into_iter().enumerate() {
-        for (m, op) in ["post", "status_set"].into_iter().enumerate() {
-            let id = held_id(server.dispatch(held_write(op, room, &wren)).unwrap());
-            assert!(messages(&server, room).is_empty(), "{op} {room} wrote");
-            assert!(server.store.status(room, 0.0).unwrap().is_empty());
-            let listed = held_list(&mut server);
-            assert_eq!(listed.len(), n * 2 + m + 1);
-            let last = listed.last().unwrap();
-            assert_eq!(last["id"], id);
-            assert_eq!(last["room"], room);
-            assert_eq!(last["author"], wren);
-            assert_eq!(last["leak_check"], "not_run");
-            assert_eq!(last["kind"], if op == "post" { "post" } else { "status" });
-        }
+    for (n, op) in ["post", "status_set"].into_iter().enumerate() {
+        let id = held_id(server.dispatch(held_write(op, "cedar", &wren)).unwrap());
+        assert!(messages(&server, "cedar").is_empty(), "{op} wrote");
+        assert!(server.store.status("cedar", 0.0).unwrap().is_empty());
+        let listed = held_list(&mut server);
+        assert_eq!(listed.len(), n + 1);
+        let last = listed.last().unwrap();
+        assert_eq!(last["id"], id);
+        assert_eq!(last["room"], "cedar");
+        assert_eq!(last["author"], wren);
+        assert_eq!(last["leak_check"], "not_run");
+        assert_eq!(last["kind"], if op == "post" { "post" } else { "status" });
     }
     let only = server
         .dispatch(serde_json::json!({"v":1,"op":"outbox_list","network":outside}))
@@ -13193,7 +13191,7 @@ fn an_unbound_members_write_into_an_external_or_unknown_room_is_held() {
 
 #[test]
 fn bound_members_the_person_and_internal_rooms_are_not_held() {
-    let (_fixture, mut server, _, _) = held_fixture();
+    let (_fixture, mut server, outside, inside) = held_fixture();
     let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
     let sam = serde_json::json!({"kind":"human","name":"sam"});
@@ -13209,6 +13207,26 @@ fn bound_members_the_person_and_internal_rooms_are_not_held() {
                 .dispatch(held_write(op, "birch", &juniper))
                 .unwrap_err(),
             "the member is bound to another network"
+        );
+    }
+    // A member bound elsewhere is refused even when the write would otherwise be held.
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":[
+                {"kind":"helper","name":"juniper","network":outside},
+                {"kind":"helper","name":"wren"},
+                {"kind":"helper","name":"rowan","network":inside}
+            ]}),
+        )
+        .unwrap();
+    let rowan = serde_json::json!({"kind":"helper","name":"rowan"});
+    for op in ["post", "status_set"] {
+        let mut drafted = held_write(op, "cedar", &rowan);
+        drafted["drafted_from"] = serde_json::json!("local");
+        assert_eq!(
+            server.dispatch(drafted).unwrap_err(),
+            "the member is bound to another network",
+            "{op}"
         );
     }
     assert!(held_list(&mut server).is_empty());
@@ -13239,6 +13257,16 @@ fn a_write_drafted_in_a_higher_network_is_held() {
             "{from}"
         );
     }
+    // Internal ranks above external: a bound member's draft from an internal network into its
+    // own external room is held.
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let mut down = held_write("post", "cedar", &juniper);
+    down["drafted_from"] = serde_json::json!(inside);
+    held_id(server.dispatch(down).unwrap());
+    assert_eq!(
+        ["local", "personal", "internal", "external", "unknown"].map(scope_rank),
+        [3, 3, 2, 1, 1]
+    );
     // The person's own posts are never held.
     assert!(
         server
@@ -13253,7 +13281,7 @@ fn a_write_drafted_in_a_higher_network_is_held() {
     let mut bad = drafted("local", &wren);
     bad["leak_check"] = serde_json::json!("not_run");
     assert_eq!(server.dispatch(bad).unwrap_err(), "not a leak check result");
-    assert_eq!(held_list(&mut server).len(), 2);
+    assert_eq!(held_list(&mut server).len(), 3);
 }
 
 #[test]
@@ -13467,6 +13495,17 @@ fn a_held_turn_whose_seat_was_bound_elsewhere_since_is_refused_at_approval() {
         "the member is bound to another network"
     );
     assert!(messages(&server, "panel").is_empty());
+    assert_eq!(held_list(&mut server).len(), 1);
+    // A seat no app registers any more is refused too.
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.2","members":[]}))
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
+            .unwrap_err(),
+        "not a member"
+    );
     assert_eq!(held_list(&mut server).len(), 1);
 }
 

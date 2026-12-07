@@ -1100,6 +1100,23 @@ mod tests {
     }
 
     #[test]
+    fn held_answers_round_trip_with_their_wire_names() {
+        let held = serde_json::json!({"ok":true,"held":true,"held_id":"0".repeat(32)});
+        let typed: Response = serde_json::from_value(held.clone()).unwrap();
+        assert_eq!(typed.held, Some(true));
+        assert_eq!(serde_json::to_value(typed).unwrap(), held);
+        let listed = serde_json::json!({"ok":true,"held_posts":[{
+            "id":"1".repeat(32),"room":"garden","network":"a".repeat(64),"kind":"status",
+            "author":{"kind":"helper","name":"fern"},"body":"busy","key":"work",
+            "expires_at":60.0,"drafted_from":"local","leak_check":"flagged","held_at":1.5
+        }],"declined":true});
+        let typed: Response = serde_json::from_value(listed.clone()).unwrap();
+        let item = &typed.held_posts.as_ref().unwrap()[0];
+        assert_eq!((item.key.as_deref(), item.held_at), (Some("work"), 1.5));
+        assert_eq!(serde_json::to_value(typed).unwrap(), listed);
+    }
+
+    #[test]
     fn scoped_network_requests_round_trip_and_refuse_unknown_fields() {
         for value in [
             serde_json::json!({"op":"network_list"}),
