@@ -85,6 +85,33 @@ impl RoomStore {
         post_id: &str,
         now: f64,
     ) -> Result<(), String> {
+        self.queue_status_set_releasing(
+            room,
+            author_host,
+            by,
+            key,
+            line,
+            expires_at,
+            post_id,
+            now,
+            None,
+        )
+    }
+
+    /// [`Self::queue_status_set`], also removing the held write `release` names, if any.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn queue_status_set_releasing(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        by: &Author,
+        key: &str,
+        line: &str,
+        expires_at: Option<f64>,
+        post_id: &str,
+        now: f64,
+        release: Option<&str>,
+    ) -> Result<(), String> {
         let (author_host, status) =
             prepare_status_set(key, line, author_host, by, expires_at, now)?;
         self.enqueue(
@@ -99,6 +126,7 @@ impl RoomStore {
             },
             post_id,
             status.set_at,
+            release,
         )
     }
 
@@ -125,6 +153,7 @@ impl RoomStore {
             },
             post_id,
             now,
+            None,
         )
     }
 
@@ -168,6 +197,21 @@ impl RoomStore {
         post_id: &str,
         now: f64,
     ) -> Result<(), String> {
+        self.queue_post_releasing(room, author_host, author, body, post_id, now, None)
+    }
+
+    /// [`Self::queue_post`], also removing the held write `release` names, if any.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn queue_post_releasing(
+        &mut self,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        post_id: &str,
+        now: f64,
+        release: Option<&str>,
+    ) -> Result<(), String> {
         let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
         self.enqueue(
             room,
@@ -181,10 +225,12 @@ impl RoomStore {
             },
             post_id,
             now,
+            release,
         )
     }
 
-    /// Stores one cleaned write behind the per-home cap, after expiring that home's old rows.
+    /// Stores one cleaned write behind the per-home cap, after expiring that home's old rows,
+    /// removing the held write `release` names in the same transaction.
     #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &mut self,
@@ -195,11 +241,15 @@ impl RoomStore {
         edit: Edit<'_>,
         post_id: &str,
         now: f64,
+        release: Option<&str>,
     ) -> Result<(), String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
+        if let Some(id) = release {
+            super::held::release(&tx, id)?;
+        }
         let home: Option<(String, String)> = tx.prepare_cached("SELECT rooms.home, room_cache.home_key FROM rooms JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
             .and_then(|mut stmt| stmt.query_map([room], |r| Ok((r.get(0)?, r.get(1)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
         let (home, home_key) = home.ok_or("no such room")?;

@@ -247,3 +247,217 @@ fn a_store_from_before_the_hold_gains_an_empty_held_table() {
     rooms(&mut store);
     hold(&mut store, 1, "square", NOW).unwrap();
 }
+
+fn hold_kind(store: &mut RoomStore, n: usize, room: &str, write: HeldWrite<'_>, body: &str) {
+    store
+        .hold(&id(n), room, "member-computer", &helper(), body, write, NOW)
+        .unwrap();
+}
+
+fn status() -> HeldWrite<'static> {
+    HeldWrite {
+        kind: HeldKind::Status,
+        key: Some("work"),
+        expires_at: Some(NOW + 60.0),
+        drafted_from: None,
+        leak_check: LeakCheck::Passed,
+    }
+}
+
+fn cache(store: &mut RoomStore, room: &str) {
+    store
+        .cache_push(
+            OUTSIDE,
+            "home",
+            &"a".repeat(64),
+            &CachedPush {
+                room: room.into(),
+                title: "Porch".into(),
+                created: NOW,
+                after: 0,
+                from_start: true,
+                messages: vec![Message {
+                    seq: 1,
+                    kind: MessageKind::Post,
+                    author_host: "home".into(),
+                    author: Author::human("member"),
+                    body: "First".into(),
+                    sent_at: NOW,
+                    delivered_at: None,
+                }],
+                status: vec![],
+            },
+            NOW,
+        )
+        .unwrap();
+}
+
+#[test]
+fn releasing_a_held_post_numbers_it_and_removes_the_row_once() {
+    let fixture = Store::new("held-release-post");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    hold(&mut store, 1, "square", NOW).unwrap();
+    let person = Author::human("juniper");
+    let seq = store
+        .release_post(&id(1), "square", "node-a", &person, "Edited\0", NOW + 5.0)
+        .unwrap();
+    assert_eq!(store.held(&id(1)), Ok(None));
+    let messages = store.tail("square", 8).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].seq, seq);
+    assert_eq!(messages[0].body, "Edited");
+    assert_eq!(messages[0].author, person);
+    assert_eq!(
+        store.release_post(&id(1), "square", "node-a", &person, "Again", NOW + 6.0),
+        Err(NO_SUCH_HELD.into())
+    );
+    assert_eq!(store.tail("square", 8).unwrap().len(), 1);
+}
+
+#[test]
+fn a_refused_release_writes_nothing_and_keeps_the_row() {
+    let fixture = Store::new("held-release-refused");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    store
+        .set_status(
+            "market",
+            "work",
+            "theirs",
+            "node-a",
+            &Author::member("helper", "rowan"),
+            None,
+            NOW,
+        )
+        .unwrap();
+    hold_kind(&mut store, 1, "market", status(), "busy");
+    let before = store.tail("market", 8).unwrap();
+    assert_eq!(
+        store.release_status(
+            &id(1),
+            "market",
+            "work",
+            "busy",
+            "node-a",
+            &helper(),
+            Some(NOW + 60.0),
+            NOW + 1.0
+        ),
+        Err(OWNED.into())
+    );
+    assert_eq!(store.tail("market", 8).unwrap(), before);
+    assert!(store.held(&id(1)).unwrap().is_some());
+}
+
+#[test]
+fn releasing_a_held_status_line_sets_it() {
+    let fixture = Store::new("held-release-status");
+    let mut store = fixture.open();
+    rooms(&mut store);
+    hold_kind(&mut store, 1, "market", status(), "busy");
+    store
+        .release_status(
+            &id(1),
+            "market",
+            "work",
+            "busy",
+            "node-a",
+            &helper(),
+            Some(NOW + 60.0),
+            NOW + 1.0,
+        )
+        .unwrap();
+    assert_eq!(store.held(&id(1)), Ok(None));
+    let lines = store.status("market", NOW + 2.0).unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].line, "busy");
+}
+
+#[test]
+fn releasing_a_held_turn_posts_it_with_its_record() {
+    let fixture = Store::new("held-release-turn");
+    let mut store = fixture.open();
+    store
+        .create_deliberation("table", "node-a", "Table", "{\"round\":1}", NOW, OUTSIDE)
+        .unwrap();
+    hold_kind(
+        &mut store,
+        1,
+        "table",
+        HeldWrite {
+            kind: HeldKind::Turn,
+            ..post()
+        },
+        "A turn",
+    );
+    let seq = store
+        .release_turn(
+            &id(1),
+            "table",
+            "node-a",
+            &helper(),
+            "A turn",
+            "{\"round\":2}",
+            NOW + 1.0,
+        )
+        .unwrap();
+    assert_eq!(store.held(&id(1)), Ok(None));
+    assert_eq!(store.tail("table", 8).unwrap()[0].seq, seq);
+    assert_eq!(
+        store.deliberation("table"),
+        Ok(Some("{\"round\":2}".into()))
+    );
+}
+
+#[test]
+fn releasing_into_a_cached_room_queues_it_and_removes_the_row() {
+    let fixture = Store::new("held-release-queued");
+    let mut store = fixture.open();
+    cache(&mut store, "porch");
+    hold(&mut store, 1, "porch", NOW).unwrap();
+    hold_kind(&mut store, 2, "porch", status(), "busy");
+    store
+        .release_queued_post(
+            &id(1),
+            "porch",
+            "node-a",
+            &helper(),
+            "A post",
+            &id(11),
+            NOW + 1.0,
+        )
+        .unwrap();
+    store
+        .release_queued_status(
+            &id(2),
+            "porch",
+            "node-a",
+            &helper(),
+            "work",
+            "busy",
+            Some(NOW + 60.0),
+            &id(12),
+            NOW + 1.0,
+        )
+        .unwrap();
+    assert_eq!(store.held_list(None), Ok(vec![]));
+    let queued = store.outbox("porch").unwrap();
+    assert_eq!(
+        queued.iter().map(|q| q.post_id.clone()).collect::<Vec<_>>(),
+        [id(11), id(12)]
+    );
+    assert_eq!(
+        store.release_queued_post(
+            &id(1),
+            "porch",
+            "node-a",
+            &helper(),
+            "A post",
+            &id(13),
+            NOW + 2.0
+        ),
+        Err(NO_SUCH_HELD.into())
+    );
+    assert_eq!(store.outbox("porch").unwrap().len(), 2);
+}

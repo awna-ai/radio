@@ -4,6 +4,8 @@ use super::*;
 pub const HELD_MAX: usize = 100;
 /// The refusal for a write past [`HELD_MAX`].
 pub const HELD_FULL: &str = "too many posts held for that network; at most 100";
+/// The refusal for a held write that is not there.
+pub const NO_SUCH_HELD: &str = "no such held post";
 
 /// The kind of write held for the person's review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +201,171 @@ impl RoomStore {
             .and_then(|mut stmt| stmt.execute([id]))
             .map(|removed| removed > 0)
             .map_err(|_| UNWRITABLE.into())
+    }
+}
+
+impl RoomStore {
+    /// Posts a held write into a room homed here, removing its held row in the same transaction.
+    pub fn release_post(
+        &mut self,
+        id: &str,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        now: f64,
+    ) -> Result<u64, String> {
+        let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        require_room(&tx, room, true)?;
+        release(&tx, id)?;
+        let seq = append(
+            &tx,
+            room,
+            &author_host,
+            &author,
+            MessageKind::Post,
+            &body,
+            now,
+            None,
+        )?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(seq)
+    }
+
+    /// Sets a held status line in a room homed here, removing its held row in the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_status(
+        &mut self,
+        id: &str,
+        room: &str,
+        key: &str,
+        line: &str,
+        author_host: &str,
+        by: &Author,
+        expires_at: Option<f64>,
+        now: f64,
+    ) -> Result<u64, String> {
+        let (author_host, status) =
+            prepare_status_set(key, line, author_host, by, expires_at, now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        require_room(&tx, room, true)?;
+        release(&tx, id)?;
+        let seq = apply_status_set(
+            &tx,
+            room,
+            key,
+            &status.line,
+            &author_host,
+            &status.set_by,
+            status.expires_at,
+            status.set_at,
+        )?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(seq)
+    }
+
+    /// Posts a held turn with its deliberation's new record, removing its held row in the same
+    /// transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_turn(
+        &mut self,
+        id: &str,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        record: &str,
+        now: f64,
+    ) -> Result<u64, String> {
+        let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        cache::require_home(&tx, room)?;
+        release(&tx, id)?;
+        let updated = tx
+            .prepare_cached("UPDATE deliberations SET record = ?2 WHERE room = ?1")
+            .and_then(|mut stmt| stmt.execute(params![room, record]))
+            .map_err(|_| UNWRITABLE)?;
+        if updated != 1 {
+            return Err("not a deliberation".into());
+        }
+        let seq = append(
+            &tx,
+            room,
+            &author_host,
+            &author,
+            MessageKind::Post,
+            &body,
+            now,
+            None,
+        )?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(seq)
+    }
+
+    /// Queues a held post for a cached room's home, removing its held row in the same transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_queued_post(
+        &mut self,
+        id: &str,
+        room: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        self.queue_post_releasing(room, author_host, author, body, post_id, now, Some(id))
+    }
+
+    /// Queues a held status line for a cached room's home, removing its held row in the same
+    /// transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn release_queued_status(
+        &mut self,
+        id: &str,
+        room: &str,
+        author_host: &str,
+        by: &Author,
+        key: &str,
+        line: &str,
+        expires_at: Option<f64>,
+        post_id: &str,
+        now: f64,
+    ) -> Result<(), String> {
+        self.queue_status_set_releasing(
+            room,
+            author_host,
+            by,
+            key,
+            line,
+            expires_at,
+            post_id,
+            now,
+            Some(id),
+        )
+    }
+}
+
+/// Removes one held write inside the caller's transaction; a missing one refuses the release.
+pub(super) fn release(conn: &Connection, id: &str) -> Result<(), String> {
+    let removed = conn
+        .prepare_cached("DELETE FROM held WHERE id = ?1")
+        .and_then(|mut stmt| stmt.execute([id]))
+        .map_err(|_| UNWRITABLE)?;
+    if removed == 1 {
+        Ok(())
+    } else {
+        Err(NO_SUCH_HELD.into())
     }
 }
 
