@@ -3617,12 +3617,22 @@ fn a_bound_registration_refuses_a_bad_network_and_a_member_bound_twice() {
 }
 
 #[test]
-fn an_older_store_gains_unbound_members() {
-    let fixture = Store::new("register-bound-migrate");
-    let mut store = fixture.open();
-    store.register("lantern", "1.0", &[author()], 1.0).unwrap();
+fn a_store_from_before_bindings_keeps_its_members_unbound() {
+    let fixture = Store::new("register-bound-pre");
+    let store = fixture.open();
+    store
+        .conn()
+        .execute_batch(&format!(
+            "ALTER TABLE members DROP COLUMN network;
+             DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
+             INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
+             INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
     drop(store);
     let store = fixture.open();
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     assert!(store.is_member(&author()).unwrap());
     assert_eq!(store.bindings(&author()), Ok(vec![]));
 }
