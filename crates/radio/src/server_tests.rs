@@ -10936,6 +10936,80 @@ fn a_pushing_network_defers_rebinding_until_the_push_ends() {
     );
 }
 
+fn wait_until_no_push(server: &Server, network: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.network_links_for_test().pushing_for_test(network) {
+        assert!(std::time::Instant::now() < deadline, "the push did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn changes_during_a_push_fold_into_one_push_of_the_newest_record() {
+    let (fixture, mut server, network) = running_network_fixture();
+    wait_until_no_push(&server, &network);
+    let log_path = fixture.0.join("push.log");
+    server.log = Log::open(&log_path).unwrap();
+    let sync = server.network_sync().unwrap();
+    server
+        .network_links_for_test()
+        .set_pushing_for_test(&network, 1);
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    let mut versions = Vec::new();
+    for weight in [3, 5] {
+        let record = db
+            .relay_record(&key, vec!["https://relay.example/".into()], vec![weight])
+            .unwrap();
+        db.store_record(&record).unwrap();
+        versions.push(record.body.version);
+        network_links::start_network_push(&sync, &network, &record);
+    }
+    drop(db);
+    assert_eq!(
+        server
+            .network_links_for_test()
+            .push_count_for_test(&network),
+        1,
+        "a change started a second push while one was in flight"
+    );
+    network_links::finish_network_push(&sync, &network);
+    wait_until_no_push(&server, &network);
+    let log = fs::read_to_string(&log_path).unwrap();
+    let pushes: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("record_push"))
+        .collect();
+    assert_eq!(pushes.len(), 1, "one owed push, got: {log}");
+    assert!(
+        pushes[0].contains(&format!(" version={} ", versions[1])),
+        "the owed push must carry the newest stored record: {log}"
+    );
+}
+
+#[test]
+fn a_push_that_ends_with_nothing_owed_starts_no_other() {
+    let (fixture, mut server, network) = running_network_fixture();
+    wait_until_no_push(&server, &network);
+    let log_path = fixture.0.join("push.log");
+    server.log = Log::open(&log_path).unwrap();
+    let sync = server.network_sync().unwrap();
+    server
+        .network_links_for_test()
+        .set_pushing_for_test(&network, 1);
+    network_links::finish_network_push(&sync, &network);
+    assert_eq!(
+        server
+            .network_links_for_test()
+            .push_count_for_test(&network),
+        0
+    );
+    assert!(
+        !fs::read_to_string(&log_path)
+            .unwrap()
+            .contains("record_push")
+    );
+}
+
 #[test]
 fn the_network_record_hook_waits_and_coalesces() {
     let fixture = Fixture::new();

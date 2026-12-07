@@ -24,6 +24,8 @@ pub(super) struct NetworkLinks {
     leaving: HashSet<String>,
     links: HashMap<String, RunningLink>,
     pushing: HashMap<String, usize>,
+    // Networks whose record changed while their push was in flight.
+    owed: HashSet<String>,
 }
 
 impl NetworkLinks {
@@ -39,6 +41,11 @@ impl NetworkLinks {
     #[cfg(test)]
     pub(super) fn pushing_for_test(&self, id: &str) -> bool {
         self.pushing.get(id).copied().unwrap_or(0) > 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_count_for_test(&self, id: &str) -> usize {
+        self.pushing.get(id).copied().unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -518,7 +525,8 @@ impl Server {
     }
 }
 
-/// Start a push on the current link and defer its rebind until the wait ends.
+/// Start a push on the current link and defer its rebind until the wait ends. While a push for
+/// the network is in flight, only mark it as owing one: the push that ends sends the newest record.
 pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRecord) {
     if record.body.relays.is_empty() {
         return;
@@ -528,6 +536,10 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
             .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if links.pushing.contains_key(id) {
+            links.owed.insert(id.into());
+            return;
+        }
         let Some(node) = links.node(id) else {
             return;
         };
@@ -588,16 +600,33 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
     }
 }
 
-fn finish_network_push(sync: &NetworkSync, id: &str) {
-    let mut links = sync
-        .links
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(count) = links.pushing.get_mut(id) {
-        *count -= 1;
-        if *count == 0 {
-            links.pushing.remove(id);
+pub(super) fn finish_network_push(sync: &NetworkSync, id: &str) {
+    let owed = {
+        let mut links = sync
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = links.pushing.get_mut(id) {
+            *count -= 1;
+            if *count == 0 {
+                links.pushing.remove(id);
+            }
         }
+        !links.pushing.contains_key(id) && links.owed.remove(id)
+    };
+    if !owed {
+        return;
+    }
+    let newest = radio_link::fleet_db::network_store_path(&sync.index_path, id)
+        .and_then(|path| radio_link::fleet_db::FleetDb::open_existing(&path))
+        .and_then(|db| db.fleet()?.ok_or("the network has no record"));
+    match newest {
+        Ok(record) => start_network_push(sync, id, &record),
+        Err(error) => sync.log.event(
+            "network",
+            "record_push",
+            &[("network", Field::Text(id)), ("error", Field::Text(error))],
+        ),
     }
 }
 
