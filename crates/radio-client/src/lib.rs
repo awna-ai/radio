@@ -1061,7 +1061,7 @@ mod tests {
     fn scoped_network_ops_are_appended_in_protocol_order() {
         assert_eq!(PROTOCOL_MINOR, 34);
         assert_eq!(
-            &OPS[39..],
+            &OPS[39..62],
             &[
                 "network_list",
                 "network_scope_set",
@@ -1087,6 +1087,15 @@ mod tests {
                 "network_work_together_set",
                 "network_direct_set"
             ]
+        );
+    }
+
+    #[test]
+    fn held_write_ops_are_appended_after_the_network_ops() {
+        assert_eq!(PROTOCOL_MINOR, 34);
+        assert_eq!(
+            &OPS[62..],
+            &["outbox_list", "outbox_approve", "outbox_decline"]
         );
     }
 
