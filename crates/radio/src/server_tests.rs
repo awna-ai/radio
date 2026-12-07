@@ -12980,3 +12980,52 @@ fn register_refuses_a_bad_binding_and_writes_nothing() {
         "the member is bound to another network"
     );
 }
+
+#[test]
+fn a_bound_member_queues_nothing_for_a_cached_room_of_another_network() {
+    use radio_link::room::IncomingPush;
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    let push = pushed_room();
+    server
+        .room_cache()
+        .unwrap()
+        .push(&IncomingPush {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let helper = serde_json::to_value(helper()).unwrap();
+    let bind = |network: &str| {
+        let mut member = helper.clone();
+        member["network"] = serde_json::json!(network);
+        serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0.0","members":[member]})
+    };
+    let write = |op: &str| {
+        let mut value =
+            serde_json::json!({"v":1,"op":op,"room":"garden","networks":true,"author":helper});
+        match op {
+            "post" => value["body"] = serde_json::json!("hello"),
+            "status_set" => {
+                value["key"] = serde_json::json!("work");
+                value["line"] = serde_json::json!("Thinking");
+            }
+            _ => value["key"] = serde_json::json!("work"),
+        }
+        value
+    };
+    server.dispatch(bind(&"ef".repeat(32))).unwrap();
+    for op in ["post", "status_set", "status_clear"] {
+        assert_eq!(
+            server.dispatch(write(op)).unwrap_err(),
+            "the member is bound to another network",
+            "{op}"
+        );
+    }
+    assert!(server.store.outbox("garden").unwrap().is_empty());
+    server.dispatch(bind(&network)).unwrap();
+    assert_eq!(server.dispatch(write("post")).unwrap().queued, Some(true));
+}

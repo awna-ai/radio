@@ -379,7 +379,8 @@ when applying it.
   each seat with its room's network. Tests: `server_tests.rs`
   `a_bound_member_writes_only_in_its_own_networks_rooms`,
   `a_bound_member_convenes_seats_and_turns_only_in_its_own_network`,
-  `deliberation_result_labels_each_authors_network`, `register_refuses_a_bad_binding_and_writes_nothing`;
+  `deliberation_result_labels_each_authors_network`, `register_refuses_a_bad_binding_and_writes_nothing`,
+  `a_bound_member_queues_nothing_for_a_cached_room_of_another_network`;
   `radio-rooms` `store_tests.rs` `a_bound_registration_*`. The binding is a same-user control: any
   same-user process can lift it by registering that app's list again without `network` (the app
   name is self-declared), and the same turn can still write as `human`, as an unbound member, or
