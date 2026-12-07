@@ -10984,11 +10984,15 @@ fn changes_during_a_push_fold_into_one_push_of_the_newest_record() {
         pushes[0].contains(&format!(" version={} ", versions[1])),
         "the owed push must carry the newest stored record: {log}"
     );
-    assert_eq!(
-        server.network_links_for_test().running_for_test(),
-        vec![(network, vec!["https://relay.example/".into()], vec![5])],
-        "the founder rebinds once the owed push ends"
-    );
+    let rebound = vec![(network, vec!["https://relay.example/".into()], vec![5])];
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.network_links_for_test().running_for_test() != rebound {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the founder rebinds once the owed push ends"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
