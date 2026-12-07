@@ -40,7 +40,7 @@ esac
 printf 'cargo %s\n' "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
 STUB
-for tool in shellcheck gitleaks; do
+for tool in shellcheck gitleaks pnpm; do
     cat > "$tmp/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" != stdin ] || cat > /dev/null
@@ -99,6 +99,8 @@ always() {
     has "$1" 'cargo fmt --manifest-path fuzz/Cargo.toml --check'
 }
 fuzz_test='cargo test --manifest-path fuzz/Cargo.toml --locked'
+ui_install='pnpm --dir ui install --frozen-lockfile'
+ui_test='pnpm --dir ui test'
 
 # A change in one crate checks it and the crates that depend on it, and nothing else.
 reset
@@ -115,6 +117,8 @@ has rooms 'cargo test --locked -p radio-link --test one_builder'
 lacks rooms "$fuzz_test"
 lacks rooms 'bash tests/release_test.sh'
 lacks rooms 'bash tests/term_check_test.sh'
+lacks rooms "$ui_install"
+lacks rooms "$ui_test"
 
 # The fuzz targets depend on radio-link, so a radio-link change checks them too.
 reset
@@ -198,6 +202,19 @@ list --tier touched --list || fail "docs: exit $?"
 always docs
 lacks docs 'cargo test'
 lacks docs 'cargo clippy'
+lacks docs "$ui_install"
+
+# A change in the screen package installs it from its lock file and runs its tests, and no Rust check.
+reset
+mkdir -p "$repo/ui/src"
+printf 'x\n' > "$repo/ui/src/touched.ts"
+list --tier touched --list || fail "ui: exit $?"
+always ui
+has ui "$ui_install"
+has ui "$ui_test"
+lacks ui 'cargo test'
+lacks ui 'cargo clippy'
+lacks ui 'bash tests/release_test.sh'
 
 # The lock file, or a path the tier does not know, runs the full tier.
 for path in Cargo.lock unknown.txt; do
@@ -212,6 +229,7 @@ for path in Cargo.lock unknown.txt; do
     has "$path" 'bash tests/term_check_test.sh'
     has "$path" 'bash tests/ci_local_test.sh'
     has "$path" 'bash tests/verify_main_test.sh'
+    has "$path" "$ui_test"
 done
 
 # No change at all still runs the repo-wide scans.
@@ -261,6 +279,8 @@ has full 'cargo test --locked -p radio-link --features relay'
 has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'
 has full 'bash tests/verify_main_test.sh'
+has full "$ui_install"
+has full "$ui_test"
 
 # The resolved feature graph is checked even when only documentation changed.
 reset
@@ -431,7 +451,7 @@ only() {
         ln -s "$(command -v "$tool")" "$tmp/only/$tool"
     done
     ln -s "$tmp/osbin/uname" "$tmp/only/uname"
-    for tool in shellcheck gitleaks cargo; do
+    for tool in shellcheck gitleaks cargo pnpm; do
         [ "$tool" = "${1:-}" ] || ln -s "$tmp/bin/$tool" "$tmp/only/$tool"
     done
 }
@@ -475,7 +495,7 @@ STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate
 cannot_run 'strict full, gitleaks missing' 'gitleaks is missing (RADIO_STRICT=1)'
 
 # A host that is not a Mac cannot run strict checks without each required tool.
-for tool in shellcheck gitleaks cargo; do
+for tool in shellcheck gitleaks cargo pnpm; do
     reset
     printf 'x\n' > "$repo/NOTES.md"
     only "$tool"

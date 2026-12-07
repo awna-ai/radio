@@ -917,6 +917,15 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 ## Supply chain
 
 - Lockfile committed; every cargo command runs `--locked`.
+- The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
+  `--frozen-lockfile`. Its install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a
+  newly published version and fail the install when any dependency has a build script nobody
+  reviewed; none is allowed today. Every dependency is a development one, pinned exactly
+  (`@vitejs/plugin-vue` 6.0.9, `@vue/test-utils` 2.5.1, `happy-dom` 20.14.5, `vite` 8.3.1,
+  `vitest` 5.0.2, `vue` 3.5.43; 83 packages in the lock file), and none has an install script
+  (npm, read 2026-12-07). An app that installs the package gets its sources and its one peer
+  dependency, `vue`, and no install script runs from this repo. The pnpm lock file records an
+  integrity hash for each npm package.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
@@ -1172,3 +1181,4 @@ missing objects, and reads ref names.
 - 2026-12-07: N5's binding is built (minor 33): a bound member writes only in its own network's rooms, never in a local room, and `deliberation_result` labels each seat's network. Shared rooms wait for links between networks.
 - 2026-12-07: `about` and `log_read` (protocol minor 36) read Radio's install record, client records and log for a screen; a boundary row and the log-emptying gap added.
 - 2026-12-07: `radio restart` restarts the launch agent or user unit through `awna-launch`, and `radio_client::call_json` lets a host forward JSON as a typed request; a boundary row for each.
+- 2026-12-07: the screen package `ui/` (D35) adds npm development dependencies with their own lock file, installed by the gate from that file unchanged; the supply-chain list says how its installs are held.

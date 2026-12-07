@@ -2,6 +2,16 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-07: D35. Radio's screen is a Vue package in `ui/`, shipped as source
+
+Radio's screen is built once, as the Vue package `radio-ui` in `ui/`, and each app installs it with
+pnpm as a git dependency pinned to a Radio tag, with a subfolder:
+`github:awna-ai/radio#<tag>&path:ui`. The package ships its `.vue` and `.ts` sources and has no
+build step and no install script, so an app's own Vite compiles it, and installing it runs no code
+from this repo. Vue is a peer dependency. The package keeps its own lock file, and the gate installs
+from it unchanged and runs its tests. If an app's pnpm can't take a subfolder from git, the fallback
+is a packed `.tgz` of `ui/` attached to the GitHub release.
+
 ## 2026-12-03: D34. A shared computer's later personal memberships are direct (amends D31)
 
 A shared computer's later personal membership is always direct, because a personal network names

@@ -37,7 +37,7 @@ if [ "$listing" -eq 0 ]; then
     if [ "$host" != Darwin ]; then
         reason=''
         if [ "${RADIO_STRICT:-}" = 1 ]; then
-            for tool in shellcheck gitleaks cargo; do
+            for tool in shellcheck gitleaks cargo pnpm; do
                 if ! command -v "$tool" > /dev/null 2>&1; then
                     reason="$tool is missing (RADIO_STRICT=1)"
                     break
@@ -88,11 +88,13 @@ crates=()
 fuzz=1
 relay=1
 app_alone=1
+ui=1
 if [ "$tier" = touched ]; then
     base=${RADIO_CI_BASE:-origin/main}
     everything=0
     relay=0
     app_alone=0
+    ui=0
     touched_crates=()
     touched_shell=()
     fork=''
@@ -119,6 +121,7 @@ if [ "$tier" = touched ]; then
                 contract/* | CONTRACT.md) touched_crates+=(radio-client) ;;
                 README.md) touched_crates+=(radio) ;;
                 fuzz/*) touched_crates+=(radio-link) ;;
+                ui/*) ui=1 ;;
                 scripts/term-check.sh | tests/term_check_test.sh) touched_shell+=(term_check_test) ;;
                 scripts/release.sh | tests/release_test.sh) touched_shell+=(release_test) ;;
                 scripts/ci-local.sh | tests/ci_local_test.sh) touched_shell+=(ci_local_test) ;;
@@ -159,6 +162,7 @@ if [ "$tier" = touched ]; then
         tier=full
         relay=1
         app_alone=1
+        ui=1
         crates=()
     else
         shell_tests=()
@@ -298,6 +302,16 @@ if command -v cargo > /dev/null 2>&1; then
     fi
 else
     missing cargo 'the Rust checks'
+fi
+
+# The screen package, installed from its own lock file, so a dependency change it does not record fails here.
+if [ "$ui" -eq 1 ]; then
+    if command -v pnpm > /dev/null 2>&1; then
+        run pnpm --dir ui install --frozen-lockfile
+        run pnpm --dir ui test
+    else
+        missing pnpm 'the screen package tests'
+    fi
 fi
 
 if [ "$listing" -eq 1 ]; then

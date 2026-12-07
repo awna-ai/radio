@@ -1,0 +1,6 @@
+# Wait a day before installing a newly published release.
+minimumReleaseAge: 1440
+# Fail the install when a dependency's build script has not been reviewed.
+strictDepBuilds: true
+# No dependency may run a build script; add a reviewed entry here first.
+allowBuilds: {}
