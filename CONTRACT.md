@@ -113,7 +113,7 @@ or drops it with `outbox_decline`.
     § *Members* says); or
   - the write's `drafted_from` names a network that ranks above the room's. `local` and `personal`
     rank highest, then `internal`, then `external`; a network with no index row ranks highest, so a
-    draft from it is held in an internal or external room. No links between networks exist yet, so every pair counts.
+    draft from it is held in any room except a local or personal one. No links between networks exist yet, so every pair counts.
 - **The answer** to a held write is `held: true` and `held_id` (32 lowercase hex characters), with no
   `seq`, `queued` or `post_id`. A held turn is checked against its round first, and the round is
   taken again at approval.
