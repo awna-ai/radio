@@ -549,7 +549,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":32},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":33},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -681,7 +681,7 @@ fn register(members: Vec<Member>) -> Request {
     Request::Register {
         app: "lantern".into(),
         app_version: "1.0.0".into(),
-        members,
+        members: members.into_iter().map(Into::into).collect(),
     }
 }
 fn helper() -> Member {
@@ -12717,4 +12717,266 @@ fn later_duplicate_join_without_first_fleet_changes_nothing() {
         assert!(key.exists());
         assert!(server.shared_computer().unwrap());
     }
+}
+
+fn bound_fixture() -> (Fixture, Server, String, String) {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let (home, away) = ("ab".repeat(32), "cd".repeat(32));
+    for (id, name) in [(&home, "orchard"), (&away, "meadow")] {
+        server
+            .fleet_db()
+            .unwrap()
+            .add_network(id, name, radio_link::fleet_db::Scope::Internal)
+            .unwrap();
+    }
+    server
+        .dispatch(room_network_open("create_room", "cedar", &home))
+        .unwrap();
+    server
+        .dispatch(room_network_open("create_room", "birch", &away))
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"elm","title":"Elm"}))
+        .unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"juniper","network":home},
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    (fixture, server, home, away)
+}
+
+fn bound_write(op: &str, room: &str, author: &serde_json::Value) -> serde_json::Value {
+    let mut request =
+        serde_json::json!({"v":1,"op":op,"room":room,"author":author,"networks":true});
+    match op {
+        "post" => request["body"] = serde_json::json!("hello"),
+        "status_set" => {
+            request["key"] =
+                serde_json::json!(format!("busy-{}", author["name"].as_str().unwrap()));
+            request["line"] = serde_json::json!("working");
+        }
+        "status_clear" => {
+            request["key"] = serde_json::json!(format!("busy-{}", author["name"].as_str().unwrap()))
+        }
+        _ => {}
+    }
+    request
+}
+
+#[test]
+fn a_bound_member_writes_only_in_its_own_networks_rooms() {
+    let (_fixture, mut server, home, away) = bound_fixture();
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let human = serde_json::json!({"kind":"human","name":"sam"});
+    for op in ["post", "status_set", "status_clear"] {
+        server.dispatch(bound_write(op, "cedar", &juniper)).unwrap();
+        for room in ["birch", "elm"] {
+            let before = room_contents(&server);
+            assert_eq!(
+                server
+                    .dispatch(bound_write(op, room, &juniper))
+                    .unwrap_err(),
+                "the member is bound to another network",
+                "{op} {room}"
+            );
+            assert_eq!(room_contents(&server), before, "{op} wrote in {room}");
+            server.dispatch(bound_write(op, room, &wren)).unwrap();
+            server.dispatch(bound_write(op, room, &human)).unwrap();
+        }
+        // A hidden room still answers as a missing one.
+        let mut hidden = bound_write(op, "birch", &juniper);
+        hidden["networks"] = serde_json::json!(false);
+        assert_eq!(server.dispatch(hidden).unwrap_err(), "no such room");
+    }
+    // The refusal is marked refused.
+    assert_eq!(
+        failure("the member is bound to another network".into()).refused,
+        Some(true)
+    );
+    // Another app listing the member unbound never widens the binding.
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"register","app":"lantern-2","app_version":"1.0","members":[juniper]}))
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(bound_write("post", "birch", &juniper))
+            .unwrap_err(),
+        "the member is bound to another network"
+    );
+    server
+        .dispatch(bound_write("post", "cedar", &juniper))
+        .unwrap();
+    // Two apps binding one member to two networks leaves it nowhere to write.
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"register","app":"lantern-2","app_version":"1.1","members":[
+            {"kind":"helper","name":"juniper","network":away}
+        ]}))
+        .unwrap();
+    for room in ["cedar", "birch", "elm"] {
+        assert_eq!(
+            server
+                .dispatch(bound_write("post", room, &juniper))
+                .unwrap_err(),
+            "the member is bound to another network",
+            "{room}"
+        );
+    }
+    let _ = home;
+}
+
+#[test]
+fn a_bound_member_convenes_seats_and_turns_only_in_its_own_network() {
+    let (_fixture, mut server, home, away) = bound_fixture();
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    let convene = |room: &str, network: Option<&str>, author: &serde_json::Value| {
+        let mut request = serde_json::json!({"v":1,"op":"deliberation_convene","room":room,"title":"Panel","author":author,"kind":"text","seats":[sam, juniper]});
+        if let Some(network) = network {
+            request["network"] = serde_json::json!(network);
+        }
+        request
+    };
+    for (room, network) in [("p-away", Some(away.as_str())), ("p-local", None)] {
+        for author in [&juniper, &sam] {
+            assert_eq!(
+                server.dispatch(convene(room, network, author)).unwrap_err(),
+                "the member is bound to another network",
+                "{room} {author}"
+            );
+        }
+    }
+    server
+        .dispatch(convene("p-home", Some(&home), &juniper))
+        .unwrap();
+    let turn = |author: &serde_json::Value| {
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"p-home","networks":true,"author":author,
+            "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"})
+    };
+    server.dispatch(turn(&juniper)).unwrap();
+    server.dispatch(turn(&sam)).unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"deliberation_time_box","room":"p-home","networks":true,"author":juniper,"time_box":"15m"}))
+        .unwrap();
+    // Bound elsewhere now: the member's next turn, time box and step are refused.
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":[
+                {"kind":"helper","name":"juniper","network":away}
+            ]}),
+        )
+        .unwrap();
+    for request in [
+        turn(&juniper),
+        serde_json::json!({"v":1,"op":"deliberation_time_box","room":"p-home","networks":true,"author":juniper,"time_box":"15m"}),
+        serde_json::json!({"v":1,"op":"deliberation_step","room":"p-home","networks":true,"author":juniper}),
+    ] {
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            "the member is bound to another network",
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn deliberation_result_labels_each_authors_network() {
+    let (_fixture, mut server, home, _away) = bound_fixture();
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    for (room, network, label) in [
+        ("p-home", Some(home.as_str()), home.as_str()),
+        ("p-local", None, "local"),
+    ] {
+        let author = if network.is_some() { &juniper } else { &sam };
+        let seats = if network.is_some() {
+            serde_json::json!([sam, juniper])
+        } else {
+            serde_json::json!([sam, {"kind":"helper","name":"wren"}])
+        };
+        let mut request = serde_json::json!({"v":1,"op":"deliberation_convene","room":room,"title":"Panel","author":author,"kind":"text","seats":seats});
+        if let Some(network) = network {
+            request["network"] = serde_json::json!(network);
+        }
+        server.dispatch(request).unwrap();
+        for seat in seats.as_array().unwrap() {
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"deliberation_turn","room":room,"networks":true,"author":seat,
+                    "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"}))
+                .unwrap();
+        }
+        // The last seat's turn steps the round.
+        let result = server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"deliberation_result","room":room,"networks":true}),
+            )
+            .unwrap()
+            .result
+            .unwrap();
+        let expected: Vec<_> = seats
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seat| radio_client::ResultAuthor {
+                kind: seat["kind"].as_str().unwrap().into(),
+                name: seat["name"].as_str().unwrap().into(),
+                network: label.into(),
+            })
+            .collect();
+        assert_eq!(result.authors, expected, "{room}");
+    }
+}
+
+#[test]
+fn register_refuses_a_bad_binding_and_writes_nothing() {
+    let (_fixture, mut server, home, away) = bound_fixture();
+    for (members, error) in [
+        (
+            serde_json::json!([{"kind":"helper","name":"juniper","network":"local"}]),
+            "not a network",
+        ),
+        (
+            serde_json::json!([{"kind":"helper","name":"juniper","network":"AB".repeat(32)}]),
+            "not a network",
+        ),
+        (
+            serde_json::json!([{"kind":"human","name":"sam","network":home}]),
+            "not a member kind",
+        ),
+        (
+            serde_json::json!([{"kind":"helper","name":"juniper","network":home},{"kind":"helper","name":"juniper","network":away}]),
+            "a member is bound to two networks",
+        ),
+    ] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":members}))
+                .unwrap_err(),
+            error,
+            "{members}"
+        );
+    }
+    // The earlier list stands: juniper is still bound to its home network.
+    server
+        .dispatch(bound_write(
+            "post",
+            "cedar",
+            &serde_json::json!({"kind":"helper","name":"juniper"}),
+        ))
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(bound_write(
+                "post",
+                "elm",
+                &serde_json::json!({"kind":"helper","name":"juniper"})
+            ))
+            .unwrap_err(),
+        "the member is bound to another network"
+    );
 }

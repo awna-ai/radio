@@ -10,7 +10,7 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 32;
+pub const PROTOCOL_MINOR: u32 = 33;
 
 /// The ops major 1, minor 32 serves, in this order.
 pub const OPS: &[&str] = &[
@@ -117,7 +117,7 @@ pub enum Request {
         app: String,
         /// The registering app's software version.
         app_version: String,
-        members: Vec<Member>,
+        members: Vec<RegisteredMember>,
     },
     /// Creates a room homed on the serving computer.
     CreateRoom {
@@ -448,6 +448,39 @@ pub struct Member {
     pub name: String,
 }
 
+/// A member in a `register` list, optionally bound to one network (minor 33).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredMember {
+    /// The member kind; `human` is refused.
+    pub kind: String,
+    /// The member name within its kind.
+    pub name: String,
+    /// The network id (64 lowercase hex characters) the member is bound to: Radio refuses its
+    /// writes in rooms of any other network and in local rooms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+}
+
+impl From<Member> for RegisteredMember {
+    fn from(member: Member) -> Self {
+        Self {
+            kind: member.kind,
+            name: member.name,
+            network: None,
+        }
+    }
+}
+
+/// A deliberation seat labelled with the network its turns were posted in (minor 33).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultAuthor {
+    pub kind: String,
+    pub name: String,
+    /// A network id, or `local` for a room on this computer only.
+    pub network: String,
+}
+
 /// The protocol major and minor announced by the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Protocol {
@@ -646,6 +679,9 @@ pub struct DeliberationResult {
     pub groups: Vec<DeliberationGroup>,
     pub dissent: Vec<DeliberationDissent>,
     pub trajectory: DeliberationTrajectory,
+    /// Every seat, in seat order, labelled with its network; absent before minor 33.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<ResultAuthor>,
 }
 
 /// Seats, by name, that ended near one another, with their weight and answer.
@@ -933,12 +969,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 32);
+        assert_eq!(PROTOCOL_MINOR, 33);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 32);
+        assert_eq!(PROTOCOL_MINOR, 33);
         assert_eq!(
             &OPS[39..],
             &[
@@ -1019,7 +1055,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 32);
+        assert_eq!(PROTOCOL_MINOR, 33);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1056,7 +1092,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 32);
+        assert_eq!(PROTOCOL_MINOR, 33);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1084,7 +1120,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 32);
+        assert_eq!(PROTOCOL_MINOR, 33);
         assert_eq!(
             &OPS[20..23],
             &[

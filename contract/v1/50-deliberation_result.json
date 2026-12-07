@@ -33,7 +33,19 @@
           0.0
         ],
         "rounds": 1
-      }
+      },
+      "authors": [
+        {
+          "kind": "helper",
+          "name": "juniper",
+          "network": "local"
+        },
+        {
+          "kind": "helper",
+          "name": "fern",
+          "network": "local"
+        }
+      ]
     },
     "markdown": "# Deliberation result — proposal, not a decision\n\nOutcome: agreed\n\n## Answer\n\n```text answer\n[\"oak\", \"elm\"]\n```\n\n## Groups\n\nMembers: juniper, fern; weight: 1.00\n\n```text group answer\n[\"oak\", \"elm\"]\n```\n\n## Trajectory\n\nRounds: 1\nD: [0.0]\n"
   },

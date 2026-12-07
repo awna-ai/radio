@@ -1229,7 +1229,7 @@ fn author_kinds_are_checked_everywhere() {
             "INSERT INTO messages (room, seq, author_host, author_kind, author, body, sent_at, kind) VALUES ('room', 999, 'node-a', ?1, 'wren', 'hi', 1.0, 'post')",
             "INSERT INTO room_status (room, key, line, set_by, set_at, set_by_kind) VALUES ('room', 'raw', 'hi', 'wren', 1.0, ?1)",
             "INSERT INTO outbox (id, post_id, room, home, author_host, author_kind, author, body, queued_at) VALUES (999, '11111111111111111111111111111111', 'room', 'node-a', 'node-a', ?1, 'wren', 'hi', 1.0)",
-            "INSERT INTO members VALUES ('lantern', ?1, 'wren')",
+            "INSERT INTO members (app, kind, name) VALUES ('lantern', ?1, 'wren')",
         ] {
             store.conn().execute_batch("SAVEPOINT kind_case").unwrap();
             let result = store.conn().execute(sql, [kind]);
@@ -2174,7 +2174,7 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS remote_edits; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network;").unwrap();
+    store.conn().execute_batch("DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS remote_edits; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network; ALTER TABLE members DROP COLUMN network;").unwrap();
     drop(store);
     let store = target.open();
     assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
@@ -3525,4 +3525,104 @@ fn member_posts_from_two_stores_share_sequences_and_retries() {
     let messages = fixture.open().since("room", 0, 500).unwrap();
     assert_eq!(messages.len(), 51);
     assert_eq!(messages.iter().filter(|m| m.body == "shared").count(), 1);
+}
+
+const NET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[test]
+fn a_bound_registration_records_each_members_network() {
+    let fixture = Store::new("register-bound");
+    let mut store = fixture.open();
+    let other = Author::member("scribe", "wren");
+    assert_eq!(
+        store.register_bound(
+            "lantern",
+            "1.0",
+            &[(author(), Some(NET_A.into())), (other.clone(), None)],
+            1.0
+        ),
+        Ok(2)
+    );
+    assert!(store.is_member(&author()).unwrap());
+    assert_eq!(store.bindings(&author()), Ok(vec![NET_A.to_owned()]));
+    assert_eq!(store.bindings(&other), Ok(vec![]));
+    assert_eq!(store.bindings(&human()), Ok(vec![]));
+    // A second app's unbound listing never widens a binding; its own binding adds a network.
+    store
+        .register_bound("lantern-2", "2.0", &[(author(), None)], 2.0)
+        .unwrap();
+    assert_eq!(store.bindings(&author()), Ok(vec![NET_A.to_owned()]));
+    store
+        .register_bound("lantern-2", "2.1", &[(author(), Some(NET_B.into()))], 3.0)
+        .unwrap();
+    assert_eq!(
+        store.bindings(&author()),
+        Ok(vec![NET_A.to_owned(), NET_B.to_owned()])
+    );
+    // Replacing the list drops its bindings.
+    store.register("lantern", "1.1", &[author()], 4.0).unwrap();
+    assert_eq!(store.bindings(&author()), Ok(vec![NET_B.to_owned()]));
+    store.register("lantern-2", "2.2", &[], 5.0).unwrap();
+    assert_eq!(store.bindings(&author()), Ok(vec![]));
+}
+
+#[test]
+fn a_bound_registration_refuses_a_bad_network_and_a_member_bound_twice() {
+    let fixture = Store::new("register-bound-refusals");
+    let mut store = fixture.open();
+    store
+        .register_bound("lantern", "1.0", &[(author(), Some(NET_A.into()))], 1.0)
+        .unwrap();
+    for network in [
+        "local",
+        "",
+        "AAAA",
+        &NET_A[1..],
+        &NET_A.to_uppercase(),
+        &format!("{NET_A}0"),
+    ] {
+        assert_eq!(
+            store.register_bound(
+                "lantern",
+                "1.1",
+                &[(author(), Some(network.to_owned()))],
+                2.0
+            ),
+            Err("not a network".into()),
+            "{network:?}"
+        );
+    }
+    let twice = [
+        (author(), Some(NET_A.to_owned())),
+        (author(), Some(NET_B.to_owned())),
+    ];
+    assert_eq!(
+        store.register_bound("lantern", "1.1", &twice, 2.0),
+        Err("a member is bound to two networks".into())
+    );
+    let unbound_and_bound = [(author(), None), (author(), Some(NET_B.to_owned()))];
+    assert_eq!(
+        store.register_bound("lantern", "1.1", &unbound_and_bound, 2.0),
+        Err("a member is bound to two networks".into())
+    );
+    // The same member listed twice with the same binding is one entry.
+    let same = [
+        (author(), Some(NET_B.to_owned())),
+        (author(), Some(NET_B.to_owned())),
+    ];
+    assert_eq!(store.register_bound("lantern", "1.1", &same, 2.0), Ok(1));
+    // A refused registration wrote nothing.
+    assert_eq!(store.bindings(&author()), Ok(vec![NET_B.to_owned()]));
+}
+
+#[test]
+fn an_older_store_gains_unbound_members() {
+    let fixture = Store::new("register-bound-migrate");
+    let mut store = fixture.open();
+    store.register("lantern", "1.0", &[author()], 1.0).unwrap();
+    drop(store);
+    let store = fixture.open();
+    assert!(store.is_member(&author()).unwrap());
+    assert_eq!(store.bindings(&author()), Ok(vec![]));
 }

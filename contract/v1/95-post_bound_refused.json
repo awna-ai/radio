@@ -1,0 +1,18 @@
+{
+  "request": {
+    "v": 1,
+    "op": "post",
+    "room": "garden",
+    "author": {
+      "kind": "helper",
+      "name": "fern"
+    },
+    "body": "Hello garden"
+  },
+  "response": {
+    "ok": false,
+    "error": "the member is bound to another network",
+    "refused": true
+  },
+  "exact": true
+}

@@ -85,7 +85,10 @@ fn valid_commands_preserve_requests_and_body_sources() {
             Request::Register {
                 app: "lantern".into(),
                 app_version: "1.0.0".into(),
-                members: vec![member("helper", "juniper"), member("human", "sam:scribe")],
+                members: vec![
+                    member("helper", "juniper").into(),
+                    member("human", "sam:scribe").into(),
+                ],
             },
             None,
         ),
@@ -740,7 +743,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 32);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 33);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);

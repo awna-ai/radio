@@ -369,6 +369,18 @@ when applying it.
   Radio refuses that member's posts, turns and status lines in any other network, except in rooms
   its network shares through a link. Test: a bound member's post, turn and status line in another
   network's room are each refused, and its post in a room its network shares through a link is taken.
+  **Built (minor 33), except shared rooms, which wait for links:** a `register` entry's `network` binds the
+  member; `post`, `status_set`, `status_clear` (direct and queued for a home), `deliberation_turn`,
+  `deliberation_time_box` and `deliberation_step` in a room of another network or a local room, and
+  `deliberation_convene` outside that network by a bound author or with a bound seat, answer `the
+  member is bound to another network` and write nothing. The check runs after each op's room lookup,
+  so a hidden room still answers as missing. A member is bound once any app binds it; an unbound
+  listing never widens that, and two bindings leave it nowhere to write. `deliberation_result` labels
+  each seat with its room's network. Tests: `server_tests.rs`
+  `a_bound_member_writes_only_in_its_own_networks_rooms`,
+  `a_bound_member_convenes_seats_and_turns_only_in_its_own_network`,
+  `deliberation_result_labels_each_authors_network`, `register_refuses_a_bad_binding_and_writes_nothing`;
+  `radio-rooms` `store_tests.rs` `a_bound_registration_*`.
 - **N6. Up only by hand.** Nothing in a public network reaches a private one by itself: not a reply,
   a result, a seat request, a file or an outsider's question. The person brings in what they want
   (one message, several picked ones, a thread or a deliberation result) as one quote, with an
@@ -1118,3 +1130,4 @@ missing objects, and reads ref names.
 - 2026-12-05: link minor 11 pushes personal-network rooms to accepted computers. The first applied push binds a cached room to its sender's key, sequence gaps apply nothing, cached rooms refuse local writes, and the member prunes 30-day history after pushes and hourly. Protocol minor 29 documents the cached-room reads and refusal.
 
 - 2026-12-07: a network keeps one record push in flight. A change stored while a push runs marks the network as owing one, and when the push ends one push of the newest stored record starts, so a loop of changes holds one push thread per network.
+- 2026-12-07: N5's binding is built (minor 33): a bound member writes only in its own network's rooms, never in a local room, and `deliberation_result` labels each seat's network. Shared rooms wait for links between networks.

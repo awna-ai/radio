@@ -55,6 +55,7 @@ pub const SHARED_FOUNDS_NONE: &str = "a shared computer founds no network";
 pub const SHARED_HAS_OWN: &str =
     "this computer holds rooms or members of its own; it can't be shared";
 const NOT_MEMBER: &str = "not a member";
+const BOUND_ELSEWHERE: &str = "the member is bound to another network";
 const ROOM_EXISTS: &str = "the room already exists";
 const QUEUE_FAILED: &str = "the post could not be queued";
 const NOT_A_NAME: &str = "not a name";
@@ -82,7 +83,7 @@ fn success() -> Response {
 }
 fn failure(error: String) -> Response {
     Response {
-        refused: [REFUSED, NOT_MEMBER, OWNED, NOT_SEAT]
+        refused: [REFUSED, NOT_MEMBER, OWNED, NOT_SEAT, BOUND_ELSEWHERE]
             .contains(&error.as_str())
             .then_some(true),
         error: Some(error),
@@ -1177,8 +1178,19 @@ impl Server {
                 if !members.is_empty() && self.shared_computer()? {
                     return Err(SHARED_NO_MEMBERS.into());
                 }
-                let members: Vec<_> = members.into_iter().map(author).collect();
-                self.store.register(&app, &app_version, &members, now)?;
+                let members: Vec<_> = members
+                    .into_iter()
+                    .map(|member| {
+                        let network = member.network;
+                        let member = Member {
+                            kind: member.kind,
+                            name: member.name,
+                        };
+                        (author(member), network)
+                    })
+                    .collect();
+                self.store
+                    .register_bound(&app, &app_version, &members, now)?;
             }
             Request::ListRooms {
                 after,
@@ -1328,12 +1340,14 @@ impl Server {
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
+                    self.require_bound_here(&room, &author)?;
                     self.store
                         .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
                     response.post_id = Some(post_id);
                     response.queued = Some(true);
                 } else {
                     self.require_writable_room(&room, networks)?;
+                    self.require_bound_here(&room, &author)?;
                     response.seq = Some(
                         self.store
                             .post_visible(&room, &self.host, &author, &body, now, networks)?,
@@ -1354,6 +1368,7 @@ impl Server {
                 )?;
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
+                    self.require_bound_here(&room, &author)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
                     self.store.queue_status_set(
                         &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
@@ -1362,6 +1377,7 @@ impl Server {
                     response.queued = Some(true);
                 } else {
                     self.require_writable_room(&room, networks)?;
+                    self.require_bound_here(&room, &author)?;
                     let seq = self.store.set_status_visible(
                         &room, &key, &line, &self.host, &author, expires_at, now, networks,
                     )?;
@@ -1383,11 +1399,15 @@ impl Server {
                 }
                 let network = network.as_deref().unwrap_or("local");
                 self.require_room_network(network)?;
-                self.member(author)?;
+                let author = self.member(author)?;
+                self.require_bound_to(&author, network)?;
                 let seats = seats
                     .into_iter()
                     .map(|seat| self.seat(seat))
                     .collect::<Result<Vec<_>, _>>()?;
+                for seat in &seats {
+                    self.require_bound_to(seat, network)?;
+                }
                 let record =
                     Record::convene(&kind, n, seats)?.time_boxed(time_box.as_deref(), now)?;
                 self.store.create_deliberation(
@@ -1409,6 +1429,7 @@ impl Server {
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
                 self.require_writable_room(&room, networks)?;
+                self.require_bound_here(&room, &author)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.turn(&author, &body)?;
                 response.seq = Some(self.store.post_turn(
@@ -1425,7 +1446,19 @@ impl Server {
                 response.deliberation = Some(self.deliberation(&room, now, networks)?.view());
             }
             Request::DeliberationResult { room, networks } => {
-                let (result, markdown) = self.deliberation(&room, now, networks)?.result()?;
+                let record = self.deliberation(&room, now, networks)?;
+                let (mut result, markdown) = record.result()?;
+                let network = self.store.room(&room)?.ok_or("no such room")?.network;
+                result.authors = record
+                    .view()
+                    .seats
+                    .into_iter()
+                    .map(|seat| radio_client::ResultAuthor {
+                        kind: seat.kind,
+                        name: seat.name,
+                        network: network.clone(),
+                    })
+                    .collect();
                 response.result = Some(result);
                 response.markdown = Some(markdown);
             }
@@ -1435,9 +1468,10 @@ impl Server {
                 time_box,
                 networks,
             } => {
-                self.member(author)?;
+                let author = self.member(author)?;
                 TimeBox::parse(&time_box).map_err(|_| TIME_BOX)?;
                 self.require_writable_room(&room, networks)?;
+                self.require_bound_here(&room, &author)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.set_time_box(&time_box, now)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
@@ -1450,6 +1484,7 @@ impl Server {
             } => {
                 let author = self.seat(author)?;
                 self.require_writable_room(&room, networks)?;
+                self.require_bound_here(&room, &author)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 record.step(&author)?;
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
@@ -1465,6 +1500,7 @@ impl Server {
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
+                    self.require_bound_here(&room, &author)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
                     self.store
                         .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
@@ -1472,6 +1508,7 @@ impl Server {
                     response.queued = Some(true);
                 } else {
                     self.require_writable_room(&room, networks)?;
+                    self.require_bound_here(&room, &author)?;
                     let seq = self
                         .store
                         .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
@@ -2732,6 +2769,24 @@ impl Server {
         } else {
             Err(NOT_MEMBER.into())
         }
+    }
+
+    /// Refuses a member that registered apps bind to a network other than `network`. A member
+    /// with two bindings matches no room, and a bound member writes in no local room.
+    fn require_bound_to(&self, author: &Author, network: &str) -> Result<(), String> {
+        let bindings = self.store.bindings(author)?;
+        if bindings.iter().any(|bound| bound != network) {
+            Err(BOUND_ELSEWHERE.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// [`Self::require_bound_to`] for an existing room, checked after the room's own lookup
+    /// so a hidden room still answers as a missing one.
+    fn require_bound_here(&self, room: &str, author: &Author) -> Result<(), String> {
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        self.require_bound_to(author, &row.network)
     }
 
     /// A member, with its name cleaned as the store keeps it, so one member is one seat.

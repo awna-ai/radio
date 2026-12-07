@@ -454,7 +454,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "register" => Request::Register {
             app: required("--app")?.into(),
             app_version: required("--app-version")?.into(),
-            members,
+            members: members.into_iter().map(Into::into).collect(),
         },
         "create" => Request::CreateRoom {
             network: None,

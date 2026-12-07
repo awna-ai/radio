@@ -184,6 +184,8 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX remote_edits_received ON remote_edits (received_at);
 ",
+    "ALTER TABLE members ADD COLUMN network TEXT
+        CHECK (network IS NULL OR (length(network) = 64 AND network NOT GLOB '*[^0-9a-f]*'));",
 ];
 
 /// The reserved kind for the person at the computer.
@@ -787,12 +789,28 @@ impl RoomStore {
         .map_err(|_| UNREADABLE.to_owned())
     }
 
-    /// Replaces an app's whole member list and returns its size.
+    /// Replaces an app's whole member list, none bound to a network, and returns its size.
     pub fn register(
         &mut self,
         app: &str,
         app_version: &str,
         members: &[Author],
+        now: f64,
+    ) -> Result<usize, String> {
+        let members: Vec<_> = members
+            .iter()
+            .map(|member| (member.clone(), None))
+            .collect();
+        self.register_bound(app, app_version, &members, now)
+    }
+
+    /// Replaces an app's whole member list, each member optionally bound to one network id,
+    /// and returns its size. A member listed twice must carry the same binding both times.
+    pub fn register_bound(
+        &mut self,
+        app: &str,
+        app_version: &str,
+        members: &[(Author, Option<String>)],
         now: f64,
     ) -> Result<usize, String> {
         if !is_key(app, 64) {
@@ -809,13 +827,25 @@ impl RoomStore {
         if members.len() > MEMBERS_MAX {
             return Err("too many members".into());
         }
-        let mut cleaned = std::collections::BTreeSet::new();
-        for member in members {
+        let mut cleaned = std::collections::BTreeMap::new();
+        for (member, network) in members {
             if member.is_human() {
                 return Err("not a member kind".into());
             }
             let member = clean_author(member)?;
-            cleaned.insert((member.kind, member.name));
+            if network.as_deref().is_some_and(|id| !is_network_id(id)) {
+                return Err("not a network".into());
+            }
+            match cleaned.entry((member.kind, member.name)) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(network.clone());
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    if entry.get() != network {
+                        return Err("a member is bound to two networks".into());
+                    }
+                }
+            }
         }
         let now = finite(now)?;
         let tx = self
@@ -825,10 +855,12 @@ impl RoomStore {
         tx.execute("INSERT INTO apps (app, app_version, registered_at) VALUES (?1, ?2, ?3) ON CONFLICT (app) DO UPDATE SET app_version = excluded.app_version, registered_at = excluded.registered_at", params![app, app_version, now]).map_err(|_| UNWRITABLE)?;
         tx.execute("DELETE FROM members WHERE app = ?1", [app])
             .map_err(|_| UNWRITABLE)?;
-        for (kind, name) in &cleaned {
-            tx.prepare_cached("INSERT INTO members (app, kind, name) VALUES (?1, ?2, ?3)")
-                .and_then(|mut stmt| stmt.execute(params![app, kind, name]))
-                .map_err(|_| UNWRITABLE)?;
+        for ((kind, name), network) in &cleaned {
+            tx.prepare_cached(
+                "INSERT INTO members (app, kind, name, network) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .and_then(|mut stmt| stmt.execute(params![app, kind, name, network]))
+            .map_err(|_| UNWRITABLE)?;
         }
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(cleaned.len())
@@ -862,6 +894,26 @@ impl RoomStore {
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM members WHERE kind = ?1 AND name = ?2)")
             .and_then(|mut stmt| {
                 stmt.query_row(params![author.kind, author.name], |row| row.get(0))
+            })
+            .map_err(|_| UNREADABLE.to_owned())
+    }
+
+    /// The networks registered apps bind this member to, sorted and without repeats; empty
+    /// for the human and for a member no app binds. A member is bound once any app binds it,
+    /// and an app listing it unbound never widens that.
+    pub fn bindings(&self, author: &Author) -> Result<Vec<String>, String> {
+        let author = clean_author(author)?;
+        if author.is_human() {
+            return Ok(Vec::new());
+        }
+        self.conn
+            .prepare_cached(
+                "SELECT DISTINCT network FROM members
+                 WHERE kind = ?1 AND name = ?2 AND network IS NOT NULL ORDER BY network",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![author.kind, author.name], |row| row.get(0))?
+                    .collect()
             })
             .map_err(|_| UNREADABLE.to_owned())
     }
@@ -998,6 +1050,11 @@ fn name(text: &str) -> Result<String, String> {
 /// Cleans a message body as `post` stores it, before its size is checked.
 pub fn clean_body(body: &str) -> String {
     crate::text::clean(body, usize::MAX)
+}
+
+/// Whether `id` is a network id: 64 lowercase hex characters.
+pub fn is_network_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Checks a member's kind and cleans its name as the store keeps it.

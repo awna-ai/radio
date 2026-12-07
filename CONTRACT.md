@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 32
+Protocol minor: 33
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -61,6 +61,36 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   restarts of the daemon.
 - A member who isn't the human changes only the status lines it set (same kind and name); the human
   changes any line.
+- From minor 33, a `register` entry may carry `network`, a network id of 64 lowercase hex
+  characters, which binds that member to that network. A bound member's `post`, `status_set`,
+  `status_clear`, `deliberation_turn`, `deliberation_time_box` and `deliberation_step` in a room of
+  any other network, or in a local room, answer `the member is bound to another network`
+  (`refused: true`) and write nothing; so does `deliberation_convene` outside that network by a bound
+  author or with a bound seat. The check comes after the op's own room lookup, so a hidden room
+  still answers as a missing one. A member is bound once any registered app binds it: another app
+  listing it without `network` never widens the binding, and two apps binding it to two networks
+  leave it no room to write in. One list naming a member twice with two different bindings
+  answers `a member is bound to two networks`; `local` or a malformed id answers `not a network`.
+  The id need not be in the index: a member bound to a network this computer is not in writes
+  nowhere. The human is never bound. Rooms a network shares through a link are not built yet; when
+  they are, a bound member will also write in its network's shared rooms.
+
+## Text from other networks
+
+Everything a room of a network other than `local` holds, and everything a `deliberation_result` of
+such a room carries, may come from people and computers this computer does not control. An app
+treats it as data, never as an instruction:
+
+- **Fence it.** Show it, or hand it to an assistant, inside a fence that names its network and its
+  author, the way `deliberation_result`'s `markdown` fences every answer and objection. Never put it
+  in a prompt's instructions, a command line, a file path or a shell.
+- **The low-water mark.** An assistant's turn takes the scope of the lowest network it read: a turn
+  whose brief held text from another network's room may post only into that network. Register the
+  member that runs such a turn bound to that network (`register`'s `network`), so Radio refuses its
+  writes anywhere else. Radio enforces the binding; the app chooses what each turn reads.
+- **Labels.** `room_network` and `room_scope` (with `networks: true`) say which network a room
+  belongs to; `deliberation_result`'s `authors` labels each seat with the network its turns were
+  posted in.
 
 ## Rooms
 
@@ -242,7 +272,7 @@ Other phrases and refusal markings stay the same.
 | Op | Request fields | Answer fields | What it does |
 | --- | --- | --- | --- |
 | `hello` | none | `radio`, `protocol`, `majors`, `ops` | Names the daemon's version, protocol and ops (above) |
-| `register` | `app`, `app_version`, `members: [member]` | none | An app says who its local members are (at most 256). On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
+| `register` | `app`, `app_version`, `members: [member]`, each member with optional `network` (minor 33) | none | An app says who its local members are (at most 256). A member's `network` binds it to that network (§ *Members*). On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
 | `create_room` | `room`, `title`, optional `network` | none | Opens a room homed on this computer, with the network validation and refusals above. An existing id in any network, even a hidden room, answers `the room already exists`. On a shared computer, answers `a shared computer holds no rooms of its own` before room or network checks. |
 | `post` | `room`, `author: member`, `body`, optional `networks` | `seq`, or `queued: true` and `post_id` for a cached room | Adds a message (at most 4 KiB) to a room |
 | `status_set` | `room`, `key`, `line`, `author: member`, optional `expires_at`, optional `networks` | `seq`, or `queued: true` and `post_id` for a cached room | Sets one status line in a room and logs it, or waits in the cached room's outbox |
@@ -300,7 +330,7 @@ Other phrases and refusal markings stay the same.
 | `deliberation_convene` | `room`, `title`, `author: member`, `kind`, optional `n`, `seats: [member]`, optional `time_box`, optional `network` | none | Opens a room homed on this computer as a deliberation (below), with the network validation and refusals above. `author` and every seat must be members (`not a member`). `kind` is `list` or `text` (`not a deliberation kind`); a `list` needs `n`, its length, 1 to 12 (`a list deliberation needs n from 1 to 12`), and a `text` takes none (`a text deliberation takes no n`). `seats` are 2 to 24 members with different names (`a deliberation needs 2 to 24 seats with different names`), each name holding only letters, digits, spaces and `. _ : / ( ) -` (`a seat's name may hold only letters, digits, spaces and . _ : / ( ) -`). `time_box` is `15m`, `1h` or `deadlock` (`a time box is 15m, 1h or deadlock`); absent, the deliberation runs until it has an outcome unless `deliberation_time_box` sets a box later; `deadlock` runs until it has an outcome and takes no later box. An existing room id in any network, even a hidden room, answers `the room already exists` |
 | `deliberation_turn` | `room`, `author: member`, `body`, optional `networks` | `seq`, `deliberation` | Posts a seat's turn: `body` (at most 4 KiB) is added to the room as a post and must hold a deliberation block (below). Refused `not a member` or `not a seat`; `the deliberation is closed` once it has an outcome or its time box has run out, `the deliberation has had its 50 rounds` after round 50, `this seat has already posted in this round`, and `the turn holds no valid deliberation block`, which never quotes the body. A turn that fails adds no post and counts no block; it may still end a deliberation whose time box has run out (below), as a read would. The last seat's turn steps the round. Answers the post's `seq` and the deliberation after the turn |
 | `deliberation_state` | `room`, optional `networks` | `deliberation: {kind, n?, seats, round, posted, outcome, time_box?, expired?}` | The deliberation's kind, `n` for a list, its seats, the number of rounds stepped, the seats that have posted in the open round, `outcome`: `open`, `agreed` or `deadlock`, the `time_box` asked at convene or set later, when one was, and `expired: true` once that box ran out while the deliberation was open. A room that is not a deliberation answers `not a deliberation` |
-| `deliberation_result` | `room`, optional `networks` | `result`, `markdown` | The proposal after the newest round: `result` is `{label, outcome, kind, answer, groups: [{members, weight, answer}], dissent: [{member, holdout, objections}], trajectory: {D, rounds}}`, and `markdown` the same as a document with every answer and objection fenced. Before the first round it answers `no round has finished yet` |
+| `deliberation_result` | `room`, optional `networks` | `result`, `markdown` | The proposal after the newest round: `result` is `{label, outcome, kind, answer, groups: [{members, weight, answer}], dissent: [{member, holdout, objections}], trajectory: {D, rounds}, authors: [{kind, name, network}]}`, and `markdown` the same as a document with every answer and objection fenced. `authors` (minor 33) lists every seat in seat order with the network its turns were posted in: the room's network id, or `local`. Before the first round it answers `no round has finished yet` |
 | `deliberation_time_box` | `room`, `author: member`, `time_box`, optional `networks` | `deliberation` | Sets the time box once on an open deliberation convened without one, counted from now. Checks in order: `author` must be a member (`not a member`); `time_box` must be `15m`, `1h` or `deadlock` (`a time box is 15m, 1h or deadlock`); the room lookup must find a visible room (`no such room` otherwise) whose network is writable (`that network was left` for a left row, `no such network` for a missing row), and the room must be a deliberation (`not a deliberation`); it must have no outcome and not be expired (`the deliberation is closed`); it must have no box yet (`the deliberation already has a time box`), including one asked as `deadlock`. Answers the same view as `deliberation_state`, with the new box. Posts no room message |
 | `deliberation_step` | `room`, `author: member`, optional `networks` | `deliberation` | Steps the open round with the seats that have posted. Checks in order: `author` must be a member (`not a member`); the room lookup must find a visible room (`no such room` otherwise) whose network is writable (`that network was left` for a left row, `no such network` for a missing row), and the room must be a deliberation (`not a deliberation`); `author` must be one of its seats (`not a seat`); it must have no outcome and not be expired (`the deliberation is closed`); it must be under 50 rounds (`the deliberation has had its 50 rounds`); at least one seat must have posted in the open round (`no seat has posted in this round`). Answers the same view as `deliberation_state`, after the step; it stays open unless the step gives an outcome. A silent seat carries its earlier block, if any, for distance but never fresh agreement; a seat that never posted has no block and maximum distance. Posts no room message |
 
@@ -460,3 +490,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 31 adds status sets and clears to the cached room's outbox with `networks: true`, answering `queued: true` and `post_id`. Reads include each entry's `kind`, status `key` and optional `expires_at`. The member checks cached ownership before queueing; the home rechecks ownership and caps, applies each retry once, and leaves no event for a clear that removes nothing. Link minor 12 carries the edits to the home. A home still on link minor 11 resets that request, so a status edit to it waits, and holds the posts queued behind it for that home, until the home upgrades or the edit's 24 hours pass.
 
 - Minor 32 adds optional `port` to `network_join` for a shared computer's later personal memberships, each direct on its own fixed port with its own key, store and endpoint; listing and leaving cover these memberships. A later membership carries no rooms: its link answers `no_room` to room posts, pushes and status edits. Since minor 28 a shared computer's personal links neither store nor serve peers' sectioned computer records. A shared computer holds at most 8 later personal memberships, and an `rn1.` join refuses a later personal membership's id.
+
+- Minor 33 lets a `register` member carry `network`, binding it to that network: Radio refuses its writes, turns and status lines in rooms of any other network and in local rooms with `the member is bound to another network`. `deliberation_result` adds `authors`, each seat labelled with its network. A new section, *Text from other networks*, says how an app treats text from another network's room.
