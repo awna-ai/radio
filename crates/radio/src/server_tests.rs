@@ -10984,6 +10984,44 @@ fn changes_during_a_push_fold_into_one_push_of_the_newest_record() {
         pushes[0].contains(&format!(" version={} ", versions[1])),
         "the owed push must carry the newest stored record: {log}"
     );
+    assert_eq!(
+        server.network_links_for_test().running_for_test(),
+        vec![(network, vec!["https://relay.example/".into()], vec![5])],
+        "the founder rebinds once the owed push ends"
+    );
+}
+
+#[test]
+fn an_owed_push_whose_store_cannot_be_read_releases_the_network() {
+    let (fixture, mut server, network) = running_network_fixture();
+    wait_until_no_push(&server, &network);
+    let log_path = fixture.0.join("push.log");
+    server.log = Log::open(&log_path).unwrap();
+    let mut sync = server.network_sync().unwrap();
+    server
+        .network_links_for_test()
+        .set_pushing_for_test(&network, 1);
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    let record = db
+        .relay_record(&key, vec!["https://relay.example/".into()], vec![3])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    drop(db);
+    network_links::start_network_push(&sync, &network, &record);
+    sync.index_path = fixture.0.join("gone").join("fleet.db");
+    network_links::finish_network_push(&sync, &network);
+    assert_eq!(
+        server
+            .network_links_for_test()
+            .push_count_for_test(&network),
+        0
+    );
+    let log = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("record_push") && line.contains("error=")),
+        "{log}"
+    );
 }
 
 #[test]

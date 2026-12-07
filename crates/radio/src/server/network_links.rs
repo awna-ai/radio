@@ -531,7 +531,7 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
     if record.body.relays.is_empty() {
         return;
     }
-    let pending = {
+    {
         let mut links = sync
             .links
             .lock()
@@ -540,31 +540,46 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
             links.owed.insert(id.into());
             return;
         }
-        let Some(node) = links.node(id) else {
+        if links.node(id).is_none() {
             return;
-        };
-        match node.push_network_record(record.clone()) {
-            Ok(pending) => {
-                *links.pushing.entry(id.into()).or_default() += 1;
-                pending
-            }
-            Err(error) => {
-                sync.log.event(
-                    "network",
-                    "record_push",
-                    &[
-                        ("network", Field::Text(id)),
-                        ("version", Field::Number(record.body.version)),
-                        ("error", Field::Text(error)),
-                    ],
-                );
-                return;
-            }
+        }
+        links.pushing.insert(id.into(), 1);
+    }
+    push_held(sync, id, record);
+}
+
+/// Push `record` for a network whose push count the caller already holds; the count is released
+/// through `finish_network_push` however the push ends.
+fn push_held(sync: &NetworkSync, id: &str, record: &FleetRecord) {
+    let version = record.body.version;
+    let pending = {
+        let links = sync
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        links
+            .node(id)
+            .ok_or("the network's link is not running")
+            .and_then(|node| node.push_network_record(record.clone()))
+    };
+    let pending = match pending {
+        Ok(pending) => pending,
+        Err(error) => {
+            sync.log.event(
+                "network",
+                "record_push",
+                &[
+                    ("network", Field::Text(id)),
+                    ("version", Field::Number(version)),
+                    ("error", Field::Text(error)),
+                ],
+            );
+            finish_network_push(sync, id);
+            return;
         }
     };
     let worker_sync = sync.clone();
     let worker_id = id.to_owned();
-    let version = record.body.version;
     if std::thread::Builder::new()
         .name("radio-network-push".into())
         .spawn(move || {
@@ -587,7 +602,6 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
         })
         .is_err()
     {
-        finish_network_push(sync, id);
         sync.log.event(
             "network",
             "record_push",
@@ -597,22 +611,30 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
                 ("error", Field::Text("the push could not be started")),
             ],
         );
+        finish_network_push(sync, id);
     }
 }
 
+/// Release one push of the network. When it was the last and a change came in meanwhile, the
+/// count stays held and one push of the newest stored record starts, so no rebind slips between.
 pub(super) fn finish_network_push(sync: &NetworkSync, id: &str) {
     let owed = {
         let mut links = sync
             .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(count) = links.pushing.get_mut(id) {
-            *count -= 1;
-            if *count == 0 {
-                links.pushing.remove(id);
+        let last = links.pushing.get(id).is_some_and(|count| *count <= 1);
+        if last && links.owed.remove(id) {
+            true
+        } else {
+            if let Some(count) = links.pushing.get_mut(id) {
+                *count -= 1;
+                if *count == 0 {
+                    links.pushing.remove(id);
+                }
             }
+            false
         }
-        !links.pushing.contains_key(id) && links.owed.remove(id)
     };
     if !owed {
         return;
@@ -621,12 +643,16 @@ pub(super) fn finish_network_push(sync: &NetworkSync, id: &str) {
         .and_then(|path| radio_link::fleet_db::FleetDb::open_existing(&path))
         .and_then(|db| db.fleet()?.ok_or("the network has no record"));
     match newest {
-        Ok(record) => start_network_push(sync, id, &record),
-        Err(error) => sync.log.event(
-            "network",
-            "record_push",
-            &[("network", Field::Text(id)), ("error", Field::Text(error))],
-        ),
+        Ok(record) if !record.body.relays.is_empty() => push_held(sync, id, &record),
+        Ok(_) => finish_network_push(sync, id),
+        Err(error) => {
+            sync.log.event(
+                "network",
+                "record_push",
+                &[("network", Field::Text(id)), ("error", Field::Text(error))],
+            );
+            finish_network_push(sync, id);
+        }
     }
 }
 
