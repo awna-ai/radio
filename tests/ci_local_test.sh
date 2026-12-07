@@ -308,7 +308,8 @@ grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server fe
     > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
 
 # The screen package is installed only by pnpm 11 or later, which reads its install settings.
-printf 'quuxword\n' > "$tmp/ui-terms.txt"
+# Built here, so the fixture's own copy of this file never holds the term.
+printf '%s%s\n' quux word > "$tmp/ui-terms.txt"
 ui_run() {
     reset
     mkdir -p "$repo/ui"
@@ -325,6 +326,9 @@ for tool in cargo shellcheck gitleaks; do
     ln -s "$tmp/bin/$tool" "$tmp/nopnpm/$tool"
 done
 ln -s "$BASH" "$tmp/nopnpm/bash"
+# A Mac, on every host: elsewhere a strict run without pnpm exits 75 before any step.
+printf '#!/bin/sh\necho Darwin\n' > "$tmp/nopnpm/uname"
+chmod 755 "$tmp/nopnpm/uname"
 ui_run 11.1.1 1 "$tmp/nopnpm:/usr/bin:/bin"
 [ "$status" -eq 1 ] || fail "strict no pnpm: exit $status, want 1"
 grep -F -q 'pnpm is missing (RADIO_STRICT=1)' "$tmp/err" || fail 'strict no pnpm: no reason'
