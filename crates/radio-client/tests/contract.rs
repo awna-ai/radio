@@ -33,7 +33,7 @@ fn contract_minor_matches_the_crate() {
 #[test]
 fn cached_rooms_are_available_in_protocol_minor() {
     assert_eq!(radio_client::PROTOCOL_MINOR, 36);
-    assert_eq!(contract_number("Protocol minor"), 35);
+    assert_eq!(contract_number("Protocol minor"), 36);
 }
 
 #[test]

@@ -356,3 +356,102 @@ fn a_linked_missing_or_foreign_log_is_not_read() {
         Err(PAGE_LIMIT.to_string())
     );
 }
+
+/// Lines of `width` bytes, each its newline included, filled with `fill`.
+fn lines_of(count: usize, width: usize, fill: u8) -> Vec<u8> {
+    let mut line = vec![fill; width - 1];
+    line.push(b'\n');
+    line.repeat(count)
+}
+
+#[test]
+fn a_page_with_no_limit_answers_at_most_one_hundred_lines() {
+    let (_f, path) = page_fixture(&lines_of(150, 4, b'n'));
+    let page = read_page(Some(&path), own_uid(), None, None).unwrap();
+    assert_eq!(page.lines.len(), 100);
+    assert_eq!(page.cursor, 600);
+    let page = read_page(Some(&path), own_uid(), Some(0), None).unwrap();
+    assert_eq!(page.lines.len(), 100);
+    assert_eq!(page.cursor, 400);
+    assert!(page.more);
+}
+
+#[test]
+fn a_log_larger_than_the_window_says_more_and_pages_on() {
+    // 120 lines of 10,000 bytes: the window holds 111 whole lines, under the limit.
+    let (_f, path) = page_fixture(&lines_of(120, 10_000, b'w'));
+    let first = read_page(Some(&path), own_uid(), Some(0), Some(200)).unwrap();
+    assert_eq!(first.lines.len(), 111);
+    assert_eq!(first.lines[0], format!("{}…", "w".repeat(1024)));
+    assert_eq!(first.cursor, 1_110_000);
+    assert!(first.more, "lines remain past the window");
+    let second = read_page(Some(&path), own_uid(), Some(first.cursor), Some(200)).unwrap();
+    assert_eq!(second.lines.len(), 9);
+    assert_eq!(second.cursor, 1_200_000);
+    assert!(!second.more);
+}
+
+#[test]
+fn a_line_longer_than_the_window_after_a_boundary_is_passed_over() {
+    let mut text = b"a\n".to_vec();
+    text.extend(vec![b'x'; PAGE_WINDOW as usize + 10]);
+    text.extend(b"\nb\n");
+    let (_f, path) = page_fixture(&text);
+    let mut after = 2;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let page = read_page(Some(&path), own_uid(), Some(after), None).unwrap();
+        assert!(page.cursor > after || !page.more, "the cursor must move");
+        seen.extend(page.lines);
+        after = page.cursor;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(seen, ["b"]);
+    assert_eq!(after, text.len() as u64);
+}
+
+#[test]
+fn a_cursor_at_the_end_of_a_finished_log_reads_nothing_and_stays() {
+    let (_f, path) = page_fixture(b"one\ntwo\n");
+    let page = read_page(Some(&path), own_uid(), Some(8), None).unwrap();
+    assert!(page.lines.is_empty());
+    assert_eq!(page.cursor, 8);
+    assert!(!page.more);
+    assert!(!page.reset);
+}
+
+#[test]
+fn a_tail_keeps_a_first_line_that_starts_on_the_window_edge() {
+    // The window is the last PAGE_WINDOW bytes; its first line starts right after a newline.
+    let window = PAGE_WINDOW as usize;
+    let mut text = b"z\n".to_vec();
+    text.extend(lines_of(1, window - 111 * 10_000, b'y'));
+    text.extend(lines_of(111, 10_000, b'w'));
+    let (_f, path) = page_fixture(&text);
+    let page = read_page(Some(&path), own_uid(), None, Some(200)).unwrap();
+    assert_eq!(page.lines.len(), 112);
+    assert_eq!(page.lines[0], format!("{}…", "y".repeat(1024)));
+}
+
+#[test]
+fn a_line_one_byte_over_the_cut_still_gets_its_mark() {
+    let mut text = vec![b'a'; 1025];
+    text.push(b'\n');
+    text.extend(vec![0xff; 3000]);
+    text.push(b'\n');
+    let (_f, path) = page_fixture(&text);
+    let page = read_page(Some(&path), own_uid(), None, None).unwrap();
+    assert_eq!(page.lines[0], format!("{}…", "a".repeat(1024)));
+    assert_eq!(page.lines[1], format!("{}…", "\u{fffd}".repeat(341)));
+}
+
+#[test]
+fn a_cursor_inside_the_unfinished_last_line_stays_where_it_is() {
+    let (_f, path) = page_fixture(b"one\npartial");
+    let page = read_page(Some(&path), own_uid(), Some(7), None).unwrap();
+    assert!(page.lines.is_empty());
+    assert_eq!(page.cursor, 7);
+    assert!(!page.more);
+}

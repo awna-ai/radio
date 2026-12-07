@@ -739,6 +739,8 @@ pub(crate) fn recorded_handler(clients: &Path, app: &str) -> Option<PathBuf> {
 
 /// The most apps `about` lists.
 pub(crate) const ABOUT_APPS: usize = 64;
+/// The most client folder entries `about` looks at.
+pub(crate) const ABOUT_SCAN: usize = 256;
 
 /// Reads a small file only when it is a regular file this user owns, never following a link.
 fn read_owned(path: &Path, uid: u32, cap: u64) -> Option<Vec<u8>> {
@@ -768,14 +770,24 @@ pub(crate) fn recorded_installation(
     let installed = record
         .and_then(|path| read_owned(path, uid, 64 << 10))
         .and_then(|bytes| serde_json::from_slice::<InstallRecord>(&bytes).ok())
-        .filter(|record| app_name(&record.installed_by))
+        .filter(|record| app_name(&record.installed_by) && parse_version(&record.version).is_some())
         .map(|record| (record.installed_by, record.version));
-    let mut apps: Vec<radio_client::AppUse> = clients
+    let entries = clients
         .and_then(|dir| fs::read_dir(dir).ok())
         .into_iter()
         .flatten()
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
+        .filter_map(|entry| Some(entry.ok()?.path()));
+    (installed, listed_apps(entries, uid))
+}
+
+/// The apps among a client folder's entries, sorted by name, at most `ABOUT_APPS`.
+pub(crate) fn listed_apps(
+    entries: impl Iterator<Item = PathBuf>,
+    uid: u32,
+) -> Vec<radio_client::AppUse> {
+    let mut apps: Vec<radio_client::AppUse> = entries
+        .take(ABOUT_SCAN)
+        .filter_map(|path| {
             let app = path
                 .file_name()?
                 .to_str()?
@@ -792,7 +804,7 @@ pub(crate) fn recorded_installation(
         .collect();
     apps.sort_by(|a, b| a.app.cmp(&b.app));
     apps.truncate(ABOUT_APPS);
-    (installed, apps)
+    apps
 }
 
 fn validate(args: &InstallArgs, paths: &Paths, uid: u32) -> Result<String, Failure> {

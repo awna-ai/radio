@@ -182,7 +182,8 @@ const PAGE_WINDOW: u64 = LOG_MAX_BYTES + (64 << 10);
 ///
 /// With no `after`, it answers the last `limit` whole lines. A cursor past the end means the log
 /// was emptied since, so the page starts at 0 with `reset`. A cursor inside a line starts at the
-/// next whole line. A last line with no newline yet is never returned.
+/// next whole line. A last line with no newline yet is never returned. A line longer than the
+/// read window is passed over: the cursor moves to the window's end with `more`.
 pub fn read_page(
     path: Option<&Path>,
     own_uid: u32,
@@ -206,62 +207,65 @@ pub fn read_page(
     }
     let len = meta.len();
     let reset = after.is_some_and(|after| after > len);
-    // A tail starts a window back from the end; a cursor reads from one byte before itself, so
-    // it can tell a line boundary from the middle of a line.
-    let begin = match after {
+    // Where the page's lines may start: a window back from the end for a tail, else the cursor.
+    let start = match after {
         None => len.saturating_sub(PAGE_WINDOW),
         Some(_) if reset => 0,
-        Some(after) => after.saturating_sub(1),
+        Some(after) => after,
     };
-    let window = PAGE_WINDOW.min(len - begin);
+    // One byte before `start` is read too, to tell a line boundary from the middle of a line.
+    let begin = start.saturating_sub(1);
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(begin))
-        .and_then(|_| io::Read::take(&mut file, window).read_to_end(&mut bytes))
+        .and_then(|_| {
+            io::Read::take(&mut file, PAGE_WINDOW + (start - begin)).read_to_end(&mut bytes)
+        })
         .map_err(|_| UNREADABLE.to_string())?;
-    let mid_line = match after {
-        None => begin > 0,
-        Some(after) => !reset && after > 0 && bytes.first() != Some(&b'\n'),
-    };
-    let first = if mid_line {
+    // The window stops before the file does, so lines remain past it.
+    let short = begin + (bytes.len() as u64) < len;
+    // Lines start after the first newline from the byte before `start`: at `start` itself on a
+    // line boundary, else at the next whole line. A line with no end in the window is passed
+    // over when the file goes on, and waited for when it is the file's unfinished last line.
+    let first = if start == 0 {
+        0
+    } else {
         match bytes.iter().position(|b| *b == b'\n') {
             Some(at) => at + 1,
-            // A line longer than the window is skipped; an unfinished one is waited for.
-            None if begin + window < len => bytes.len(),
-            None => {
-                return Ok(radio_client::LogPage {
-                    lines: Vec::new(),
-                    cursor: after.unwrap_or(begin),
-                    more: false,
-                    reset,
-                });
-            }
+            None if short => bytes.len(),
+            None => 1,
         }
-    } else if after.is_some_and(|after| !reset && after > 0) {
-        1
-    } else {
-        0
     };
-    let mut ends = Vec::new();
+    // Cursor mode keeps the first `limit` lines and looks for one more; a tail keeps the last
+    // `limit` in a ring.
+    let mut ends = std::collections::VecDeque::with_capacity(limit + 1);
     let mut at = first;
-    while let Some(next) = bytes[at.min(bytes.len())..]
-        .iter()
-        .position(|b| *b == b'\n')
-    {
-        ends.push((at, at + next));
+    while let Some(next) = bytes[at..].iter().position(|b| *b == b'\n') {
+        ends.push_back((at, at + next));
         at += next + 1;
+        if ends.len() > limit {
+            if after.is_some() {
+                break;
+            }
+            ends.pop_front();
+        }
     }
-    let (chosen, more) = if after.is_none() {
-        (&ends[ends.len().saturating_sub(limit)..], false)
-    } else {
-        (&ends[..ends.len().min(limit)], ends.len() > limit)
-    };
+    let more = after.is_some() && (ends.len() > limit || short);
+    ends.truncate(limit);
     let cursor = begin
-        + chosen
-            .last()
-            .map_or(first.min(bytes.len()), |(_, end)| end + 1) as u64;
-    let lines = chosen
+        + match ends.back() {
+            Some((_, end)) => end + 1,
+            // No whole line: a window that ends before the file moves on to its end.
+            None if short => bytes.len(),
+            None => first,
+        } as u64;
+    let lines = ends
         .iter()
-        .map(|(start, end)| cut_line(String::from_utf8_lossy(&bytes[*start..*end]).into_owned()))
+        .map(|&(from, end)| {
+            // Only the bytes that can survive the cut are decoded: each decodes to at least one
+            // byte, and a sequence split at the end decodes past the cut.
+            let end = end.min(from + PAGE_LINE_BYTES + 3);
+            cut_line(String::from_utf8_lossy(&bytes[from..end]).into_owned())
+        })
         .collect();
     Ok(radio_client::LogPage {
         lines,

@@ -2050,3 +2050,43 @@ fn outbox_commands_list_approve_and_decline_held_writes() {
         assert!(parse(&args(bad)).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn about_and_log_parse_to_their_requests() {
+    let cases: &[(&[&str], Request)] = &[
+        (&["about"], Request::About {}),
+        (
+            &["log"],
+            Request::LogRead {
+                after: None,
+                limit: None,
+            },
+        ),
+        (
+            &["log", "--after", "5", "--limit", "3"],
+            Request::LogRead {
+                after: Some(5),
+                limit: Some(3),
+            },
+        ),
+    ];
+    for (words, request) in cases {
+        assert_eq!(
+            parse(&args(words)),
+            Ok(Command {
+                request: request.clone(),
+                body: None,
+            }),
+            "{words:?}"
+        );
+    }
+    for words in [
+        vec!["about", "extra"],
+        vec!["log", "extra"],
+        vec!["log", "--after", "-1"],
+        vec!["log", "--limit", "x"],
+        vec!["log", "--since", "5"],
+    ] {
+        assert_eq!(parse(&args(&words)), Err(()), "{words:?}");
+    }
+}

@@ -2895,3 +2895,73 @@ fn about_reads_the_installer_and_the_apps_and_skips_unsafe_files() {
     assert_eq!(recorded_installation(None, None, uid()), (None, vec![]));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn about_caps_the_records_and_the_apps_it_reads() {
+    let dir = std::env::temp_dir().join(format!(
+        "radio-about-caps-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let clients = dir.join("clients");
+    fs::create_dir_all(&clients).unwrap();
+    let record = dir.join("install.json");
+    let install = |version: &str, size: usize| {
+        let text = format!(
+            r#"{{"version":"{version}","sha256":"00","path":"/x","installed_by":"wren-notes","at":1,"previous":null}}"#
+        );
+        format!("{text}{}", " ".repeat(size - text.len()))
+    };
+    fs::write(&record, install("0.4.0", 64 << 10)).unwrap();
+    assert_eq!(
+        recorded_installation(Some(&record), None, uid()).0,
+        Some(("wren-notes".into(), "0.4.0".into()))
+    );
+    fs::write(&record, install("0.4.0", (64 << 10) + 1)).unwrap();
+    assert_eq!(recorded_installation(Some(&record), None, uid()).0, None);
+    for version in ["", "../0.4.0", "0.4.0\n", "0.4.0 beta", &"1".repeat(65)] {
+        fs::write(&record, install(version, 512)).unwrap();
+        assert_eq!(
+            recorded_installation(Some(&record), None, uid()).0,
+            None,
+            "{version:?}"
+        );
+    }
+    let client = |app: &str, size: usize| {
+        let text =
+            format!(r#"{{"app":"{app}","app_version":"1.0","majors":[1],"handler":"/h","at":1}}"#);
+        format!("{text}{}", " ".repeat(size - text.len()))
+    };
+    fs::write(clients.join("at-cap.json"), client("at-cap", 16 << 10)).unwrap();
+    fs::write(
+        clients.join("over-cap.json"),
+        client("over-cap", (16 << 10) + 1),
+    )
+    .unwrap();
+    let (_, apps) = recorded_installation(None, Some(&clients), uid());
+    let names: Vec<_> = apps.iter().map(|a| a.app.as_str()).collect();
+    assert_eq!(names, ["at-cap"]);
+    fs::remove_file(clients.join("at-cap.json")).unwrap();
+    fs::remove_file(clients.join("over-cap.json")).unwrap();
+    for n in 0..70 {
+        let app = format!("app-{n:02}");
+        fs::write(clients.join(format!("{app}.json")), client(&app, 128)).unwrap();
+    }
+    let (_, apps) = recorded_installation(None, Some(&clients), uid());
+    let names: Vec<_> = apps.iter().map(|a| a.app.clone()).collect();
+    let expected: Vec<_> = (0..ABOUT_APPS).map(|n| format!("app-{n:02}")).collect();
+    assert_eq!(names, expected);
+    // The folder walk stops after ABOUT_SCAN entries, whatever they hold.
+    let walk = |junk: usize| {
+        let entries = (0..junk)
+            .map(|n| clients.join(format!("junk-{n:03}.txt")))
+            .chain([clients.join("app-00.json")]);
+        listed_apps(entries, uid())
+    };
+    assert_eq!(walk(ABOUT_SCAN - 1).len(), 1);
+    assert!(walk(ABOUT_SCAN).is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}

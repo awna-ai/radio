@@ -25,7 +25,7 @@ fn work_together_request_round_trips_and_refuses_bad_fields() {
 #[test]
 fn work_together_op_is_appended_in_minor_twenty_four() {
     assert_eq!(PROTOCOL_MINOR, 36);
-    assert_eq!(OPS.len(), 65);
+    assert_eq!(OPS.len(), 67);
     assert_eq!(OPS[60], "network_work_together_set");
     assert_eq!(OPS[61], "network_direct_set");
     assert_eq!(OPS[59], "network_relay_known");

@@ -1191,9 +1191,15 @@ mod tests {
     fn held_write_ops_are_appended_after_the_network_ops() {
         assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(
-            &OPS[62..],
+            &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
         );
+    }
+
+    #[test]
+    fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
+        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(&OPS[65..], &["about", "log_read"]);
     }
 
     #[test]

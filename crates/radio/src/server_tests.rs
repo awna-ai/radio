@@ -13888,3 +13888,46 @@ fn held_rooms_count_toward_their_networks_hundred() {
         "too many posts held for that network; at most 100"
     );
 }
+
+#[test]
+fn about_and_log_read_use_the_state_files_and_name_a_stop() {
+    let fixture = Fixture::new();
+    let mut server = fixture.bind();
+    let about = serde_json::json!({"v":1,"op":"about"});
+    let log_read = serde_json::json!({"v":1,"op":"log_read","after":0});
+    assert_eq!(
+        server.dispatch(log_read.clone()).unwrap_err(),
+        crate::log::UNREADABLE
+    );
+    let bare = server.dispatch(about.clone()).unwrap().about.unwrap();
+    assert_eq!((bare.state.as_str(), bare.installed_by), ("running", None));
+    let state = fixture.0.join("state");
+    let clients = state.join("clients");
+    fs::create_dir_all(&clients).unwrap();
+    fs::write(
+        state.join("install.json"),
+        r#"{"version":"0.4.0","sha256":"00","path":"/x","installed_by":"wren-notes","at":1,"previous":null}"#,
+    )
+    .unwrap();
+    fs::write(
+        clients.join("aster.json"),
+        r#"{"app":"aster","app_version":"1.1","majors":[1],"handler":"/h","at":1}"#,
+    )
+    .unwrap();
+    fs::write(state.join("radio.log"), "one\ntwo\n").unwrap();
+    server = server
+        .with_clients_dir(clients)
+        .with_state_files(state.join("radio.log"), state.join("install.json"));
+    let page = server.dispatch(log_read).unwrap().log.unwrap();
+    assert_eq!(
+        (page.lines, page.cursor),
+        (vec!["one".into(), "two".into()], 8)
+    );
+    server.stopping().store(true, Ordering::SeqCst);
+    let named = server.dispatch(about).unwrap().about.unwrap();
+    assert_eq!(named.state, "stopping");
+    assert_eq!(named.installed_by.as_deref(), Some("wren-notes"));
+    assert_eq!(named.installed_version.as_deref(), Some("0.4.0"));
+    assert_eq!(named.apps.len(), 1);
+    assert_eq!(named.version, env!("CARGO_PKG_VERSION"));
+}
