@@ -2925,7 +2925,12 @@ impl Server {
         let body = body.unwrap_or_else(|| held.body.clone());
         let author = match (held.kind, as_member) {
             (HeldKind::Turn, Some(_)) => return Err(TURN_AS_SEAT.into()),
-            (HeldKind::Turn, None) => held.author.clone(),
+            // The seat is checked again: it may have been unregistered or bound elsewhere since.
+            (HeldKind::Turn, None) => {
+                let seat = self.seat(member(held.author.clone()))?;
+                self.require_bound_here(&held.room, &seat)?;
+                seat
+            }
             (_, None) => Author::human(self.host.clone()),
             (_, Some(member)) if member.kind == radio_rooms::HUMAN => author(member),
             (_, Some(member)) => {
@@ -2939,6 +2944,10 @@ impl Server {
         let room = held.room.as_str();
         if self.store.is_cached(room)? {
             self.require_room_network(&held.network)?;
+            // The home's link counts a name in bytes; refuse here what it would refuse.
+            if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {
+                return Err(NOT_A_NAME.into());
+            }
             let post_id = random_id()?;
             match held.kind {
                 HeldKind::Post => self

@@ -13438,3 +13438,89 @@ fn a_held_post_into_a_cached_room_is_queued_at_approval() {
     assert_eq!(Some(queued[0].post_id.clone()), sent.post_id);
     assert!(held_list(&mut server).is_empty());
 }
+
+#[test]
+fn a_held_turn_whose_seat_was_bound_elsewhere_since_is_refused_at_approval() {
+    let (_fixture, mut server, outside, inside) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
+        .unwrap();
+    let id = held_id(
+        server
+            .dispatch(held_write("deliberation_turn", "panel", &wren))
+            .unwrap(),
+    );
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":[
+                {"kind":"helper","name":"juniper","network":outside},
+                {"kind":"helper","name":"wren","network":inside}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
+            .unwrap_err(),
+        "the member is bound to another network"
+    );
+    assert!(messages(&server, "panel").is_empty());
+    assert_eq!(held_list(&mut server).len(), 1);
+}
+
+#[test]
+fn an_approval_into_a_cached_room_refuses_a_name_its_home_would_refuse() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let at = now().unwrap();
+    server
+        .store
+        .cache_push(
+            &outside,
+            "home",
+            &"a".repeat(64),
+            &radio_rooms::CachedPush {
+                room: "garden".into(),
+                title: "Garden".into(),
+                created: at,
+                after: 0,
+                from_start: true,
+                messages: vec![radio_rooms::Message {
+                    seq: 1,
+                    kind: radio_rooms::MessageKind::Post,
+                    author_host: "home".into(),
+                    author: radio_rooms::Author::human("member"),
+                    body: "First".into(),
+                    sent_at: at,
+                    delivered_at: None,
+                }],
+                status: vec![],
+            },
+            at,
+        )
+        .unwrap();
+    let long = "é".repeat(40);
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.1","members":[
+                {"kind":"helper","name":"wren"},
+                {"kind":"helper","name":long,"network":outside}
+            ]}),
+        )
+        .unwrap();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(
+        server
+            .dispatch(held_write("post", "garden", &wren))
+            .unwrap(),
+    );
+    assert_eq!(
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id,"as":{"kind":"helper","name":long}}))
+            .unwrap_err(),
+        "not a name"
+    );
+    assert!(server.store.outbox("garden").unwrap().is_empty());
+    assert_eq!(held_list(&mut server).len(), 1);
+}

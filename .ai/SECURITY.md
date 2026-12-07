@@ -363,19 +363,22 @@ when applying it.
   (`human`) are not held; in a network other than personal they too are the person's own step (N15).
   **Partly built** (minor 34): a `post`, `status_set` or `deliberation_turn` by a member with no
   binding into a room this computer marks external (or whose network has no index row, which no
-  write reaches today) is held after every other check of its op, and so is one whose `drafted_from`
+  write reaches today) is held after its op's member, binding, room and ownership checks (a room's
+  status limits are checked at approval), and so is one whose `drafted_from`
   ranks above the room's network (`local` and `personal`, then `internal`, then `external`; an id
   with no index row ranks highest). The held row keeps the app's `leak_check` result (`not_run` when
   absent); an edited approval needs a new one. `outbox_approve` sends through the op's own path at
   approval time and removes the row in the same store transaction, as the person or a member bound
   to exactly that network; a refused approval (left network, read-only room, a status line owned by
-  someone else, a round that moved on) sends nothing and keeps the row. A held turn is sent as its
+  someone else, a round that moved on, a seat unregistered or bound elsewhere since, a name the
+  cached room's home would refuse) sends nothing and keeps the row. A held turn is sent as its
   own seat, since only a seat takes a turn: the person approves its exact text, but the seat that
   drafted it is the poster, unlike a post. At most 100 held writes per network; forgetting a network
   deletes them. Proven by `held_tests.rs` (store) and the `held`, `approval` and `holds_at_most`
   tests in `server_tests.rs`. **Not built yet:** room titles and convene questions, seat requests
-  and display names (no ops yet), the linked-network exception (N7), and serving the chosen poster
-  only the approved text and room.
+  and display names (no ops yet), the linked-network exception (N7), serving the chosen poster
+  only the approved text and room, and recording an edited approval's leak check result (it is
+  required, then not kept, since the row goes with the send).
   Test: an unbound member's post, status line, deliberation question and room title into an external
   room are each held and reach no peer until approved; an edited approval runs the leak check again;
   a declined post never leaves; an approval after leaving is refused.

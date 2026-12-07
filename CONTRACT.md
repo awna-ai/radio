@@ -107,7 +107,7 @@ sends them to no peer and numbers none of them until the person approves one wit
 or drops it with `outbox_decline`.
 
 - **What is held.** A `post`, `status_set` or `deliberation_turn` by a member (never `human`) is held,
-  after every check the op makes, when either:
+  after the op's member, binding, room and ownership checks (a turn's round too), when either:
   - the room's network is one this computer marks `external` and the member has no `register`
     binding (a member bound to that network writes there as usual; one bound elsewhere is refused as
     § *Members* says); or
@@ -124,6 +124,8 @@ or drops it with `outbox_decline`.
   a network's held writes with its rooms.
 - **Approval is a socket op until Radio asks the person itself** (SECURITY N15): any same-user
   process can approve. An app shows held writes to the person and approves only on the person's word.
+- **Listing.** `outbox_list` shows held writes in every network's rooms without `networks: true`:
+  only an app showing them to the person should call it.
 - **Not held yet:** room titles (`create_room`), convene questions (`deliberation_convene`), seat
   requests and display names.
 
