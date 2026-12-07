@@ -2405,17 +2405,14 @@ fn a_recursive_rooms_view_is_refused_before_reading() {
     .unwrap();
     let target = Store::new("import-target");
     let mut store = target.open();
+    // A read of the view runs until the deadline and answers "could not be read", so the
+    // refusal's text proves the view was never read; the bound sits well under the deadline.
     let began = Instant::now();
     assert_eq!(
-        store.import_rooms_with_deadline(
-            &source.path(),
-            10.0,
-            Duration::from_millis(200),
-            1_000_000
-        ),
+        store.import_rooms_with_deadline(&source.path(), 10.0, Duration::from_secs(10), 1_000_000),
         Err("the store to import is not a version this build can import".into())
     );
-    assert!(began.elapsed() < Duration::from_millis(200));
+    assert!(began.elapsed() < Duration::from_secs(5));
     assert_eq!(import_count(&store), 0);
     assert!(store.rooms(None, READ_MAX).unwrap().is_empty());
 }
