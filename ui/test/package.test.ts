@@ -1,0 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+// An app installs this package from git, so anything it runs at install runs on that app's computer.
+describe('the package an app installs', () => {
+  it('runs no script but its own tests', () => {
+    expect(Object.keys(manifest.scripts)).toEqual(['test'])
+  })
+
+  it('ships only its sources', () => {
+    expect(manifest.files).toEqual(['src'])
+    expect(manifest.exports).toEqual({ '.': './src/index.ts', './package.json': './package.json' })
+  })
+
+  it('brings in nothing but vue, which the app already has', () => {
+    expect(manifest.dependencies).toBeUndefined()
+    expect(manifest.optionalDependencies).toBeUndefined()
+    expect(manifest.peerDependencies).toEqual({ vue: '^3.5.0' })
+  })
+})

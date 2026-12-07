@@ -918,14 +918,17 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 - Lockfile committed; every cargo command runs `--locked`.
 - The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
-  `--frozen-lockfile`. Its install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a
-  newly published version and fail the install when any dependency has a build script nobody
-  reviewed; none is allowed today. Every dependency is a development one, pinned exactly
-  (`@vitejs/plugin-vue` 6.0.9, `@vue/test-utils` 2.5.1, `happy-dom` 20.14.5, `vite` 8.3.1,
-  `vitest` 5.0.2, `vue` 3.5.43; 83 packages in the lock file), and none has an install script
-  (npm, read 2026-12-07). An app that installs the package gets its sources and its one peer
-  dependency, `vue`, and no install script runs from this repo. The pnpm lock file records an
-  integrity hash for each npm package.
+  `--frozen-lockfile`, and only with pnpm 11 or later (an older pnpm counts as missing). Its
+  install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a newly published version
+  and fail the install when any dependency has a build script nobody reviewed; none is allowed
+  today. Every dependency is a development one, pinned exactly (`@vitejs/plugin-vue` 6.0.9,
+  `@vue/test-utils` 2.5.1, `happy-dom` 20.14.5, `vite` 8.3.1, `vitest` 5.0.2, `vue` 3.5.43). The
+  lock file holds 114 packages, every one from the npm registry with an integrity hash; 83 of them
+  install on a Mac. The registry marks one, `fsevents` 2.3.3 (an optional macOS dependency of
+  `vite`), as having an install script, but its published `package.json` has none, and pnpm built
+  nothing (npm, read 2026-12-07). The package's own tests (`ui/test/package.test.ts`) allow it no
+  script but `test`, ship only `src/`, and give it no dependency but its peer, `vue`, so an app
+  that installs it runs no install script from this repo.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
@@ -1008,6 +1011,8 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 | Gap | Why accepted | Accepted by | Revisit |
 | --- | --- | --- | --- |
+| The gate's screen package tests run code from npm (`vite`, `vitest`, `@vitejs/plugin-vue`, `happy-dom` and what they bring in) on the gate's computer, with the maintainer's whole environment, on every full-tier run and every change under `ui/` | The same holds for every crate's build script and proc macro under `cargo test`; the versions are pinned exactly in a lock file with integrity hashes, a new release waits a day, and no dependency may run an install script | The screen package probe, 2026-12-07 | When the gate runs somewhere with a reduced environment |
+| `radio-ui`, the package's name, belongs to another publisher on the npm registry, so an app that adds it by name, or by a version range, installs a stranger's code under the name its imports use | Apps install it only by the git spec (D35); a scoped name the maintainers hold would need an npm organization | The screen package probe, 2026-12-07 | Before the README's section for apps says how to install it |
 | `log_read` notices that the log was emptied only when its cursor is past the new end, so if the log is emptied and grows past the reader's cursor again between two reads, that page starts mid-log and misses the lines before it | The log is emptied only at 1 MiB, so this needs about 1 MiB of log between two reads of a screen that polls every few seconds; the first line after an emptying is `log truncated`, which a reader that starts over sees | R1 (RU1.1), 2026-12-07 | if a screen reports missing lines, or the log gains rotation |
 | The shared mark is set by a socket op, so any process of the owner's user can mark or unmark the computer while it is in no network | Accepted: marking only restricts, and unmarking is possible only while the computer is in no network, when it is an ordinary computer with nothing to protect yet. | Shared-mark design. | N15's own command-line prompt. |
 | A local client of this user can fill the cap of 8 with scoped inits; a left network still counts until forgotten | The socket is restricted to this user; leave then forget removes a network and frees its place. | Network leave design, 2026-11-22. | Revisit if the cap needs another policy. |

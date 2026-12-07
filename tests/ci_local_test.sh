@@ -40,7 +40,7 @@ esac
 printf 'cargo %s\n' "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
 STUB
-for tool in shellcheck gitleaks pnpm; do
+for tool in shellcheck gitleaks; do
     cat > "$tmp/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" != stdin ] || cat > /dev/null
@@ -49,6 +49,18 @@ printf '%s %s\n' "$(basename "$0")" "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
 STUB
 done
+# pnpm also says its version, and records every other call, passing or not.
+cat > "$tmp/bin/pnpm" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+    printf '%s\n' "${STUB_PNPM_VERSION:-11.1.1}"
+    exit 0
+fi
+printf 'pnpm %s\n' "$*" >> "$STUB_ROOT/calls/pnpm"
+[ "${STUB_CHECKS:-}" != pass ] || exit 0
+printf 'pnpm %s\n' "$*" >> "$STUB_ROOT/calls/ran"
+exit 1
+STUB
 chmod 755 "$tmp/bin/"*
 # A git whose diff fails, for one case only.
 mkdir "$tmp/gitbin"
@@ -203,6 +215,7 @@ always docs
 lacks docs 'cargo test'
 lacks docs 'cargo clippy'
 lacks docs "$ui_install"
+lacks docs "$ui_test"
 
 # A change in the screen package installs it from its lock file and runs its tests, and no Rust check.
 reset
@@ -229,6 +242,7 @@ for path in Cargo.lock unknown.txt; do
     has "$path" 'bash tests/term_check_test.sh'
     has "$path" 'bash tests/ci_local_test.sh'
     has "$path" 'bash tests/verify_main_test.sh'
+    has "$path" "$ui_install"
     has "$path" "$ui_test"
 done
 
@@ -292,6 +306,45 @@ result=$?
 grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server feature: no refusal'
 (cd "$repo" && STUB_CHECKS=pass RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
     > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
+
+# The screen package is installed only by pnpm 11 or later, which reads its install settings.
+printf 'quuxword\n' > "$tmp/ui-terms.txt"
+ui_run() {
+    reset
+    mkdir -p "$repo/ui"
+    printf 'x\n' > "$repo/ui/touched.ts"
+    : > "$tmp/calls/pnpm"
+    (cd "$repo" && PATH="${3:-$PATH}" STUB_CHECKS=pass STUB_PNPM_VERSION="$1" RADIO_STRICT="$2" \
+        RADIO_TERMS_FILE="$tmp/ui-terms.txt" RADIO_CI_BASE=HEAD "$BASH" scripts/ci-local.sh --tier touched \
+        > "$tmp/out" 2> "$tmp/err")
+    status=$?
+}
+# A PATH with the other stand-ins and the system's tools, and no pnpm at all.
+mkdir "$tmp/nopnpm"
+for tool in cargo shellcheck gitleaks; do
+    ln -s "$tmp/bin/$tool" "$tmp/nopnpm/$tool"
+done
+ln -s "$BASH" "$tmp/nopnpm/bash"
+ui_run 11.1.1 1 "$tmp/nopnpm:/usr/bin:/bin"
+[ "$status" -eq 1 ] || fail "strict no pnpm: exit $status, want 1"
+grep -F -q 'pnpm is missing (RADIO_STRICT=1)' "$tmp/err" || fail 'strict no pnpm: no reason'
+ui_run 11.1.1 '' "$tmp/nopnpm:/usr/bin:/bin"
+[ "$status" -eq 0 ] || fail "no pnpm: exit $status, want 0"
+grep -F -q 'pnpm is missing, skipping the screen package tests' "$tmp/out" || fail 'no pnpm: no skip'
+ui_run 11.1.1 1
+[ "$status" -eq 0 ] || fail "pnpm 11: exit $status, want 0"
+grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
+grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
+for old in 10.28.0 9.15.9 'not a version'; do
+    ui_run "$old" 1
+    [ "$status" -eq 1 ] || fail "strict pnpm '$old': exit $status, want 1"
+    grep -F -q 'pnpm 11 or later is missing (RADIO_STRICT=1)' "$tmp/err" || fail "strict pnpm '$old': no reason"
+    [ ! -s "$tmp/calls/pnpm" ] || fail "strict pnpm '$old': ran $(head -n 1 "$tmp/calls/pnpm")"
+done
+ui_run 10.28.0 ''
+[ "$status" -eq 0 ] || fail "pnpm 10: exit $status, want 0"
+grep -F -q 'pnpm 11 or later is missing, skipping the screen package tests' "$tmp/out" || fail 'pnpm 10: no skip'
+[ ! -s "$tmp/calls/pnpm" ] || fail "pnpm 10: ran $(head -n 1 "$tmp/calls/pnpm")"
 
 # Run the gate with made-up limits, without changing this shell's real limits.
 limit_run() {

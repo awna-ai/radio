@@ -305,12 +305,23 @@ else
 fi
 
 # The screen package, installed from its own lock file, so a dependency change it does not record fails here.
+# Only pnpm 11 or later installs it: ui/pnpm-workspace.yaml's settings, which refuse unreviewed build
+# scripts and too-new releases, are read by those versions.
 if [ "$ui" -eq 1 ]; then
-    if command -v pnpm > /dev/null 2>&1; then
-        run pnpm --dir ui install --frozen-lockfile
-        run pnpm --dir ui test
-    else
+    if ! command -v pnpm > /dev/null 2>&1; then
         missing pnpm 'the screen package tests'
+    else
+        pnpm_major=11
+        if [ "$listing" -eq 0 ]; then
+            pnpm_major=$(pnpm --version 2> /dev/null) || pnpm_major=''
+            pnpm_major=${pnpm_major%%.*}
+        fi
+        if [[ "$pnpm_major" =~ ^[0-9]+$ ]] && [ "$pnpm_major" -ge 11 ]; then
+            run pnpm --dir ui install --frozen-lockfile
+            run pnpm --dir ui test
+        else
+            missing 'pnpm 11 or later' 'the screen package tests'
+        fi
     fi
 fi
 
