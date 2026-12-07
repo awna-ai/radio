@@ -559,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":35},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":36},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5205,6 +5205,9 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         host: "test-host".into(),
         link_dir: Some(fixture.0.join("link")),
         clients_dir: None,
+        log_path: None,
+        install_record: None,
+        started_at: 0.0,
         pending_send: None,
         waiting_sends: Arc::new(AtomicUsize::new(0)),
         pending_message: None,

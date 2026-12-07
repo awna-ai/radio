@@ -737,6 +737,64 @@ pub(crate) fn recorded_handler(clients: &Path, app: &str) -> Option<PathBuf> {
     .then(|| PathBuf::from(record.handler))
 }
 
+/// The most apps `about` lists.
+pub(crate) const ABOUT_APPS: usize = 64;
+
+/// Reads a small file only when it is a regular file this user owns, never following a link.
+fn read_owned(path: &Path, uid: u32, cap: u64) -> Option<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != uid || meta.len() > cap {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+/// The installing app and installed version, and the apps using Radio sorted by name, for `about`.
+///
+/// It never checks the installed binary's hash and never returns a handler path; a missing,
+/// linked, foreign, oversized or damaged file counts as absent.
+pub(crate) fn recorded_installation(
+    record: Option<&Path>,
+    clients: Option<&Path>,
+    uid: u32,
+) -> (Option<(String, String)>, Vec<radio_client::AppUse>) {
+    let installed = record
+        .and_then(|path| read_owned(path, uid, 64 << 10))
+        .and_then(|bytes| serde_json::from_slice::<InstallRecord>(&bytes).ok())
+        .filter(|record| app_name(&record.installed_by))
+        .map(|record| (record.installed_by, record.version));
+    let mut apps: Vec<radio_client::AppUse> = clients
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let app = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".json")?
+                .to_owned();
+            let record: ClientRecord =
+                serde_json::from_slice(&read_owned(&path, uid, 16 << 10)?).ok()?;
+            let valid = app_name(&app) && record.app == app && app_version(&record.app_version);
+            valid.then_some(radio_client::AppUse {
+                app,
+                app_version: record.app_version,
+            })
+        })
+        .collect();
+    apps.sort_by(|a, b| a.app.cmp(&b.app));
+    apps.truncate(ABOUT_APPS);
+    (installed, apps)
+}
+
 fn validate(args: &InstallArgs, paths: &Paths, uid: u32) -> Result<String, Failure> {
     let refuse = |phrase| Failure::new(2, phrase);
     if !app_name(&args.app) {

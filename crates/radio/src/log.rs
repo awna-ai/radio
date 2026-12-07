@@ -1,7 +1,7 @@
 use std::{
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read as _, Seek, SeekFrom, Write},
     os::{
         fd::AsFd,
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -167,6 +167,120 @@ impl Log {
         }
         let _ = file.write_all(line(secs, source, event, fields).as_bytes());
     }
+}
+
+/// The refusal for a log page limit outside 1 to 200.
+pub const PAGE_LIMIT: &str = "limit must be 1 to 200";
+/// The refusal for a log that is missing, linked, not a regular file or not this user's.
+pub const UNREADABLE: &str = "the log could not be read";
+/// The longest returned log line in bytes, before its `…`.
+const PAGE_LINE_BYTES: usize = 1024;
+/// The most bytes one page reads: a capped log plus slack for the line written past the cap.
+const PAGE_WINDOW: u64 = LOG_MAX_BYTES + (64 << 10);
+
+/// Reads whole lines of this user's log after a byte cursor, oldest first.
+///
+/// With no `after`, it answers the last `limit` whole lines. A cursor past the end means the log
+/// was emptied since, so the page starts at 0 with `reset`. A cursor inside a line starts at the
+/// next whole line. A last line with no newline yet is never returned.
+pub fn read_page(
+    path: Option<&Path>,
+    own_uid: u32,
+    after: Option<u64>,
+    limit: Option<u32>,
+) -> Result<radio_client::LogPage, String> {
+    let limit = match limit {
+        None => 100,
+        Some(limit @ 1..=200) => limit as usize,
+        Some(_) => return Err(PAGE_LIMIT.into()),
+    };
+    let path = path.ok_or_else(|| UNREADABLE.to_string())?;
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| UNREADABLE.to_string())?;
+    let meta = file.metadata().map_err(|_| UNREADABLE.to_string())?;
+    if !meta.is_file() || meta.uid() != own_uid {
+        return Err(UNREADABLE.into());
+    }
+    let len = meta.len();
+    let reset = after.is_some_and(|after| after > len);
+    // A tail starts a window back from the end; a cursor reads from one byte before itself, so
+    // it can tell a line boundary from the middle of a line.
+    let begin = match after {
+        None => len.saturating_sub(PAGE_WINDOW),
+        Some(_) if reset => 0,
+        Some(after) => after.saturating_sub(1),
+    };
+    let window = PAGE_WINDOW.min(len - begin);
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(begin))
+        .and_then(|_| io::Read::take(&mut file, window).read_to_end(&mut bytes))
+        .map_err(|_| UNREADABLE.to_string())?;
+    let mid_line = match after {
+        None => begin > 0,
+        Some(after) => !reset && after > 0 && bytes.first() != Some(&b'\n'),
+    };
+    let first = if mid_line {
+        match bytes.iter().position(|b| *b == b'\n') {
+            Some(at) => at + 1,
+            // A line longer than the window is skipped; an unfinished one is waited for.
+            None if begin + window < len => bytes.len(),
+            None => {
+                return Ok(radio_client::LogPage {
+                    lines: Vec::new(),
+                    cursor: after.unwrap_or(begin),
+                    more: false,
+                    reset,
+                });
+            }
+        }
+    } else if after.is_some_and(|after| !reset && after > 0) {
+        1
+    } else {
+        0
+    };
+    let mut ends = Vec::new();
+    let mut at = first;
+    while let Some(next) = bytes[at.min(bytes.len())..]
+        .iter()
+        .position(|b| *b == b'\n')
+    {
+        ends.push((at, at + next));
+        at += next + 1;
+    }
+    let (chosen, more) = if after.is_none() {
+        (&ends[ends.len().saturating_sub(limit)..], false)
+    } else {
+        (&ends[..ends.len().min(limit)], ends.len() > limit)
+    };
+    let cursor = begin
+        + chosen
+            .last()
+            .map_or(first.min(bytes.len()), |(_, end)| end + 1) as u64;
+    let lines = chosen
+        .iter()
+        .map(|(start, end)| cut_line(String::from_utf8_lossy(&bytes[*start..*end]).into_owned()))
+        .collect();
+    Ok(radio_client::LogPage {
+        lines,
+        cursor,
+        more,
+        reset,
+    })
+}
+
+fn cut_line(mut line: String) -> String {
+    if line.len() > PAGE_LINE_BYTES {
+        let mut at = PAGE_LINE_BYTES;
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        line.truncate(at);
+        line.push('…');
+    }
+    line
 }
 
 #[cfg(test)]

@@ -85,6 +85,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             &["--body", "--leak-check", "--as"],
         ),
         ["outbox", "decline", rest @ ..] => ("outbox_decline", 1, rest, &[]),
+        ["about", rest @ ..] => ("about", 0, rest, &[]),
+        ["log", rest @ ..] => ("log_read", 0, rest, &["--after", "--limit"]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
         ["network", "join"] => ("network_join", 0, &[], &[]),
         ["network", "join", "--shared"] => {
@@ -316,6 +318,17 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         },
         "outbox_decline" => Request::OutboxDecline {
             id: positionals[0].into(),
+        },
+        "about" => Request::About {},
+        "log_read" => Request::LogRead {
+            after: seen
+                .get("--after")
+                .map(|value| digits::<u64>(value))
+                .transpose()?,
+            limit: seen
+                .get("--limit")
+                .map(|value| digits::<u32>(value))
+                .transpose()?,
         },
         "network_scope_set" => Request::NetworkScopeSet {
             network: positionals[0].into(),

@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "log_read", "limit": 0},
+  "response": {"ok": false, "error": "limit must be 1 to 200"},
+  "exact": true
+}

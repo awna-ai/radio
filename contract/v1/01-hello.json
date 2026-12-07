@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 35
+      "minor": 36
     },
     "majors": [
       1
@@ -78,7 +78,9 @@
       "network_direct_set",
       "outbox_list",
       "outbox_approve",
-      "outbox_decline"
+      "outbox_decline",
+      "about",
+      "log_read"
     ]
   },
   "exact": false

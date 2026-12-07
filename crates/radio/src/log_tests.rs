@@ -238,3 +238,121 @@ fn append_returns_without_a_fifo_reader() {
     worker.join().unwrap();
     assert!(result.is_ok(), "append blocked without a FIFO reader");
 }
+
+fn page_fixture(contents: &[u8]) -> (Fixture, PathBuf) {
+    let fixture = Fixture::new();
+    fixture.file().write_all(contents).unwrap();
+    let path = fixture.0.join("log");
+    (fixture, path)
+}
+
+fn own_uid() -> u32 {
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+#[test]
+fn a_page_with_no_cursor_is_the_last_whole_lines_newest_last() {
+    let (_f, path) = page_fixture(b"one\ntwo\nthree\nfour\npartial");
+    let page = read_page(Some(&path), own_uid(), None, Some(2)).unwrap();
+    assert_eq!(page.lines, ["three", "four"]);
+    assert_eq!(page.cursor, 19);
+    assert!(!page.more);
+    assert!(!page.reset);
+}
+
+#[test]
+fn a_cursor_pages_forward_and_holds_back_an_unfinished_line() {
+    let (_f, path) = page_fixture(b"one\ntwo\nthree\nfour\npartial");
+    let first = read_page(Some(&path), own_uid(), Some(0), Some(3)).unwrap();
+    assert_eq!(first.lines, ["one", "two", "three"]);
+    assert_eq!(first.cursor, 14);
+    assert!(first.more);
+    let second = read_page(Some(&path), own_uid(), Some(first.cursor), Some(3)).unwrap();
+    assert_eq!(second.lines, ["four"]);
+    assert_eq!(second.cursor, 19);
+    assert!(!second.more);
+    let none = read_page(Some(&path), own_uid(), Some(second.cursor), None).unwrap();
+    assert!(none.lines.is_empty());
+    assert_eq!(none.cursor, 19);
+    assert!(!none.reset);
+}
+
+#[test]
+fn a_cursor_past_the_end_reads_an_emptied_log_from_its_start() {
+    let (_f, path) = page_fixture(b"log truncated limit=1048576\nfresh\n");
+    let page = read_page(Some(&path), own_uid(), Some(4000), None).unwrap();
+    assert_eq!(page.lines, ["log truncated limit=1048576", "fresh"]);
+    assert!(page.reset);
+    assert_eq!(page.cursor, 34);
+}
+
+#[test]
+fn a_cursor_inside_a_line_starts_at_the_next_whole_line() {
+    let (_f, path) = page_fixture(b"one\ntwo\n");
+    let page = read_page(Some(&path), own_uid(), Some(1), None).unwrap();
+    assert_eq!(page.lines, ["two"]);
+    assert_eq!(page.cursor, 8);
+}
+
+#[test]
+fn a_long_line_is_cut_on_a_char_boundary() {
+    let mut text = "a".repeat(1023).into_bytes();
+    text.extend("é and more".as_bytes());
+    text.push(b'\n');
+    let (_f, path) = page_fixture(&text);
+    let page = read_page(Some(&path), own_uid(), None, None).unwrap();
+    assert_eq!(page.lines, [format!("{}…", "a".repeat(1023))]);
+    let bad = page_fixture(b"\xff\xfe ok\n");
+    assert_eq!(
+        read_page(Some(&bad.1), own_uid(), None, None)
+            .unwrap()
+            .lines,
+        ["\u{fffd}\u{fffd} ok"]
+    );
+}
+
+#[test]
+fn a_page_limit_outside_one_to_two_hundred_is_refused() {
+    let (_f, path) = page_fixture(b"one\n");
+    for limit in [0, 201] {
+        assert_eq!(
+            read_page(Some(&path), own_uid(), None, Some(limit)),
+            Err(PAGE_LIMIT.to_string())
+        );
+    }
+    assert_eq!(
+        read_page(Some(&path), own_uid(), None, Some(200))
+            .unwrap()
+            .lines,
+        ["one"]
+    );
+}
+
+#[test]
+fn a_linked_missing_or_foreign_log_is_not_read() {
+    let (f, path) = page_fixture(b"one\n");
+    let link = f.0.join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(
+        read_page(Some(&link), own_uid(), None, None),
+        Err(UNREADABLE.to_string())
+    );
+    assert_eq!(
+        read_page(Some(&f.0.join("missing")), own_uid(), None, None),
+        Err(UNREADABLE.to_string())
+    );
+    assert_eq!(
+        read_page(Some(&path), own_uid().wrapping_add(1), None, None),
+        Err(UNREADABLE.to_string())
+    );
+    assert!(!f.0.join("missing").exists());
+    assert_eq!(
+        read_page(None, own_uid(), None, None),
+        Err(UNREADABLE.to_string())
+    );
+    assert_eq!(
+        read_page(None, own_uid(), None, Some(0)),
+        Err(PAGE_LIMIT.to_string())
+    );
+}

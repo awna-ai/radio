@@ -117,6 +117,9 @@ pub struct Server {
     host: String,
     link_dir: Option<PathBuf>,
     clients_dir: Option<PathBuf>,
+    log_path: Option<PathBuf>,
+    install_record: Option<PathBuf>,
+    started_at: f64,
     pending_send: Option<Waiting>,
     waiting_sends: Arc<AtomicUsize>,
     pending_message: Option<WaitingMessage>,
@@ -266,6 +269,9 @@ impl Server {
             host,
             link_dir: None,
             clients_dir: None,
+            log_path: None,
+            install_record: None,
+            started_at: now().unwrap_or(0.0),
             pending_send: None,
             waiting_sends: Arc::new(AtomicUsize::new(0)),
             pending_message: None,
@@ -311,6 +317,13 @@ impl Server {
     /// Sets the folder containing installed apps' client records.
     pub fn with_clients_dir(mut self, dir: PathBuf) -> Self {
         self.clients_dir = Some(dir);
+        self
+    }
+
+    /// Sets Radio's log and install record, which `log_read` and `about` read.
+    pub fn with_state_files(mut self, log: PathBuf, install_record: PathBuf) -> Self {
+        self.log_path = Some(log);
+        self.install_record = Some(install_record);
         self
     }
 
@@ -796,6 +809,39 @@ impl Server {
                 });
                 response.majors = Some(SUPPORTED_MAJORS.to_vec());
                 response.ops = Some(OPS.iter().map(|op| (*op).into()).collect());
+            }
+            Request::About {} => {
+                let (installed, apps) = crate::install::recorded_installation(
+                    self.install_record.as_deref(),
+                    self.clients_dir.as_deref(),
+                    self.own_uid,
+                );
+                let (installed_by, installed_version) = installed.unzip();
+                response.about = Some(radio_client::About {
+                    state: if self.stopping.load(Ordering::SeqCst) {
+                        "stopping"
+                    } else {
+                        "running"
+                    }
+                    .into(),
+                    started_at: self.started_at,
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    protocol: Protocol {
+                        major: PROTOCOL_MAJOR,
+                        minor: PROTOCOL_MINOR,
+                    },
+                    installed_by,
+                    installed_version,
+                    apps,
+                });
+            }
+            Request::LogRead { after, limit } => {
+                response.log = Some(crate::log::read_page(
+                    self.log_path.as_deref(),
+                    self.own_uid,
+                    after,
+                    limit,
+                )?);
             }
             request @ (Request::Join { .. }
             | Request::ComputerRemove { .. }

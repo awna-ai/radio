@@ -1,0 +1,16 @@
+{
+  "request": {"v": 1, "op": "about"},
+  "response": {
+    "ok": true,
+    "about": {
+      "state": "running",
+      "started_at": "<time>",
+      "version": "<string>",
+      "protocol": {"major": 1, "minor": 36},
+      "installed_by": null,
+      "installed_version": null,
+      "apps": []
+    }
+  },
+  "exact": false
+}

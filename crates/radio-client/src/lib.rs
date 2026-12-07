@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 35;
+pub const PROTOCOL_MINOR: u32 = 36;
 
-/// The ops major 1, minor 35 serves, in this order.
+/// The ops major 1, minor 36 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -79,6 +79,8 @@ pub const OPS: &[&str] = &[
     "outbox_list",
     "outbox_approve",
     "outbox_decline",
+    "about",
+    "log_read",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -495,6 +497,16 @@ pub enum Request {
     },
     /// Drops a held write; it never leaves.
     OutboxDecline { id: String },
+    /// Names this Radio's state, start time, version, installer and the apps using it (protocol minor 36).
+    About {},
+    /// Reads whole lines of Radio's log after a cursor, newest last (protocol minor 36).
+    /// With no `after`, the last `limit` lines; `limit` is 1 to 200 and defaults to 100.
+    LogRead {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
 }
 
 /// A member identified by a kind and a name.
@@ -538,6 +550,50 @@ pub struct ResultAuthor {
     pub name: String,
     /// A network id, or `local` for a room on this computer only.
     pub network: String,
+}
+
+/// This Radio's state and installation, answered by about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct About {
+    /// `running`, or `stopping` once the daemon has begun to stop.
+    pub state: String,
+    /// When this daemon started, in seconds since the Unix epoch.
+    pub started_at: f64,
+    /// The running daemon's version.
+    pub version: String,
+    /// The protocol the running daemon serves.
+    pub protocol: Protocol,
+    /// The app that installed Radio, or null when there is no readable install record.
+    pub installed_by: Option<String>,
+    /// The installed version the record names, or null when there is no readable install record.
+    pub installed_version: Option<String>,
+    /// The apps using Radio, by app name; at most 64.
+    pub apps: Vec<AppUse>,
+}
+
+/// One app using Radio, as its install recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppUse {
+    /// The app's registered name.
+    pub app: String,
+    /// The app's version when it last installed Radio.
+    pub app_version: String,
+}
+
+/// A page of Radio's log, answered by log_read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogPage {
+    /// Whole lines without their newlines, oldest first; each is cut to 1,024 bytes with `…`.
+    pub lines: Vec<String>,
+    /// The byte offset to pass as `after` for the next page.
+    pub cursor: u64,
+    /// True when whole lines remain after this page.
+    pub more: bool,
+    /// True when `after` was past the log's end, so the log was emptied and read from its start.
+    pub reset: bool,
 }
 
 /// The protocol major and minor announced by the daemon.
@@ -600,6 +656,12 @@ pub struct Response {
     /// True when outbox_decline dropped the held write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<bool>,
+    /// This Radio's state and installation; answered by about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
+    /// A page of Radio's log; answered by log_read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<LogPage>,
     /// Whether a status line, join code or link address was there and is now gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
@@ -1089,12 +1151,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1127,7 +1189,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(
             &OPS[62..],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1201,7 +1263,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1238,7 +1300,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1266,7 +1328,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 35);
+        assert_eq!(PROTOCOL_MINOR, 36);
         assert_eq!(
             &OPS[20..23],
             &[

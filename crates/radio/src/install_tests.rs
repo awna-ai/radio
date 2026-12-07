@@ -2849,3 +2849,49 @@ fn a_failed_disabled_query_installs_as_before() {
             .contains("private manager output")
     );
 }
+
+#[test]
+fn about_reads_the_installer_and_the_apps_and_skips_unsafe_files() {
+    let dir = std::env::temp_dir().join(format!(
+        "radio-about-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let clients = dir.join("clients");
+    fs::create_dir_all(&clients).unwrap();
+    let record = dir.join("install.json");
+    assert_eq!(
+        recorded_installation(Some(&record), Some(&clients), uid()),
+        (None, vec![])
+    );
+    fs::write(
+        &record,
+        r#"{"version":"0.4.0","sha256":"00","path":"/x","installed_by":"wren-notes","at":1,"previous":null}"#,
+    )
+    .unwrap();
+    let client = |app: &str, version: &str| {
+        format!(r#"{{"app":"{app}","app_version":"{version}","majors":[1],"handler":"/h","at":1}}"#)
+    };
+    fs::write(clients.join("zinnia.json"), client("zinnia", "2.0")).unwrap();
+    fs::write(clients.join("aster.json"), client("aster", "1.1")).unwrap();
+    fs::write(clients.join("damaged.json"), "{").unwrap();
+    fs::write(clients.join("other.json"), client("aster", "1.1")).unwrap();
+    fs::write(dir.join("linked.json"), client("linked", "1.0")).unwrap();
+    std::os::unix::fs::symlink(dir.join("linked.json"), clients.join("linked.json")).unwrap();
+    let (installed, apps) = recorded_installation(Some(&record), Some(&clients), uid());
+    assert_eq!(installed, Some(("wren-notes".into(), "0.4.0".into())));
+    let names: Vec<_> = apps
+        .iter()
+        .map(|a| format!("{} {}", a.app, a.app_version))
+        .collect();
+    assert_eq!(names, ["aster 1.1", "zinnia 2.0"]);
+    assert_eq!(
+        recorded_installation(Some(&record), Some(&clients), uid().wrapping_add(1)),
+        (None, vec![])
+    );
+    assert_eq!(recorded_installation(None, None, uid()), (None, vec![]));
+    fs::remove_dir_all(&dir).unwrap();
+}
