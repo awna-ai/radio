@@ -1417,8 +1417,9 @@ impl Installer<'_> {
 
     /// Restarts the loaded daemon through its service manager and returns the version that answers.
     ///
-    /// It refuses when Radio is not loaded, waits for a running install, and with a known process id
-    /// waits for another process to answer, so the stopping daemon's answer is never taken.
+    /// It refuses when Radio is not loaded and waits for a running install. When the old process id is
+    /// known, a restart counts only once the manager names another known id both before and after
+    /// `hello` answers, so the stopping daemon's answer is never taken.
     pub fn restart_service(&self) -> Result<String, Failure> {
         let (command_failed, no_session) = self.session_phrases();
         if !self
@@ -1428,26 +1429,30 @@ impl Installer<'_> {
         {
             return Err(Failure::new(3, no_session));
         }
-        let before = match self.manager.state(LABEL) {
-            Ok(awna_launch::State::NotLoaded) => {
-                return Err(Failure::new(1, "Radio is not installed"));
-            }
-            Ok(awna_launch::State::Running { pid }) => pid,
-            Ok(awna_launch::State::Idle) => None,
-            Err(_) => return Err(Failure::new(1, command_failed)),
+        // Read before the lock, so a computer without Radio gets no state folder, and again under it,
+        // since an install or uninstall the lock waited for may have replaced the daemon.
+        let loaded = || match self.manager.state(LABEL) {
+            Ok(awna_launch::State::NotLoaded) => Err(Failure::new(1, "Radio is not installed")),
+            Ok(awna_launch::State::Running { pid }) => Ok(pid),
+            Ok(awna_launch::State::Idle) => Ok(None),
+            Err(_) => Err(Failure::new(1, command_failed)),
         };
+        loaded()?;
         let _lock = lock(&self.paths, self.timing)?;
+        let before = loaded()?;
+        let new_pid = || match self.manager.state(LABEL) {
+            Ok(awna_launch::State::Running { pid: Some(pid) }) if Some(pid) != before => Some(pid),
+            _ => None,
+        };
         if !matches!(self.manager.restart(LABEL), Ok(true)) {
             return Err(Failure::new(1, RESTART_FAILED));
         }
         let start = Instant::now();
         loop {
-            if let Some(version) = self.probe.hello(&self.paths.socket)
-                && (before.is_none()
-                    || matches!(
-                        self.manager.state(LABEL),
-                        Ok(awna_launch::State::Running { pid }) if pid != before
-                    ))
+            let pid = if before.is_some() { new_pid() } else { None };
+            if (before.is_none() || pid.is_some())
+                && let Some(version) = self.probe.hello(&self.paths.socket)
+                && (before.is_none() || new_pid() == pid)
             {
                 return Ok(version);
             }

@@ -46,6 +46,9 @@ struct State {
     stuck: bool,
     failed_kickstart: bool,
     pid_after_restart: Option<u32>,
+    unknown_pid_after_restart: bool,
+    unload_on_second_state: bool,
+    state_reads: usize,
 }
 
 #[derive(Clone, Default)]
@@ -97,7 +100,11 @@ impl Manager for Fake {
     }
     fn state(&self, label: &str) -> Result<ServiceState, ManagerError> {
         self.record(&["state", label]);
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.state_reads += 1;
+        if state.unload_on_second_state && state.state_reads == 2 {
+            state.loaded = None;
+        }
         if let Some(result) = &state.service_state {
             return result.clone();
         }
@@ -130,6 +137,9 @@ impl Manager for Fake {
         state.quiet_until_kickstart = false;
         if let Some(pid) = state.pid_after_restart {
             state.service_state = Some(Ok(ServiceState::Running { pid: Some(pid) }));
+        }
+        if state.unknown_pid_after_restart {
+            state.service_state = Some(Ok(ServiceState::Running { pid: None }));
         }
         Ok(state.loaded.is_some() && !state.failed_kickstart)
     }
@@ -2989,7 +2999,7 @@ fn a_restart_restarts_the_loaded_daemon_and_waits_for_its_answer() {
     assert_eq!(f.installer("9.9.9").restart_service().unwrap(), "1.2.3");
     assert_eq!(
         f.calls(),
-        restart_calls(&["session_ok", "state", "restart"])
+        restart_calls(&["session_ok", "state", "state", "restart"])
     );
 }
 
@@ -3006,7 +3016,7 @@ fn a_restart_waits_for_a_new_process() {
     assert_eq!(f.installer("1.2.3").restart_service().unwrap(), "1.2.3");
     assert_eq!(
         f.calls(),
-        restart_calls(&["session_ok", "state", "restart", "state"])
+        restart_calls(&["session_ok", "state", "state", "restart", "state", "state"])
     );
     f.clear_calls();
     f.fake.state.lock().unwrap().pid_after_restart = Some(8);
@@ -3017,6 +3027,29 @@ fn a_restart_waits_for_a_new_process() {
         (1, "Radio could not be restarted")
     );
     assert!(start.elapsed() >= f.hello_wait);
+    f.fake.state.lock().unwrap().service_state = Some(Ok(ServiceState::Running { pid: Some(7) }));
+    f.fake.state.lock().unwrap().pid_after_restart = None;
+    f.fake.state.lock().unwrap().unknown_pid_after_restart = true;
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(failure.message, "Radio could not be restarted");
+}
+
+#[test]
+fn a_restart_rereads_the_service_under_the_lock() {
+    let f = Fixture::new();
+    f.install("1.2.3", "kiteapp");
+    f.clear_calls();
+    {
+        let mut state = f.fake.state.lock().unwrap();
+        state.unload_on_second_state = true;
+        state.state_reads = 0;
+    }
+    let failure = f.installer("1.2.3").restart_service().unwrap_err();
+    assert_eq!(
+        (failure.code, failure.message.as_str()),
+        (1, "Radio is not installed")
+    );
+    assert_eq!(f.calls(), restart_calls(&["session_ok", "state", "state"]));
 }
 
 #[test]
@@ -3081,7 +3114,7 @@ fn a_failed_or_silent_restart_says_so() {
         );
         assert_eq!(
             f.calls(),
-            restart_calls(&["session_ok", "state", "restart"])
+            restart_calls(&["session_ok", "state", "state", "restart"])
         );
     }
 }

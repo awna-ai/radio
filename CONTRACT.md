@@ -487,8 +487,9 @@ A join code is one line: `rj1.<fleet id>.<inviter id>.<secret>.<hints>`, where t
 A computer's record is signed by that computer's own key and carries its name, its link id, its roles, the addresses it can be reached at and one section per app (at most 8). Radio checks the signature and the version of every record it receives and carries the sections without reading them, so an app's section is for that app on the other computers to parse. Sections are not secret: peers that take sectioned records hold them; a shared computer's personal links refuse those records.
 
 Every read goes through the socket: the daemon is the only process that opens its rooms store. The
-exact field names and types of each op are `radio-client`'s types. A host that forwards another program's
-JSON can use `radio_client::call_json`, which parses it into those types first and sends nothing they refuse. `contract/v1/` holds a fixture per
+exact field names and types of each op are `radio-client`'s types. A host that forwards
+another program's JSON can use `radio_client::call_json`, which parses it into those types first and sends
+nothing they refuse. `contract/v1/` holds a fixture per
 op but the three file ops (`send`, `delivery_folder_set`, `delivery_folder_clear`),
 whose requests `crates/radio-client/tests/contract.rs` round-trips instead; the fixtures are
 replayed against a real daemon and through `radio-client`'s types, so a minor that would break an
