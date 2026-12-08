@@ -1,3 +1,5 @@
+// @vitest-environment node
+// It reads the manifest from disk, which needs a file URL; the browser stand-in gives none.
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
