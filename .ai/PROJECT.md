@@ -170,11 +170,11 @@ gitleaks, `cargo fmt`, `cargo clippy` and `cargo test`, for the workspace and fo
 Rust 1.99.0 or later, edition 2024 (the repo's `rust-toolchain.toml` picks the version), and a C++ compiler (the fuzz crate's `libfuzzer-sys` builds libFuzzer);
 shellcheck and gitleaks are skipped when missing. It also installs the screen package from its lock
 file (`pnpm --dir ui install --frozen-lockfile`) and runs its tests (`pnpm --dir ui test`), which
-needs pnpm 11 or later, Node, and the npm registry unless pnpm's store already holds every locked
-package; the two steps are skipped when pnpm is missing or older, and fail when Node is missing. `RADIO_STRICT=1` makes
+needs pnpm 11 or later, Node and the npm registry (pnpm checks each locked package's release date
+there); the two steps are skipped when pnpm is missing or older than 11. `RADIO_STRICT=1` makes
 every tool and the term list required, and is how the maintainers run it before a land.
 On a host that is not a Mac, a run (not `--list`) exits 75 with one line before any step only when
-`RADIO_STRICT=1` and shellcheck, gitleaks, cargo, pnpm or the term list is missing. Exit 75 means the host
+`RADIO_STRICT=1` and shellcheck, gitleaks, cargo, pnpm 11 or later, or the term list is missing. Exit 75 means the host
 cannot run the gate, so a remote gate tries a Mac.
 
 `bash scripts/ci-local.sh --tier touched` checks only what a change can break: the crates it touches

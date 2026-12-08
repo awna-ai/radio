@@ -30,6 +30,16 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# The major version pnpm reports, or nothing when it reports no plain version or fails.
+pnpm_major() {
+    local version
+    version=$(pnpm --version 2> /dev/null) || return 0
+    version=${version%%.*}
+    if [[ "$version" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$version"
+    fi
+}
+
 # Exit 75 means this host cannot run the gate, so a remote gate moves on to a Mac.
 # --list runs nothing, so it lists as before.
 if [ "$listing" -eq 0 ]; then
@@ -43,6 +53,12 @@ if [ "$listing" -eq 0 ]; then
                     break
                 fi
             done
+            if [ -z "$reason" ]; then
+                major=$(pnpm_major)
+                if [ -z "$major" ] || [ "$major" -lt 11 ]; then
+                    reason='pnpm 11 or later is missing (RADIO_STRICT=1)'
+                fi
+            fi
             if [ -z "$reason" ]; then
                 # This is the path term-check.sh reads.
                 terms=${RADIO_TERMS_FILE:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/radio-dev/terms.txt}
@@ -305,18 +321,17 @@ else
 fi
 
 # The screen package, installed from its own lock file, so a dependency change it does not record fails here.
-# Only pnpm 11 or later installs it: ui/pnpm-workspace.yaml's settings, which refuse unreviewed build
-# scripts and too-new releases, are read by those versions.
+# Only pnpm 11 or later installs it: the settings in ui/pnpm-workspace.yaml, which refuse unreviewed build
+# scripts and too-new releases, are fully enforced from that version.
 if [ "$ui" -eq 1 ]; then
     if ! command -v pnpm > /dev/null 2>&1; then
         missing pnpm 'the screen package tests'
     else
-        pnpm_major=11
+        ui_pnpm_major=11
         if [ "$listing" -eq 0 ]; then
-            pnpm_major=$(pnpm --version 2> /dev/null) || pnpm_major=''
-            pnpm_major=${pnpm_major%%.*}
+            ui_pnpm_major=$(pnpm_major)
         fi
-        if [[ "$pnpm_major" =~ ^[0-9]+$ ]] && [ "$pnpm_major" -ge 11 ]; then
+        if [[ "$ui_pnpm_major" =~ ^[0-9]+$ ]] && [ "$ui_pnpm_major" -ge 11 ]; then
             run pnpm --dir ui install --frozen-lockfile
             run pnpm --dir ui test
         else

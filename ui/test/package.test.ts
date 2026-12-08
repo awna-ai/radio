@@ -17,6 +17,8 @@ describe('the package an app installs', () => {
   it('brings in nothing but vue, which the app already has', () => {
     expect(manifest.dependencies).toBeUndefined()
     expect(manifest.optionalDependencies).toBeUndefined()
+    expect(manifest.bundleDependencies).toBeUndefined()
+    expect(manifest.bundledDependencies).toBeUndefined()
     expect(manifest.peerDependencies).toEqual({ vue: '^3.5.0' })
   })
 })

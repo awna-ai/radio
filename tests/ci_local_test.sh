@@ -53,6 +53,8 @@ done
 cat > "$tmp/bin/pnpm" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then
+    printf '%s\n' --version >> "$STUB_ROOT/calls/pnpm-version"
+    [ "${STUB_PNPM_VERSION:-}" != fail ] || exit 1
     printf '%s\n' "${STUB_PNPM_VERSION:-11.1.1}"
     exit 0
 fi
@@ -221,7 +223,9 @@ lacks docs "$ui_test"
 reset
 mkdir -p "$repo/ui/src"
 printf 'x\n' > "$repo/ui/src/touched.ts"
+: > "$tmp/calls/pnpm-version"
 list --tier touched --list || fail "ui: exit $?"
+[ ! -s "$tmp/calls/pnpm-version" ] || fail 'ui --list: asked pnpm its version'
 always ui
 has ui "$ui_install"
 has ui "$ui_test"
@@ -308,14 +312,19 @@ grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server fe
     > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
 
 # The screen package is installed only by pnpm 11 or later, which reads its install settings.
-# Built here, so the fixture's own copy of this file never holds the term.
-printf '%s%s\n' quux word > "$tmp/ui-terms.txt"
+# The term check scans the fixture, which holds this file and the other cases' term, so these runs
+# use a term of their own, built here so that no file ever holds it whole.
+printf '%s%s\n' zqx vbn > "$tmp/ui-terms.txt"
+mkdir "$tmp/darwin"
+printf '#!/bin/sh\necho Darwin\n' > "$tmp/darwin/uname"
+chmod 755 "$tmp/darwin/uname"
 ui_run() {
     reset
     mkdir -p "$repo/ui"
     printf 'x\n' > "$repo/ui/touched.ts"
     : > "$tmp/calls/pnpm"
-    (cd "$repo" && PATH="${3:-$PATH}" STUB_CHECKS=pass STUB_PNPM_VERSION="$1" RADIO_STRICT="$2" \
+    : > "$tmp/calls/pnpm-version"
+    (cd "$repo" && PATH="${3:-$tmp/darwin:$PATH}" STUB_CHECKS=pass STUB_PNPM_VERSION="$1" RADIO_STRICT="$2" \
         RADIO_TERMS_FILE="$tmp/ui-terms.txt" RADIO_CI_BASE=HEAD "$BASH" scripts/ci-local.sh --tier touched \
         > "$tmp/out" 2> "$tmp/err")
     status=$?
@@ -339,7 +348,8 @@ ui_run 11.1.1 1
 [ "$status" -eq 0 ] || fail "pnpm 11: exit $status, want 0"
 grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
 grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
-for old in 10.28.0 9.15.9 'not a version'; do
+[ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail 'pnpm 11: did not ask its version once'
+for old in 10.28.0 9.15.9 'not a version' fail; do
     ui_run "$old" 1
     [ "$status" -eq 1 ] || fail "strict pnpm '$old': exit $status, want 1"
     grep -F -q 'pnpm 11 or later is missing (RADIO_STRICT=1)' "$tmp/err" || fail "strict pnpm '$old': no reason"
@@ -559,6 +569,18 @@ for tool in shellcheck gitleaks cargo pnpm; do
     STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
     cannot_run "$tool missing" "$tool is missing (RADIO_STRICT=1)"
 done
+
+for version in 10.28.0 fail; do
+    reset
+    printf 'x\n' > "$repo/NOTES.md"
+    only
+    STUB_PNPM_VERSION="$version" STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
+    cannot_run "pnpm $version" 'pnpm 11 or later is missing (RADIO_STRICT=1)'
+done
+reset
+only
+STUB_PNPM_VERSION=10.28.0 STUB_UNAME=Linux RADIO_STRICT='' gate
+shellcheck_ran 'Linux full, pnpm 10'
 
 # A host that is not a Mac exits 75 before the touched tier reads its base.
 reset
