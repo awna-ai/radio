@@ -924,10 +924,12 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   today. Every dependency is a development one, pinned exactly (`@vitejs/plugin-vue` 6.0.9,
   `@vue/test-utils` 2.5.1, `happy-dom` 20.14.5, `vite` 8.3.1, `vitest` 5.0.2, `vue` 3.5.43). The
   lock file holds 114 packages, every one from the npm registry with an integrity hash; 83 of them
-  install on an Apple-silicon Mac. The registry marks one, `fsevents` 2.3.3 (an optional macOS dependency of
-  `vite`), as having an install script, but its published `package.json` has none, and pnpm built
-  nothing (npm, read 2026-12-07). The package's own tests (`ui/test/package.test.ts`) allow it no
-  script but `test`, ship only `src/`, and give it no dependency but its peer, `vue`, so an app
+  install on an Apple-silicon Mac. The registry's manifest for one, `fsevents` 2.3.3 (an optional macOS
+  dependency of `vite`), lists an install script that npm inferred at publish (`node-gyp rebuild`),
+  but the tarball's own `package.json` has none and it ships no `binding.gyp`, and pnpm built nothing
+  (npm, read 2026-12-07 and 2026-12-08). The package's own tests (`ui/test/package.test.ts`) allow it no
+  script but `test`, ship only `src/`, give it no dependency but its peer, `vue`, and let it name no package manager (pnpm could
+  otherwise switch to another version for it), so an app
   that installs it runs no install script from this repo.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.

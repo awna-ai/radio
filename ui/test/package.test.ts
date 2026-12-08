@@ -23,4 +23,9 @@ describe('the package an app installs', () => {
     expect(manifest.bundledDependencies).toBeUndefined()
     expect(manifest.peerDependencies).toEqual({ vue: '^3.5.0' })
   })
+
+  it('names no package manager, so the gate installs it with the pnpm whose version it checked', () => {
+    expect(manifest.packageManager).toBeUndefined()
+    expect(manifest.devEngines).toBeUndefined()
+  })
 })
