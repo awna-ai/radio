@@ -338,10 +338,19 @@ ln -s "$BASH" "$tmp/nopnpm/bash"
 # A Mac, on every host: elsewhere a strict run without pnpm exits 75 before any step.
 printf '#!/bin/sh\necho Darwin\n' > "$tmp/nopnpm/uname"
 chmod 755 "$tmp/nopnpm/uname"
-ui_run 11.1.1 1 "$tmp/nopnpm:/usr/bin:/bin"
+# The system's tools, but never a pnpm it may hold.
+for dir in /usr/bin /bin; do
+    for path in "$dir"/*; do
+        name=${path##*/}
+        [ "$name" != pnpm ] && [ ! -e "$tmp/nopnpm/$name" ] && [ ! -L "$tmp/nopnpm/$name" ] \
+            && ln -s "$path" "$tmp/nopnpm/$name"
+    done
+done
+PATH="$tmp/nopnpm" command -v pnpm > /dev/null 2>&1 && fail 'nopnpm: a pnpm is on the stand-in PATH'
+ui_run 11.1.1 1 "$tmp/nopnpm"
 [ "$status" -eq 1 ] || fail "strict no pnpm: exit $status, want 1"
 grep -F -q 'pnpm is missing (RADIO_STRICT=1)' "$tmp/err" || fail 'strict no pnpm: no reason'
-ui_run 11.1.1 '' "$tmp/nopnpm:/usr/bin:/bin"
+ui_run 11.1.1 '' "$tmp/nopnpm"
 [ "$status" -eq 0 ] || fail "no pnpm: exit $status, want 0"
 grep -F -q 'pnpm is missing, skipping the screen package tests' "$tmp/out" || fail 'no pnpm: no skip'
 ui_run 11.1.1 1

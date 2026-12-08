@@ -11,6 +11,13 @@ describe('the package an app installs', () => {
     expect(Object.keys(manifest.scripts)).toEqual(['test'])
   })
 
+  it('keeps the install settings that refuse build scripts and too-new releases', () => {
+    const settings = readFileSync(new URL('../pnpm-workspace.yaml', import.meta.url), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '' && !line.startsWith('#'))
+    expect(settings).toEqual(['minimumReleaseAge: 1440', 'strictDepBuilds: true', 'allowBuilds: {}'])
+  })
+
   it('ships only its sources', () => {
     expect(manifest.files).toEqual(['src'])
     expect(manifest.exports).toEqual({ '.': './src/index.ts', './package.json': './package.json' })
