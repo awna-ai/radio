@@ -10,7 +10,8 @@ term_title=Bramble'wick'
 term_lower=bramble'wick'
 term_upper=BRAMBLE'WICK'
 phrase='lane ''Q'
-printf '# invented terms\n\n%s\n%s\n' "$term_title" "$phrase" > "$terms"
+term_edge=Quilla'sha'
+printf '# invented terms\n\n%s\n%s\n%s\n' "$term_title" "$phrase" "$term_edge" > "$terms"
 failed=0
 
 new_case() {
@@ -442,11 +443,36 @@ sha256_body="${joined}$(printf '%*s' "$((43 - ${#joined}))" '' | tr ' ' A)"
 [ "${#sha256_body}" -eq 43 ] || { echo 'term_check_test: bad sha256 fixture length'; exit 1; }
 printf '    resolution: {integrity: sha256-%s=}\n' "$sha256_body" > pnpm-lock.yaml
 commit_file pnpm-lock.yaml
-expect integrity-sha256-camel 0 'term-check: clean (1 files, 1 commits)'
+expect integrity-sha256-not-skipped 1 'term-check: pnpm-lock.yaml:1 names a private term'
 
 new_case 60
 printf '    resolution: {integrity: sha512-%s==}\n' "$integrity_body" > "$tmp/message.txt"
 expect message-integrity-camel 0 'term-check: the message is clean' --message "$tmp/message.txt"
+
+new_case 61
+printf 'see %s512-%s==\n' "$term_edge" "$(printf '%86s' '' | tr ' ' A)" > notes.txt
+commit_file notes.txt
+expect integrity-left-edge 1 'term-check: notes.txt:1 names a private term'
+
+new_case 62
+printf '    resolution: {integrity: sha512-%s==}\n' "${integrity_body%?}" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-85 1 'term-check: pnpm-lock.yaml:1 names a private term'
+
+new_case 63
+printf '    resolution: {integrity: sha512-%sA==}\n' "$integrity_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-87 1 'term-check: pnpm-lock.yaml:1 names a private term'
+
+new_case 64
+printf '    resolution: {integrity: sha512-%s==\n' "$integrity_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-end-of-line 0 'term-check: clean (1 files, 1 commits)'
+
+new_case 65
+printf 'x sha512-%s==\n' "$integrity_body" > notes.txt
+commit_file notes.txt
+expect integrity-after-space 0 'term-check: clean (1 files, 1 commits)'
 
 if [ "$failed" -ne 0 ]; then
     exit 1
