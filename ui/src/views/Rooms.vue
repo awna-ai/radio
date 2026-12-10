@@ -9,7 +9,7 @@ import Composer from './Composer.vue'
 defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh } = useRooms(radioTransport.useBackend(), () => words.person)
+const { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, sent } = useRooms(radioTransport.useBackend(), () => words.person)
 </script>
 
 <template>
@@ -37,7 +37,7 @@ const { drafts, listed, openRoom, messages, status, loading, error, conversation
     <div class="col-12 col-lg-8">
       <Conversation v-if="openRoom" :room="openRoom" :messages="messages" :status="status" :now="now">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
-        <Composer :key="openRoom.id" :room="openRoom.id" :model-value="drafts.get(openRoom.id) ?? ''" @update:model-value="drafts.set(openRoom.id, $event)" @sent="refresh" />
+        <Composer :key="openRoom.id" :room="openRoom.id" :model-value="drafts.get(openRoom.id) ?? ''" @update:model-value="drafts.set(openRoom.id, $event)" @sent="(event) => sent(event.room, event.body)" />
       </Conversation>
     </div>
   </div>

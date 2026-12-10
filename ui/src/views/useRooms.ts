@@ -78,6 +78,10 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     })
     return conversationChain
   }
+  function sent(room: string, body: string): void {
+    if (drafts.value.get(room) === body) drafts.value.delete(room)
+    if (room === selected.value) void refresh()
+  }
   function select(room: string): Promise<void> {
     if (room === selected.value) return Promise.resolve()
     generation++
@@ -150,5 +154,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh }
+  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, sent }
 }

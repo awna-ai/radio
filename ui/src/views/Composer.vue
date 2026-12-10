@@ -4,8 +4,8 @@ import { IconSend } from '@tabler/icons-vue'
 import { postAsPerson } from '../rooms'
 import { radioTransport, RadioError } from '../transport'
 import { useRadioWords } from '../words'
-const props = defineProps<{ room: string; modelValue: string }>()
-const emit = defineEmits<{ sent: []; 'update:modelValue': [value: string] }>()
+const props = defineProps<{ room: string; modelValue: string; onSent: (event: { room: string; body: string }) => void }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const transport = radioTransport.useBackend()
 const words = useRadioWords()
 const id = useId()
@@ -19,10 +19,10 @@ async function send(): Promise<void> {
   if (disabled.value) return
   sending.value = true
   const body = text.value
+  const room = props.room
   try {
-    await postAsPerson(transport, props.room, words.person, body)
-    text.value = ''
-    emit('sent')
+    await postAsPerson(transport, room, words.person, body)
+    props.onSent({ room, body })
   } catch (reason) {
     error.value = reason instanceof RadioError && reason.kind === 'unreachable'
       ? "Radio isn't reachable, so nothing was sent."

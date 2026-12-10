@@ -116,6 +116,42 @@ it('sends the exact text as the person clears it and reads immediately', async (
   await textarea(w).trigger('keydown', { key: 'Enter', metaKey: true }); await flushPromises()
   expect(fake.calls.filter(c => c.op === 'post')).toHaveLength(3)
 })
+it('clears a sent draft after switching rooms while the post is pending', async () => {
+  let finish!: (answer: unknown) => void
+  const fake = fakeRooms()
+  const w = screen({ call: (op, request) => op === 'post' ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) })
+  await flushPromises(); await textarea(w).setValue('Hi'); await button(w, 'Send').trigger('click')
+  await room(w, 'Room on test-host').trigger('click'); await flushPromises()
+  finish(fixture('04-post')); await flushPromises()
+  await room(w, 'Garden').trigger('click'); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('')
+})
+it('keeps a newer draft after returning to a room while the post is pending', async () => {
+  let finish!: (answer: unknown) => void
+  const fake = fakeRooms()
+  const w = screen({ call: (op, request) => op === 'post' ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) })
+  await flushPromises(); await textarea(w).setValue('Hi'); await button(w, 'Send').trigger('click')
+  const composer = textarea(w).element
+  await room(w, 'Room on test-host').trigger('click'); await flushPromises()
+  await room(w, 'Garden').trigger('click'); await flushPromises()
+  expect(textarea(w).element).not.toBe(composer)
+  expect(textarea(w).attributes('readonly')).toBeUndefined()
+  await textarea(w).setValue('Hi there')
+  finish(fixture('04-post')); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Hi there')
+})
+it('clears a sent draft after a failed list poll unmounts the composer', async () => {
+  let finish!: (answer: unknown) => void
+  let reachable = true
+  const fake = fakeRooms({ list_rooms: () => reachable ? fixture('08-list_rooms') : 'unreachable' })
+  const w = screen({ call: (op, request) => op === 'post' ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) })
+  await flushPromises(); await textarea(w).setValue('Hi'); await button(w, 'Send').trigger('click')
+  reachable = false; await tick()
+  expect(w.get('.alert-warning').text()).toContain("Radio isn't running")
+  finish(fixture('04-post')); await flushPromises()
+  reachable = true; await tick()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('')
+})
 it.each([false, true])('keeps the draft without posting on Enter with shiftKey %s', async shiftKey => {
   const fake = fakeRooms(); const w = screen(fake); await flushPromises()
   await textarea(w).setValue('Hi')
