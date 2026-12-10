@@ -920,17 +920,19 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 - The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
   `--frozen-lockfile`, and only with pnpm 11 or later (an older pnpm counts as missing). Its
   install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a newly published version
-  and fail the install when any dependency has a build script nobody reviewed; none is allowed
-  today. Every dependency is a development one, pinned exactly (`@vitejs/plugin-vue` 6.0.9,
-  `@vue/test-utils` 2.5.1, `happy-dom` 20.14.5, `vite` 8.3.1, `vitest` 5.0.2, `vue` 3.5.43). The
-  lock file holds 114 packages, every one from the npm registry with an integrity hash; 83 of them
-  install on an Apple-silicon Mac. The registry's manifest for one, `fsevents` 2.3.3 (an optional macOS
-  dependency of `vite`), lists an install script that npm inferred at publish (`node-gyp rebuild`),
-  but the tarball's own `package.json` has none and it ships no `binding.gyp`, and pnpm built nothing
-  (npm, read 2026-12-07 and 2026-12-08). The package's own tests (`ui/test/package.test.ts`) allow it no
-  script but `test`, ship only `src/`, give it no dependency but its peer, `vue`, and let it name no package manager (pnpm could
-  otherwise switch to another version for it), so an app
-  that installs it runs no install script from this repo.
+  and fail the install when any dependency has a build script nobody reviewed. Development
+  dependencies come from npm and git: the component kit (`tabler-vue`) and app glue (`awna-app-ui`)
+  come from codeload tarballs, each pinned by the lock to one commit. The component kit's `prepare`
+  build is the only build script allowed, and only at commit `41a17ee9396a343edf9ca4cf247a47f387edc4c3`;
+  the app glue is pinned to `d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7`. Changing either pin needs review.
+  The lock file holds 138 package entries (counted under `packages:`), two from git and 136 from
+  npm with integrity hashes. The registry's manifest for `fsevents` 2.3.3 (an optional macOS
+  dependency of `vite`) lists an install script that npm inferred at publish (`node-gyp rebuild`),
+  but the tarball's own `package.json` has none and it ships no `binding.gyp` (npm, read 2026-12-07
+  and 2026-12-08). The package's own tests (`ui/test/package.test.ts`) allow it no script but
+  `test`, ship only `src/`, give it no dependency but its four peers (`@tabler/icons-vue`,
+  `awna-app-ui`, `tabler-vue` and `vue`), and let it name no package manager (pnpm could otherwise
+  switch to another version for it). An app that installs it runs no install script from this repo.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
@@ -1191,3 +1193,4 @@ missing objects, and reads ref names.
 - 2026-12-07: `radio restart` restarts the launch agent or user unit through `awna-launch`, and `radio_client::call_json` lets a host forward JSON as a typed request; a boundary row for each.
 - 2026-12-07: the screen package `ui/` (D35) adds npm development dependencies with their own lock file, installed by the gate from that file unchanged; the supply-chain list says how its installs are held.
 - 2026-12-10: the term check skips only sha512 integrity strings with 86 base64 characters and `==` in its split pass, with no letter, digit or underscore at the left edge and no base64 character or `=` at the right edge, while keeping the raw pass; the shaped-text integrity gap is accepted.
+- 2026-12-10: the screen package's shell takes the component kit and the app glue from git, each locked to one commit; only the kit's build at its reviewed commit is allowed, and the package's tests permit only its four peers as dependencies. The header reads through the host's transport, validates answers and renders Radio's strings as text.

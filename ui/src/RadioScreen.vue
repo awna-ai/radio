@@ -1,0 +1,36 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import Header from './views/Header.vue'
+import { radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
+import { provideRadioWords, type RadioWords } from './words'
+import type { HeaderState, RadioTab } from './tabs'
+
+const props = defineProps<{ words: RadioWords }>()
+const tab = defineModel<RadioTab>('tab', { default: 'rooms' })
+provideRadioWords(reactive({
+  get deliberations() { return props.words.deliberations },
+  get deliberation() { return props.words.deliberation },
+  get thisComputer() { return props.words.thisComputer },
+}))
+const transport = radioTransport.useBackend()
+const state = ref<HeaderState>('checking')
+const about = ref<About | null>(null)
+const computers = ref<Computer[] | null>(null)
+
+onMounted(async () => {
+  const [aboutResult, computersResult] = await Promise.allSettled([readAbout(transport), readComputers(transport)])
+  if (aboutResult.status === 'fulfilled') {
+    about.value = aboutResult.value
+    state.value = about.value.state === 'running' ? 'running' : about.value.state === 'stopping' ? 'stopping' : 'unknown'
+  } else {
+    state.value = aboutResult.reason instanceof RadioError && aboutResult.reason.kind === 'unreachable'
+      ? 'not-running' : 'unknown'
+  }
+  if (computersResult.status === 'fulfilled') computers.value = computersResult.value
+})
+</script>
+
+<template>
+  <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" />
+  <section class="radio-view" :data-tab="tab" />
+</template>

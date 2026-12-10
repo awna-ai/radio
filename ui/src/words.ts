@@ -1,0 +1,22 @@
+import { inject, provide, type InjectionKey } from 'vue'
+
+/** The host's names for things the package does not name itself. */
+export interface RadioWords {
+  /** The tab's plural and singular names for deliberations. */
+  deliberations: string
+  deliberation: string
+  /** How the header names the computer it runs on. */
+  thisComputer: string
+}
+
+export const radioWordsKey: InjectionKey<RadioWords> = Symbol('radio-ui words')
+
+export function provideRadioWords(words: RadioWords): void {
+  provide(radioWordsKey, words)
+}
+
+export function useRadioWords(): RadioWords {
+  const words = inject(radioWordsKey, null)
+  if (words === null) throw new Error('radio-ui: no words were provided')
+  return words
+}
