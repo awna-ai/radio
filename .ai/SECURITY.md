@@ -943,7 +943,9 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   can still reach a local room when a same-user member, or a write as `human`, copies it there
   (CONTRACT § *Text from other networks*); the view renders it as text only. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
-  webview's `localStorage` (room ids and numbers only, at most 1,000).
+  webview's `localStorage` (room ids and numbers only, at most 1,000). Its New room form sends `create_room`
+  with only the room id and title the person typed, with no `author` (the person's room, never held) and no
+  `network`.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
@@ -1207,3 +1209,4 @@ missing objects, and reads ref names.
 - 2026-12-10: the term check skips only sha512 integrity strings with 86 base64 characters and `==` in its split pass, with no letter, digit or underscore at the left edge and no base64 character or `=` at the right edge, while keeping the raw pass; the shaped-text integrity gap is accepted.
 - 2026-12-10: the screen package's shell takes the component kit and the app glue from git, each locked to one commit; only the kit's build at its reviewed commit is allowed, and the package's tests permit only its four peers as dependencies. The header reads through the host's transport, validates answers and renders Radio's strings as text; the lock's two git commits are pinned by a test, and a gap row records the peers' names on the registry.
 - 2026-12-10: the screen's Rooms view lists local rooms, renders Radio's strings as text and posts only the person's typed text as `human` on Send; its seen map keeps only room ids and numbers in the webview's `localStorage`, at most 1,000. It identifies the person by the host's name, bounds each catch-up read to ten pages and trims answers to the requested counts. Text copied from another network into a local room can still appear, rendered as text only.
+- 2026-12-10: the screen's New room form opens a local room as the person: it sends only the typed id and title, with no author or network, and shows Radio's refusal as text.

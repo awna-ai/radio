@@ -28,6 +28,11 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   let generation = 0
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let started = 0
+  let running = false
+  let rerun = false
+  let pendingOpen: string | null = null
+  let pendingFrom = 0
   let loaded = false
   let conversationChain = Promise.resolve()
 
@@ -120,7 +125,19 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       }
     }))
   }
+  function opened(room: string): void {
+    if (stopped) return
+    pendingOpen = room
+    pendingFrom = started + 1
+    if (running) rerun = true
+    else {
+      clearTimeout(timer)
+      void cycle()
+    }
+  }
   async function cycle(): Promise<void> {
+    const number = ++started
+    running = true
     try {
       const list = await readRooms(transport)
       if (stopped) return
@@ -133,26 +150,34 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       for (const id of details.value.keys()) if (!ids.has(id)) details.value.delete(id)
       await readDetails(list)
       if (stopped) return
-      if (!selected.value || !ids.has(selected.value)) {
-        if (listed.value.length) await select(listed.value[0].id)
-        else {
-          generation++
-          selected.value = null
-          messages.value = []
-          status.value = []
-        }
-      } else await refresh()
+      if (pendingOpen !== null && number >= pendingFrom && ids.has(pendingOpen)) {
+        await select(pendingOpen)
+        pendingOpen = null
+      } else {
+        if (pendingOpen !== null && number >= pendingFrom) pendingOpen = null
+        if (!selected.value || !ids.has(selected.value)) {
+          if (listed.value.length) await select(listed.value[0].id)
+          else {
+            generation++
+            selected.value = null
+            messages.value = []
+            status.value = []
+          }
+        } else await refresh()
+      }
     } catch (reason) {
       if (!stopped) error.value = reason as RadioError
     } finally {
+      running = false
       if (!stopped) {
         loading.value = false
         now.value = Date.now() / 1000
-        timer = setTimeout(cycle, 5000)
+        timer = setTimeout(cycle, rerun ? 0 : 5000)
+        rerun = false
       }
     }
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, sent }
+  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, sent, opened }
 }

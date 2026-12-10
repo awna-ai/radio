@@ -22,14 +22,14 @@ export function fixture(name: string): Record<string, any> {
 }
 
 type Answer = Record<string, unknown> | 'unreachable'
-export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer)> = {}) {
+export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer | Promise<Answer>)> = {}) {
   const calls: { op: string; request: Record<string, unknown> | undefined }[] = []
   const transport: RadioTransport = {
     async call(op, request) {
       calls.push({ op, request })
       if (Object.hasOwn(overrides, op)) {
         const override = overrides[op]
-        const answer = typeof override === 'function' ? override(request) : override
+        const answer = await (typeof override === 'function' ? override(request) : override)
         if (answer === 'unreachable') throw new Error('unreachable')
         return structuredClone(answer)
       }

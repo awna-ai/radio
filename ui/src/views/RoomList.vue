@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { IconMessages, IconScale } from '@tabler/icons-vue'
+import { IconMessages, IconScale, IconMessagePlus } from '@tabler/icons-vue'
 import { TStatus } from 'tabler-vue'
 import type { ListedRoom } from './useRooms'
 import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
 defineProps<{ rooms: ListedRoom[]; selected: string | null; now: number }>()
-const emit = defineEmits<{ select: [id: string] }>()
+const emit = defineEmits<{ select: [id: string]; new: [] }>()
 const words = useRadioWords()
 </script>
 
 <template>
   <div class="card">
-    <div class="card-header"><h3 class="card-title">Rooms</h3></div>
+    <div class="card-header"><h3 class="card-title">Rooms</h3>
+      <div class="card-actions"><button type="button" class="btn btn-sm" @click="emit('new')"><IconMessagePlus class="icon me-1" />New room</button></div>
+    </div>
     <div class="list-group list-group-flush">
       <button v-for="room in rooms" :key="room.id" type="button" class="list-group-item list-group-item-action"
               :class="{ active: room.id === selected }" :aria-current="room.id === selected ? 'true' : undefined" @click="emit('select', room.id)">

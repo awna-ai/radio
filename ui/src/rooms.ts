@@ -78,3 +78,7 @@ export async function postAsPerson(transport: RadioTransport, room: string, pers
   const answer = await callRadio(transport, 'post', { room, author: { kind: 'human', name: person }, body })
   if (!integer(answer.seq)) unreadable('post')
 }
+
+export async function createRoom(transport: RadioTransport, room: string, title: string): Promise<void> {
+  await callRadio(transport, 'create_room', { room, title })
+}

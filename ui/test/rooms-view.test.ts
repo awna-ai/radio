@@ -16,8 +16,8 @@ function fakeRooms(overrides: Parameters<typeof fixtureTransport>[0] = {}) {
     ...overrides,
   })
 }
-function screen(fake: RadioTransport = fakeRooms(), props = {}) {
-  const wrapper = mount(RadioScreen, { props: { words, ...props }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+function screen(fake: RadioTransport = fakeRooms(), props = {}, attachTo?: HTMLElement) {
+  const wrapper = mount(RadioScreen, { attachTo, props: { words, ...props }, global: { provide: { [radioTransport.key as symbol]: fake } } })
   mounted.push(wrapper)
   return wrapper
 }
@@ -46,7 +46,7 @@ it('shows recorded rooms messages status lines and local computer wording', asyn
   expect(w.get('.chat-bubble').text()).toContain('Hello garden')
   expect(w.get('.chat-bubble-author').text()).toBe('juniper · helper')
   for (const line of ['juniper set mood: Ready', 'juniper cleared mood', 'You set plan: Plant seeds', 'plan · Plant seeds · You', 'on this computer']) expect(w.text()).toContain(line)
-  expect(w.text()).not.toContain('New room')
+  expect(w.get('.col-lg-4 .card-header .card-actions button').text()).toBe('New room')
 })
 it('counts unread rooms from the saved map and marks a clicked room seen', async () => {
   localStorage.setItem('radio-ui.seen.v1', JSON.stringify({ garden: 2, 'test-host': 0 }))
@@ -438,4 +438,184 @@ it('shows a conversation status refusal and removes it after recovery', async ()
   refused = false; await tick()
   expect(w.find('.col-lg-8 .card .alert-danger').exists()).toBe(false)
   expect(w.text()).toContain('plan · Plant seeds · You')
+})
+
+function field(w: ReturnType<typeof screen>, label: string) {
+  const name = w.findAll('label').find(item => item.text() === label)
+  expect(name, `field ${label} is shown`).toBeDefined()
+  return w.get<HTMLInputElement>(`input[id="${name!.attributes('for')}"]`)
+}
+async function newRoom(w: ReturnType<typeof screen>, title = 'Garden Party') {
+  await flushPromises()
+  await button(w, 'New room').trigger('click')
+  await field(w, 'Title').setValue(title)
+}
+function createdList(id = 'garden-party', title = 'Garden Party') {
+  const list = fixture('08-list_rooms')
+  list.rooms.push({ ...list.rooms[0], id, title, last_seq: 0 })
+  return list
+}
+
+it('opens the new room form above the list and focuses its title', async () => {
+  const w = screen(fakeRooms(), {}, document.body)
+  await flushPromises(); await button(w, 'New room').trigger('click')
+  expect(w.get('.col-lg-4 > form.mb-3 .card-title').text()).toBe('New room')
+  expect(document.activeElement).toBe(field(w, 'Title').element)
+  expect(room(w, 'Garden').exists()).toBe(true)
+  expect(field(w, 'Title').attributes('maxlength')).toBe('120')
+  expect(field(w, 'Room id').attributes()).toMatchObject({ maxlength: '64', autocomplete: 'off', spellcheck: 'false' })
+  w.unmount()
+})
+it('follows the title until the room id is edited and follows again after clearing it', async () => {
+  const w = screen(); await newRoom(w)
+  expect(field(w, 'Room id').element.value).toBe('garden-party')
+  await field(w, 'Room id').setValue('porch'); await field(w, 'Title').setValue('Garden Party again')
+  expect(field(w, 'Room id').element.value).toBe('porch')
+  await field(w, 'Room id').setValue(''); await field(w, 'Title').setValue('Porch notes')
+  expect(field(w, 'Room id').element.value).toBe('porch-notes')
+})
+it('opens the created room immediately without waiting for the poll timer', async () => {
+  let created = false
+  const fake = fakeRooms({
+    create_room: () => { created = true; return fixture('03-create_room') },
+    list_rooms: () => created ? createdList() : fixture('08-list_rooms'),
+  })
+  const w = screen(fake); await newRoom(w)
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'create_room')).toEqual([{ op: 'create_room', request: { room: 'garden-party', title: 'Garden Party' } }])
+  expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(2)
+  expect(w.find('form').exists()).toBe(false)
+  expect(room(w, 'Garden Party').classes()).toContain('active')
+})
+it('waits for the old list before polling again and keeps the newly created room pending', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  let lists = 0; let active = 0; let maximum = 0
+  const fake = fakeRooms({ list_rooms: async () => {
+    lists++; active++; maximum = Math.max(maximum, active)
+    const answer = lists === 2 ? await new Promise<Record<string, unknown>>(resolve => { finish = resolve })
+      : lists > 2 ? createdList() : fixture('08-list_rooms')
+    active--; return answer
+  } })
+  const w = screen(fake); await newRoom(w)
+  await tick()
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(lists).toBe(2)
+  expect(room(w, 'Garden').classes()).toContain('active')
+  finish(fixture('08-list_rooms')); await flushPromises()
+  expect(room(w, 'Garden').classes()).toContain('active')
+  await vi.advanceTimersByTimeAsync(0); await flushPromises()
+  expect(lists).toBe(3)
+  expect(room(w, 'Garden Party').classes()).toContain('active')
+  expect(maximum).toBe(1)
+})
+it('opens a room from the empty state in place of the empty card', async () => {
+  let created = false
+  const list = createdList('porch', 'Porch'); list.rooms = list.rooms.slice(-1)
+  const fake = fakeRooms({ list_rooms: () => created ? list : { ok: true, rooms: [] },
+    create_room: () => { created = true; return fixture('03-create_room') } })
+  const w = screen(fake); await flushPromises()
+  expect(w.get('.empty-action .btn-primary').text()).toBe('New room')
+  await newRoom(w, 'Porch')
+  expect(w.text()).not.toContain('No rooms yet')
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(room(w, 'Porch').classes()).toContain('active')
+})
+it.each([
+  [fixture('16-create_room_existing'), 'Radio refused it: the room already exists'],
+  [{ ok: false, error: 'a shared computer holds no rooms of its own' }, 'Radio refused it: a shared computer holds no rooms of its own'],
+  ['unreachable', "Radio isn't reachable, so the room wasn't opened."],
+  [{ nope: 1 }, "Radio's answer couldn't be read; check the room list before trying again."],
+])('keeps the new room fields after a failed create', async (answer, message) => {
+  const w = screen(fakeRooms({ create_room: answer })); await newRoom(w)
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(w.get('.invalid-feedback').text()).toBe(message)
+  expect(field(w, 'Title').element.value).toBe('Garden Party')
+  expect(field(w, 'Room id').element.value).toBe('garden-party')
+  await field(w, 'Title').setValue('Garden Party again')
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+})
+it('disables opening an empty title or invalid id and guards form submission', async () => {
+  const fake = fakeRooms(); const w = screen(fake); await newRoom(w, '')
+  expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  await field(w, 'Title').setValue('  ')
+  expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  await field(w, 'Title').setValue('Garden Party'); await field(w, 'Room id').setValue('a b')
+  expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  expect(w.get('form .form-hint').classes()).toContain('text-danger')
+  await field(w, 'Title').trigger('keydown', { key: 'Enter' }); await w.get('form').trigger('submit')
+  expect(fake.calls.filter(c => c.op === 'create_room')).toHaveLength(0)
+})
+it('keeps the new room inputs read only and prevents a duplicate create while sending', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const fake = fakeRooms({ create_room: () => new Promise(resolve => { finish = resolve }) })
+  const w = screen(fake); await newRoom(w); await w.get('form').trigger('submit')
+  expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  expect(field(w, 'Title').attributes('readonly')).toBeDefined()
+  expect(field(w, 'Room id').attributes('readonly')).toBeDefined()
+  await w.get('form').trigger('submit')
+  expect(fake.calls.filter(c => c.op === 'create_room')).toHaveLength(1)
+  finish(fixture('16-create_room_existing')); await flushPromises()
+  expect(field(w, 'Title').attributes('readonly')).toBeUndefined()
+  await field(w, 'Room id').setValue('porch')
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+})
+it('cancels the new room form without sending and starts fresh when reopened', async () => {
+  const fake = fakeRooms(); const w = screen(fake); await newRoom(w)
+  await button(w, 'Cancel').trigger('click')
+  expect(w.find('form').exists()).toBe(false)
+  expect(fake.calls.filter(c => c.op === 'create_room')).toHaveLength(0)
+  await button(w, 'New room').trigger('click')
+  expect(field(w, 'Title').element.value).toBe('')
+  expect(field(w, 'Room id').element.value).toBe('')
+})
+it('renders a new room refusal as text', async () => {
+  const w = screen(fakeRooms({ create_room: { ok: false, error: '<b>x</b>' } })); await newRoom(w)
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(w.get('.invalid-feedback').text()).toBe('Radio refused it: <b>x</b>')
+  expect(w.find('b').exists()).toBe(false)
+})
+it('does not call Radio after unmounting during a create', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const fake = fakeRooms({ create_room: () => new Promise(resolve => { finish = resolve }) })
+  const w = screen(fake); await newRoom(w); await w.get('form').trigger('submit')
+  w.unmount(); const count = fake.calls.length
+  finish(fixture('03-create_room')); await flushPromises(); await vi.advanceTimersByTimeAsync(20000)
+  expect(fake.calls).toHaveLength(count)
+})
+it('opens the created room after a failed list poll unmounts the form', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  let reachable = true; let created = false
+  const fake = fakeRooms({
+    create_room: () => new Promise(resolve => { finish = resolve }),
+    list_rooms: () => !reachable ? 'unreachable' : created ? createdList() : fixture('08-list_rooms'),
+  })
+  const w = screen(fake); await newRoom(w); await w.get('form').trigger('submit')
+  reachable = false; await tick()
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.get('.alert-warning').text()).toContain("Radio isn't running")
+  reachable = true; created = true
+  finish(fixture('03-create_room')); await flushPromises()
+  expect(room(w, 'Garden Party').classes()).toContain('active')
+  expect(w.find('form').exists()).toBe(false)
+})
+it('leaves a room pending when an older list includes it before the create finishes', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  let lists = 0
+  const fake = fakeRooms({ list_rooms: () => ++lists === 2
+    ? new Promise(resolve => { finish = resolve }) : lists > 2 ? createdList() : fixture('08-list_rooms') })
+  const w = screen(fake); await newRoom(w); await tick()
+  await w.get('form').trigger('submit'); await flushPromises()
+  finish(createdList()); await flushPromises()
+  expect(room(w, 'Garden').classes()).toContain('active')
+  await vi.advanceTimersByTimeAsync(0); await flushPromises()
+  expect(room(w, 'Garden Party').classes()).toContain('active')
+})
+it('clears a missing new room after the first list started after creation', async () => {
+  let visible = false
+  const fake = fakeRooms({ list_rooms: () => visible ? createdList() : fixture('08-list_rooms') })
+  const w = screen(fake); await newRoom(w); await w.get('form').trigger('submit'); await flushPromises()
+  expect(room(w, 'Garden').classes()).toContain('active')
+  visible = true; await tick()
+  expect(room(w, 'Garden').classes()).toContain('active')
+  expect(room(w, 'Garden Party').classes()).not.toContain('active')
 })

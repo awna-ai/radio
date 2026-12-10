@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readRooms, readMessages, readStatus, readPanel, postAsPerson } from '../src/rooms'
+import { createRoom, readRooms, readMessages, readStatus, readPanel, postAsPerson } from '../src/rooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
 describe('room readers', () => {
@@ -86,4 +86,14 @@ it.each([[{}, 50], [{ since: 0 }, 500], [{ limit: 2 }, 2], [{ since: 0, limit: 1
   expect(messages).toHaveLength(limit)
   expect(messages[0].seq).toBe(502 - limit)
   expect(messages.at(-1)!.seq).toBe(501)
+})
+
+it('opens a room with exactly the typed id and title', async () => {
+  const fake = fixtureTransport({ create_room: fixture('03-create_room') })
+  await expect(createRoom(fake, 'porch', 'Porch')).resolves.toBeUndefined()
+  expect(fake.calls).toEqual([{ op: 'create_room', request: { room: 'porch', title: 'Porch' } }])
+})
+it('carries the refusal when the room already exists', async () => {
+  await expect(createRoom(fixtureTransport({ create_room: fixture('16-create_room_existing') }), 'porch', 'Porch'))
+    .rejects.toMatchObject({ name: 'RadioError', kind: 'refused', message: 'the room already exists' })
 })
