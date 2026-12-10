@@ -11,6 +11,22 @@ describe('the package an app installs', () => {
     expect(Object.keys(manifest.scripts)).toEqual(['test'])
   })
 
+  it('locks both git dependencies to the commits that were reviewed', () => {
+    const lock = readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8')
+    const packages = lock.split('\npackages:\n')[1].split('\nsnapshots:\n')[0]
+    const pins = {
+      'awna-app-ui': 'https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui',
+      'tabler-vue': 'https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue',
+    }
+    for (const [name, url] of Object.entries(pins)) {
+      expect(packages).toContain(`\n  ${name}@${url}:\n`)
+    }
+    const urls = [...lock.matchAll(/https:\/\/codeload\.github\.com\/[^\s(){},"']+/g)]
+      .map(([url]) => url.replace(/:$/, ''))
+    const allowed = Object.values(pins).flatMap((url) => [url, url.split('#')[0]])
+    expect([...new Set(urls)].sort()).toEqual(allowed.sort())
+  })
+
   it('keeps the install settings that refuse build scripts and too-new releases', () => {
     const settings = readFileSync(new URL('../pnpm-workspace.yaml', import.meta.url), 'utf8')
       .split('\n')
