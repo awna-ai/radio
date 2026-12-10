@@ -7,7 +7,7 @@ import { useRadioWords } from '../src/words'
 import { fixtureTransport } from './fake-transport'
 
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer' }
-const about = { state: 'running', started_at: '2026-01-01T00:00:00Z', version: '0.3.0', installed_by: null, installed_version: null, apps: [] }
+const about = { state: 'running', started_at: 1700000000, version: '0.3.0', installed_by: null, installed_version: null, apps: [] }
 const mounted: ReturnType<typeof mount>[] = []
 afterEach(() => { mounted.splice(0).forEach((wrapper) => wrapper.unmount()) })
 function screen(fake: RadioTransport = fixtureTransport(), props = {}) {
@@ -19,6 +19,11 @@ function tabs(wrapper: ReturnType<typeof screen>) { return wrapper.findAll('.nav
 function detail(wrapper: ReturnType<typeof screen>) { return wrapper.find('.text-secondary.small').text() }
 
 describe('Radio’s screen', () => {
+  it('puts the host’s class on its single root', () => {
+    const wrapper = screen(fixtureTransport(), { class: 'host-screen' })
+    expect(wrapper.element.tagName).toBe('DIV')
+    expect(wrapper.classes()).toEqual(expect.arrayContaining(['radio-screen', 'host-screen']))
+  })
   it('shows the recorded running state and reads both ops', async () => {
     const fake = fixtureTransport()
     const wrapper = screen(fake)
@@ -52,6 +57,12 @@ describe('Radio’s screen', () => {
     const wrapper = screen(fixtureTransport({ about: { ok: true, about: { ...about, apps: apps.map((app) => ({ app })) } }, computer_list: { ok: true, computers } }))
     await flushPromises()
     expect(detail(wrapper)).toBe(expected)
+  })
+  it('counts only the accepted computer beside pending, blocked, removed and left computers', async () => {
+    const computers = ['accepted', 'pending', 'blocked', 'removed', 'left'].map((state) => ({ id: state, state }))
+    const wrapper = screen(fixtureTransport({ computer_list: { ok: true, computers } }))
+    await flushPromises()
+    expect(detail(wrapper)).toBe('Version 0.0.0 · this computer and 1 other computer')
   })
   it('shows not running when Radio is unreachable', async () => {
     const wrapper = screen(fixtureTransport({ about: 'unreachable' }))

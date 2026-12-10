@@ -31,6 +31,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" />
-  <section class="radio-view" :data-tab="tab" />
+  <div class="radio-screen">
+    <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" />
+    <section class="radio-view" :data-tab="tab" />
+  </div>
 </template>

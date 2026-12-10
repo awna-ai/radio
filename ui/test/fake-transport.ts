@@ -5,7 +5,7 @@ const files = import.meta.glob<Fixture>('../../contract/v1/*.json', { eager: tru
 const fixtures = Object.entries(files).sort(([a], [b]) => a.localeCompare(b)).map(([, fixture]) => fixture)
 
 function replacePlaceholders(value: unknown): unknown {
-  if (value === '<time>') return '2026-01-01T00:00:00Z'
+  if (value === '<time>') return 1700000000
   if (value === '<string>') return '0.0.0'
   if (value === '<network>') return 'home'
   if (Array.isArray(value)) return value.map(replacePlaceholders)

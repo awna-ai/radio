@@ -1,18 +1,25 @@
 // @vitest-environment node
 // It reads the manifest from disk, which needs a file URL; the browser stand-in gives none.
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { describe, expect, it } from 'vitest'
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 // An app installs this package from git, so anything it runs at install runs on that app's computer.
 describe('the package an app installs', () => {
+  it('uses only erasable TypeScript in its transport', () => {
+    const source = readFileSync(new URL('../src/transport.ts', import.meta.url), 'utf8')
+    expect(() => stripTypeScriptTypes(source)).not.toThrow()
+  })
+
   it('runs no script but its own tests', () => {
     expect(Object.keys(manifest.scripts)).toEqual(['test'])
   })
 
   it('locks both git dependencies to the commits that were reviewed', () => {
     const lock = readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8')
+    expect([...lock.matchAll(/gitHosted: true/g)]).toHaveLength(2)
     const packages = lock.split('\npackages:\n')[1].split('\nsnapshots:\n')[0]
     const pins = {
       'awna-app-ui': 'https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui',

@@ -12,8 +12,13 @@ export const radioTransport = defineBackend<RadioTransport>('radio-ui transport'
 export type RadioErrorKind = 'unreachable' | 'refused' | 'unreadable'
 
 export class RadioError extends Error {
-  constructor(readonly op: string, readonly kind: RadioErrorKind, message: string) {
+  readonly op: string
+  readonly kind: RadioErrorKind
+
+  constructor(op: string, kind: RadioErrorKind, message: string) {
     super(message)
+    this.op = op
+    this.kind = kind
     this.name = 'RadioError'
   }
 }
@@ -57,7 +62,7 @@ export interface AboutApp {
 
 export interface About {
   state: string
-  startedAt: string
+  startedAt: number
   version: string
   installedBy: string | null
   installedVersion: string | null
@@ -66,7 +71,7 @@ export interface About {
 
 export async function readAbout(transport: RadioTransport): Promise<About> {
   const { about } = await callRadio(transport, 'about')
-  if (!isObject(about) || typeof about.state !== 'string' || typeof about.started_at !== 'string'
+  if (!isObject(about) || typeof about.state !== 'string' || typeof about.started_at !== 'number' || !Number.isFinite(about.started_at)
     || typeof about.version !== 'string' || !isNullableString(about.installed_by)
     || !isNullableString(about.installed_version) || !Array.isArray(about.apps)) {
     throw new RadioError('about', 'unreadable', unreadableMessage)

@@ -3,7 +3,7 @@ import refused from '../../contract/v1/101-log_read_limit_refused.json'
 import { callRadio, readAbout, readComputers, RadioError } from '../src/transport'
 import { fixtureTransport } from './fake-transport'
 
-const about = { state: 'running', started_at: '2026-01-01T00:00:00Z', version: '0.0.0', installed_by: null, installed_version: null, apps: [] }
+const about = { state: 'running', started_at: 1700000000, version: '0.0.0', installed_by: null, installed_version: null, apps: [] }
 
 describe('the transport', () => {
   it('returns an ok answer and forwards the request', async () => {
@@ -26,13 +26,19 @@ describe('the transport', () => {
   })
   it('maps the recorded about answer', async () => {
     const fake = fixtureTransport()
-    expect(await readAbout(fake)).toEqual({ state: 'running', startedAt: '2026-01-01T00:00:00Z', version: '0.0.0', installedBy: null, installedVersion: null, apps: [] })
+    expect(await readAbout(fake)).toEqual({ state: 'running', startedAt: 1700000000, version: '0.0.0', installedBy: null, installedVersion: null, apps: [] })
     expect(fake.calls).toEqual([{ op: 'about', request: undefined }])
+  })
+  it('maps the installer and installed version without swapping them', async () => {
+    expect(await readAbout(fixtureTransport({ about: { ok: true, about: { ...about, installed_by: 'Atlas', installed_version: '2.4.0' } } }))).toMatchObject({ installedBy: 'Atlas', installedVersion: '2.4.0' })
+  })
+  it('refuses a timestamp that overflows when JSON is parsed', async () => {
+    await expect(readAbout(fixtureTransport({ about: { ok: true, about: { ...about, started_at: JSON.parse('1e400') } } }))).rejects.toMatchObject({ op: 'about', kind: 'unreadable' })
   })
   it('maps app versions and a missing app version', async () => {
     expect(await readAbout(fixtureTransport({ about: { ok: true, about: { ...about, apps: [{ app: 'Atlas', app_version: '1' }, { app: 'Birch' }] } } }))).toMatchObject({ apps: [{ app: 'Atlas', appVersion: '1' }, { app: 'Birch', appVersion: null }] })
   })
-  it.each([{ version: 1 }, { apps: [{}] }, { installed_by: undefined }, { installed_version: 1 }, { state: null }, { started_at: 1 }, { apps: [{ app: 'Atlas', app_version: 1 }] }, { apps: null }])('refuses malformed about fields %j', async (fields) => {
+  it.each([{ version: 1 }, { apps: [{}] }, { installed_by: undefined }, { installed_version: 1 }, { state: null }, { started_at: '2026-01-01T00:00:00Z' }, { started_at: null }, { apps: [{ app: 'Atlas', app_version: 1 }] }, { apps: null }])('refuses malformed about fields %j', async (fields) => {
     await expect(readAbout(fixtureTransport({ about: { ok: true, about: { ...about, ...fields } } }))).rejects.toMatchObject({ op: 'about', kind: 'unreadable' })
   })
   it.each([null, [], 'about', undefined].map((answer) => [answer]))('refuses an unreadable about object %j', async (value) => {
