@@ -38,7 +38,12 @@ if [ ! -s "$list" ]; then
 fi
 
 normalize() {
-    sed -E 's/_/ /g; s/([a-z0-9])([A-Z])/\1 \2/g; s/([A-Z])([A-Z][a-z])/\1 \2/g; s/([A-Za-z])([0-9])/\1 \2/g; s/([0-9])([A-Za-z])/\1 \2/g' "$@"
+    sed -E \
+        -e 's#(sha512-[A-Za-z0-9+/]{86}==)([^A-Za-z0-9+/=]|$)# \2#g' \
+        -e 's#(sha384-[A-Za-z0-9+/]{64})([^A-Za-z0-9+/=]|$)# \2#g' \
+        -e 's#(sha256-[A-Za-z0-9+/]{43}=)([^A-Za-z0-9+/=]|$)# \2#g' \
+        -e 's#(sha1-[A-Za-z0-9+/]{27}=)([^A-Za-z0-9+/=]|$)# \2#g' \
+        -e 's/_/ /g; s/([a-z0-9])([A-Z])/\1 \2/g; s/([A-Z])([A-Z][a-z])/\1 \2/g; s/([A-Za-z])([0-9])/\1 \2/g; s/([0-9])([A-Za-z])/\1 \2/g' "$@"
 }
 
 # hits <file>: 0 on a hit, 1 on none; any grep error exits 2.

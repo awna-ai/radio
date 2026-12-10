@@ -402,6 +402,52 @@ c=$(printf 'tree %s\nparent %s\nauthor Test <test@example.invalid> 1 +0000\ncomm
 git reset -q --hard "$c"
 expect message-nul-clean 2 'holds a NUL byte'
 
+joined="q9${term_title}7Q"
+integrity_body="${joined}$(printf '%*s' "$((86 - ${#joined}))" '' | tr ' ' A)"
+[ "${#integrity_body}" -eq 86 ] || { echo 'term_check_test: bad sha512 fixture length'; exit 1; }
+
+new_case 54
+printf '    resolution: {integrity: sha512-%s==}\n' "$integrity_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-camel 0 'term-check: clean (1 files, 1 commits)'
+
+new_case 55
+whole="+${term_title}/"
+whole_body="${whole}$(printf '%*s' "$((86 - ${#whole}))" '' | tr ' ' A)"
+[ "${#whole_body}" -eq 86 ] || { echo 'term_check_test: bad whole-word fixture length'; exit 1; }
+printf '    resolution: {integrity: sha512-%s==}\n' "$whole_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-whole-word 1 'term-check: pnpm-lock.yaml:1 names a private term'
+
+new_case 56
+printf 'token: %s\n' "$joined" > notes.txt
+commit_file notes.txt
+expect camel-outside-integrity 1 'term-check: notes.txt:1 names a private term'
+
+new_case 57
+short_body="${joined}$(printf '%*s' "$((40 - ${#joined}))" '' | tr ' ' A)"
+[ "${#short_body}" -eq 40 ] || { echo 'term_check_test: bad short fixture length'; exit 1; }
+printf '    resolution: {integrity: sha512-%s==}\n' "$short_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-wrong-length 1 'term-check: pnpm-lock.yaml:1 names a private term'
+
+new_case 58
+# The term sits inside the 86 characters, and the run goes on past them, so it is no integrity string.
+printf '    resolution: {integrity: sha512-%s==AAAA}\n' "$integrity_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-longer-run 1 'term-check: pnpm-lock.yaml:1 names a private term'
+
+new_case 59
+sha256_body="${joined}$(printf '%*s' "$((43 - ${#joined}))" '' | tr ' ' A)"
+[ "${#sha256_body}" -eq 43 ] || { echo 'term_check_test: bad sha256 fixture length'; exit 1; }
+printf '    resolution: {integrity: sha256-%s=}\n' "$sha256_body" > pnpm-lock.yaml
+commit_file pnpm-lock.yaml
+expect integrity-sha256-camel 0 'term-check: clean (1 files, 1 commits)'
+
+new_case 60
+printf '    resolution: {integrity: sha512-%s==}\n' "$integrity_body" > "$tmp/message.txt"
+expect message-integrity-camel 0 'term-check: the message is clean' --message "$tmp/message.txt"
+
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi
