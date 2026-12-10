@@ -6,7 +6,7 @@ import { radioWordsKey } from '../src/words'
 it('emits only when a different header tab is selected', async () => {
   const wrapper = mount(Header, {
     props: { state: 'checking', about: null, computers: null, tab: 'rooms' },
-    global: { provide: { [radioWordsKey as symbol]: { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer' } } },
+    global: { provide: { [radioWordsKey as symbol]: { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' } } },
   })
   try {
     const tabs = wrapper.findAll('.nav-link')

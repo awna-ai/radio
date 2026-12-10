@@ -917,6 +917,10 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 ## Supply chain
 
 - Lockfile committed; every cargo command runs `--locked`.
+- The screen's Rooms view renders every string from Radio as text. It posts only what the person typed,
+  as `human`, on Send, and asks for local rooms only (no `networks`), so no other network's text reaches
+  it yet. It keeps a per-room seen number in the webview's `localStorage` (room ids and numbers only,
+  at most 1,000).
 - The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
   `--frozen-lockfile`, and only with pnpm 11 or later (an older pnpm counts as missing). Its
   install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a newly published version
@@ -1200,3 +1204,4 @@ missing objects, and reads ref names.
 - 2026-12-07: the screen package `ui/` (D35) adds npm development dependencies with their own lock file, installed by the gate from that file unchanged; the supply-chain list says how its installs are held.
 - 2026-12-10: the term check skips only sha512 integrity strings with 86 base64 characters and `==` in its split pass, with no letter, digit or underscore at the left edge and no base64 character or `=` at the right edge, while keeping the raw pass; the shaped-text integrity gap is accepted.
 - 2026-12-10: the screen package's shell takes the component kit and the app glue from git, each locked to one commit; only the kit's build at its reviewed commit is allowed, and the package's tests permit only its four peers as dependencies. The header reads through the host's transport, validates answers and renders Radio's strings as text; the lock's two git commits are pinned by a test, and a gap row records the peers' names on the registry.
+- 2026-12-10: the screen's Rooms view lists local rooms, renders Radio's strings as text and posts only the person's typed text as `human` on Send; its seen map keeps only room ids and numbers in the webview's `localStorage`, at most 1,000.

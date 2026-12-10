@@ -23,7 +23,7 @@ export class RadioError extends Error {
   }
 }
 
-const unreadableMessage = 'Radio sent an answer this screen cannot read'
+export const unreadableMessage = 'Radio sent an answer this screen cannot read'
 
 function isObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object') return false

@@ -6,7 +6,7 @@ import { radioTransport, type RadioTransport } from '../src/transport'
 import { useRadioWords } from '../src/words'
 import { fixtureTransport } from './fake-transport'
 
-const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer' }
+const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const about = { state: 'running', started_at: 1700000000, version: '0.3.0', installed_by: null, installed_version: null, apps: [] }
 const mounted: ReturnType<typeof mount>[] = []
 afterEach(() => { mounted.splice(0).forEach((wrapper) => wrapper.unmount()) })
@@ -16,7 +16,7 @@ function screen(fake: RadioTransport = fixtureTransport(), props = {}) {
   return wrapper
 }
 function tabs(wrapper: ReturnType<typeof screen>) { return wrapper.findAll('.nav-link') }
-function detail(wrapper: ReturnType<typeof screen>) { return wrapper.find('.text-secondary.small').text() }
+function detail(wrapper: ReturnType<typeof screen>) { return wrapper.find('.card.mb-3 .text-secondary.small').text() }
 
 describe('Radio’s screen', () => {
   it('puts the host’s class on its single root', () => {
@@ -32,7 +32,8 @@ describe('Radio’s screen', () => {
     expect(wrapper.get('.status').classes()).toContain('status-green')
     expect(wrapper.find('.status-dot.status-dot-animated').exists()).toBe(true)
     expect(detail(wrapper)).toBe('Version 0.0.0 · this computer only')
-    expect(fake.calls).toEqual([{ op: 'about', request: undefined }, { op: 'computer_list', request: undefined }])
+    // The Rooms view also reads through the transport.
+    expect(fake.calls).toEqual(expect.arrayContaining([{ op: 'about', request: undefined }, { op: 'computer_list', request: undefined }]))
   })
   it('shows checking until both reads settle', async () => {
     let finish!: (answer: unknown) => void
@@ -40,7 +41,7 @@ describe('Radio’s screen', () => {
     const wrapper = screen({ call: (op) => op === 'computer_list' ? new Promise((resolve) => { finish = resolve }) : fake.call(op) })
     expect(wrapper.get('.status').text()).toBe('Checking')
     expect(wrapper.get('.status').classes()).toContain('status-secondary')
-    expect(wrapper.find('.text-secondary.small').exists()).toBe(false)
+    expect(wrapper.find('.card.mb-3 .text-secondary.small').exists()).toBe(false)
     await flushPromises()
     expect(wrapper.get('.status').text()).toBe('Checking')
     finish({ ok: true, computers: [] })
@@ -83,7 +84,7 @@ describe('Radio’s screen', () => {
     expect(wrapper.get('.status').text()).toBe(label)
     expect(wrapper.get('.status').classes()).toContain(`status-${color}`)
     expect(wrapper.find('.status-dot').exists()).toBe(true)
-    expect(wrapper.find('.status-dot-animated').exists()).toBe(false)
+    expect(wrapper.find('.card.mb-3 .status-dot-animated').exists()).toBe(false)
   })
   it('omits computers when that read fails', async () => {
     const wrapper = screen(fixtureTransport({ computer_list: 'unreachable' }))
@@ -93,15 +94,15 @@ describe('Radio’s screen', () => {
   it('omits the detail when neither read succeeds', async () => {
     const wrapper = screen(fixtureTransport({ about: 'unreachable', computer_list: 'unreachable' }))
     await flushPromises()
-    expect(wrapper.find('.text-secondary.small').exists()).toBe(false)
+    expect(wrapper.find('.card.mb-3 .text-secondary.small').exists()).toBe(false)
   })
-  it('shows four navigation tabs and the empty rooms region', () => {
+  it('shows four navigation tabs and the rooms region', () => {
     const wrapper = screen()
     expect(tabs(wrapper).map((tab) => tab.text())).toEqual(['Rooms', 'Panels', 'Computers', 'Status and log'])
     expect(tabs(wrapper).map((tab) => tab.attributes('aria-current'))).toEqual(['page', undefined, undefined, undefined])
     expect(tabs(wrapper).map((tab) => tab.classes().includes('active'))).toEqual([true, false, false, false])
     expect(wrapper.get('section.radio-view').attributes('data-tab')).toBe('rooms')
-    expect(wrapper.get('section.radio-view').text()).toBe('')
+    expect(wrapper.get('section.radio-view').text()).toBe('RoomsLoading rooms…')
   })
   it('selects computers and emits the model update only when the tab changes', async () => {
     const wrapper = screen()

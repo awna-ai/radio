@@ -7,6 +7,8 @@ export interface RadioWords {
   deliberation: string
   /** How the header names the computer it runs on. */
   thisComputer: string
+  /** The name the person's posts carry, as the host knows the person. */
+  person: string
 }
 
 export const radioWordsKey: InjectionKey<RadioWords> = Symbol('radio-ui words')

@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'happy-dom',
+    env: { TZ: 'UTC' },
     include: ['test/**/*.test.ts'],
   },
 })

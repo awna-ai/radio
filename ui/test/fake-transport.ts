@@ -15,14 +15,23 @@ function replacePlaceholders(value: unknown): unknown {
   return value
 }
 
-export function fixtureTransport(overrides: Record<string, Record<string, unknown> | 'unreachable'> = {}) {
+export function fixture(name: string): Record<string, any> {
+  const entry = files[`../../contract/v1/${name}.json`]
+  if (!entry) throw new Error(`no fixture ${name}`)
+  return replacePlaceholders(entry.response) as Record<string, any>
+}
+
+type Answer = Record<string, unknown> | 'unreachable'
+export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer)> = {}) {
   const calls: { op: string; request: Record<string, unknown> | undefined }[] = []
   const transport: RadioTransport = {
     async call(op, request) {
       calls.push({ op, request })
       if (Object.hasOwn(overrides, op)) {
-        if (overrides[op] === 'unreachable') throw new Error('unreachable')
-        return structuredClone(overrides[op])
+        const override = overrides[op]
+        const answer = typeof override === 'function' ? override(request) : override
+        if (answer === 'unreachable') throw new Error('unreachable')
+        return structuredClone(answer)
       }
       const matches = fixtures.filter((fixture) => fixture.request.op === op)
       const fixture = matches.find((fixture) => fixture.response.ok === true) ?? matches[0]
