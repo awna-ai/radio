@@ -25,7 +25,7 @@ export async function readRooms(transport: RadioTransport): Promise<Room[]> {
   for (let page = 0; page < 10; page++) {
     const answer = await callRadio(transport, 'list_rooms', { limit: 500, ...(after === undefined ? {} : { after }) })
     if (!Array.isArray(answer.rooms)) return unreadable('list_rooms')
-    for (const room of answer.rooms) {
+    for (const room of answer.rooms.slice(0, 500)) {
       if (!object(room) || typeof room.id !== 'string' || typeof room.home !== 'string' || typeof room.title !== 'string'
         || !finite(room.created) || !integer(room.last_seq)) return unreadable('list_rooms')
       rooms.push({ id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq })
@@ -42,7 +42,8 @@ export async function readMessages(transport: RadioTransport, room: string, opti
   if (options.limit !== undefined) request.limit = options.limit
   const { messages } = await callRadio(transport, 'read', request)
   if (!Array.isArray(messages)) return unreadable('read')
-  return messages.map((message): Message => {
+  const limit = options.limit ?? (options.since === undefined ? 50 : 500)
+  return messages.slice(-limit).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
       || typeof message.body !== 'string' || !finite(message.sent_at)) return unreadable('read')
     return { seq: message.seq, kind: message.kind, authorHost: message.author_host, author: member(message.author, 'read'), body: message.body, sentAt: message.sent_at }

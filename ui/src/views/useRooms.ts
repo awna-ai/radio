@@ -12,8 +12,9 @@ export interface ListedRoom extends Room {
 }
 interface Detail { preview?: Message; previewSeq?: number; panel?: PanelState | null; panelSeq?: number }
 
-export function useRooms(transport: RadioTransport) {
+export function useRooms(transport: RadioTransport, person: () => string) {
   const rooms = ref<Room[]>([])
+  const drafts = ref(new Map<string, string>())
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
   const error = ref<RadioError | null>(null)
@@ -38,7 +39,7 @@ export function useRooms(transport: RadioTransport) {
       const live = panel?.outcome === 'open' && !panel.expired
       const preview = live
         ? `Round ${panel.round + 1} · ${panel.posted.length} of ${panel.seats.length} ${panel.posted.length === 1 ? 'has' : 'have'} posted`
-        : detail?.preview ? describeMessage(detail.preview) : 'No messages yet'
+        : detail?.preview ? describeMessage(detail.preview, person()) : 'No messages yet'
       return { ...room, preview, when: detail?.preview?.sentAt ?? room.created, unread: seen.unread(room), panel }
     }).sort((a, b) => b.when - a.when || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   })
@@ -55,7 +56,7 @@ export function useRooms(transport: RadioTransport) {
         (async () => {
           let page = await readMessages(transport, room, since === undefined ? {} : { since })
           let incoming = page
-          while (page.length === 500 && current()) {
+          for (let pages = 1; pages < 10 && page.length === 500 && current(); pages++) {
             const cursor = page.at(-1)!.seq
             page = await readMessages(transport, room, { since: cursor })
             incoming = incoming.concat(page).slice(-500)
@@ -78,6 +79,7 @@ export function useRooms(transport: RadioTransport) {
     return conversationChain
   }
   function select(room: string): Promise<void> {
+    if (room === selected.value) return Promise.resolve()
     generation++
     selected.value = room
     messages.value = []
@@ -148,5 +150,5 @@ export function useRooms(transport: RadioTransport) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh }
+  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh }
 }

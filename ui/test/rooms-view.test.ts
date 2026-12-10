@@ -116,6 +116,13 @@ it('sends the exact text as the person clears it and reads immediately', async (
   await textarea(w).trigger('keydown', { key: 'Enter', metaKey: true }); await flushPromises()
   expect(fake.calls.filter(c => c.op === 'post')).toHaveLength(3)
 })
+it.each([false, true])('keeps the draft without posting on Enter with shiftKey %s', async shiftKey => {
+  const fake = fakeRooms(); const w = screen(fake); await flushPromises()
+  await textarea(w).setValue('Hi')
+  await textarea(w).trigger('keydown', { key: 'Enter', shiftKey }); await flushPromises()
+  expect(fake.calls.filter(call => call.op === 'post')).toHaveLength(0)
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Hi')
+})
 it('disables whitespace and messages over the UTF eight byte limit', async () => {
   const w = screen(); await flushPromises()
   await textarea(w).setValue(' \n ')
@@ -129,7 +136,7 @@ it('disables whitespace and messages over the UTF eight byte limit', async () =>
   await textarea(w).setValue('é'.repeat(2048) + 'a')
   expect(button(w, 'Send').attributes('disabled')).toBeDefined()
 })
-it.each([[fixture('12-post_refused'), 'Radio refused it: not a member'], ['unreachable', "Radio isn't reachable, so nothing was sent."]])('keeps text after a failed post', async (answer, message) => {
+it.each([[fixture('12-post_refused'), 'Radio refused it: not a member'], ['unreachable', "Radio isn't reachable, so nothing was sent."], [{ ok: true, seq: 'wrong' }, "Radio's answer couldn't be read; check the room before sending again."]])('keeps text after a failed post', async (answer, message) => {
   const w = screen(fakeRooms({ post: answer })); await flushPromises()
   await textarea(w).setValue('Hi'); await button(w, 'Send').trigger('click'); await flushPromises()
   expect(w.get('.invalid-feedback').text()).toBe(message)
@@ -247,10 +254,11 @@ it('keeps only the newest five hundred messages while paging forward', async () 
   const message = fixture('09-read').messages[0]
   const fake = fakeRooms({ read: request => {
     if (request?.limit === 1) return { ok: true, messages: [{ ...message, seq: 4 }] }
-    if (request?.since === 500) return { ok: true, messages: [{ ...message, seq: 501, body: 'Last reply' }] }
+    if (request?.since === undefined) return { ok: true, messages: [] }
+    if (request.since === 500) return { ok: true, messages: [{ ...message, seq: 501, body: 'Last reply' }] }
     return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...message, seq: i + 1, body: `Reply ${i + 1}` })) }
   } })
-  const w = screen(fake); await flushPromises()
+  const w = screen(fake); await flushPromises(); await tick()
   expect(w.findAll('.chat-bubble')).toHaveLength(500)
   expect(w.findAll('.chat-bubble-body')[0].text()).toBe('Reply 2')
   expect(w.findAll('.chat-bubble-body').at(-1)!.text()).toBe('Last reply')
@@ -263,12 +271,135 @@ it('disables sending while a post is in flight', async () => {
   const w = screen({ call: (op, request) => op === 'post' ? (posts++, new Promise(resolve => { finish = resolve })) : fake.call(op, request) })
   await flushPromises(); await textarea(w).setValue('Hi'); await button(w, 'Send').trigger('click')
   expect(button(w, 'Send').attributes('disabled')).toBeDefined()
+  expect(textarea(w).attributes('readonly')).toBeDefined()
   await textarea(w).trigger('keydown', { key: 'Enter', ctrlKey: true })
   expect(posts).toBe(1)
   finish(fixture('04-post')); await flushPromises()
+  expect(textarea(w).attributes('readonly')).toBeUndefined()
 })
 it('shows an unreadable list error as text', async () => {
   const w = screen(fakeRooms({ list_rooms: { ok: true, rooms: 'wrong' } })); await flushPromises()
   expect(w.get('.alert-danger').text()).toContain("Rooms can't be shown")
   expect(w.text()).toContain('Radio sent an answer this screen cannot read')
+})
+
+it('keeps the draft after a failed post and a failed list poll', async () => {
+  let reachable = true
+  const w = screen(fakeRooms({ list_rooms: () => reachable ? fixture('08-list_rooms') : 'unreachable', post: 'unreachable' }))
+  await flushPromises(); await textarea(w).setValue('Hi')
+  reachable = false
+  await button(w, 'Send').trigger('click'); await flushPromises(); await tick()
+  expect(w.get('.alert-warning').text()).toContain("Radio isn't running")
+  reachable = true; await tick()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Hi')
+})
+it('keeps a separate draft for each room and clears only the sent draft', async () => {
+  const w = screen(); await flushPromises(); await textarea(w).setValue('Hi')
+  await room(w, 'Room on test-host').trigger('click'); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('')
+  await textarea(w).setValue('Ready')
+  await room(w, 'Garden').trigger('click'); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Hi')
+  await button(w, 'Send').trigger('click'); await flushPromises()
+  await room(w, 'Room on test-host').trigger('click'); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Ready')
+  await room(w, 'Garden').trigger('click'); await flushPromises()
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('')
+})
+
+it('uses full size bubble avatars and small stacked header avatars', async () => {
+  const w = screen(); await flushPromises()
+  expect(w.get('.chat-bubbles .avatar').classes()).not.toContain('avatar-sm')
+  expect(w.get('.avatar-list .avatar').classes()).toContain('avatar-sm')
+})
+
+it('reserves You and right hand bubbles for the host person name', async () => {
+  const message = fixture('09-read').messages[0]
+  const line = fixture('10-status').status[0]
+  const w = screen(fakeRooms({
+    read: { ok: true, messages: [
+      { ...message, seq: 1, author: { kind: 'human', name: 'sam' } },
+      { ...message, seq: 2, author: { kind: 'human', name: 'wren' } },
+      { ...message, seq: 3, kind: 'status_set', author: { kind: 'human', name: 'wren' }, body: 'Ready' },
+    ] },
+    status: { ok: true, status: [line, { ...line, key: 'mood', set_by: { kind: 'human', name: 'wren' } }] },
+  })); await flushPromises()
+  const bubbles = w.findAll('.chat-bubble')
+  expect(bubbles[0].classes()).toContain('chat-bubble-me')
+  expect(bubbles[0].get('.chat-bubble-author').text()).toBe('You')
+  expect(bubbles[0].element.closest('.row.align-items-end')?.textContent).toContain('Y')
+  expect(bubbles[1].classes()).not.toContain('chat-bubble-me')
+  expect(bubbles[1].get('.chat-bubble-author').text()).toBe('wren · person')
+  const row = w.findAll('.chat-bubbles > .row')[1]
+  expect(row.classes()).not.toContain('justify-content-end')
+  expect(row.get('.avatar').text()).toBe('W')
+  expect(row.get('.avatar').classes()).toContain('bg-cyan-lt')
+  expect(w.get('.chat-bubbles .text-center').text()).toBe('wren set Ready')
+  expect(room(w, 'Garden').text()).toContain('wren set Ready')
+  const badges = w.findAll('.col-lg-8 .badge')
+  expect(badges[0].text()).toContain('You')
+  expect(badges[0].classes()).toContain('bg-yellow-lt')
+  expect(badges[1].text()).toContain('wren')
+  expect(badges[1].classes()).toContain('bg-cyan-lt')
+})
+
+it('updates the preview and bubble when the host person name changes', async () => {
+  const message = fixture('09-read').messages[0]
+  const w = screen(fakeRooms({ read: { ok: true, messages: [
+    { ...message, kind: 'post', author: { kind: 'human', name: 'wren' } },
+  ] } })); await flushPromises()
+  expect(room(w, 'Garden').text()).toContain('wren: Hello garden')
+  expect(w.get('.chat-bubble').classes()).not.toContain('chat-bubble-me')
+  expect(w.get('.chat-bubble-author').text()).toBe('wren · person')
+  await w.setProps({ words: { ...words, person: 'wren' } }); await flushPromises()
+  expect(room(w, 'Garden').text()).toContain('You: Hello garden')
+  expect(room(w, 'Garden').text()).not.toContain('wren:')
+  expect(w.get('.chat-bubble').classes()).toContain('chat-bubble-me')
+  expect(w.get('.chat-bubble-author').text()).toBe('You')
+})
+
+it('stops catch up after ten full pages and keeps the newest five hundred', async () => {
+  let reads = 0
+  let catchingUp = false
+  const message = fixture('09-read').messages[0]
+  const fake = fakeRooms({ read: request => {
+    if (request?.limit === 1 || !catchingUp) return { ok: true, messages: [] }
+    reads++
+    // Stop an unbounded implementation so the assertion can report the extra request.
+    if (reads > 10) throw new Error('Too many reads')
+    const since = Number(request?.since ?? 0)
+    return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...message, seq: since + i + 1 })) }
+  } })
+  const w = screen(fake); await flushPromises()
+  catchingUp = true; await tick()
+  expect(reads).toBe(10)
+  expect(w.findAll('.chat-bubble')).toHaveLength(500)
+  expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!).garden).toBe(5000)
+})
+
+it('does not lower seen when the open room read is empty', async () => {
+  localStorage.setItem('radio-ui.seen.v1', JSON.stringify({ garden: 4 }))
+  const w = screen(fakeRooms({ read: { ok: true, messages: [] } })); await flushPromises(); await tick()
+  expect(w.find('.chat-bubble').exists()).toBe(false)
+  expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!).garden).toBe(4)
+})
+
+it('does nothing when the open room is clicked again', async () => {
+  const fake = fakeRooms(); const w = screen(fake); await flushPromises()
+  await textarea(w).setValue('Hi')
+  const reads = fake.calls.filter(call => call.op === 'read').length
+  await room(w, 'Garden').trigger('click'); await flushPromises()
+  expect(fake.calls.filter(call => call.op === 'read')).toHaveLength(reads)
+  expect((textarea(w).element as HTMLTextAreaElement).value).toBe('Hi')
+})
+
+it('shows a conversation status refusal and removes it after recovery', async () => {
+  let refused = true
+  const w = screen(fakeRooms({ status: () => refused ? { ok: false, error: 'no such room' } : fixture('10-status') }))
+  await flushPromises()
+  expect(w.get('.col-lg-8 .card .alert-danger').text()).toBe('no such room')
+  expect(w.get('.chat-bubble-body').text()).toBe('Hello garden')
+  refused = false; await tick()
+  expect(w.find('.col-lg-8 .card .alert-danger').exists()).toBe(false)
+  expect(w.text()).toContain('plan · Plant seeds · You')
 })

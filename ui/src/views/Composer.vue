@@ -4,12 +4,12 @@ import { IconSend } from '@tabler/icons-vue'
 import { postAsPerson } from '../rooms'
 import { radioTransport, RadioError } from '../transport'
 import { useRadioWords } from '../words'
-const props = defineProps<{ room: string }>()
-const emit = defineEmits<{ sent: [] }>()
+const props = defineProps<{ room: string; modelValue: string }>()
+const emit = defineEmits<{ sent: []; 'update:modelValue': [value: string] }>()
 const transport = radioTransport.useBackend()
 const words = useRadioWords()
 const id = useId()
-const text = ref('')
+const text = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const sending = ref(false)
 const error = ref<string | null>(null)
 const tooLong = computed(() => new TextEncoder().encode(text.value).length > 4096)
@@ -26,7 +26,9 @@ async function send(): Promise<void> {
   } catch (reason) {
     error.value = reason instanceof RadioError && reason.kind === 'unreachable'
       ? "Radio isn't reachable, so nothing was sent."
-      : `Radio refused it: ${(reason as Error).message}`
+      : reason instanceof RadioError && reason.kind === 'unreadable'
+        ? "Radio's answer couldn't be read; check the room before sending again."
+        : `Radio refused it: ${(reason as Error).message}`
   } finally { sending.value = false }
 }
 function keydown(event: KeyboardEvent): void {
@@ -38,7 +40,7 @@ function keydown(event: KeyboardEvent): void {
   <div class="card-footer">
     <label class="form-label" :for="id">Write to the room</label>
     <div class="input-group">
-      <textarea :id="id" v-model="text" class="form-control" rows="2" placeholder="Everyone in the room sees this" @keydown="keydown" />
+      <textarea :id="id" v-model="text" :readonly="sending" class="form-control" rows="2" placeholder="Everyone in the room sees this" @keydown="keydown" />
       <button class="btn btn-primary" type="button" :disabled="disabled" @click="send"><IconSend class="icon me-1" />Send</button>
     </div>
     <div class="form-hint" :class="{ 'text-danger': tooLong }">{{ tooLong ? 'A message can be at most 4 KB.' : 'You post as yourself. Each assistant reads it before its next reply.' }}</div>

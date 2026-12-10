@@ -40,7 +40,7 @@ export function createSeen(store: SeenStore) {
     },
     mark(room: string, seq: number) {
       if (map === null) map = Object.create(null) as Record<string, number>
-      map[room] = seq
+      map[room] = Math.max(numberFor(room), seq)
       save()
     },
     unread(room: SeenRoom) { return Math.max(0, room.lastSeq - (numberFor(room.id))) },

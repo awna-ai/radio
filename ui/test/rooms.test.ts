@@ -69,3 +69,21 @@ it.each([['round', -1], ['seats', [{}]], ['posted', 'wrong'], ['expired', 'false
   const answer = fixture('47-deliberation_state'); answer.deliberation[field as string] = value
   await expect(readPanel(fixtureTransport({ deliberation_state: answer }), 'council')).rejects.toMatchObject({ op: 'deliberation_state', kind: 'unreadable' })
 })
+
+it('takes only the first five hundred rooms from an oversized page and ends paging', async () => {
+  const room = fixture('08-list_rooms').rooms[0]
+  const fake = fixtureTransport({ list_rooms: { ok: true, rooms: Array.from({ length: 501 }, (_, i) => ({ ...room, id: String(i) })) } })
+  const rooms = await readRooms(fake)
+  expect(rooms).toHaveLength(500)
+  expect(rooms[0].id).toBe('0')
+  expect(rooms.at(-1)!.id).toBe('499')
+  expect(fake.calls).toHaveLength(1)
+})
+it.each([[{}, 50], [{ since: 0 }, 500], [{ limit: 2 }, 2], [{ since: 0, limit: 1 }, 1]])('keeps only the newest messages requested with %j', async (options, limit) => {
+  const message = fixture('09-read').messages[0]
+  const fake = fixtureTransport({ read: { ok: true, messages: Array.from({ length: 501 }, (_, i) => ({ ...message, seq: i + 1 })) } })
+  const messages = await readMessages(fake, 'garden', options)
+  expect(messages).toHaveLength(limit)
+  expect(messages[0].seq).toBe(502 - limit)
+  expect(messages.at(-1)!.seq).toBe(501)
+})

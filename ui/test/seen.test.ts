@@ -31,8 +31,8 @@ it('keeps working in memory when every storage call throws', () => {
   const storage = { getItem() { throw Error() }, setItem() { throw Error() } }
   const seen = createSeen(localSeenStore(storage))
   seen.update(rooms)
-  seen.mark('garden', 3)
-  expect(seen.unread(rooms[0])).toBe(1)
+  seen.mark('garden', 5)
+  expect(seen.unread({ id: 'garden', lastSeq: 6 })).toBe(1)
 })
 it('treats inherited object property names as room ids', () => {
   localStorage.setItem('radio-ui.seen.v1', '{}')
@@ -42,4 +42,17 @@ it('treats inherited object property names as room ids', () => {
   expect(seen.unread(room)).toBe(4)
   seen.mark(room.id, 3)
   expect(seen.unread(room)).toBe(1)
+})
+
+it('never lowers a saved seen number', () => {
+  localStorage.setItem('radio-ui.seen.v1', JSON.stringify({ garden: 4 }))
+  const seen = createSeen(localSeenStore())
+  seen.update(rooms)
+  seen.mark('garden', 2)
+  seen.mark('garden', 0)
+  expect(seen.unread({ id: 'garden', lastSeq: 5 })).toBe(1)
+  expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!).garden).toBe(4)
+  seen.mark('garden', 5)
+  expect(seen.unread({ id: 'garden', lastSeq: 5 })).toBe(0)
+  expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!).garden).toBe(5)
 })

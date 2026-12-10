@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Room, Message, StatusLine, Member } from '../rooms'
-import { authorName, authorInitial, authorTone, describeMessage } from '../people'
+import { isPerson, authorName, authorInitial, authorTone, describeMessage } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
 const props = defineProps<{ room: Room; messages: Message[]; status: StatusLine[]; now: number }>()
@@ -22,26 +22,26 @@ const authors = computed(() => {
     <div class="card-header">
       <div><h3 class="card-title">{{ room.title }}</h3><div class="text-secondary small">on {{ words.thisComputer }}</div></div>
       <div class="card-actions"><div class="avatar-list avatar-list-stacked">
-        <span v-for="author in authors" :key="JSON.stringify([author.kind, author.name])" class="avatar avatar-sm" :class="authorTone(author)">{{ authorInitial(author) }}</span>
+        <span v-for="author in authors" :key="JSON.stringify([author.kind, author.name])" class="avatar avatar-sm" :class="authorTone(author, words.person)">{{ authorInitial(author, words.person) }}</span>
       </div></div>
     </div>
     <div v-if="status.length" class="card-body border-bottom py-2">
       <div class="subheader mb-1">Status lines</div>
-      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge" :class="authorTone(line.setBy)">{{ line.key }} · {{ line.line }} · {{ authorName(line.setBy) }}</span></div>
+      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorName(line.setBy, words.person) }}</span></div>
     </div>
     <div class="card-body"><div class="chat"><div class="chat-bubbles">
       <template v-for="message in messages" :key="message.seq">
-        <div v-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeMessage(message) }}</div>
-        <div v-else class="row align-items-end" :class="{ 'justify-content-end': message.author.kind === 'human' }">
-          <div v-if="message.author.kind !== 'human'" class="col-auto"><span class="avatar avatar-sm" :class="authorTone(message.author)">{{ authorInitial(message.author) }}</span></div>
-          <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': message.author.kind === 'human' }">
+        <div v-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeMessage(message, words.person) }}</div>
+        <div v-else class="row align-items-end" :class="{ 'justify-content-end': isPerson(message.author, words.person) }">
+          <div v-if="!isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
+          <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': isPerson(message.author, words.person) }">
             <div class="chat-bubble-title"><div class="row">
-              <div class="col chat-bubble-author">{{ authorName(message.author) }}<span v-if="message.author.kind !== 'human'" class="text-secondary"> · {{ message.author.kind }}</span></div>
+              <div class="col chat-bubble-author">{{ authorName(message.author, words.person) }}<span v-if="!isPerson(message.author, words.person)" class="text-secondary"> · {{ message.author.kind === 'human' ? 'person' : message.author.kind }}</span></div>
               <div class="col-auto chat-bubble-date">{{ formatWhen(message.sentAt, now) }}</div>
             </div></div>
             <div class="chat-bubble-body"><p>{{ message.body }}</p></div>
           </div></div>
-          <div v-if="message.author.kind === 'human'" class="col-auto"><span class="avatar avatar-sm" :class="authorTone(message.author)">{{ authorInitial(message.author) }}</span></div>
+          <div v-if="isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
         </div>
       </template>
     </div></div></div>

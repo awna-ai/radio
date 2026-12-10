@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { IconMessages, IconPlayerPlay, IconAlertTriangle } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
+import { useRadioWords } from '../words'
 import { useRooms } from './useRooms'
 import RoomList from './RoomList.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
 defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
-const { listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh } = useRooms(radioTransport.useBackend())
+const words = useRadioWords()
+const { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, refresh } = useRooms(radioTransport.useBackend(), () => words.person)
 </script>
 
 <template>
@@ -35,7 +37,7 @@ const { listed, openRoom, messages, status, loading, error, conversationError, n
     <div class="col-12 col-lg-8">
       <Conversation v-if="openRoom" :room="openRoom" :messages="messages" :status="status" :now="now">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
-        <Composer :key="openRoom.id" :room="openRoom.id" @sent="refresh" />
+        <Composer :key="openRoom.id" :room="openRoom.id" :model-value="drafts.get(openRoom.id) ?? ''" @update:model-value="drafts.set(openRoom.id, $event)" @sent="refresh" />
       </Conversation>
     </div>
   </div>
