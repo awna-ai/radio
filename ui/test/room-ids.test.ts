@@ -3,6 +3,7 @@ import { isRoomId, roomIdFrom } from '../src/roomIds'
 
 it.each([
   ['Garden Party!', 'garden-party'], ['Café notes', 'cafe-notes'],
+  ['Résumé', 'resume'], ['Crème brûlée', 'creme-brulee'],
   ['  --Plan B--  ', 'plan-b'], ['会議', ''],
 ])('makes a room id from the title %s', (title, id) => {
   expect(roomIdFrom(title)).toBe(id)

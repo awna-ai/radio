@@ -944,7 +944,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   (CONTRACT § *Text from other networks*); the view renders it as text only. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
   webview's `localStorage` (room ids and numbers only, at most 1,000). Its New room form sends `create_room`
-  with only the room id and title the person typed, with no `author` (the person's room, never held) and no
+  with only the title the person typed and the room id made from it or typed, with no `author` (the person's room, never held) and no
   `network`.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.

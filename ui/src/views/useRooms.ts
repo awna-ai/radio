@@ -151,8 +151,9 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       await readDetails(list)
       if (stopped) return
       if (pendingOpen !== null && number >= pendingFrom && ids.has(pendingOpen)) {
-        await select(pendingOpen)
+        const room = pendingOpen
         pendingOpen = null
+        await select(room)
       } else {
         if (pendingOpen !== null && number >= pendingFrom) pendingOpen = null
         if (!selected.value || !ids.has(selected.value)) {

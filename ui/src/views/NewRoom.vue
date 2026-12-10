@@ -29,9 +29,10 @@ async function submit(): Promise<void> {
   if (disabled.value) return
   sending.value = true
   const id = room.value
+  let ok = false
   try {
     await createRoom(transport, id, title.value)
-    props.onCreated(id)
+    ok = true
   } catch (reason) {
     error.value = reason instanceof RadioError && reason.kind === 'unreachable'
       ? "Radio isn't reachable, so the room wasn't opened."
@@ -39,6 +40,7 @@ async function submit(): Promise<void> {
         ? "Radio's answer couldn't be read; check the room list before trying again."
         : `Radio refused it: ${(reason as Error).message}`
   } finally { sending.value = false }
+  if (ok) props.onCreated(id)
 }
 </script>
 
@@ -57,7 +59,7 @@ async function submit(): Promise<void> {
     <div class="card-footer">
       <div class="btn-list">
         <button type="submit" class="btn btn-primary" :disabled="disabled">Open room</button>
-        <button type="button" class="btn" @click="emit('cancel')">Cancel</button>
+        <button type="button" class="btn" :disabled="sending" @click="emit('cancel')">Cancel</button>
       </div>
       <div v-if="error" class="invalid-feedback d-block">{{ error }}</div>
     </div>

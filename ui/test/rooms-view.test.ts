@@ -480,9 +480,9 @@ it('opens the created room immediately without waiting for the poll timer', asyn
     create_room: () => { created = true; return fixture('03-create_room') },
     list_rooms: () => created ? createdList() : fixture('08-list_rooms'),
   })
-  const w = screen(fake); await newRoom(w)
+  const w = screen(fake); await newRoom(w, '  Garden Party  ')
   await w.get('form').trigger('submit'); await flushPromises()
-  expect(fake.calls.filter(c => c.op === 'create_room')).toEqual([{ op: 'create_room', request: { room: 'garden-party', title: 'Garden Party' } }])
+  expect(fake.calls.filter(c => c.op === 'create_room')).toEqual([{ op: 'create_room', request: { room: 'garden-party', title: '  Garden Party  ' } }])
   expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(2)
   expect(w.find('form').exists()).toBe(false)
   expect(room(w, 'Garden Party').classes()).toContain('active')
@@ -507,6 +507,46 @@ it('waits for the old list before polling again and keeps the newly created room
   expect(lists).toBe(3)
   expect(room(w, 'Garden Party').classes()).toContain('active')
   expect(maximum).toBe(1)
+  await vi.advanceTimersByTimeAsync(4999); await flushPromises()
+  expect(lists).toBe(3)
+  await vi.advanceTimersByTimeAsync(1); await flushPromises()
+  expect(lists).toBe(4)
+})
+it('keeps a second created room pending while the first room read is in flight', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const list = fixture('08-list_rooms')
+  const fake = fakeRooms({
+    create_room: request => {
+      list.rooms.push({ ...list.rooms[0], id: String(request?.room), title: String(request?.title), last_seq: 0 })
+      return fixture('03-create_room')
+    },
+    list_rooms: () => ({ ...list, rooms: [...list.rooms] }),
+    read: request => request?.room === 'first'
+      ? new Promise(resolve => { finish = resolve }) : { ok: true, messages: [] },
+  })
+  const w = screen(fake); await newRoom(w, 'First')
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(room(w, 'First').classes()).toContain('active')
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'first' } })
+  await newRoom(w, 'Second'); await w.get('form').trigger('submit'); await flushPromises()
+  finish({ ok: true, messages: [] }); await flushPromises()
+  await vi.advanceTimersByTimeAsync(0); await flushPromises()
+  expect(room(w, 'Second').classes()).toContain('active')
+})
+it('keeps one poll chain after opening a created room immediately', async () => {
+  let created = false
+  const fake = fakeRooms({
+    create_room: () => { created = true; return fixture('03-create_room') },
+    list_rooms: () => created ? createdList() : fixture('08-list_rooms'),
+  })
+  const w = screen(fake); await newRoom(w)
+  await w.get('form').trigger('submit'); await flushPromises()
+  expect(room(w, 'Garden Party').classes()).toContain('active')
+  const lists = fake.calls.filter(c => c.op === 'list_rooms').length
+  for (let step = 1; step <= 4; step++) {
+    await tick()
+    expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(lists + step)
+  }
 })
 it('opens a room from the empty state in place of the empty card', async () => {
   let created = false
@@ -537,8 +577,10 @@ it.each([
 it('disables opening an empty title or invalid id and guards form submission', async () => {
   const fake = fakeRooms(); const w = screen(fake); await newRoom(w, '')
   expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
-  await field(w, 'Title').setValue('  ')
+  await field(w, 'Room id').setValue('porch'); await field(w, 'Title').setValue('   ')
   expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  await w.get('form').trigger('submit')
+  expect(fake.calls.filter(c => c.op === 'create_room')).toHaveLength(0)
   await field(w, 'Title').setValue('Garden Party'); await field(w, 'Room id').setValue('a b')
   expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
   expect(w.get('form .form-hint').classes()).toContain('text-danger')
@@ -550,11 +592,13 @@ it('keeps the new room inputs read only and prevents a duplicate create while se
   const fake = fakeRooms({ create_room: () => new Promise(resolve => { finish = resolve }) })
   const w = screen(fake); await newRoom(w); await w.get('form').trigger('submit')
   expect(button(w, 'Open room').attributes('disabled')).toBeDefined()
+  expect(button(w, 'Cancel').attributes('disabled')).toBeDefined()
   expect(field(w, 'Title').attributes('readonly')).toBeDefined()
   expect(field(w, 'Room id').attributes('readonly')).toBeDefined()
   await w.get('form').trigger('submit')
   expect(fake.calls.filter(c => c.op === 'create_room')).toHaveLength(1)
   finish(fixture('16-create_room_existing')); await flushPromises()
+  expect(button(w, 'Cancel').attributes('disabled')).toBeUndefined()
   expect(field(w, 'Title').attributes('readonly')).toBeUndefined()
   await field(w, 'Room id').setValue('porch')
   expect(w.find('.invalid-feedback').exists()).toBe(false)
