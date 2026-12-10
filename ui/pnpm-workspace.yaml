@@ -2,5 +2,8 @@
 minimumReleaseAge: 1440
 # Fail the install when a dependency's build script has not been reviewed.
 strictDepBuilds: true
-# No dependency may run a build script; add a reviewed entry here first.
-allowBuilds: {}
+# Only these build scripts run; add a reviewed entry here first.
+allowBuilds:
+  # The component kit is a git dependency that builds its dist/ in `prepare`. It is allowed only at the
+  # commit its tag points at; a new tag needs a reviewed entry here.
+  tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue: true

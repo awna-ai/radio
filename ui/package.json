@@ -16,12 +16,20 @@
     "test": "vitest run"
   },
   "peerDependencies": {
+    "@tabler/icons-vue": "^3.0.0",
+    "awna-app-ui": ">=0.1.1 <0.2",
+    "tabler-vue": ">=0.1.0 <0.2",
     "vue": "^3.5.0"
   },
   "devDependencies": {
+    "@tabler/core": "1.6.1",
+    "@tabler/icons-vue": "3.48.0",
+    "@tauri-apps/api": "2.12.0",
     "@vitejs/plugin-vue": "6.0.9",
     "@vue/test-utils": "2.5.1",
+    "awna-app-ui": "github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui",
     "happy-dom": "20.14.5",
+    "tabler-vue": "github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue",
     "vite": "8.3.1",
     "vitest": "5.0.2",
     "vue": "3.5.43"
