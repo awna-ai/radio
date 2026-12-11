@@ -26,7 +26,7 @@ function timeBox(value: string): string { return value === '15m' ? '15 minutes' 
       </div>
     </div>
     <div class="card-body">
-      <div v-if="panel.timeBox" class="d-flex justify-content-between small mb-1"><span>Time box {{ timeBox(panel.timeBox) }}</span><span class="text-secondary">{{ panel.expired ? "Time's up" : '' }}</span></div>
+      <div v-if="panel.timeBox" class="d-flex justify-content-between small mb-1"><span>Time box {{ timeBox(panel.timeBox) }}</span><span class="text-secondary">{{ panel.outcome === 'open' && panel.expired ? "Time's up" : '' }}</span></div>
       <span v-else>No time box</span>
     </div>
   </div>

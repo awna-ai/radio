@@ -173,3 +173,129 @@ it('catches up at most ten pages and keeps only the newest five hundred messages
   expect(w.findAll('.border-warning')).toHaveLength(500)
   expect(w.text()).not.toContain('Post 4502'); expect(w.text()).toContain('Post 5002')
 })
+it('shows an interjection read before the first turn', async () => {
+  const read = messages(); read.messages = []
+  const fake = fakePanels({ deliberation_state: state({ round: 0, posted: [] }), read: () => read, post: () => {
+    read.messages = [messages().messages[1]]
+    return fixture('04-post')
+  } })
+  const w = await open(fake)
+  await w.get('textarea').setValue('Plant trees'); await button(w, 'Interject').trigger('click'); await flushPromises()
+  expect(w.get('.border-warning').text()).toContain('Plant trees')
+  expect(w.get('.border-warning .badge').text()).toBe('interjected')
+})
+it.each(['agreed', 'deadlock'])('gives the ended outcome priority over expiry for %s', async outcome => {
+  const result = fixture('50-deliberation_result'); result.result.outcome = outcome
+  const w = await open(fakePanels({ deliberation_state: state({ outcome, round: 1, expired: true }), deliberation_result: result }))
+  expect(w.get('.card-actions .badge').text()).toBe(outcome === 'agreed' ? 'Agreed' : 'No agreement')
+  expect(w.get('.col-lg-4 .card-status-top').classes()).toContain(outcome === 'agreed' ? 'bg-green' : 'bg-orange')
+  expect(w.text()).toContain(outcome === 'agreed' ? 'All 2 seats agreed in round 1.' : 'The seats stopped moving closer after round 1.')
+  expect(w.text()).not.toContain("Time's up")
+})
+it.each([false, true])('shows an unfamiliar outcome without an ending sentence when expiry is %s', async expired => {
+  const result = fixture('50-deliberation_result'); result.result.outcome = 'paused'
+  const w = await open(fakePanels({ deliberation_state: state({ outcome: 'paused', round: 1, expired }), deliberation_result: result }))
+  expect(w.get('.col-lg-4 .card-status-top').classes()).toContain('bg-secondary')
+  expect(w.findAll('.col-lg-4 .card-title').at(-1)!.text()).toBe('paused')
+  expect(w.text()).not.toContain('The seats stopped moving closer')
+  expect(w.text()).not.toContain('The time box ran out')
+})
+it('asks a closed panel again only after new messages arrive', async () => {
+  const list = rooms(); const fake = fakePanels({ list_rooms: list, deliberation_state: state({ outcome: 'agreed', round: 1 }) })
+  screen(fake); await flushPromises(); await tick(); await tick()
+  expect(fake.calls.filter(c => c.op === 'deliberation_state' && c.request?.room === 'council')).toHaveLength(1)
+  list.rooms[0].last_seq++; await tick()
+  expect(fake.calls.filter(c => c.op === 'deliberation_state' && c.request?.room === 'council')).toHaveLength(2)
+})
+it('gives up looking for a missing title after three tries', async () => {
+  let missing = false
+  const fake = fakePanels({ list_rooms: () => missing ? { ok: true, rooms: [] } : rooms() })
+  const w = screen(fake); await flushPromises(); missing = true
+  const before = fake.calls.filter(c => c.op === 'list_rooms').length
+  await w.get('.list-group-item').trigger('click'); await flushPromises()
+  for (let cycle = 1; cycle < 5; cycle++) await tick()
+  expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(before + 3)
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('council')
+})
+it('keeps the message array when an empty catch up arrives', async () => {
+  const w = await open(); const page = w.findComponent({ name: 'Deliberation' })
+  const initial = (page.vm as any).$.setupState.messages
+  await tick()
+  expect((page.vm as any).$.setupState.messages).toBe(initial)
+})
+it('shows a list without a size and no round headings before messages', async () => {
+  const answer = state({ round: 0, posted: [] }); delete answer.deliberation.n
+  const w = await open(fakePanels({ deliberation_state: answer, read: { ok: true, messages: [] } }))
+  expect(w.get('.col-lg-8 .card-header').text()).toContain('Panel · a list · started')
+  expect(w.text()).toContain('No turns yet.')
+  expect(w.find('.col-lg-8 .subheader').exists()).toBe(false)
+})
+it('shows the live proposal and leaves the choice to the person', async () => {
+  const result = fixture('50-deliberation_result'); result.result.outcome = 'open'
+  const w = await open(fakePanels({ deliberation_result: result }))
+  const card = w.findAll('.col-lg-4 .card').at(-1)!
+  expect(card.text()).toContain('So far'); expect(card.text()).toContain('2 of 2 agree')
+  expect(card.findAll('li').map(li => li.text())).toEqual(['oak', 'elm'])
+  expect(card.text()).toContain('A proposal for you, not a decision. You choose what happens next.')
+})
+it.each([['15m', '15 minutes'], ['deadlock', 'until it ends'], [undefined, 'No time box']])('shows the time box words for %s', async (time_box, expected) => {
+  const w = await open(fakePanels({ deliberation_state: state({ time_box }) }))
+  expect(w.get('.col-lg-4 .card-body').text()).toContain(expected)
+})
+it('shows text drafts agreement references and a centred note', async () => {
+  const read = messages()
+  read.messages = [{ ...read.messages[0], body: '```deliberation\nposition: agree\ndraft: "Plant trees"\nagree_with: "fern.r1"\n```' }, { ...read.messages[0], seq: 2, kind: 'status_set', body: 'thinking' }]
+  const w = await open(fakePanels({ deliberation_state: state({ kind: 'text' }), read }))
+  expect(w.text()).toContain('Panel · a text'); expect(w.text()).toContain('Plant trees'); expect(w.text()).toContain('Agrees with fern.r1')
+  expect(w.get('.text-center.text-secondary.small.my-2').text()).toBe('juniper set thinking')
+})
+it('shows none for an empty answer', async () => {
+  const result = fixture('50-deliberation_result'); result.result.answer = []
+  const w = await open(fakePanels({ deliberation_state: state({ outcome: 'agreed', round: 1 }), deliberation_result: result }))
+  expect(w.findAll('.col-lg-4 .card').at(-1)!.text()).toContain('None')
+})
+it.each([['deadlock', 2, 'The seats stopped moving closer after round 2.'], ['open', 1, 'The time box ran out after round 1.']])('shows the ending sentence for %s', async (outcome, round, expected) => {
+  const result = fixture('50-deliberation_result'); result.result.outcome = outcome; result.result.trajectory.rounds = round
+  const w = await open(fakePanels({ deliberation_state: state({ outcome, round, expired: outcome === 'open' }), deliberation_result: result }))
+  expect(w.text()).toContain(expected)
+})
+it('shows a partial agreement and dissent without objections', async () => {
+  const result = fixture('50-deliberation_result'); result.result.groups[0].members = ['juniper']; result.result.groups.push({ members: ['wren'], weight: 1, answer: ['ash'] }); result.result.dissent = [{ member: 'wren', holdout: false, objections: '' }]
+  const w = await open(fakePanels({ deliberation_state: state({ outcome: 'agreed', round: 1, seats: [{ kind: 'helper', name: 'juniper' }, { kind: 'helper', name: 'wren' }] }), deliberation_result: result }))
+  expect(w.text()).toContain('1 of 2 seats agreed in round 1.')
+  expect(w.get('.list-unstyled li').text()).toBe('wren')
+})
+it('names the human seat you', async () => {
+  const w = await open(fakePanels({ deliberation_state: state({ seats: [{ kind: 'human', name: 'sam' }, { kind: 'helper', name: 'fern' }] }) }))
+  expect(w.get('.col-lg-4 .list-group-item').text()).toContain('You · human')
+})
+it('orders panels by newest creation then by id and previews closed outcomes', async () => {
+  const list = rooms(); list.rooms = [['wren', 20], ['fern', 30], ['juniper', 30]].map(([id, created]) => ({ ...list.rooms[0], id, title: id, created }))
+  const w = screen(fakePanels({ list_rooms: list, deliberation_state: state({ outcome: 'agreed', round: 1 }) })); await flushPromises()
+  const rows = w.findAll('.list-group-item')
+  expect(rows.map(row => row.get('.fw-bold').text())).toEqual(['fern', 'juniper', 'wren'])
+  for (const row of rows) expect(row.text()).toContain('Agreed')
+})
+it('queues exactly one cycle when an interjection arrives during a read', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  let pending = false; let active = 0; let maximum = 0
+  const fake = fakePanels({ read: async r => {
+    active++; maximum = Math.max(maximum, active)
+    const answer = pending ? await new Promise<Record<string, unknown>>(resolve => { finish = resolve }) : r?.since ? { ok: true, messages: [] } : messages()
+    active--; return answer
+  } })
+  const w = await open(fake); pending = true; await tick()
+  const count = fake.calls.filter(c => c.op === 'read').length
+  await w.get('textarea').setValue('Plant oak'); await button(w, 'Interject').trigger('click'); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(count)
+  pending = false; finish({ ok: true, messages: [] }); await flushPromises(); await vi.advanceTimersByTimeAsync(0); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(count + 1)
+  expect(maximum).toBe(1)
+  await vi.advanceTimersByTimeAsync(4999); expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(count + 1)
+})
+
+it('shows no round subheaders when there are no messages', async () => {
+  const w = await open(fakePanels({ deliberation_state: state({ round: 0, posted: [] }), read: { ok: true, messages: [] } }))
+  expect(w.text()).toContain('No turns yet.')
+  expect(w.find('.col-lg-8 .subheader').exists()).toBe(false)
+})

@@ -4,7 +4,7 @@ import { readResult, type PanelResult } from '../results'
 import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
 
-export function usePanel(transport: RadioTransport, room: string, person: () => string) {
+export function usePanel(transport: RadioTransport, room: string) {
   const panel = ref<PanelState | null>(null)
   const messages = ref<Message[]>([])
   const result = ref<PanelResult | null>(null)
@@ -17,6 +17,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   const groups = computed(() => panel.value ? groupRounds(messages.value, panel.value) : [])
   let loaded = false
   let knownTitle = false
+  let titleAttempts = 0
   let signature: string | undefined
   let stopped = false
   let generation = 0
@@ -50,7 +51,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
           }
           if (!current()) return
           const combined = loaded ? messages.value.concat(incoming) : incoming
-          messages.value = [...new Map(combined.map(message => [message.seq, message])).values()].sort((a, b) => a.seq - b.seq).slice(-500)
+          if (!loaded || incoming.length) messages.value = [...new Map(combined.map(message => [message.seq, message])).values()].sort((a, b) => a.seq - b.seq).slice(-500)
           loaded = true
         })(),
         (async () => {
@@ -59,7 +60,8 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
           if (current()) { result.value = answer; signature = nextSignature }
         })(),
         (async () => {
-          if (knownTitle) return
+          if (knownTitle || titleAttempts >= 3) return
+          titleAttempts++
           const rooms = await readRooms(transport)
           const found = rooms.find(item => item.id === room)
           if (current() && found) { title.value = found.title; created.value = found.created; knownTitle = true }

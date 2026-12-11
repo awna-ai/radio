@@ -29,8 +29,30 @@ it('numbers an open partial round and appends an empty waiting round', () => {
   expect(groupRounds([...turns, message('juniper', 3)], panel({ round: 1 })).map(g => g.label)).toEqual(['Round 1 · everyone posted', 'Round 2 · in progress'])
   expect(groupRounds(turns, panel({ round: 1, posted: [] })).map(g => g.label)).toEqual(['Round 1 · everyone posted', 'Round 2 · in progress'])
 })
-it('numbers closed rounds and drops inferred groups below one', () => {
+it('numbers closed rounds and preserves entries inferred below one', () => {
   const groups = groupRounds([message('juniper', 1), message('fern', 2), message('juniper', 3)], panel({ round: 1, outcome: 'agreed' }))
   expect(groups.map(g => g.number)).toEqual([1])
-  expect(groups[0].entries[0].message.seq).toBe(3)
+  expect(groups[0].entries.map(e => e.message.seq)).toEqual([1, 2, 3])
+})
+
+it('keeps a first interjection in the waiting round', () => {
+  const post = message('sam', 1, { author: { kind: 'human', name: 'sam' }, body: 'Plant trees' })
+  const groups = groupRounds([post], panel({ round: 0, posted: [] }))
+  expect(groups.map(g => g.label)).toEqual(['Round 1 · in progress'])
+  expect(groups[0].entries.map(e => e.kind)).toEqual(['interjection'])
+})
+it('moves only trailing messages into the waiting round', () => {
+  const post = message('sam', 3, { author: { kind: 'human', name: 'sam' }, body: 'Plant trees' })
+  const groups = groupRounds([message('juniper', 1), message('fern', 2), post], panel({ round: 1, posted: [] }))
+  expect(groups.map(g => g.label)).toEqual(['Round 1 · everyone posted', 'Round 2 · in progress'])
+  expect(groups.map(g => g.entries.map(e => e.message.seq))).toEqual([[1, 2], [3]])
+})
+it('keeps an interjection when the time box ends before any turn', () => {
+  const post = message('sam', 1, { author: { kind: 'human', name: 'sam' }, body: 'Plant trees' })
+  const groups = groupRounds([post], panel({ round: 0, posted: [], expired: true }))
+  expect(groups.map(g => g.number)).toEqual([1])
+  expect(groups[0].entries[0].message).toEqual(post)
+})
+it('labels a closed round with only one seat posted', () => {
+  expect(groupRounds([message('juniper', 1)], panel({ round: 2, outcome: 'deadlock' }))[0].label).toBe('Round 2 · 1 of 2 posted')
 })

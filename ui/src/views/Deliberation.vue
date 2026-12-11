@@ -13,7 +13,7 @@ import Interject from './Interject.vue'
 const props = defineProps<{ room: string; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room, () => words.person)
+const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room)
 </script>
 
 <template>
@@ -25,17 +25,17 @@ const { panel, messages, result, title, created, loading, error, conversationErr
         <div class="card-header">
           <div>
             <h3 class="card-title">{{ title }}</h3>
-            <div class="text-secondary small">{{ words.deliberation }} · {{ panel.kind === 'list' ? `a list of ${panel.n}` : panel.kind === 'text' ? 'a text' : panel.kind }}<template v-if="created !== null"> · started {{ formatWhen(created, now) }}</template></div>
+            <div class="text-secondary small">{{ words.deliberation }} · {{ panel.kind === 'list' ? (panel.n === undefined ? 'a list' : `a list of ${panel.n}`) : panel.kind === 'text' ? 'a text' : panel.kind }}<template v-if="created !== null"> · started {{ formatWhen(created, now) }}</template></div>
           </div>
           <div class="card-actions">
             <TStatus v-if="panelOpen(panel)" color="green" dot animated>Round {{ panel.round + 1 }}</TStatus>
-            <span v-else class="badge" :class="panel.expired ? 'bg-secondary-lt' : panel.outcome === 'agreed' ? 'bg-green-lt' : panel.outcome === 'deadlock' ? 'bg-orange-lt' : 'bg-secondary-lt'">{{ outcomeWords(panel) }}</span>
+            <span v-else class="badge" :class="panel.outcome === 'agreed' ? 'bg-green-lt' : panel.outcome === 'deadlock' ? 'bg-orange-lt' : 'bg-secondary-lt'">{{ outcomeWords(panel) }}</span>
           </div>
         </div>
         <div class="card-body">
           <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
           <p v-if="!messages.length" class="text-secondary">No turns yet.</p>
-          <Turns :groups="groups" />
+          <Turns v-else :groups="groups" />
         </div>
         <Interject v-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
       </div>

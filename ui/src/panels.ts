@@ -62,7 +62,7 @@ export function parseTurn(body: string): Turn | null {
 export function sameMember(a: Member, b: Member): boolean { return a.kind === b.kind && a.name === b.name }
 export function panelOpen(panel: PanelState): boolean { return panel.outcome === 'open' && !panel.expired }
 export function outcomeWords(panel: PanelState): string {
-  return panel.expired ? "Time's up" : panel.outcome === 'agreed' ? 'Agreed' : panel.outcome === 'deadlock' ? 'No agreement' : panel.outcome
+  return panel.outcome === 'agreed' ? 'Agreed' : panel.outcome === 'deadlock' ? 'No agreement' : panel.expired ? "Time's up" : panel.outcome
 }
 export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[] {
   const groups: RoundGroup[] = []
@@ -81,8 +81,22 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
   const last = open && panel.posted.length ? panel.round + 1 : panel.round
   // Messages carry no round; infer boundaries from repeated seats and align to Radio's current round.
   groups.forEach((group, index) => { group.number = last - groups.length + index + 1 })
-  if (open && !panel.posted.length) groups.push({ number: panel.round + 1, entries: [], label: '' })
-  return groups.filter(group => group.number >= 1).map(group => {
+  if (open && !panel.posted.length) {
+    const previous = groups.at(-1)
+    const lastTurn = previous?.entries.findLastIndex(entry => entry.kind === 'turn') ?? -1
+    const waiting = previous ? previous.entries.splice(lastTurn + 1) : []
+    if (previous && !previous.entries.length) groups.pop()
+    groups.push({ number: panel.round + 1, entries: waiting, label: '' })
+  }
+  const first = groups.findIndex(group => group.number >= 1)
+  if (first > 0) {
+    groups[first].entries.unshift(...groups.slice(0, first).flatMap(group => group.entries))
+    groups.splice(0, first)
+  } else if (first < 0 && groups.length) {
+    const entries = groups.flatMap(group => group.entries)
+    groups.splice(0, groups.length, { number: 1, entries, label: '' })
+  }
+  return groups.map(group => {
     const count = group.entries.filter(entry => entry.kind === 'turn').length
     const status = open && group.number === panel.round + 1 ? 'in progress' : count === panel.seats.length ? 'everyone posted' : `${count} of ${panel.seats.length} posted`
     return { ...group, label: `Round ${group.number} · ${status}` }

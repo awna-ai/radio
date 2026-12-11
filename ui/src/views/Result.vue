@@ -6,8 +6,8 @@ import type { PanelResult } from '../results'
 import { panelOpen, outcomeWords } from '../panels'
 const props = defineProps<{ panel: PanelState; result: PanelResult | null }>()
 const live = computed(() => panelOpen(props.panel))
-const agreed = computed(() => !props.panel.expired && props.panel.outcome === 'agreed')
-const heading = computed(() => !props.result || live.value ? 'So far' : outcomeWords(props.panel))
+const agreed = computed(() => props.panel.outcome === 'agreed')
+const heading = computed(() => !props.result || live.value ? 'So far' : props.panel.outcome === 'open' ? outcomeWords(props.panel) : props.panel.outcome === 'agreed' ? 'Agreed' : props.panel.outcome === 'deadlock' ? 'No agreement' : props.panel.outcome)
 const answer = computed(() => agreed.value ? props.result?.answer : props.result?.groups[0]?.answer)
 const count = computed(() => props.result?.groups[0]?.members.length ?? 0)
 const copied = ref('Copy as text')
@@ -27,15 +27,15 @@ onUnmounted(() => { stopped = true; clearTimeout(timer) })
 
 <template>
   <div class="card">
-    <div v-if="result && !live" class="card-status-top" :class="panel.expired ? 'bg-secondary' : agreed ? 'bg-green' : 'bg-orange'" />
+    <div v-if="result && !live" class="card-status-top" :class="agreed ? 'bg-green' : panel.outcome === 'deadlock' ? 'bg-orange' : 'bg-secondary'" />
     <div class="card-header"><h3 class="card-title">{{ heading }}</h3></div>
     <div class="card-body">
       <p v-if="!result" class="text-secondary mb-0">No round has finished yet.</p>
       <template v-else>
         <div v-if="live" class="mb-2"><span class="badge bg-green-lt">{{ count }} of {{ panel.seats.length }} agree</span></div>
         <p v-else-if="agreed" class="text-secondary">A proposal for you, not a decision.</p>
-        <p v-else-if="panel.expired" class="text-secondary">The time box ran out after round {{ result.rounds }}. The newest round's proposal:</p>
-        <p v-else class="text-secondary">The seats stopped moving closer after round {{ result.rounds }}. The largest group's answer, as a proposal:</p>
+        <p v-else-if="panel.outcome === 'deadlock'" class="text-secondary">The seats stopped moving closer after round {{ result.rounds }}. The largest group's answer, as a proposal:</p>
+        <p v-else-if="panel.outcome === 'open' && panel.expired" class="text-secondary">The time box ran out after round {{ result.rounds }}. The newest round's proposal:</p>
         <ol v-if="Array.isArray(answer) && answer.length" class="mb-2"><li v-for="(item, index) in answer" :key="index">{{ item }}</li></ol>
         <p v-else-if="typeof answer === 'string' && answer" class="mb-2">{{ answer }}</p>
         <p v-else class="mb-2 text-secondary">None</p>
