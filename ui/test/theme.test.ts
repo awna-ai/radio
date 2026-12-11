@@ -16,6 +16,8 @@ it('leaves styling to the host and renders text without markup', () => {
   expect(files).toContain('RadioScreen.vue')
   expect(files).toContain('views/Header.vue')
   expect(files).toContain('views/Rooms.vue')
+  expect(files).toContain('views/Panels.vue')
+  expect(files).toContain('views/Deliberation.vue')
   expect(files).toContain('views/NewRoom.vue')
   for (const file of files) {
     const text = readFileSync(join(root, file), 'utf8')

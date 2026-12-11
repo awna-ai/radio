@@ -35,7 +35,7 @@ describe('room readers', () => {
     expect(await readStatus(fixtureTransport(), 'garden')).toEqual([{ key: 'plan', line: 'Plant seeds', setBy: { kind: 'human', name: 'sam' }, setAt: 1700000000 }])
   })
   it('reads panels and distinguishes a plain room from other refusals', async () => {
-    expect(await readPanel(fixtureTransport(), 'council')).toEqual({ kind: 'list', round: 0, seats: [{ kind: 'helper', name: 'juniper' }, { kind: 'helper', name: 'fern' }], posted: [{ kind: 'helper', name: 'juniper' }], outcome: 'open', expired: false })
+    expect(await readPanel(fixtureTransport(), 'council')).toEqual({ kind: 'list', n: 2, round: 0, seats: [{ kind: 'helper', name: 'juniper' }, { kind: 'helper', name: 'fern' }], posted: [{ kind: 'helper', name: 'juniper' }], outcome: 'open', expired: false })
     expect(await readPanel(fixtureTransport({ deliberation_state: fixture('52-deliberation_state_plain_room') }), 'garden')).toBeNull()
     await expect(readPanel(fixtureTransport({ deliberation_state: { ok: false, error: 'no such room' } }), 'garden')).rejects.toMatchObject({ kind: 'refused', message: 'no such room' })
   })

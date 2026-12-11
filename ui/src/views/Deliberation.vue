@@ -1,0 +1,45 @@
+<script setup lang="ts">
+import { TStatus } from 'tabler-vue'
+import { radioTransport } from '../transport'
+import { useRadioWords } from '../words'
+import { formatWhen } from '../when'
+import { outcomeWords, panelOpen } from '../panels'
+import { usePanel } from './usePanel'
+import NotRunning from './NotRunning.vue'
+import Turns from './Turns.vue'
+import Seats from './Seats.vue'
+import Result from './Result.vue'
+import Interject from './Interject.vue'
+const props = defineProps<{ room: string; onStartRadio?: () => unknown }>()
+const emit = defineEmits<{ log: [] }>()
+const words = useRadioWords()
+const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room, () => words.person)
+</script>
+
+<template>
+  <NotRunning v-if="error" :error="error" :what="words.deliberations" :heading="`This ${words.deliberation.toLowerCase()} can't be shown`" :description="`${words.deliberations} are saved, but no seat can take a turn until Radio starts again.`" :on-start-radio="onStartRadio" @log="emit('log')" />
+  <div v-else-if="loading" class="card"><div class="card-body text-secondary">Loading {{ words.deliberation.toLowerCase() }}…</div></div>
+  <div v-else-if="panel" class="row row-cards">
+    <div class="col-12 col-lg-8">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">{{ title }}</h3>
+            <div class="text-secondary small">{{ words.deliberation }} · {{ panel.kind === 'list' ? `a list of ${panel.n}` : panel.kind === 'text' ? 'a text' : panel.kind }}<template v-if="created !== null"> · started {{ formatWhen(created, now) }}</template></div>
+          </div>
+          <div class="card-actions">
+            <TStatus v-if="panelOpen(panel)" color="green" dot animated>Round {{ panel.round + 1 }}</TStatus>
+            <span v-else class="badge" :class="panel.expired ? 'bg-secondary-lt' : panel.outcome === 'agreed' ? 'bg-green-lt' : panel.outcome === 'deadlock' ? 'bg-orange-lt' : 'bg-secondary-lt'">{{ outcomeWords(panel) }}</span>
+          </div>
+        </div>
+        <div class="card-body">
+          <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
+          <p v-if="!messages.length" class="text-secondary">No turns yet.</p>
+          <Turns :groups="groups" />
+        </div>
+        <Interject v-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
+      </div>
+    </div>
+    <div class="col-12 col-lg-4"><Seats :panel="panel" /><Result :panel="panel" :result="result" /></div>
+  </div>
+</template>

@@ -4,7 +4,7 @@ export interface Room { id: string; home: string; title: string; created: number
 export interface Member { kind: string; name: string }
 export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number }
 export interface StatusLine { key: string; line: string; setBy: Member; setAt: number }
-export interface PanelState { kind: string; round: number; seats: Member[]; posted: Member[]; outcome: string; expired: boolean }
+export interface PanelState { kind: string; round: number; seats: Member[]; posted: Member[]; outcome: string; expired: boolean; n?: number; timeBox?: string }
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -69,9 +69,12 @@ export async function readPanel(transport: RadioTransport, room: string): Promis
   const panel = answer.deliberation
   if (!object(panel) || typeof panel.kind !== 'string' || !integer(panel.round) || !Array.isArray(panel.seats)
     || !Array.isArray(panel.posted) || typeof panel.outcome !== 'string'
+    || (panel.n !== undefined && (!integer(panel.n) || panel.n === 0))
+    || (panel.time_box !== undefined && typeof panel.time_box !== 'string')
     || (panel.expired !== undefined && typeof panel.expired !== 'boolean')) return unreadable('deliberation_state')
   return { kind: panel.kind, round: panel.round, seats: panel.seats.map(value => member(value, 'deliberation_state')),
-    posted: panel.posted.map(value => member(value, 'deliberation_state')), outcome: panel.outcome, expired: panel.expired ?? false }
+    posted: panel.posted.map(value => member(value, 'deliberation_state')), outcome: panel.outcome, expired: panel.expired ?? false,
+    ...(panel.n === undefined ? {} : { n: panel.n as number }), ...(panel.time_box === undefined ? {} : { timeBox: panel.time_box as string }) }
 }
 
 export async function postAsPerson(transport: RadioTransport, room: string, person: string, body: string): Promise<void> {

@@ -1,0 +1,175 @@
+import { mount, flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import RadioScreen from '../src/RadioScreen.vue'
+import { radioTransport } from '../src/transport'
+import { fixture, fixtureTransport } from './fake-transport'
+const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
+const mounted: ReturnType<typeof mount>[] = []
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers() })
+afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.unstubAllGlobals() })
+function rooms() { const r = fixture('08-list_rooms'); r.rooms = [{ ...r.rooms[0], id: 'council', title: 'Council' }, r.rooms[0]]; return r }
+function state(extra = {}) { const s = fixture('47-deliberation_state'); Object.assign(s.deliberation, { time_box: '1h' }, extra); return s }
+function messages() {
+  const r = fixture('09-read'); r.messages = [ { ...r.messages[0], seq: 1, body: 'I would plant first.\n```deliberation\nposition: propose\nitems: ["oak", "elm"]\nobjections: "too shady"\n```' }, { ...r.messages[0], seq: 2, author: { kind: 'human', name: 'sam' }, body: 'Plant trees' } ]; return r
+}
+function fakePanels(overrides: Parameters<typeof fixtureTransport>[0] = {}) {
+  return fixtureTransport({ list_rooms: rooms(), deliberation_state: r => r?.room === 'garden' ? fixture('52-deliberation_state_plain_room') : state(), read: r => r?.since ? { ok: true, messages: [] } : messages(), deliberation_result: fixture('48-deliberation_result_no_round'), ...overrides })
+}
+function screen(fake = fakePanels(), tab = 'deliberations') {
+  const w = mount(RadioScreen, { props: { words, tab: tab as 'deliberations' | 'rooms' }, global: { provide: { [radioTransport.key as symbol]: fake } } }); mounted.push(w); return w
+}
+function button(w: ReturnType<typeof screen>, text: string) { return w.findAll('button').find(b => b.text() === text)! }
+async function open(fake = fakePanels()) { const w = screen(fake); await flushPromises(); await w.get('.list-group-item').trigger('click'); await flushPromises(); return w }
+async function tick() { await vi.advanceTimersByTimeAsync(5000); await flushPromises() }
+it('lists only panels remembers plain rooms and goes back from a panel', async () => {
+  const fake = fakePanels(); const w = screen(fake); await flushPromises()
+  expect(w.findAll('.list-group-item')).toHaveLength(1)
+  expect(w.get('.list-group-item').text()).toContain('Council')
+  expect(w.text()).toContain('Round 1 · 1 of 2 has posted'); expect(w.text()).toContain('in progress')
+  await tick(); expect(fake.calls.filter(c => c.op === 'deliberation_state' && c.request?.room === 'garden')).toHaveLength(1)
+  await w.get('.list-group-item').trigger('click'); await flushPromises()
+  expect(w.find('#radio-interject').exists()).toBe(true)
+  await button(w, 'All Panels').trigger('click'); await flushPromises()
+  expect(w.find('#radio-interject').exists()).toBe(false); expect(w.text()).toContain('Council')
+})
+it('routes a panel from Rooms and leaves plain rooms in Rooms', async () => {
+  const w = screen(fakePanels(), 'rooms'); await flushPromises()
+  await w.findAll('.list-group-item').find(b => b.text().includes('Garden'))!.trigger('click'); await flushPromises()
+  expect(w.get('.radio-view').attributes('data-tab')).toBe('rooms')
+  await w.findAll('.list-group-item').find(b => b.text().includes('Council'))!.trigger('click'); await flushPromises()
+  expect(w.get('.radio-view').attributes('data-tab')).toBe('deliberations')
+  expect(w.emitted('update:tab')?.at(-1)).toEqual(['deliberations'])
+  expect(w.text()).toContain('All Panels')
+})
+it('shows live turns interjections seats and the unfinished result', async () => {
+  const w = await open()
+  for (const text of ['Council', 'Panel · a list of 2 · started', 'Round 1 · in progress', 'I would plant first.', 'Objection: too shady', 'interjected', 'It is not a vote.', '1 of 2 posted', 'juniper', 'fern', 'thinking', 'Time box 1 hour', 'So far', 'No round has finished yet.']) expect(w.text()).toContain(text)
+  expect(w.get('ol').text()).toBe('oakelm'); expect(w.get('.card-actions .status').text()).toBe('Round 1')
+})
+it('shows an agreed result and copies its markdown on a click', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  const result = fixture('50-deliberation_result')
+  const w = await open(fakePanels({ deliberation_state: fixture('49-deliberation_turn_steps'), deliberation_result: result }))
+  expect(w.text()).toContain('All 2 seats agreed in round 1.'); expect(w.get('.card-actions .badge').text()).toBe('Agreed')
+  expect(w.find('textarea').exists()).toBe(false); expect(w.text()).not.toContain('thinking'); expect(w.find('.list-group .badge').exists()).toBe(false)
+  expect(writeText).not.toHaveBeenCalled(); await button(w, 'Copy as text').trigger('click'); await flushPromises()
+  expect(writeText).toHaveBeenCalledWith(result.markdown); expect(w.text()).toContain('Copied')
+  await vi.advanceTimersByTimeAsync(2000); expect(w.text()).toContain('Copy as text')
+})
+it('shows deadlock dissent and the largest group proposal', async () => {
+  const result = fixture('50-deliberation_result'); result.result.outcome = 'deadlock'; result.result.groups.push({ members: ['fern'], weight: 0, answer: ['ash'] }); result.result.dissent = [{ member: 'fern', holdout: true, objections: 'too shady' }]
+  const w = await open(fakePanels({ deliberation_state: state({ outcome: 'deadlock', round: 1 }), deliberation_result: result }))
+  for (const text of ['No agreement', 'largest group', 'oak', 'Dissent', 'fern (holdout): too shady']) expect(w.text()).toContain(text)
+})
+it('shows expired panels without an interjection form', async () => {
+  const w = await open(fakePanels({ deliberation_state: state({ expired: true }), deliberation_result: fixture('50-deliberation_result') }))
+  expect(w.get('.card-actions .badge').text()).toBe("Time's up"); expect(w.get('.col-lg-4 .card-body').text()).toContain("Time's up"); expect(w.find('textarea').exists()).toBe(false)
+})
+it('polls since the newest message and results only when state changes and stops on unmount', async () => {
+  const answer = state(); const fake = fakePanels({ deliberation_state: answer }); const w = await open(fake)
+  await tick(); expect(fake.calls.filter(c => c.op === 'read').at(-1)?.request).toEqual({ room: 'council', since: 2 })
+  expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(1)
+  answer.deliberation.round = 1; await tick(); expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(2)
+  const count = fake.calls.length; w.unmount(); await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)
+})
+it('interjects as a plain human post and immediately reads again', async () => {
+  const fake = fakePanels(); const w = await open(fake); const count = fake.calls.filter(c => c.op === 'read').length
+  await w.get('textarea').setValue('Plant oak'); await button(w, 'Interject').trigger('click'); await flushPromises()
+  expect(fake.calls.find(c => c.op === 'post')?.request).toEqual({ room: 'council', author: { kind: 'human', name: 'sam' }, body: 'Plant oak' })
+  expect(fake.calls.some(c => c.op === 'deliberation_turn')).toBe(false); expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+  expect(fake.calls.filter(c => c.op === 'read').length).toBeGreaterThan(count)
+})
+it.each([['refused', fixture('12-post_refused'), 'Radio refused it: not a member'], ['unreachable', 'unreachable', "Radio isn't reachable, so nothing was sent."]])('keeps an interjection after a %s post', async (_kind, answer, error) => {
+  const w = await open(fakePanels({ post: answer as any })); await w.get('textarea').setValue('Plant oak'); await w.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true }); await flushPromises()
+  expect(w.get('.invalid-feedback').text()).toBe(error); expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('Plant oak')
+  await w.get('textarea').setValue('x'.repeat(4097)); expect(button(w, 'Interject').attributes('disabled')).toBeDefined(); expect(w.text()).toContain('A message can be at most 4 KB.'); expect(w.find('.invalid-feedback').exists()).toBe(false)
+})
+it('shows list errors and the log tab and an empty list', async () => {
+  const w = screen(fakePanels({ list_rooms: 'unreachable' })); await flushPromises()
+  expect(w.text()).toContain("Radio isn't running"); expect(w.text()).toContain('Panels are saved, but no seat can take a turn until Radio starts again.')
+  await button(w, 'See the log').trigger('click'); expect(w.get('.radio-view').attributes('data-tab')).toBe('status')
+  const empty = screen(fakePanels({ deliberation_state: fixture('52-deliberation_state_plain_room') })); await flushPromises(); expect(empty.text()).toContain('No panels yet')
+})
+it('shows a missing panel error and clears a read error on the next good cycle', async () => {
+  let failed = false; const fake = fakePanels({ read: () => failed ? { ok: false, error: 'read failed' } : messages() }); const w = await open(fake)
+  failed = true; await tick(); expect(w.get('.alert-danger').text()).toBe('read failed'); expect(w.text()).toContain('oak')
+  failed = false; await tick(); expect(w.find('.alert-danger').exists()).toBe(false)
+  fake.call = async op => op === 'deliberation_state' ? { ok: false, error: 'no such room' } : { ok: true }
+  await tick(); expect(w.text()).toContain("This panel can't be shown")
+})
+it('renders remote strings as text', async () => {
+  const list = rooms(); list.rooms[0].title = '<i>y</i>'; const read = messages(); read.messages[0].body = '```deliberation\nposition: propose\nitems: ["<b>x</b>"]\nobjections: "<u>z</u>"\n```'
+  const w = await open(fakePanels({ list_rooms: list, read })); expect(w.text()).toContain('<b>x</b>'); expect(w.text()).toContain('<i>y</i>'); expect(w.text()).toContain('<u>z</u>'); expect(w.find('b, i, u').exists()).toBe(false)
+})
+it('waits for a pending page cycle before polling again', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  let pending = false
+  const fake = fakePanels({ read: () => pending ? new Promise(resolve => { finish = resolve }) : messages() })
+  const w = await open(fake); pending = true; await tick()
+  const count = fake.calls.length; await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)
+  finish(messages()); await flushPromises(); pending = false
+  await vi.advanceTimersByTimeAsync(4999); expect(fake.calls).toHaveLength(count)
+  await vi.advanceTimersByTimeAsync(1); await flushPromises(); expect(fake.calls.length).toBeGreaterThan(count)
+  expect(w.text()).toContain('Council')
+})
+it('refreshes the result when outcome or expiry changes and retries a failed result', async () => {
+  const answer = state(); let fail = false
+  const fake = fakePanels({ deliberation_state: answer, deliberation_result: () => fail ? { ok: false, error: 'result failed' } : fixture('50-deliberation_result') })
+  const w = await open(fake)
+  fail = true; answer.deliberation.outcome = 'agreed'; await tick()
+  expect(w.get('.alert-danger').text()).toBe('result failed'); expect(w.text()).toContain('All 2 seats agreed')
+  fail = false; await tick(); expect(w.find('.alert-danger').exists()).toBe(false)
+  answer.deliberation.expired = true; await tick()
+  expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(4)
+})
+it('reads a known title only once and preserves the room id when missing', async () => {
+  const fake = fakePanels(); await open(fake); const count = fake.calls.filter(c => c.op === 'list_rooms').length
+  await tick(); expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(count)
+  let missing = false; const list = rooms()
+  const other = fakePanels({ list_rooms: () => missing ? { ok: true, rooms: [] } : list })
+  const w = screen(other); await flushPromises(); missing = true; await w.get('.list-group-item').trigger('click'); await flushPromises()
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('council'); expect(w.get('.col-lg-8 .card-header').text()).not.toContain('started')
+  missing = false; await tick(); expect(w.get('.col-lg-8 .card-title').text()).toBe('Council')
+})
+it('shows loading refused and unreadable list states and the optional start action', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const w = screen(fakePanels({ list_rooms: () => new Promise(resolve => { finish = resolve }) }))
+  expect(w.text()).toContain('Loading panels…'); finish({ ok: false, error: 'not allowed' }); await flushPromises()
+  expect(w.get('.alert-danger').text()).toContain("Panels can't be shown"); expect(w.text()).toContain('not allowed')
+  const unreadable = screen(fakePanels({ list_rooms: { ok: true, rooms: 'wrong' } })); await flushPromises(); expect(unreadable.text()).toContain('Radio sent an answer this screen cannot read')
+  const start = vi.fn(); const fake = fakePanels({ list_rooms: 'unreachable' })
+  const started = mount(RadioScreen, { props: { words, tab: 'deliberations', onStartRadio: start }, global: { provide: { [radioTransport.key as symbol]: fake } } }); mounted.push(started)
+  await flushPromises(); await button(started, 'Start Radio').trigger('click'); expect(start).toHaveBeenCalledOnce()
+})
+it('replaces an unreachable panel with the shared alert and restores it next cycle', async () => {
+  let unreachable = false
+  const fake = fakePanels({ deliberation_state: () => unreachable ? 'unreachable' : state() }); const w = await open(fake)
+  unreachable = true; await tick(); expect(w.text()).toContain("Radio isn't running"); expect(w.find('textarea').exists()).toBe(false)
+  unreachable = false; await tick(); expect(w.find('textarea').exists()).toBe(true)
+})
+it('reports clipboard failure for two seconds', async () => {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+  const w = await open(fakePanels({ deliberation_state: fixture('49-deliberation_turn_steps'), deliberation_result: fixture('50-deliberation_result') }))
+  await button(w, 'Copy as text').trigger('click'); await flushPromises(); expect(w.text()).toContain('Copy failed')
+  await vi.advanceTimersByTimeAsync(2000); expect(w.text()).toContain('Copy as text')
+})
+it('limits panel discovery to four calls and retries unknown rooms', async () => {
+  const list = rooms(); list.rooms = Array.from({ length: 6 }, (_, index) => ({ ...list.rooms[0], id: `council-${index}`, title: `Council ${index}` }))
+  const finishes: ((answer: Record<string, unknown>) => void)[] = []
+  const fake = fakePanels({ list_rooms: list, deliberation_state: () => new Promise(resolve => { finishes.push(resolve) }) })
+  const w = screen(fake); await flushPromises(); expect(finishes).toHaveLength(4)
+  finishes.splice(0).forEach(finish => finish({ ok: false, error: 'try again' })); await flushPromises(); expect(finishes).toHaveLength(2)
+  finishes.splice(0).forEach(finish => finish(state())); await flushPromises(); expect(w.findAll('.list-group-item')).toHaveLength(2)
+  await tick(); expect(finishes).toHaveLength(4)
+  w.unmount(); finishes.splice(0).forEach(finish => finish(state())); await flushPromises()
+  const count = fake.calls.length; await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)
+})
+it('catches up at most ten pages and keeps only the newest five hundred messages', async () => {
+  const base = messages().messages[1]; let seq = 2
+  const fake = fakePanels({ read: r => !r?.since ? messages() : { ok: true, messages: Array.from({ length: 500 }, () => ({ ...base, seq: ++seq, body: `Post ${seq}` })) } })
+  const w = await open(fake); await tick()
+  expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(11)
+  expect(fake.calls.filter(c => c.op === 'read').at(-1)?.request?.since).toBe(4502)
+  expect(w.findAll('.border-warning')).toHaveLength(500)
+  expect(w.text()).not.toContain('Post 4502'); expect(w.text()).toContain('Post 5002')
+})
