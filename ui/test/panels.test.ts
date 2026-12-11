@@ -56,3 +56,17 @@ it('keeps an interjection when the time box ends before any turn', () => {
 it('labels a closed round with only one seat posted', () => {
   expect(groupRounds([message('juniper', 1)], panel({ round: 2, outcome: 'deadlock' }))[0].label).toBe('Round 2 · 1 of 2 posted')
 })
+it('carries a post between rounds before the next turn', () => {
+  const post = message('sam', 3, { author: { kind: 'human', name: 'sam' }, body: 'H' })
+  const groups = groupRounds([message('juniper', 1), message('fern', 2), post, message('juniper', 4)], panel({ round: 1, posted: [{ kind: 'helper', name: 'juniper' }] }))
+  expect(groups.map(g => g.label)).toEqual(['Round 1 · everyone posted', 'Round 2 · in progress'])
+  expect(groups.map(g => g.entries.map(e => e.message.seq))).toEqual([[1, 2], [3, 4]])
+})
+it('counts distinct seats in a merged complete round', () => {
+  const groups = groupRounds([message('juniper', 1), message('fern', 2), message('juniper', 3), message('fern', 4)], panel({ round: 1, outcome: 'agreed' }))
+  expect(groups.map(g => g.label)).toEqual(['Round 1 · everyone posted'])
+})
+it('counts a repeated seat once in a merged partial round', () => {
+  const groups = groupRounds([message('juniper', 1), message('juniper', 2), message('juniper', 3)], panel({ round: 0, outcome: 'deadlock' }))
+  expect(groups.map(g => g.label)).toEqual(['Round 1 · 1 of 2 posted'])
+})

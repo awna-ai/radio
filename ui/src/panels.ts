@@ -71,7 +71,8 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
   for (const message of [...messages].sort((a, b) => a.seq - b.seq)) {
     const turn = message.kind === 'post' && panel.seats.some(seat => sameMember(seat, message.author)) ? parseTurn(message.body) : null
     if (turn && posted.some(seat => sameMember(seat, message.author))) {
-      groups.push({ number: 0, entries, label: '' }); entries = []; posted = []
+      const trailing = entries.splice(entries.findLastIndex(entry => entry.kind === 'turn') + 1)
+      groups.push({ number: 0, entries, label: '' }); entries = trailing; posted = []
     }
     if (turn) posted.push(message.author)
     entries.push({ kind: turn ? 'turn' : message.kind === 'post' && message.author.kind === 'human' ? 'interjection' : 'note', message, ...(turn ? { turn } : {}) })
@@ -97,7 +98,7 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
     groups.splice(0, groups.length, { number: 1, entries, label: '' })
   }
   return groups.map(group => {
-    const count = group.entries.filter(entry => entry.kind === 'turn').length
+    const count = panel.seats.filter(seat => group.entries.some(entry => entry.kind === 'turn' && sameMember(seat, entry.message.author))).length
     const status = open && group.number === panel.round + 1 ? 'in progress' : count === panel.seats.length ? 'everyone posted' : `${count} of ${panel.seats.length} posted`
     return { ...group, label: `Round ${group.number} · ${status}` }
   })
