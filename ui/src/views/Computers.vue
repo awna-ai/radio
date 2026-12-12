@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { TStatus } from 'tabler-vue'
 import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
@@ -16,12 +16,6 @@ const { computers, error, alert, warning, busy, confirming, now, files, filesErr
 const pairing = ref(false)
 const pairingBusy = ref(false)
 const pairingKey = ref(0)
-watch(error, failure => {
-  if (failure && (failure.kind === 'unreachable' || computers.value === null)) {
-    pairing.value = false
-    pairingBusy.value = false
-  }
-})
 function add(): void { pairing.value = true; pairingBusy.value = true; pairingKey.value++ }
 const statuses = {
   pending: { color: 'yellow', text: 'Asking to join', actions: ['Accept', 'Refuse'] },

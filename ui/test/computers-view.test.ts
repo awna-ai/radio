@@ -216,14 +216,21 @@ it('disables adding until the first computers answer arrives', async () => {
   finish(fixture('23-computer_list')); await flushPromises()
   expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
 })
-it('closes pairing on an unreachable poll and never makes another code on recovery', async () => {
+it('keeps pairing through an unreachable poll and recovery until the code is cancelled', async () => {
   let fail = false
   const { w, fake } = await pairing({ computer_list: () => fail ? 'unreachable' : fixture('23-computer_list') })
+  expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
   fail = true; await tick()
+  expect(w.find('.col-lg-4').exists()).toBe(true)
+  expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
   fail = false; await tick()
-  expect(fake.calls.filter(call => call.op === 'code_create')).toHaveLength(1)
+  expect(w.find('.col-lg-4').exists()).toBe(true)
+  expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
+  expect(fake.calls.some(call => call.op === 'code_revoke')).toBe(false)
+  await button(w, 'Cancel this code').trigger('click'); await flushPromises()
   expect(w.find('.col-lg-4').exists()).toBe(false)
   expect(fake.calls).toContainEqual({ op: 'code_revoke', request: { id: 'join-id' } })
+  expect(fake.calls.filter(call => call.op === 'code_create')).toHaveLength(1)
   expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
 })
 it('reads files as soon as the app names arrive', async () => {
