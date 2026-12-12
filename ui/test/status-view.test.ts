@@ -111,3 +111,37 @@ it('continues a reset page even when its cursor equals the previous log cursor',
   await flushPromises(); await tick()
   expect(fake.calls.filter(c => c.op === 'log_read')).toHaveLength(3); expect(w.get('pre').text()).toBe('new second\nnew first')
 })
+it.each(['pending', 'unreachable'])('shows a dash for apps while about is %s', async state => {
+  const { w } = screen({ about: state === 'pending' ? () => new Promise(() => {}) : 'unreachable' })
+  await flushPromises()
+  expect(w.get('.card-body.border-top').text()).toBe('Apps using Radio—')
+  expect(w.text()).not.toContain('No app uses Radio yet.')
+})
+it('omits the status footer without restart or an off-switch hint', async () => {
+  const { w } = screen(); await flushPromises()
+  expect(w.find('.card-footer').exists()).toBe(false)
+})
+it.each(['ok', 'refused', 'unreachable'])('ignores an older about answer that is %s', async result => {
+  let finish!: (answer: Record<string, unknown> | 'unreachable') => void; let reads = 0
+  const latest = fixture('100-about'); latest.about.version = '2.0.0'; latest.about.apps = [{ app: 'notes' }]
+  const { w } = screen({ about: () => ++reads === 1 ? new Promise(resolve => { finish = resolve }) : latest }, { onRestartRadio: () => {} })
+  await button(w, 'Restart').trigger('click'); await flushPromises()
+  await vi.advanceTimersByTimeAsync(1000); await flushPromises()
+  expect(w.text()).toContain('2.0.0')
+  finish(result === 'ok' ? fixture('100-about') : result === 'refused' ? { ok: false, error: 'not allowed' } : 'unreachable'); await flushPromises()
+  expect(w.text()).toContain('2.0.0')
+  expect(w.get('.card-body.border-top').text()).toContain('notes')
+  expect(w.get('.status').text()).toBe('Running')
+})
+it.each(['ready', 'restarting', 'failed', 'not running'])('has no off control with Restart while %s', async state => {
+  const onRestartRadio = state === 'restarting' ? () => new Promise(() => {}) : state === 'failed' ? () => Promise.reject(new Error('secret')) : () => {}
+  const { w } = screen({ about: state === 'not running' ? 'unreachable' : fixture('100-about') }, { onRestartRadio })
+  await flushPromises()
+  if (state === 'restarting' || state === 'failed') { await button(w, 'Restart').trigger('click'); await flushPromises() }
+  if (state === 'restarting') expect(button(w, 'Restarting…').attributes('disabled')).toBeDefined()
+  if (state === 'failed') expect(w.text()).toContain('Radio could not be restarted.')
+  if (state === 'not running') expect(w.get('.status').text()).toBe('Not running')
+  expect(w.text()).not.toContain('Turn off')
+  expect(w.findAll('button').some(control => /stop|off/i.test(control.text()))).toBe(false)
+  expect(w.find('.form-hint').exists()).toBe(false)
+})

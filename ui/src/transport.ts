@@ -98,6 +98,7 @@ export interface Computer {
   name: string | null
   state: string
   trusted: boolean
+  invitedBy: string | null
 }
 
 export async function readComputers(transport: RadioTransport): Promise<Computer[]> {
@@ -106,9 +107,10 @@ export async function readComputers(transport: RadioTransport): Promise<Computer
   return computers.map((entry): Computer => {
     if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.state !== 'string'
       || (entry.name !== undefined && !isNullableString(entry.name))
+      || (entry.invited_by !== undefined && !isNullableString(entry.invited_by))
       || (entry.trusted !== undefined && typeof entry.trusted !== 'boolean')) {
       throw new RadioError('computer_list', 'unreadable', unreadableMessage)
     }
-    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false }
+    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null }
   })
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { TStatus } from 'tabler-vue'
 import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
@@ -16,6 +16,12 @@ const { computers, error, alert, warning, busy, confirming, now, files, filesErr
 const pairing = ref(false)
 const pairingBusy = ref(false)
 const pairingKey = ref(0)
+watch(error, failure => {
+  if (failure && (failure.kind === 'unreachable' || computers.value === null)) {
+    pairing.value = false
+    pairingBusy.value = false
+  }
+})
 function add(): void { pairing.value = true; pairingBusy.value = true; pairingKey.value++ }
 const statuses = {
   pending: { color: 'yellow', text: 'Asking to join', actions: ['Accept', 'Refuse'] },
@@ -27,6 +33,9 @@ const statuses = {
 function status(computer: Computer) {
   if (computer.state === 'accepted') return { color: 'green' as const, text: computer.trusted ? 'Trusted' : 'Accepted', actions: computer.trusted ? ['Block', 'Remove'] : ['Trust', 'Block', 'Remove'] }
   return Object.hasOwn(statuses, computer.state) ? statuses[computer.state as keyof typeof statuses] : statuses.unknown
+}
+function inviterName(id: string): string {
+  return computers.value?.find(computer => computer.id === id)?.name ?? `${id.slice(0, 12)}…`
 }
 function action(computer: Computer, label: string): void {
   if (label === 'Remove') { confirming.value = computer.id; return }
@@ -40,7 +49,7 @@ function action(computer: Computer, label: string): void {
     <div class="col-12 col-lg-8">
       <div class="card">
         <div class="card-header"><h3 class="card-title">Your computers</h3><div class="card-actions">
-          <button type="button" class="btn btn-primary btn-sm" :disabled="pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="computers === null || pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
         </div></div>
         <div v-if="alert" :class="warning ? 'alert alert-warning m-3' : 'alert alert-danger m-3'" role="alert">{{ alert }}</div>
         <div v-if="computers === null" class="card-body text-secondary">Loading computers…</div>
@@ -49,7 +58,7 @@ function action(computer: Computer, label: string): void {
           <tbody>
             <tr><td><IconDeviceDesktop class="icon me-2" />{{ thisComputer }}</td><td><TStatus color="green" dot>Online</TStatus></td><td></td></tr>
             <tr v-for="computer in computers" :key="computer.id">
-              <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span></td>
+              <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span><div v-if="computer.state === 'pending'" class="text-secondary small">Key {{ computer.id.slice(0, 12) }}…<template v-if="computer.invitedBy"> · invited by {{ inviterName(computer.invitedBy) }}</template></div></td>
               <td><TStatus :color="status(computer).color" dot>{{ status(computer).text }}</TStatus></td>
               <td><div class="btn-list flex-nowrap">
                 <template v-if="confirming === computer.id">
@@ -65,6 +74,6 @@ function action(computer: Computer, label: string): void {
       </div>
       <FilesReceived :files="files" :error="filesError" :now="now" />
     </div>
-    <div v-if="pairing" class="col-12 col-lg-4"><PairingCode :key="pairingKey" :now="now" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
+    <div v-if="pairing" class="col-12 col-lg-4"><PairingCode :key="pairingKey" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
   </div>
 </template>

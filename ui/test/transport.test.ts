@@ -48,9 +48,16 @@ describe('the transport', () => {
     expect(await readComputers(fixtureTransport())).toEqual([])
   })
   it('maps computers and defaults missing names and trust', async () => {
-    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending', trusted: false }])
+    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null }])
   })
   it.each([null, {}, [null], [{ id: 1, state: 'accepted' }], [{ id: 'a', state: null }], [{ id: 'a', state: 'pending', name: 1 }], [{ id: 'a', state: 'pending', trusted: null }]].map((computers) => [computers]))('refuses malformed computer lists %j', async (computers) => {
     await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
   })
+})
+
+it.each(['b', null])('keeps the inviter %j', async invitedBy => {
+  expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'pending', invited_by: invitedBy }] } }))).toMatchObject([{ invitedBy }])
+})
+it.each([1, false, {}, []])('refuses an unreadable inviter %j', async invited_by => {
+  await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'pending', invited_by }] } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
 })

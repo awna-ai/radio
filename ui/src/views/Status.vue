@@ -16,6 +16,7 @@ const restarting = ref(false)
 const restartFailed = ref(false)
 const now = ref(Date.now() / 1000)
 let stopped = false
+let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const status = computed(() => {
   if (error.value?.kind === 'unreachable') return { color: 'red' as const, text: 'Not running' }
@@ -31,9 +32,10 @@ const since = computed(() => {
   return `${today ? 'Today ' : ''}${formatWhen(seconds, now.value)}`
 })
 async function read(): Promise<void> {
-  try { const answer = await readAbout(transport); if (!stopped) { about.value = answer; error.value = null } }
-  catch (reason) { if (!stopped) { about.value = null; error.value = reason as RadioError } }
-  if (!stopped) now.value = Date.now() / 1000
+  const current = ++sequence
+  try { const answer = await readAbout(transport); if (!stopped && current === sequence) { about.value = answer; error.value = null } }
+  catch (reason) { if (!stopped && current === sequence) { about.value = null; error.value = reason as RadioError } }
+  if (!stopped && current === sequence) now.value = Date.now() / 1000
 }
 async function restart(): Promise<void> {
   if (restarting.value || !props.onRestartRadio) return
@@ -64,9 +66,10 @@ onUnmounted(() => { stopped = true; clearTimeout(timer) })
       </div></div>
       <div class="card-body border-top"><div class="subheader mb-2">Apps using Radio</div>
         <div v-for="app in about?.apps ?? []" :key="app.app" class="d-flex justify-content-between mb-1"><span>{{ app.app }}</span><span v-if="app.appVersion !== null" class="text-secondary">{{ app.appVersion }}</span></div>
-        <div v-if="!about?.apps.length" class="text-secondary">No app uses Radio yet.</div>
+        <div v-if="!about" class="text-secondary">—</div>
+        <div v-else-if="!about.apps.length" class="text-secondary">No app uses Radio yet.</div>
       </div>
-      <div class="card-footer">
+      <div v-if="onRestartRadio || words.offSwitch" class="card-footer">
         <div v-if="onRestartRadio" class="btn-list"><button type="button" class="btn" :disabled="restarting" @click="restart"><IconRefresh class="icon me-1" />{{ restarting ? 'Restarting…' : 'Restart' }}</button></div>
         <div v-if="restartFailed" class="alert alert-danger mt-2" role="alert">Radio could not be restarted.</div>
         <div v-if="words.offSwitch" class="form-hint mt-2">To turn Radio off, use {{ words.offSwitch }}. Turning it off pauses every room until it starts again.</div>

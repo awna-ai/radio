@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { callRadio, readComputers, RadioError, type Computer, type RadioTransport } from '../transport'
 import { readDeliveries, type Delivery } from '../computers'
 
@@ -38,6 +38,7 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
           cursor = highest
         }
         if (stopped) return
+        if (!apps().includes(app)) continue
         const combined = [...(arrivals.value.get(app) ?? []), ...incoming]
         arrivals.value.set(app, [...new Map(combined.map(entry => [entry.id, entry])).values()].sort((a, b) => b.id - a.id).slice(0, 50))
         cursors.set(app, cursor)
@@ -55,7 +56,11 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
     running = true
     try {
       const answer = await readComputers(transport)
-      if (!stopped) { computers.value = answer; error.value = null }
+      if (!stopped) {
+        computers.value = answer
+        error.value = null
+        if (!answer.some(computer => computer.id === confirming.value && computer.state === 'accepted')) confirming.value = null
+      }
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
     await readFiles()
     running = false
@@ -78,6 +83,12 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
       if (!stopped) { busy.value = false; void cycle(); changed() }
     }
   }
+  watch(() => JSON.stringify(apps()), () => {
+    for (const app of cursors.keys()) {
+      if (!apps().includes(app)) { cursors.delete(app); arrivals.value.delete(app) }
+    }
+    void cycle()
+  })
   onMounted(cycle)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
   return { computers, error, alert, warning, busy, confirming, now, files, filesError, act }

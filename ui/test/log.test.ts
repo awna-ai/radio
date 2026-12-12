@@ -14,7 +14,7 @@ it('formats same-day and earlier-day times locally and keeps other lines unchang
 it.each(['serve failed', 'link off error="x"', 'relay push failed', 'relay pusher not started', 'refused notes', 'serve start error="x"', 'link no longer available', 'link unanswered', 'link unavailable', 'post held'])('recognises the problem %s', line => {
   expect(isProblem(`2026-12-12T09:08:07Z ${line}`)).toBe(true)
 })
-it.each(['serve start', 'install kept installed="0.3.0"', 'room offer', 'install kept note="failed"'])('keeps %s out of problems', line => {
+it.each(['serve start', 'install kept installed="0.3.0"', 'room offer', 'room takeoff', 'link unheld', 'install kept note="failed"'])('keeps %s out of problems', line => {
   expect(isProblem(`2026-12-12T09:08:07Z ${line}`)).toBe(false)
 })
 it('reads log pages and forwards the cursor', async () => {
