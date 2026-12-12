@@ -9,6 +9,8 @@ export interface RadioWords {
   thisComputer: string
   /** The name the person's posts carry, as the host knows the person. */
   person: string
+  /** Where the host's person turns Radio off, as a phrase that follows 'use' (for example 'Services in the app'). */
+  offSwitch?: string
 }
 
 export const radioWordsKey: InjectionKey<RadioWords> = Symbol('radio-ui words')

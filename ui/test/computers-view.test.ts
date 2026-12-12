@@ -1,0 +1,175 @@
+import { mount, flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import Computers from '../src/views/Computers.vue'
+import { radioTransport } from '../src/transport'
+import { radioWordsKey } from '../src/words'
+import { fixture, fixtureTransport } from './fake-transport'
+const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
+const mounted: ReturnType<typeof mount>[] = []
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(new Date(2000000)) })
+afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
+function screen(fake = fixtureTransport(), props = {}) {
+  const w = mount(Computers, { props: { apps: [], ...props }, global: { provide: { [radioTransport.key as symbol]: fake, [radioWordsKey as symbol]: words } } }); mounted.push(w); return w
+}
+function button(w: ReturnType<typeof screen>, text: string) { return w.findAll('button').find(b => b.text() === text)! }
+function computer(state = 'pending', extra = {}) { return { id: 'a'.repeat(64), name: 'birch', state, trusted: false, ...extra } }
+function fakeList(state = 'pending', overrides: Parameters<typeof fixtureTransport>[0] = {}) { return fixtureTransport({ computer_accept: { ok: true, computer: computer('accepted') }, computer_block: { ok: true, computer: computer('blocked') }, computer_trust: { ok: true, computer: computer('accepted', { trusted: true }) }, computer_remove: { ok: true, delivered: 1 }, computer_list: { ok: true, computers: [computer(state)] }, ...overrides }) }
+function code() { return { ...fixture('19-code_create'), code: 'rj1.secret-code', code_id: 'join-id', expires_at: 3800 } }
+async function tick() { await vi.advanceTimersByTimeAsync(5000); await flushPromises() }
+async function pairing(overrides: Parameters<typeof fixtureTransport>[0] = {}) {
+  const fake = fixtureTransport({ code_create: code(), ...overrides }); const w = screen(fake); await flushPromises()
+  await button(w, 'Add a computer').trigger('click'); await flushPromises(); return { w, fake }
+}
+it('loads computers then shows this computer and the empty row', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const w = screen(fixtureTransport({ computer_list: () => new Promise(resolve => { finish = resolve }) }))
+  expect(w.text()).toContain('Loading computers…'); finish(fixture('23-computer_list')); await flushPromises()
+  expect(w.get('tbody tr').text()).toBe('This computerOnline')
+  expect(w.get('tbody tr .status').classes()).toContain('status-green')
+  expect(w.get('td[colspan="3"]').text()).toBe('No other computers yet. Add one with a code.')
+})
+it.each([
+  ['accepted', true, 'Trusted', 'green', ['Block', 'Remove']], ['accepted', false, 'Accepted', 'green', ['Trust', 'Block', 'Remove']],
+  ['pending', false, 'Asking to join', 'yellow', ['Accept', 'Refuse']], ['blocked', false, 'Blocked', 'red', ['Accept']],
+  ['removed', false, 'Removed', 'secondary', []], ['left', false, 'Left', 'secondary', []], ['new', false, 'Unknown', 'secondary', []],
+])('shows %s trusted %s', async (state, trusted, label, color, buttons) => {
+  const w = screen(fixtureTransport({ computer_list: { ok: true, computers: [computer(state, { trusted, name: null })] } })); await flushPromises()
+  const row = w.findAll('tbody tr')[1]
+  expect(row.get('span[title]').text()).toBe(`${'a'.repeat(12)}…`); expect(row.get('span[title]').attributes('title')).toBe('a'.repeat(64))
+  expect(row.get('.status').text()).toBe(label); expect(row.get('.status').classes()).toContain(`status-${color}`)
+  expect(row.findAll('button').map(b => b.text())).toEqual(buttons)
+})
+it.each([['pending', 'Accept', 'computer_accept'], ['pending', 'Refuse', 'computer_block'], ['accepted', 'Block', 'computer_block'], ['accepted', 'Trust', 'computer_trust']])('acts on %s with %s by id and refreshes', async (state, label, op) => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const fake = fakeList(state, { [op]: () => new Promise(resolve => { finish = resolve }) }); const w = screen(fake); await flushPromises()
+  await button(w, label).trigger('click')
+  expect(fake.calls.at(-1)).toEqual({ op, request: { computer: 'a'.repeat(64) } })
+  expect(w.findAll('tbody button').every(b => b.attributes('disabled') !== undefined)).toBe(true)
+  finish({ ok: true }); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'computer_list')).toHaveLength(2); expect(w.emitted('changed')).toEqual([[]])
+})
+it('asks before removing and Keep sends nothing', async () => {
+  const fake = fakeList('accepted'); const w = screen(fake); await flushPromises()
+  await button(w, 'Remove').trigger('click'); expect(button(w, 'Remove from every computer').classes()).toContain('btn-danger')
+  await button(w, 'Keep').trigger('click'); expect(fake.calls).toHaveLength(1)
+  await button(w, 'Remove').trigger('click'); await button(w, 'Remove from every computer').trigger('click'); await flushPromises()
+  expect(fake.calls.find(c => c.op === 'computer_remove')?.request).toEqual({ computer: 'a'.repeat(64) })
+})
+it.each([['not allowed', 'alert-danger'], ['still telling the other computers; check computer_list later', 'alert-warning']])('shows the action refusal %s', async (error, color) => {
+  const fake = fakeList('pending', { computer_accept: { ok: false, error } }); const w = screen(fake); await flushPromises()
+  await button(w, 'Accept').trigger('click'); await flushPromises()
+  expect(w.get(`.${color}`).text()).toBe(`birch: ${error}`); expect(w.emitted('changed')).toEqual([[]])
+  await button(w, 'Refuse').trigger('click'); await flushPromises(); expect(w.find('[role="alert"]').exists()).toBe(false)
+})
+it.each(['unreachable', { ok: false, error: 'not allowed' }, { ok: true, computers: null }])('shows a first list error %j', async answer => {
+  const start = vi.fn(); const w = screen(fixtureTransport({ computer_list: answer as any }), { onStartRadio: start }); await flushPromises()
+  if (answer === 'unreachable') {
+    expect(w.text()).toContain("Radio isn't running"); expect(w.text()).toContain('Your computers are saved, but none can connect until Radio starts again.')
+    await button(w, 'Start Radio').trigger('click'); expect(start).toHaveBeenCalledOnce()
+    await button(w, 'See the log').trigger('click'); expect(w.emitted('log')).toEqual([[]])
+  } else expect(w.text()).toContain("Computers can't be shown")
+})
+it('polls after each completed cycle and stops on unmount, keeping good rows on failure', async () => {
+  let fail = false; let finish!: (answer: Record<string, unknown>) => void; let pending = false
+  const fake = fakeList('pending', { computer_list: () => pending ? new Promise(resolve => { finish = resolve }) : fail ? 'unreachable' : { ok: true, computers: [computer()] } })
+  const w = screen(fake); await flushPromises(); await vi.advanceTimersByTimeAsync(4999); expect(fake.calls).toHaveLength(1)
+  fail = true; await vi.advanceTimersByTimeAsync(1); await flushPromises(); expect(w.text()).toContain('birch'); expect(w.get('.alert-danger').text()).toBe('Radio is not reachable')
+  fail = false; pending = true; await tick(); const count = fake.calls.length; await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)
+  finish({ ok: true, computers: [] }); await flushPromises(); expect(w.find('.alert-danger').exists()).toBe(false)
+  w.unmount(); await tick(); expect(fake.calls).toHaveLength(count)
+})
+it('makes a code only on click and copies only on click, with a fallback', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const writeText = vi.fn().mockRejectedValue(new Error('no clipboard')); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  const fake = fixtureTransport({ code_create: () => new Promise(resolve => { finish = resolve }) }); const w = screen(fake); await flushPromises()
+  expect(fake.calls.some(c => c.op === 'code_create')).toBe(false)
+  await button(w, 'Add a computer').trigger('click'); expect(w.text()).toContain('Making a code…'); expect(button(w, 'Add a computer').attributes('disabled')).toBeDefined()
+  expect(fake.calls.at(-1)).toEqual({ op: 'code_create', request: {} }); finish(code()); await flushPromises()
+  expect(w.text()).toContain('rj1.secret-code'); expect(w.text()).toContain('Works once. Expires in 30 minutes.'); expect(writeText).not.toHaveBeenCalled()
+  expect(w.get('.font-monospace').classes()).toEqual(expect.arrayContaining(['h3', 'text-break', 'user-select-all']))
+  await button(w, 'Copy the code').trigger('click'); await flushPromises(); expect(writeText).toHaveBeenCalledWith('rj1.secret-code'); expect(w.text()).toContain('Select the code and copy it')
+  expect(JSON.stringify(localStorage)).not.toContain('rj1.secret-code'); expect(JSON.stringify(w.emitted())).not.toContain('rj1.secret-code')
+})
+it('copies successfully and falls back when the clipboard is missing', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  const { w } = await pairing(); await button(w, 'Copy the code').trigger('click'); await flushPromises(); expect(writeText).toHaveBeenCalledWith('rj1.secret-code'); expect(w.text()).toContain('Copy the code')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+  await button(w, 'Copy the code').trigger('click'); await flushPromises(); expect(w.text()).toContain('Select the code and copy it')
+})
+it('keeps a code on a refused cancel then closes after a successful revoke', async () => {
+  let fail = true; const { w, fake } = await pairing({ code_revoke: () => fail ? { ok: false, error: 'not allowed' } : fixture('21-code_revoke') })
+  await button(w, 'Cancel this code').trigger('click'); await flushPromises()
+  expect(fake.calls.at(-1)).toEqual({ op: 'code_revoke', request: { id: 'join-id' } }); expect(w.get('.alert-danger').text()).toBe('not allowed'); expect(w.text()).toContain('rj1.secret-code')
+  fail = false; await button(w, 'Cancel this code').trigger('click'); await flushPromises(); expect(w.find('.font-monospace').exists()).toBe(false); expect(w.find('.col-lg-4').exists()).toBe(false)
+})
+it('expires a code, removes the secret, and makes another', async () => {
+  const { w, fake } = await pairing({ code_create: { ...code(), expires_at: 2005 } })
+  expect(w.text()).toContain('Expires in 1 minute.'); await tick(); expect(w.text()).not.toContain('rj1.secret-code'); expect(w.text()).toContain('This code has expired.')
+  expect(fake.calls.some(c => c.op === 'code_revoke')).toBe(false)
+  await button(w, 'Make a new code').trigger('click'); await flushPromises(); expect(fake.calls.filter(c => c.op === 'code_create')).toHaveLength(2)
+  await button(w, 'Close').trigger('click'); expect(w.find('.col-lg-4').exists()).toBe(false)
+})
+it('revokes a shown code on unmount but never without one', async () => {
+  const { w, fake } = await pairing(); w.unmount(); await flushPromises(); expect(fake.calls.at(-1)).toEqual({ op: 'code_revoke', request: { id: 'join-id' } })
+  const empty = fixtureTransport(); const other = screen(empty); await flushPromises(); other.unmount(); expect(empty.calls.some(c => c.op === 'code_revoke')).toBe(false)
+})
+it('revokes a code whose creation finishes after unmount', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const fake = fixtureTransport({ code_create: () => new Promise(resolve => { finish = resolve }) }); const w = screen(fake); await flushPromises()
+  await button(w, 'Add a computer').trigger('click'); w.unmount(); finish(code()); await flushPromises()
+  expect(fake.calls.at(-1)).toEqual({ op: 'code_revoke', request: { id: 'join-id' } })
+})
+it.each([{ ok: false, error: 'not in a fleet' }, 'unreachable', { ok: true, code: 12 }])('shows a failed code creation %j and Close', async answer => {
+  const { w } = await pairing({ code_create: answer as any }); expect(w.find('.alert-danger').exists()).toBe(true)
+  if (typeof answer === 'object' && answer.ok === false) expect(w.text()).toContain('not in a fleet')
+  await button(w, 'Close').trigger('click'); expect(w.find('.col-lg-4').exists()).toBe(false)
+})
+it('reads each app and shows newest files as text', async () => {
+  const entry = fixture('90-deliveries').deliveries[0]
+  const fake = fakeList('pending', { computer_list: { ok: true, computers: [computer('pending', { name: '<b>x</b>' })] }, deliveries: r => ({ ok: true, deliveries: [{ ...entry, name: r?.app === 'notes' ? '<b>x</b>' : 'letter', at: r?.app === 'notes' ? 1 : 2 }] }) })
+  const w = screen(fake, { apps: ['notes', 'atlas'] }); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'deliveries').map(c => c.request)).toEqual([{ app: 'notes', after: 0, limit: 500 }, { app: 'atlas', after: 0, limit: 500 }])
+  expect(w.findAll('.list-group-item').map(r => r.text())).toEqual([expect.stringContaining('From birch · atlas · 5 B'), expect.stringContaining('From birch · notes · 5 B')])
+  expect(w.text()).toContain('<b>x</b>'); expect(w.find('b').exists()).toBe(false)
+})
+it('pages 500 files and resumes from the highest id', async () => {
+  const entry = fixture('90-deliveries').deliveries[0]
+  const fake = fixtureTransport({ deliveries: r => ({ ok: true, deliveries: r?.after === 0 ? Array.from({ length: 500 }, (_, i) => ({ ...entry, id: i + 1, at: i + 1, name: `file-${i + 1}` })) : r?.after === 500 ? [{ ...entry, id: 501, at: 501, name: 'latest' }] : [] }) })
+  const w = screen(fake, { apps: ['notes'] }); await flushPromises()
+  expect(w.findAll('.list-group-item')).toHaveLength(20); expect(w.findAll('.list-group-item')[0].text()).toContain('latest')
+  expect(fake.calls.filter(c => c.op === 'deliveries').map(c => c.request?.after)).toEqual([0, 500]); await tick()
+  expect(fake.calls.filter(c => c.op === 'deliveries').at(-1)?.request?.after).toBe(501)
+})
+it.each(['the app is not registered', 'the link is not set up'])('skips %s for one app', async error => {
+  const w = screen(fixtureTransport({ deliveries: r => r?.app === 'notes' ? { ok: false, error } : fixture('90-deliveries') }), { apps: ['notes', 'atlas'] }); await flushPromises()
+  expect(w.text()).toContain('letter'); expect(w.find('.alert-danger').exists()).toBe(false)
+})
+it('keeps files on errors then clears the alert on a good cycle and shows an empty card', async () => {
+  let fail = false; const w = screen(fixtureTransport({ deliveries: () => fail ? { ok: false, error: 'files failed' } : fixture('90-deliveries') }), { apps: ['notes'] }); await flushPromises()
+  fail = true; await tick(); expect(w.text()).toContain('letter'); expect(w.get('.alert-danger').text()).toBe('files failed')
+  fail = false; await tick(); expect(w.find('.alert-danger').exists()).toBe(false)
+  const empty = screen(); await flushPromises(); expect(empty.text()).toContain('No files yet.')
+})
+it('limits a deliveries cycle to twenty pages and keeps fifty per app', async () => {
+  const entry = fixture('90-deliveries').deliveries[0]
+  let id = 0; let polling = false
+  const fake = fixtureTransport({ deliveries: r => ({ ok: true, deliveries: polling ? [] : Array.from({ length: 500 }, () => ({ ...entry, id: ++id, at: id, name: `file-${id}` })) }) })
+  const w = screen(fake, { apps: ['notes'] }); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'deliveries')).toHaveLength(20)
+  expect(w.findAll('.list-group-item')).toHaveLength(20); expect(w.findAll('.list-group-item')[0].text()).toContain('file-10000')
+  polling = true; await tick(); expect(fake.calls.filter(c => c.op === 'deliveries').at(-1)?.request?.after).toBe(10000)
+})
+it('reports an unreachable action and refreshes after it', async () => {
+  const fake = fakeList('pending', { computer_accept: 'unreachable' }); const w = screen(fake); await flushPromises()
+  await button(w, 'Accept').trigger('click'); await flushPromises()
+  expect(w.get('.alert-danger').text()).toBe('birch: Radio is not reachable'); expect(fake.calls.filter(c => c.op === 'computer_list')).toHaveLength(2)
+})
+it.each(['constructor', '__proto__', 'toString'])('shows Unknown for the unfamiliar state %s', async state => {
+  const w = screen(fakeList(state)); await flushPromises(); const row = w.findAll('tbody tr')[1]
+  expect(row.get('.status').text()).toBe('Unknown'); expect(row.findAll('button')).toHaveLength(0)
+})
+it('chooses warning colour from the refusal rather than the computer name', async () => {
+  const w = screen(fakeList('pending', { computer_list: { ok: true, computers: [computer('pending', { name: 'birch: still telling the other computers' })] }, computer_accept: { ok: false, error: 'not allowed' } })); await flushPromises()
+  await button(w, 'Accept').trigger('click'); await flushPromises()
+  expect(w.get('[role="alert"]').classes()).toContain('alert-danger')
+})

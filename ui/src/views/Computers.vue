@@ -1,0 +1,70 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { TStatus } from 'tabler-vue'
+import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
+import { radioTransport, type Computer } from '../transport'
+import { useRadioWords } from '../words'
+import { useComputers } from './useComputers'
+import NotRunning from './NotRunning.vue'
+import PairingCode from './PairingCode.vue'
+import FilesReceived from './FilesReceived.vue'
+const props = defineProps<{ apps: string[]; onStartRadio?: () => unknown }>()
+const emit = defineEmits<{ changed: []; log: [] }>()
+const words = useRadioWords()
+const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
+const { computers, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
+const pairing = ref(false)
+const pairingBusy = ref(false)
+const pairingKey = ref(0)
+function add(): void { pairing.value = true; pairingBusy.value = true; pairingKey.value++ }
+const statuses = {
+  pending: { color: 'yellow', text: 'Asking to join', actions: ['Accept', 'Refuse'] },
+  blocked: { color: 'red', text: 'Blocked', actions: ['Accept'] },
+  removed: { color: 'secondary', text: 'Removed', actions: [] },
+  left: { color: 'secondary', text: 'Left', actions: [] },
+  unknown: { color: 'secondary', text: 'Unknown', actions: [] },
+} as const
+function status(computer: Computer) {
+  if (computer.state === 'accepted') return { color: 'green' as const, text: computer.trusted ? 'Trusted' : 'Accepted', actions: computer.trusted ? ['Block', 'Remove'] : ['Trust', 'Block', 'Remove'] }
+  return Object.hasOwn(statuses, computer.state) ? statuses[computer.state as keyof typeof statuses] : statuses.unknown
+}
+function action(computer: Computer, label: string): void {
+  if (label === 'Remove') { confirming.value = computer.id; return }
+  void act(computer, label === 'Trust' ? 'computer_trust' : label === 'Accept' ? 'computer_accept' : 'computer_block')
+}
+</script>
+
+<template>
+  <NotRunning v-if="computers === null && error" :error="error" what="Computers" description="Your computers are saved, but none can connect until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
+  <div v-else class="row row-cards">
+    <div class="col-12 col-lg-8">
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Your computers</h3><div class="card-actions">
+          <button type="button" class="btn btn-primary btn-sm" :disabled="pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
+        </div></div>
+        <div v-if="alert" :class="warning ? 'alert alert-warning m-3' : 'alert alert-danger m-3'" role="alert">{{ alert }}</div>
+        <div v-if="computers === null" class="card-body text-secondary">Loading computers…</div>
+        <div v-else class="table-responsive"><table class="table table-vcenter card-table">
+          <thead><tr><th>Computer</th><th>Status</th><th class="w-1"></th></tr></thead>
+          <tbody>
+            <tr><td><IconDeviceDesktop class="icon me-2" />{{ thisComputer }}</td><td><TStatus color="green" dot>Online</TStatus></td><td></td></tr>
+            <tr v-for="computer in computers" :key="computer.id">
+              <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span></td>
+              <td><TStatus :color="status(computer).color" dot>{{ status(computer).text }}</TStatus></td>
+              <td><div class="btn-list flex-nowrap">
+                <template v-if="confirming === computer.id">
+                  <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="act(computer, 'computer_remove')">Remove from every computer</button>
+                  <button type="button" class="btn btn-sm" :disabled="busy" @click="confirming = null">Keep</button>
+                </template>
+                <template v-else><button v-for="label in status(computer).actions" :key="label" type="button" :class="computer.state === 'pending' && label === 'Accept' ? 'btn btn-primary btn-sm' : 'btn btn-sm'" :disabled="busy" @click="action(computer, label)">{{ label }}</button></template>
+              </div></td>
+            </tr>
+            <tr v-if="!computers.length"><td colspan="3" class="text-secondary">No other computers yet. Add one with a code.</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+      <FilesReceived :files="files" :error="filesError" :now="now" />
+    </div>
+    <div v-if="pairing" class="col-12 col-lg-4"><PairingCode :key="pairingKey" :now="now" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
+  </div>
+</template>

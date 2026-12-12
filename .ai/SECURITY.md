@@ -951,6 +951,11 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   clipboard only on a click. The person only interjects, as a plain `post` as `human`, on Interject
   or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step. The list asks a closed panel's state
   again only when its room has new messages.
+- The screen's Computers and Status views render every string from Radio as text (computer names,
+  file names and log lines can come from other computers). A join code is kept only in the view's
+  memory, never stored, logged or emitted, is written to the clipboard only on a click, and is revoked
+  when the person leaves the view with it open. The views offer no way to turn Radio off, and Restart
+  and opening the log file are the host's own actions.
 - Radio gives the Panels view each counted turn's round; it still marks any `human` post as
   interjected whatever its name (the same accepted gap as the Rooms view's).
 - A Radio older than minor 37 cannot read a deliberation record holding counted turns because the
@@ -1222,3 +1227,4 @@ missing objects, and reads ref names.
 - 2026-12-10: the screen's New room form opens a local room as the person: it sends only the typed id and title, with no author or network, and shows Radio's refusal as text.
 - 2026-12-11: the screen's Panels view renders displayed Radio strings as text, never renders result markdown, copies it only on Copy as text, and sends plain human posts only on Interject or Ctrl/Cmd+Enter. Its list re-reads closed panels only after new messages. Seat posts resembling turns and human posts marked interjected remain accepted display gaps until Radio marks turn rounds.
 - 2026-12-12: the deliberation view gives each counted turn's round and when a timed box ends; the Panels view groups turns by those rounds, so a seat's plain post that quotes a block no longer shows as a turn. A human post is still marked interjected whatever its name.
+- 2026-12-12: the screen's Computers and Status views render Radio's strings as text, keep join codes only in the view's memory and revoke open codes on leaving; Restart and opening the log file stay with the host, and there is no off control.

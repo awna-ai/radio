@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import Header from './views/Header.vue'
 import Rooms from './views/Rooms.vue'
 import Panels from './views/Panels.vue'
+import Computers from './views/Computers.vue'
+import Status from './views/Status.vue'
 import { radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
 import type { HeaderState, RadioTab } from './tabs'
 
-const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown }>()
+const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown }>()
 const tab = defineModel<RadioTab>('tab', { default: 'rooms' })
 provideRadioWords(reactive({
   get deliberations() { return props.words.deliberations },
   get deliberation() { return props.words.deliberation },
   get person() { return props.words.person },
   get thisComputer() { return props.words.thisComputer },
+  get offSwitch() { return props.words.offSwitch },
 }))
 const transport = radioTransport.useBackend()
 const panel = ref<string | null>(null)
@@ -22,7 +25,8 @@ const state = ref<HeaderState>('checking')
 const about = ref<About | null>(null)
 const computers = ref<Computer[] | null>(null)
 
-onMounted(async () => {
+const appNames = computed(() => about.value?.apps.map(app => app.app) ?? [])
+async function readHeader(): Promise<void> {
   const [aboutResult, computersResult] = await Promise.allSettled([readAbout(transport), readComputers(transport)])
   if (aboutResult.status === 'fulfilled') {
     about.value = aboutResult.value
@@ -32,7 +36,8 @@ onMounted(async () => {
       ? 'not-running' : 'unknown'
   }
   if (computersResult.status === 'fulfilled') computers.value = computersResult.value
-})
+}
+onMounted(readHeader)
 </script>
 
 <template>
@@ -41,6 +46,8 @@ onMounted(async () => {
     <section class="radio-view" :data-tab="tab">
       <Rooms v-if="tab === 'rooms'" :on-start-radio="props.onStartRadio" @log="tab = 'status'" @panel="openPanel" />
       <Panels v-else-if="tab === 'deliberations'" v-model:panel="panel" :on-start-radio="props.onStartRadio" @log="tab = 'status'" />
+      <Computers v-else-if="tab === 'computers'" :apps="appNames" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
+      <Status v-else-if="tab === 'status'" :on-restart-radio="props.onRestartRadio" :on-open-log="props.onOpenLog" @restarted="readHeader" />
     </section>
   </div>
 </template>

@@ -154,3 +154,26 @@ describe('Radio’s screen', () => {
     expect(() => mount(View)).toThrow('no words were provided')
   })
 })
+
+it('renders Computers and Status views and routes the computers log action', async () => {
+  const wrapper = screen(fixtureTransport({ computer_list: 'unreachable' }), { tab: 'computers' }); await flushPromises()
+  expect(wrapper.text()).toContain('Your computers are saved, but none can connect until Radio starts again.')
+  await wrapper.findAll('button').find(b => b.text() === 'See the log')!.trigger('click'); await flushPromises()
+  expect(wrapper.get('.radio-view').attributes('data-tab')).toBe('status'); expect(wrapper.get('.datagrid').text()).toContain('State')
+})
+it('refreshes both header reads when a computer changes and when Radio restarts', async () => {
+  const fake = fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'birch-id', name: 'birch', state: 'pending' }] }, computer_accept: { ok: true, computer: { id: 'birch-id', name: 'birch', state: 'accepted' } }, log_read: { ok: true, log: { lines: [], cursor: 0, more: false, reset: false } } })
+  const wrapper = screen(fake, { tab: 'computers', onRestartRadio: () => undefined, onOpenLog: () => undefined, words: { ...words, offSwitch: 'Services in the app' } }); await flushPromises()
+  expect(wrapper.find('.table-responsive').exists()).toBe(true)
+  const before = fake.calls.filter(c => c.op === 'about').length
+  await wrapper.findAll('button').find(b => b.text() === 'Accept')!.trigger('click'); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'about')).toHaveLength(before + 1)
+  const lists = fake.calls.filter(c => c.op === 'computer_list').length
+  await wrapper.setProps({ tab: 'status' }); await flushPromises()
+  expect(wrapper.find('.form-hint').text()).toContain('Services in the app')
+  const status = wrapper.findComponent({ name: 'Status' }); status.vm.$emit('restarted'); await flushPromises()
+  expect(fake.calls.filter(c => c.op === 'about')).toHaveLength(before + 3)
+  expect(fake.calls.filter(c => c.op === 'computer_list')).toHaveLength(lists + 1)
+  expect(wrapper.findAll('button').some(b => b.text() === 'Restart')).toBe(true)
+  expect(wrapper.findAll('button').some(b => b.text() === 'Open the file')).toBe(true)
+})
