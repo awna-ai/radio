@@ -315,7 +315,8 @@ it.each([{ outcome: 'agreed' }, { expired: true }])('hides time progress after e
 it.each([
   { time_box: '1h', seconds: 2010, minutes: 34, used: 44 },
   { time_box: '15m', seconds: 300, minutes: 5, used: 67 },
-  { time_box: '15m', seconds: -1, minutes: 0, used: 100 },
+  { time_box: '15m', seconds: -120, minutes: 0, used: 100 },
+  { time_box: '15m', seconds: 1000, minutes: 17, used: 0 },
 ])('shows rounded minutes and bounded progress for an open box %j', async ({ time_box, seconds, minutes, used }) => {
   vi.setSystemTime(new Date(2000000))
   const w = await open(fakePanels({ deliberation_state: state({ time_box, time_box_ends: 2000 + seconds }) }))

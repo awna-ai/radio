@@ -953,7 +953,9 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   again only when its room has new messages.
 - Radio gives the Panels view each counted turn's round; it still marks any `human` post as
   interjected whatever its name (the same accepted gap as the Rooms view's).
-- A Radio older than minor 37 cannot read a deliberation record holding counted turns because the record refuses unknown fields; a downgrade past this minor leaves those deliberations unreadable until upgraded again.
+- A Radio older than minor 37 cannot read a deliberation record holding counted turns because the
+  record refuses unknown fields; a downgrade past this minor leaves those deliberations unreadable
+  until upgraded again.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
