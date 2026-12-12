@@ -10,7 +10,7 @@ use std::{
 
 #[path = "../tests/support/contract_match.rs"]
 mod contract_match;
-use contract_match::contained;
+use contract_match::{contained, exact};
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -209,7 +209,13 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
             network_id = Some(actual["network"]["id"].as_str().unwrap().to_owned());
         }
         if fixture["exact"] == true {
-            assert_eq!(fixture["response"], actual, "{}", path.display());
+            assert!(
+                exact(&fixture["response"], &actual),
+                "{}: expected {} in {}",
+                path.display(),
+                fixture["response"],
+                actual
+            );
         } else {
             assert!(
                 contained(&fixture["response"], &actual, ""),

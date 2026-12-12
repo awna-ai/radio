@@ -74,22 +74,22 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
   const open = panelOpen(panel)
   let latest = 0
   let cursor = 0
-  let last = Math.max(1, ...counted.values())
+  let last = 1
+  for (const round of counted.values()) last = Math.max(last, round)
   for (const message of [...messages].sort((a, b) => a.seq - b.seq)) {
     while (cursor < turns.length && turns[cursor][0] < message.seq) latest = turns[cursor++][1]
     const round = counted.get(message.seq)
     const turn = round === undefined ? null : parseTurn(message.body)
     const current = latest > panel.round ? latest : latest + 1
-    const number = round ?? (open ? current : Math.min(current, last))
+    const number = round ?? turns[cursor]?.[1] ?? (open ? current : Math.min(current, last))
     const entries = groups.get(number) ?? []
     entries.push({ kind: round !== undefined ? (turn ? 'turn' : 'note') : message.kind === 'post' && message.author.kind === 'human' ? 'interjection' : 'note', message, ...(turn ? { turn } : {}) })
     groups.set(number, entries)
-    last = Math.max(last, number)
   }
   for (const round of counted.values()) if (!groups.has(round)) groups.set(round, [])
   if (open && !groups.has(panel.round + 1)) groups.set(panel.round + 1, [])
   return [...groups].sort(([a], [b]) => a - b).map(([number, entries]) => {
-    const count = panel.seats.filter(seat => entries.some(entry => entry.kind === 'turn' && sameMember(seat, entry.message.author))).length
+    const count = panel.turns.find(round => round.round === number)?.seqs.length ?? 0
     const status = open && number === panel.round + 1 ? 'in progress' : count === panel.seats.length ? 'everyone posted' : `${count} of ${panel.seats.length} posted`
     return { number, entries, label: `Round ${number} · ${status}` }
   })

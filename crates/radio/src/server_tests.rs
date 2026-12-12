@@ -3838,9 +3838,20 @@ fn a_member_can_set_an_unboxed_deliberations_time_box_once() {
         fixture.reader().deliberation("council").unwrap().unwrap(),
         before
     );
+    let before_set = now().unwrap();
     let answer = set("council", member.clone(), "15m");
+    let after_set = now().unwrap();
+    let mut without_deadline = answer.clone();
+    let deadline = without_deadline["deliberation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("time_box_ends")
+        .unwrap()
+        .as_f64()
+        .unwrap();
+    assert!((before_set + 900.0..=after_set + 900.0).contains(&deadline));
     assert_eq!(
-        answer,
+        without_deadline,
         serde_json::json!({"ok":true,"deliberation":{"kind":"text","seats":[{"kind":"human","name":"juniper"},{"kind":"human","name":"fern"}],"round":0,"posted":[],"outcome":"open","time_box":"15m"}})
     );
     assert_eq!(
@@ -3888,7 +3899,7 @@ fn a_member_can_set_an_unboxed_deliberations_time_box_once() {
 #[test]
 fn a_seat_can_step_a_partial_round_with_membership_checked_first() {
     let fixture = Fixture::new();
-    let worker = start(fixture.bind(), 11);
+    let worker = start(fixture.bind(), 13);
     let socket = fixture.socket();
     let member = serde_json::json!({"kind":"human","name":"moss"});
     let a = serde_json::json!({"kind":"human","name":"juniper"});
@@ -3942,10 +3953,10 @@ fn a_seat_can_step_a_partial_round_with_membership_checked_first() {
         )["ok"],
         true
     );
-    let answer = step("council", b);
+    let answer = step("council", b.clone());
     assert_eq!(
         answer,
-        serde_json::json!({"ok":true,"deliberation":{"kind":"list","n":1,"seats":[a,{"kind":"human","name":"fern"}],"round":1,"posted":[],"outcome":"open"}})
+        serde_json::json!({"ok":true,"deliberation":{"kind":"list","n":1,"seats":[a,{"kind":"human","name":"fern"}],"round":1,"posted":[],"outcome":"open","turns":[{"round":1,"seqs":[1]}]}})
     );
     assert_eq!(
         call(
@@ -3963,6 +3974,20 @@ fn a_seat_can_step_a_partial_round_with_membership_checked_first() {
             .unwrap()
             .len(),
         1
+    );
+    let turn = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"council","author":b,"body":"```deliberation\nposition: propose\nitems: [\"leaf\"]\n```"}),
+    );
+    assert_eq!(turn["ok"], true);
+    let seq = turn["seq"].as_u64().unwrap();
+    let state = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_state","room":"council"}),
+    );
+    assert_eq!(
+        state["deliberation"]["turns"],
+        serde_json::json!([{"round":1,"seqs":[1]},{"round":2,"seqs":[seq]}])
     );
     worker.join().unwrap();
 }

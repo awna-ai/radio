@@ -12,6 +12,9 @@ function object(value: unknown): value is Record<string, unknown> {
 function integer(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
+function safeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
 function finite(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) }
 function unreadable(op: string): never { throw new RadioError(op, 'unreadable', unreadableMessage) }
 function member(value: unknown, op: string): Member {
@@ -67,12 +70,12 @@ export async function readPanel(transport: RadioTransport, room: string): Promis
     throw error
   }
   const panel = answer.deliberation
-  if (!object(panel) || typeof panel.kind !== 'string' || !integer(panel.round) || !Array.isArray(panel.seats)
+  if (!object(panel) || typeof panel.kind !== 'string' || !safeInteger(panel.round) || !Array.isArray(panel.seats)
     || !Array.isArray(panel.posted) || typeof panel.outcome !== 'string'
     || (panel.n !== undefined && (!integer(panel.n) || panel.n === 0))
     || (panel.time_box !== undefined && typeof panel.time_box !== 'string')
     || (panel.time_box_ends !== undefined && !finite(panel.time_box_ends))
-    || (panel.turns !== undefined && (!Array.isArray(panel.turns) || !panel.turns.every(value => object(value) && integer(value.round) && value.round >= 1 && Array.isArray(value.seqs) && value.seqs.every(integer))))
+    || (panel.turns !== undefined && (!Array.isArray(panel.turns) || panel.turns.length > 50 || !panel.turns.every(value => object(value) && safeInteger(value.round) && value.round >= 1 && Array.isArray(value.seqs) && value.seqs.length <= 24 && value.seqs.every(safeInteger))))
     || (panel.expired !== undefined && typeof panel.expired !== 'boolean')) return unreadable('deliberation_state')
   return { kind: panel.kind, round: panel.round, seats: panel.seats.map(value => member(value, 'deliberation_state')),
     posted: panel.posted.map(value => member(value, 'deliberation_state')), outcome: panel.outcome, expired: panel.expired ?? false, turns: (panel.turns ?? []) as PanelState['turns'],

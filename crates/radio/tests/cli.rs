@@ -637,7 +637,11 @@ fn commands_replay_the_contract_against_a_real_daemon() {
         assert!(output.stderr.is_empty(), "{output:?}");
         let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
         if recorded["exact"] == true {
-            assert_eq!(recorded["response"], actual, "{args:?}");
+            assert!(
+                contract_match::exact(&recorded["response"], &actual),
+                "{args:?}: {} not in {actual}",
+                recorded["response"]
+            );
         } else {
             assert!(
                 contract_match::contained(&recorded["response"], &actual, ""),
@@ -759,7 +763,11 @@ fn network_commands_replay_the_contract_against_a_real_daemon() {
         assert!(output.stderr.is_empty(), "{output:?}");
         let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
         if recorded["exact"] == true {
-            assert_eq!(recorded["response"], actual, "{args:?}");
+            assert!(
+                contract_match::exact(&recorded["response"], &actual),
+                "{args:?}: {} not in {actual}",
+                recorded["response"]
+            );
         } else {
             assert!(
                 contract_match::contained(&recorded["response"], &actual, ""),

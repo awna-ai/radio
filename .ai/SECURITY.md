@@ -953,6 +953,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   again only when its room has new messages.
 - Radio gives the Panels view each counted turn's round; it still marks any `human` post as
   interjected whatever its name (the same accepted gap as the Rooms view's).
+- A Radio older than minor 37 cannot read a deliberation record holding counted turns because the record refuses unknown fields; a downgrade past this minor leaves those deliberations unreadable until upgraded again.
 - No GitHub Actions; checks run locally (`scripts/ci-local.sh`) before a land.
 - Each new dependency is pinned and reviewed when it is added.
 - Release binaries are built on a maintainer's Mac by `scripts/release.sh` (D14), so they are only as
@@ -1217,4 +1218,5 @@ missing objects, and reads ref names.
 - 2026-12-10: the screen package's shell takes the component kit and the app glue from git, each locked to one commit; only the kit's build at its reviewed commit is allowed, and the package's tests permit only its four peers as dependencies. The header reads through the host's transport, validates answers and renders Radio's strings as text; the lock's two git commits are pinned by a test, and a gap row records the peers' names on the registry.
 - 2026-12-10: the screen's Rooms view lists local rooms, renders Radio's strings as text and posts only the person's typed text as `human` on Send; its seen map keeps only room ids and numbers in the webview's `localStorage`, at most 1,000. It identifies the person by the host's name, bounds each catch-up read to ten pages and trims answers to the requested counts. Text copied from another network into a local room can still appear, rendered as text only.
 - 2026-12-10: the screen's New room form opens a local room as the person: it sends only the typed id and title, with no author or network, and shows Radio's refusal as text.
-- 2026-12-11: the screen's Panels view renders displayed Radio strings as text, never renders result markdown, copies it only on Copy as text, and sends plain human posts only on Interject or Ctrl/Cmd+Enter. Its list re-reads closed panels only after new messages.
+- 2026-12-11: the screen's Panels view renders displayed Radio strings as text, never renders result markdown, copies it only on Copy as text, and sends plain human posts only on Interject or Ctrl/Cmd+Enter. Its list re-reads closed panels only after new messages. Seat posts resembling turns and human posts marked interjected remain accepted display gaps until Radio marks turn rounds.
+- 2026-12-12: the deliberation view gives each counted turn's round and when a timed box ends; the Panels view groups turns by those rounds, so a seat's plain post that quotes a block no longer shows as a turn. A human post is still marked interjected whatever its name.
