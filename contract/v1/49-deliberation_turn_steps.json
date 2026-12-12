@@ -27,7 +27,16 @@
       ],
       "round": 1,
       "posted": [],
-      "outcome": "agreed"
+      "outcome": "agreed",
+      "turns": [
+        {
+          "round": 1,
+          "seqs": [
+            1,
+            2
+          ]
+        }
+      ]
     }
   },
   "exact": true

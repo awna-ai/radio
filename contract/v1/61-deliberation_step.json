@@ -25,7 +25,16 @@
       "round": 1,
       "posted": [],
       "outcome": "open",
-      "time_box": "15m"
+      "time_box": "15m",
+      "time_box_ends": "<time>",
+      "turns": [
+        {
+          "round": 1,
+          "seqs": [
+            1
+          ]
+        }
+      ]
     }
   },
   "exact": true

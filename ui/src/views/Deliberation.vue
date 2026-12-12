@@ -40,6 +40,6 @@ const { panel, messages, result, title, created, loading, error, conversationErr
         <Interject v-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
       </div>
     </div>
-    <div class="col-12 col-lg-4"><Seats :panel="panel" /><Result :panel="panel" :result="result" /></div>
+    <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>
   </div>
 </template>

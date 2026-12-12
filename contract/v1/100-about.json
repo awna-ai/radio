@@ -6,7 +6,7 @@
       "state": "running",
       "started_at": "<time>",
       "version": "<string>",
-      "protocol": {"major": 1, "minor": 36},
+      "protocol": {"major": 1, "minor": 37},
       "installed_by": null,
       "installed_version": null,
       "apps": []

@@ -1537,6 +1537,7 @@ impl Server {
                 self.require_writable_room(&room, networks)?;
                 self.require_bound_here(&room, &author)?;
                 let mut record = self.deliberation(&room, now, networks)?;
+                let round = record.open_round();
                 record.turn(&author, &body)?;
                 if self.must_hold(&room, &author, &held)? {
                     // The round is taken again at approval; nothing is kept now.
@@ -1547,7 +1548,10 @@ impl Server {
                         &self.host,
                         &author,
                         &body,
-                        &record.to_json()?,
+                        |seq| {
+                            record.counted(round, seq);
+                            record.to_json()
+                        },
                         now,
                     )?);
                     response.deliberation = Some(record.view());
@@ -3138,6 +3142,7 @@ impl Server {
             HeldKind::Turn => {
                 let body = radio_rooms::clean_body(&body);
                 let mut record = self.deliberation(room, now, true)?;
+                let round = record.open_round();
                 record.turn(&author, &body)?;
                 let seq = self.store.release_turn(
                     id,
@@ -3145,7 +3150,10 @@ impl Server {
                     &self.host,
                     &author,
                     &body,
-                    &record.to_json()?,
+                    |seq| {
+                        record.counted(round, seq);
+                        record.to_json()
+                    },
                     now,
                 )?;
                 response.deliberation = Some(record.view());

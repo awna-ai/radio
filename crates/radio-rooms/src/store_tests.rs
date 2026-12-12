@@ -2732,7 +2732,14 @@ fn deliberation_records_open_their_room_and_change_only_with_a_turn() {
         Some("{\"r\":0}")
     );
     let seq = store
-        .post_turn("council", "node-a", &author(), "turn", "{\"r\":1}", 4.0)
+        .post_turn(
+            "council",
+            "node-a",
+            &author(),
+            "turn",
+            |_| Ok("{\"r\":1}".into()),
+            4.0,
+        )
         .unwrap();
     assert_eq!(seq, 1);
     assert_eq!(store.tail("council", 10).unwrap()[0].body, "turn");
@@ -2742,14 +2749,28 @@ fn deliberation_records_open_their_room_and_change_only_with_a_turn() {
     );
     assert_eq!(
         store
-            .post_turn("plain", "node-a", &author(), "turn", "{}", 5.0)
+            .post_turn(
+                "plain",
+                "node-a",
+                &author(),
+                "turn",
+                |_| Ok("{}".into()),
+                5.0
+            )
             .unwrap_err(),
         "not a deliberation"
     );
     assert!(store.tail("plain", 10).unwrap().is_empty());
     assert_eq!(
         store
-            .post_turn("council", "node-a", &author(), "", "{\"r\":2}", 6.0)
+            .post_turn(
+                "council",
+                "node-a",
+                &author(),
+                "",
+                |_| Ok("{\"r\":2}".into()),
+                6.0
+            )
             .unwrap_err(),
         MESSAGE_INVALID
     );
@@ -2798,7 +2819,14 @@ fn a_turn_whose_post_fails_keeps_the_old_record() {
         .unwrap();
     assert!(
         store
-            .post_turn("council", "node-a", &author(), "turn", "{\"r\":1}", 2.0)
+            .post_turn(
+                "council",
+                "node-a",
+                &author(),
+                "turn",
+                |_| Ok("{\"r\":1}".into()),
+                2.0
+            )
             .is_err()
     );
     assert_eq!(
@@ -3633,4 +3661,45 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
     assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
     assert!(store.is_member(&author()).unwrap());
     assert_eq!(store.bindings(&author()), Ok(vec![]));
+}
+
+#[test]
+fn failing_turn_record_rolls_back_the_appended_message_and_keeps_the_old_record() {
+    let fixture = Store::new("turn-record-rollback");
+    let mut store = fixture.open();
+    store
+        .create_deliberation("council", "node-a", "Council", "old", 1.0, "local")
+        .unwrap();
+    let result = store.post_turn(
+        "council",
+        "node-a",
+        &author(),
+        "turn",
+        |seq| {
+            assert_eq!(seq, 1);
+            Err("record failed".into())
+        },
+        2.0,
+    );
+    assert_eq!(result, Err("record failed".into()));
+    assert!(store.tail("council", 10).unwrap().is_empty());
+    assert_eq!(
+        store.deliberation("council").unwrap().as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        store.post_turn(
+            "council",
+            "node-a",
+            &author(),
+            "turn",
+            |seq| Ok(format!("seq:{seq}")),
+            3.0
+        ),
+        Ok(1)
+    );
+    assert_eq!(
+        store.deliberation("council").unwrap().as_deref(),
+        Some("seq:1")
+    );
 }

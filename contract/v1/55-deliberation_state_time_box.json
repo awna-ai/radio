@@ -21,7 +21,8 @@
       "round": 0,
       "posted": [],
       "outcome": "open",
-      "time_box": "1h"
+      "time_box": "1h",
+      "time_box_ends": "<time>"
     }
   },
   "exact": true

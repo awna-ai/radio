@@ -559,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":36},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":37},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -13414,7 +13414,10 @@ fn a_held_turn_is_sent_with_its_round_at_approval() {
     let posted = messages(&server, "panel");
     assert_eq!(posted.len(), 1);
     assert_eq!(posted[0].author.name, "wren");
-    assert_eq!(sent.deliberation.unwrap().posted.len(), 1);
+    let view = sent.deliberation.unwrap();
+    assert_eq!(view.posted.len(), 1);
+    assert_eq!(view.turns[0].round, 1);
+    assert_eq!(view.turns[0].seqs, vec![sent.seq.unwrap()]);
     assert!(held_list(&mut server).is_empty());
 }
 
@@ -13930,4 +13933,104 @@ fn about_and_log_read_use_the_state_files_and_name_a_stop() {
     assert_eq!(named.installed_version.as_deref(), Some("0.4.0"));
     assert_eq!(named.apps.len(), 1);
     assert_eq!(named.version, env!("CARGO_PKG_VERSION"));
+}
+
+fn counted_turn_view(mut send: impl FnMut(serde_json::Value) -> serde_json::Value) {
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    let fern = serde_json::json!({"kind":"helper","name":"fern"});
+    assert_eq!(
+        send(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1","members":[fern]})
+        )["ok"],
+        true
+    );
+    let body = "```deliberation\nposition: propose\ndraft: \"Plant trees\"\n```";
+    assert_eq!(
+        send(
+            serde_json::json!({"v":1,"op":"deliberation_convene","room":"council","title":"Council","author":sam,"kind":"text","seats":[sam,fern]})
+        )["ok"],
+        true
+    );
+    let sent = send(
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"council","author":sam,"body":body}),
+    );
+    let plain =
+        send(serde_json::json!({"v":1,"op":"post","room":"council","author":fern,"body":body}));
+    let view = send(serde_json::json!({"v":1,"op":"deliberation_state","room":"council"}));
+    let read = send(serde_json::json!({"v":1,"op":"read","room":"council"}));
+    assert_eq!(
+        sent["deliberation"]["turns"],
+        serde_json::json!([{"round":1,"seqs":[sent["seq"]]}])
+    );
+    assert_eq!(view["deliberation"]["turns"], sent["deliberation"]["turns"]);
+    assert_eq!(read["messages"].as_array().unwrap().len(), 2);
+    assert_ne!(plain["seq"], sent["seq"]);
+}
+
+fn counted_held_turn_view(
+    outside: &str,
+    mut send: impl FnMut(serde_json::Value) -> serde_json::Value,
+) {
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    assert_eq!(
+        send(
+            serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam,wren],"network":outside})
+        )["ok"],
+        true
+    );
+    let held = send(held_write("deliberation_turn", "panel", &wren));
+    let mut turn = held_write("deliberation_turn", "panel", &sam);
+    turn.as_object_mut().unwrap().remove("drafted_from");
+    assert_eq!(send(turn)["ok"], true);
+    assert_eq!(
+        send(
+            serde_json::json!({"v":1,"op":"deliberation_step","room":"panel","author":sam,"networks":true})
+        )["ok"],
+        true
+    );
+    let sent = send(serde_json::json!({"v":1,"op":"outbox_approve","id":held["held_id"]}));
+    let state =
+        send(serde_json::json!({"v":1,"op":"deliberation_state","room":"panel","networks":true}));
+    assert_eq!(
+        sent["deliberation"]["turns"],
+        serde_json::json!([{"round":1,"seqs":[1]},{"round":2,"seqs":[sent["seq"]]}])
+    );
+    assert_eq!(
+        state["deliberation"]["turns"],
+        sent["deliberation"]["turns"]
+    );
+}
+
+#[test]
+fn socket_turn_views_list_only_counted_message_seqs() {
+    let fixture = Fixture::new();
+    let worker = start(fixture.bind(), 6);
+    counted_turn_view(|value| call(&fixture.socket(), value));
+    worker.join().unwrap();
+}
+
+#[test]
+fn socket_held_turn_counts_in_the_round_open_at_release() {
+    let (fixture, mut server, outside, _) = held_fixture();
+    fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
+    server.listener = UnixListener::bind(fixture.socket()).unwrap();
+    let worker = start(server, 6);
+    counted_held_turn_view(&outside, |value| call(&fixture.socket(), value));
+    worker.join().unwrap();
+}
+
+#[test]
+fn dispatch_turn_views_list_only_counted_message_seqs() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    counted_turn_view(|value| serde_json::to_value(server.dispatch(value).unwrap()).unwrap());
+}
+
+#[test]
+fn dispatch_held_turn_counts_in_the_round_open_at_release() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    counted_held_turn_view(&outside, |value| {
+        serde_json::to_value(server.dispatch(value).unwrap()).unwrap()
+    });
 }

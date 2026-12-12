@@ -343,6 +343,7 @@ fn an_agreed_deliberation_never_expires_and_an_unknown_time_box_is_refused() {
     record.turn(&seat("juniper"), AGREE).unwrap();
     record.turn(&seat("fern"), AGREE).unwrap();
     assert!(!record.expire(900.0));
+    assert_eq!(record.view().time_box_ends, Some(900.0));
     assert_eq!(
         (record.view().outcome.as_str(), record.view().expired),
         ("agreed", false)
@@ -609,4 +610,85 @@ fn partial_step_by_an_unseated_member_changes_nothing() {
     let before = record.to_json().unwrap();
     assert_eq!(record.step(&seat("c")), Err(NOT_SEAT.into()));
     assert_eq!(record.to_json().unwrap(), before);
+}
+
+#[test]
+fn views_say_when_each_timed_box_ends_even_after_expiry() {
+    for (word, end) in [("15m", 1900.0), ("1h", 4600.0)] {
+        let mut record = Record::convene("list", Some(1), seats(&["juniper", "fern"]))
+            .unwrap()
+            .time_boxed(Some(word), 1000.0)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(record.view()).unwrap()["time_box_ends"],
+            end
+        );
+        record.expire(end);
+        assert_eq!(
+            serde_json::to_value(record.view()).unwrap()["time_box_ends"],
+            end
+        );
+    }
+}
+
+#[test]
+fn later_box_ends_from_its_set_time_and_unlimited_views_have_no_end() {
+    let mut record = Record::convene("text", None, seats(&["juniper", "fern"])).unwrap();
+    record.set_time_box("1h", 2000.0).unwrap();
+    assert_eq!(
+        serde_json::to_value(record.view()).unwrap()["time_box_ends"],
+        5600.0
+    );
+    for word in [None, Some("deadlock")] {
+        let record = Record::convene("text", None, seats(&["juniper", "fern"]))
+            .unwrap()
+            .time_boxed(word, 1000.0)
+            .unwrap();
+        assert!(
+            serde_json::to_value(record.view())
+                .unwrap()
+                .get("time_box_ends")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn counted_turns_keep_their_round_across_full_rounds_and_early_steps() {
+    let mut record = Record::convene("list", Some(1), seats(&["juniper", "fern", "wren"])).unwrap();
+    for (name, seq) in [("juniper", 3), ("fern", 1), ("wren", 2)] {
+        let round = record.open_round();
+        record
+            .turn(
+                &seat(name),
+                &post(&serde_json::json!({"position":"propose","items":[name]})),
+            )
+            .unwrap();
+        record.counted(round, seq);
+    }
+    assert_eq!(
+        serde_json::to_value(record.view()).unwrap()["turns"],
+        serde_json::json!([{"round":1,"seqs":[1,2,3]}])
+    );
+    let round = record.open_round();
+    record.turn(&seat("juniper"), PROPOSE).unwrap();
+    record.counted(round, 4);
+    record.step(&seat("fern")).unwrap();
+    let round = record.open_round();
+    record.turn(&seat("wren"), PROPOSE).unwrap();
+    record.counted(round, 5);
+    let json = record.to_json().unwrap();
+    let view = Record::from_json(&json).unwrap().view();
+    assert_eq!(
+        serde_json::to_value(view).unwrap()["turns"],
+        serde_json::json!([{"round":1,"seqs":[1,2,3]},{"round":2,"seqs":[4]},{"round":3,"seqs":[5]}])
+    );
+    let mut old: Value = serde_json::from_str(&json).unwrap();
+    old.as_object_mut().unwrap().remove("turns");
+    assert!(
+        serde_json::to_value(Record::from_json(&old.to_string()).unwrap().view())
+            .unwrap()
+            .get("turns")
+            .is_none()
+    );
 }

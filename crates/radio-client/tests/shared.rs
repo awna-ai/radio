@@ -35,5 +35,5 @@ fn network_join_round_trips_optional_personal_port() {
 
 #[test]
 fn later_personal_port_is_minor_32() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 36);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 37);
 }

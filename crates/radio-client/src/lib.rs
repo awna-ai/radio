@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 36;
+pub const PROTOCOL_MINOR: u32 = 37;
 
-/// The ops major 1, minor 36 serves, in this order.
+/// The ops major 1, minor 37 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -787,9 +787,23 @@ pub struct Deliberation {
     /// The time box asked at convene or set once while open; counted from then, when one was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_box: Option<String>,
+    /// When a `15m` or `1h` box ends, in seconds since the epoch, like a message's `sent_at`.
+    /// Absent with no box or with `deadlock`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_box_ends: Option<f64>,
+    /// The room message seqs that counted as turns, grouped by round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<DeliberationRound>,
     /// `true` once the time box ran out while the deliberation was open: it takes no more turns.
     #[serde(default, skip_serializing_if = "is_false")]
     pub expired: bool,
+}
+
+/// The room message seqs that counted as one round's turns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliberationRound {
+    pub round: u32,
+    pub seqs: Vec<u64>,
 }
 
 /// An answer: a list of items, or a text.
@@ -1151,12 +1165,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1189,7 +1203,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1198,7 +1212,7 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(&OPS[65..], &["about", "log_read"]);
     }
 
@@ -1269,7 +1283,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1306,7 +1320,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1334,7 +1348,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 36);
+        assert_eq!(PROTOCOL_MINOR, 37);
         assert_eq!(
             &OPS[20..23],
             &[

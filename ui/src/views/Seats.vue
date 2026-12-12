@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { IconCircleCheck, IconHourglass } from '@tabler/icons-vue'
 import type { PanelState, Member } from '../rooms'
-import { sameMember, panelOpen } from '../panels'
+import { sameMember, panelOpen, timeBoxSeconds } from '../panels'
 import { authorInitial, authorName, authorTone } from '../people'
 import { useRadioWords } from '../words'
-const props = defineProps<{ panel: PanelState }>()
+const props = defineProps<{ panel: PanelState; now: number }>()
+const length = computed(() => timeBoxSeconds(props.panel.timeBox))
+const timed = computed(() => panelOpen(props.panel) && props.panel.timeBoxEnds !== undefined && length.value !== undefined)
+const minutes = computed(() => Math.max(0, Math.ceil(((props.panel.timeBoxEnds ?? props.now) - props.now) / 60)))
+const used = computed(() => Math.max(0, Math.min(100, Math.round(100 * (1 - ((props.panel.timeBoxEnds ?? props.now) - props.now) / (length.value ?? 1))))))
 const words = useRadioWords()
 function posted(seat: Member): boolean { return props.panel.posted.some(member => sameMember(member, seat)) }
 function timeBox(value: string): string { return value === '15m' ? '15 minutes' : value === '1h' ? '1 hour' : value === 'deadlock' ? 'until it ends' : value }
@@ -26,8 +31,9 @@ function timeBox(value: string): string { return value === '15m' ? '15 minutes' 
       </div>
     </div>
     <div class="card-body">
-      <div v-if="panel.timeBox" class="d-flex justify-content-between small mb-1"><span>Time box {{ timeBox(panel.timeBox) }}</span><span class="text-secondary">{{ panel.outcome === 'open' && panel.expired ? "Time's up" : '' }}</span></div>
+      <div v-if="panel.timeBox" class="d-flex justify-content-between small mb-1"><span>Time box {{ timeBox(panel.timeBox) }}</span><span class="text-secondary">{{ timed ? `${minutes} min left` : panel.outcome === 'open' && panel.expired ? "Time's up" : '' }}</span></div>
       <span v-else>No time box</span>
+      <progress v-if="timed" class="progress progress-sm" :value="used" max="100" :aria-label="`${used}% of the time used`"></progress>
     </div>
   </div>
 </template>

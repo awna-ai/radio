@@ -32,7 +32,15 @@
           "name": "juniper"
         }
       ],
-      "outcome": "open"
+      "outcome": "open",
+      "turns": [
+        {
+          "round": 1,
+          "seqs": [
+            1
+          ]
+        }
+      ]
     }
   },
   "exact": true

@@ -8,6 +8,15 @@ pub enum TimeBox {
     Deadlock,
 }
 impl TimeBox {
+    /// The timed box's length in seconds; deadlock has no deadline.
+    pub fn seconds(self) -> Option<f64> {
+        match self {
+            Self::FifteenMinutes => Some(900.0),
+            Self::OneHour => Some(3600.0),
+            Self::Deadlock => None,
+        }
+    }
+
     /// Parse a protocol keyword.
     pub fn parse(word: &str) -> Result<TimeBox, ProtocolError> {
         match word {
@@ -53,7 +62,8 @@ pub fn timebox_decision(
             && !d_history.is_empty()
             && (projected_s.is_none_or(|p| p > 300.0) || elapsed_s >= 300.0),
         pause: time_box.is_none() && !answered && elapsed_s >= 300.0,
-        expired: (time_box == Some(TimeBox::FifteenMinutes) && elapsed_s >= 900.0)
-            || (time_box == Some(TimeBox::OneHour) && elapsed_s >= 3600.0),
+        expired: time_box
+            .and_then(TimeBox::seconds)
+            .is_some_and(|seconds| elapsed_s >= seconds),
     }
 }

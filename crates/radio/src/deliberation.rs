@@ -1,7 +1,7 @@
 //! A deliberation: a room whose seats post turns, stepped in rounds with `radio-panels`.
 //! Radio runs no app; whichever registered app lists a seat posts that seat's turn.
 
-use radio_client::{Deliberation, DeliberationResult, Member};
+use radio_client::{Deliberation, DeliberationResult, DeliberationRound, Member};
 use radio_panels::{
     Block, DeliberationState, Kind, Outcome, ProtocolError, RoundReport, TimeBox, build_result,
     parse_block, render_markdown, step_round, timebox_decision,
@@ -45,6 +45,18 @@ pub(crate) struct Record {
     /// Whether the time box ran out while the deliberation was open; it then takes no turns.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     expired: bool,
+    /// Each counted turn's round and room seq, in the order they were taken. A record written
+    /// before these were kept has none, and reads as such.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turns: Vec<Counted>,
+}
+
+/// A message that counted as a turn, and the round it was counted in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counted {
+    round: u32,
+    seq: u64,
 }
 
 /// A time box asked at convene or set once while open; counted from then.
@@ -95,6 +107,7 @@ impl Record {
             last: None,
             time_box: None,
             expired: false,
+            turns: Vec::new(),
         })
     }
 
@@ -232,7 +245,28 @@ impl Record {
         Ok(())
     }
 
+    /// The round a turn taken now counts in.
+    pub(crate) fn open_round(&self) -> u32 {
+        self.state.round_no + 1
+    }
+
+    /// Keeps the room seq of a turn counted in `round`.
+    pub(crate) fn counted(&mut self, round: u32, seq: u64) {
+        self.turns.push(Counted { round, seq });
+    }
+
     pub(crate) fn view(&self) -> Deliberation {
+        let mut rounds: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+        for turn in &self.turns {
+            rounds.entry(turn.round).or_default().push(turn.seq);
+        }
+        let turns = rounds
+            .into_iter()
+            .map(|(round, mut seqs)| {
+                seqs.sort_unstable();
+                DeliberationRound { round, seqs }
+            })
+            .collect();
         Deliberation {
             kind: match self.state.kind {
                 Kind::List => "list",
@@ -251,6 +285,13 @@ impl Record {
             outcome: outcome(self.state.closed).into(),
             time_box: self.time_box.as_ref().map(|boxed| boxed.word.clone()),
             expired: self.expired,
+            time_box_ends: self.time_box.as_ref().and_then(|boxed| {
+                TimeBox::parse(&boxed.word)
+                    .ok()?
+                    .seconds()
+                    .map(|seconds| boxed.counts_from + seconds)
+            }),
+            turns,
         }
     }
 

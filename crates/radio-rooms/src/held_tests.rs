@@ -391,6 +391,27 @@ fn releasing_a_held_turn_posts_it_with_its_record() {
         },
         "A turn",
     );
+    assert_eq!(
+        store.release_turn(
+            &id(1),
+            "table",
+            "node-a",
+            &helper(),
+            "A turn",
+            |seq| {
+                assert_eq!(seq, 1);
+                Err("record failed".into())
+            },
+            NOW + 1.0
+        ),
+        Err("record failed".into())
+    );
+    assert!(store.held(&id(1)).unwrap().is_some());
+    assert!(store.tail("table", 8).unwrap().is_empty());
+    assert_eq!(
+        store.deliberation("table"),
+        Ok(Some("{\"round\":1}".into()))
+    );
     let seq = store
         .release_turn(
             &id(1),
@@ -398,7 +419,7 @@ fn releasing_a_held_turn_posts_it_with_its_record() {
             "node-a",
             &helper(),
             "A turn",
-            "{\"round\":2}",
+            |_| Ok("{\"round\":2}".into()),
             NOW + 1.0,
         )
         .unwrap();

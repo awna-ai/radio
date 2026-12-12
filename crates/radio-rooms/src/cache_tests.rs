@@ -275,7 +275,7 @@ fn cached_rooms_refuse_every_write() {
         Err(HOMED_ELSEWHERE.into())
     );
     assert_eq!(
-        store.post_turn(room, "member", &by, "turn", "{}", NOW),
+        store.post_turn(room, "member", &by, "turn", |_| Ok("{}".into()), NOW),
         Err(HOMED_ELSEWHERE.into())
     );
     assert_eq!(

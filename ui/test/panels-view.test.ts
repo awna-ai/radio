@@ -8,7 +8,7 @@ const mounted: ReturnType<typeof mount>[] = []
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers() })
 afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.unstubAllGlobals() })
 function rooms() { const r = fixture('08-list_rooms'); r.rooms = [{ ...r.rooms[0], id: 'council', title: 'Council' }, r.rooms[0]]; return r }
-function state(extra = {}) { const s = fixture('47-deliberation_state'); Object.assign(s.deliberation, { time_box: '1h' }, extra); return s }
+function state(extra = {}) { const s = fixture('47-deliberation_state'); Object.assign(s.deliberation, { time_box: '1h', turns: [{ round: 1, seqs: [1] }] }, extra); return s }
 function messages() {
   const r = fixture('09-read'); r.messages = [ { ...r.messages[0], seq: 1, body: 'I would plant first.\n```deliberation\nposition: propose\nitems: ["oak", "elm"]\nobjections: "too shady"\n```' }, { ...r.messages[0], seq: 2, author: { kind: 'human', name: 'sam' }, body: 'Plant trees' } ]; return r
 }
@@ -298,4 +298,16 @@ it('shows no round subheaders when there are no messages', async () => {
   const w = await open(fakePanels({ deliberation_state: state({ round: 0, posted: [] }), read: { ok: true, messages: [] } }))
   expect(w.text()).toContain('No turns yet.')
   expect(w.find('.col-lg-8 .subheader').exists()).toBe(false)
+})
+
+it('shows time left and native progress from the polled clock', async () => {
+  vi.setSystemTime(new Date(2000000))
+  const w = await open(fakePanels({ deliberation_state: state({ time_box: '1h', time_box_ends: 2000 + 34 * 60 }) }))
+  expect(w.text()).toContain('34 min left')
+  expect(w.get('progress').attributes('value')).toBe('43')
+  expect(w.get('progress').attributes('aria-label')).toBe('43% of the time used')
+})
+it.each([{ outcome: 'agreed' }, { expired: true }])('hides time progress after ending %j', async ending => {
+  const w = await open(fakePanels({ deliberation_state: state({ time_box_ends: 4040, ...ending }) }))
+  expect(w.find('progress').exists()).toBe(false)
 })

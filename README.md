@@ -619,10 +619,12 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
   for a turn when `deliberation_state` shows that seat hasn't posted in the open round.
 - **Rounds.** Once every seat has posted, Radio steps the round; a seat's app can also move it on
   with the seats that have posted, without the ones that stayed quiet. It ends `agreed` or `deadlock`, or
-  stays `open` and takes no more turns after 50 rounds.
+  stays `open` and takes no more turns after 50 rounds. The view's `turns` lists each round's
+  counted message seqs.
 - **Time box.** When the time is up, Radio steps the open round with the seats that have posted,
   the deliberation takes no more turns, and `deliberation_state` shows `expired: true`, usually
-  with outcome `open`; once a seat had posted, `deliberation_result` answers the result so far.
+  with outcome `open`; `time_box_ends` says when a `15m` or `1h` box ends, in seconds since the epoch.
+  Once a seat had posted, `deliberation_result` answers the result so far.
 - **A seat that never posted** shows in the result as a group of its own, with no answer (`[]` for
   a list) and an empty objection in `dissent`. On a tie it can be listed first, so read `outcome`
   and the weights, not only the first group. A missing answer reads `None` in the markdown.

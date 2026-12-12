@@ -678,7 +678,7 @@ impl RoomStore {
         author_host: &str,
         author: &Author,
         body: &str,
-        record: &str,
+        record: impl FnOnce(u64) -> Result<String, String>,
         now: f64,
     ) -> Result<u64, String> {
         let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
@@ -687,13 +687,6 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         cache::require_home(&tx, room)?;
-        let updated = tx
-            .prepare_cached("UPDATE deliberations SET record = ?2 WHERE room = ?1")
-            .and_then(|mut stmt| stmt.execute(params![room, record]))
-            .map_err(|_| UNWRITABLE)?;
-        if updated != 1 {
-            return Err("not a deliberation".into());
-        }
         let seq = append(
             &tx,
             room,
@@ -704,6 +697,14 @@ impl RoomStore {
             now,
             None,
         )?;
+        let record = record(seq)?;
+        let updated = tx
+            .prepare_cached("UPDATE deliberations SET record = ?2 WHERE room = ?1")
+            .and_then(|mut stmt| stmt.execute(params![room, record]))
+            .map_err(|_| UNWRITABLE)?;
+        if updated != 1 {
+            return Err("not a deliberation".into());
+        }
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
