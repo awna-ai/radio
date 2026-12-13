@@ -816,9 +816,9 @@ impl Server {
                     self.clients_dir.as_deref(),
                     self.own_uid,
                 );
-                let counts = self.store.member_counts()?;
+                // A store that can't be read leaves the counts out; the rest still answers.
                 for entry in &mut apps {
-                    entry.members = Some(counts.get(&entry.app).copied().unwrap_or(0));
+                    entry.members = self.store.member_count(&entry.app).ok();
                 }
                 let (installed_by, installed_version) = installed.unzip();
                 response.about = Some(radio_client::About {

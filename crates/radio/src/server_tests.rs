@@ -13993,6 +13993,18 @@ fn about_names_this_computer_and_counts_each_apps_members() {
         .map(|entry| (entry.app.as_str(), entry.members))
         .collect();
     assert_eq!(counts, [("aster", Some(2)), ("birch", Some(0))]);
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute_batch("DROP TABLE members")
+        .unwrap();
+    let unread = server
+        .dispatch(serde_json::json!({"v":1,"op":"about"}))
+        .unwrap()
+        .about
+        .unwrap();
+    assert_eq!(unread.name.as_deref(), Some("test-host"));
+    assert!(unread.apps.iter().all(|entry| entry.members.is_none()));
+    assert_eq!(unread.apps.len(), 2);
 }
 
 fn counted_turn_view(mut send: impl FnMut(serde_json::Value) -> serde_json::Value) {

@@ -1268,10 +1268,10 @@ fn has_members_follows_registration_replacement() {
 }
 
 #[test]
-fn member_counts_count_each_apps_registered_members() {
-    let fixture = Store::new("member-counts");
+fn member_count_counts_an_apps_registered_members() {
+    let fixture = Store::new("member-count");
     let mut store = fixture.open();
-    assert!(store.member_counts().unwrap().is_empty());
+    assert_eq!(store.member_count("lantern"), Ok(0));
     let other = Author::member("scribe", "wren");
     store
         .register("lantern", "1.0", &[author(), other.clone()], 1.0)
@@ -1280,14 +1280,14 @@ fn member_counts_count_each_apps_registered_members() {
         .register("harbor", "2.0", std::slice::from_ref(&other), 1.0)
         .unwrap();
     assert_eq!(
-        store.member_counts().unwrap(),
-        std::collections::BTreeMap::from([("harbor".to_owned(), 1), ("lantern".to_owned(), 2)])
+        (store.member_count("lantern"), store.member_count("harbor")),
+        (Ok(2), Ok(1))
     );
     store.register("lantern", "1.1", &[other], 2.0).unwrap();
     store.register("harbor", "2.1", &[], 2.0).unwrap();
     assert_eq!(
-        store.member_counts().unwrap(),
-        std::collections::BTreeMap::from([("lantern".to_owned(), 1)])
+        (store.member_count("lantern"), store.member_count("harbor")),
+        (Ok(1), Ok(0))
     );
 }
 

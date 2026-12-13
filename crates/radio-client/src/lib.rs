@@ -583,7 +583,8 @@ pub struct AppUse {
     pub app: String,
     /// The app's version when it last installed Radio.
     pub app_version: String,
-    /// How many members the app registered on this computer (minor 38); 0 when it never registered.
+    /// How many members the app registered on this computer (minor 38); 0 when it never
+    /// registered, absent when Radio can't read its rooms store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<u32>,
 }

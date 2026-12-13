@@ -924,14 +924,11 @@ impl RoomStore {
         Ok(cleaned.len())
     }
 
-    /// How many members each app registered, by app name; an app with none is absent.
-    pub fn member_counts(&self) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    /// How many members the app registered; 0 when it never registered.
+    pub fn member_count(&self, app: &str) -> Result<u32, String> {
         self.conn
-            .prepare_cached("SELECT app, COUNT(*) FROM members GROUP BY app")
-            .and_then(|mut stmt| {
-                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
-            })
+            .prepare_cached("SELECT COUNT(*) FROM members WHERE app = ?1")
+            .and_then(|mut stmt| stmt.query_row([app], |row| row.get(0)))
             .map_err(|_| UNREADABLE.to_owned())
     }
 
