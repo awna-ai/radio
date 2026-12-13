@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 37;
+pub const PROTOCOL_MINOR: u32 = 38;
 
-/// The ops major 1, minor 37 serves, in this order.
+/// The ops major 1, minor 38 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -562,6 +562,9 @@ pub struct About {
     pub started_at: f64,
     /// The running daemon's version.
     pub version: String,
+    /// This computer's own name, as `radio serve --name` or the default gave it (minor 38).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The protocol the running daemon serves.
     pub protocol: Protocol,
     /// The app that installed Radio, or null when there is no readable install record.
@@ -580,6 +583,9 @@ pub struct AppUse {
     pub app: String,
     /// The app's version when it last installed Radio.
     pub app_version: String,
+    /// How many members the app registered on this computer (minor 38); 0 when it never registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<u32>,
 }
 
 /// A page of Radio's log, answered by log_read.
@@ -1165,12 +1171,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1203,7 +1209,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1212,8 +1218,27 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(&OPS[65..], &["about", "log_read"]);
+    }
+
+    #[test]
+    fn about_reads_a_minor_thirty_seven_answer_and_a_minor_thirty_eight_one() {
+        let older = serde_json::json!({
+            "state":"running","started_at":1.0,"version":"0.3.0","protocol":{"major":1,"minor":37},
+            "installed_by":null,"installed_version":null,"apps":[{"app":"notes","app_version":"1.0"}]
+        });
+        let older: About = serde_json::from_value(older).unwrap();
+        assert_eq!((older.name, older.apps[0].members), (None, None));
+        let newer = serde_json::json!({
+            "state":"running","started_at":1.0,"version":"0.4.0","name":"birch",
+            "protocol":{"major":1,"minor":38},"installed_by":null,"installed_version":null,
+            "apps":[{"app":"notes","app_version":"1.0","members":2}]
+        });
+        let parsed: About = serde_json::from_value(newer.clone()).unwrap();
+        assert_eq!(parsed.name.as_deref(), Some("birch"));
+        assert_eq!(parsed.apps[0].members, Some(2));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), newer);
     }
 
     #[test]
@@ -1283,7 +1308,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1320,7 +1345,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1348,7 +1373,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 37);
+        assert_eq!(PROTOCOL_MINOR, 38);
         assert_eq!(
             &OPS[20..23],
             &[

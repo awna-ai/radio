@@ -559,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":37},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":38},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -13958,6 +13958,41 @@ fn about_and_log_read_use_the_state_files_and_name_a_stop() {
     assert_eq!(named.installed_version.as_deref(), Some("0.4.0"));
     assert_eq!(named.apps.len(), 1);
     assert_eq!(named.version, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn about_names_this_computer_and_counts_each_apps_members() {
+    let fixture = Fixture::new();
+    let clients = fixture.0.join("state/clients");
+    fs::create_dir_all(&clients).unwrap();
+    for app in ["aster", "birch"] {
+        fs::write(
+            clients.join(format!("{app}.json")),
+            format!(r#"{{"app":"{app}","app_version":"1.0","majors":[1],"handler":"/h","at":1}}"#),
+        )
+        .unwrap();
+    }
+    let mut server = fixture.bind().with_clients_dir(clients);
+    let fern = serde_json::json!({"kind":"helper","name":"fern"});
+    let moss = serde_json::json!({"kind":"helper","name":"moss"});
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"register","app":"aster","app_version":"1.0","members":[fern,moss]}))
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"register","app":"cedar","app_version":"1.0","members":[fern]}))
+        .unwrap();
+    let about = server
+        .dispatch(serde_json::json!({"v":1,"op":"about"}))
+        .unwrap()
+        .about
+        .unwrap();
+    assert_eq!(about.name.as_deref(), Some("test-host"));
+    let counts: Vec<_> = about
+        .apps
+        .iter()
+        .map(|entry| (entry.app.as_str(), entry.members))
+        .collect();
+    assert_eq!(counts, [("aster", Some(2)), ("birch", Some(0))]);
 }
 
 fn counted_turn_view(mut send: impl FnMut(serde_json::Value) -> serde_json::Value) {

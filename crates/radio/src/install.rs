@@ -800,6 +800,7 @@ pub(crate) fn listed_apps(
             valid.then_some(radio_client::AppUse {
                 app,
                 app_version: record.app_version,
+                members: None,
             })
         })
         .collect();

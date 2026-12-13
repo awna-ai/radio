@@ -811,11 +811,15 @@ impl Server {
                 response.ops = Some(OPS.iter().map(|op| (*op).into()).collect());
             }
             Request::About {} => {
-                let (installed, apps) = crate::install::recorded_installation(
+                let (installed, mut apps) = crate::install::recorded_installation(
                     self.install_record.as_deref(),
                     self.clients_dir.as_deref(),
                     self.own_uid,
                 );
+                let counts = self.store.member_counts()?;
+                for entry in &mut apps {
+                    entry.members = Some(counts.get(&entry.app).copied().unwrap_or(0));
+                }
                 let (installed_by, installed_version) = installed.unzip();
                 response.about = Some(radio_client::About {
                     state: if self.stopping.load(Ordering::SeqCst) {
@@ -826,6 +830,7 @@ impl Server {
                     .into(),
                     started_at: self.started_at,
                     version: env!("CARGO_PKG_VERSION").into(),
+                    name: Some(self.host.clone()),
                     protocol: Protocol {
                         major: PROTOCOL_MAJOR,
                         minor: PROTOCOL_MINOR,

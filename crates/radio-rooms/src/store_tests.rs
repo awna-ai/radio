@@ -1268,6 +1268,30 @@ fn has_members_follows_registration_replacement() {
 }
 
 #[test]
+fn member_counts_count_each_apps_registered_members() {
+    let fixture = Store::new("member-counts");
+    let mut store = fixture.open();
+    assert!(store.member_counts().unwrap().is_empty());
+    let other = Author::member("scribe", "wren");
+    store
+        .register("lantern", "1.0", &[author(), other.clone()], 1.0)
+        .unwrap();
+    store
+        .register("harbor", "2.0", std::slice::from_ref(&other), 1.0)
+        .unwrap();
+    assert_eq!(
+        store.member_counts().unwrap(),
+        std::collections::BTreeMap::from([("harbor".to_owned(), 1), ("lantern".to_owned(), 2)])
+    );
+    store.register("lantern", "1.1", &[other], 2.0).unwrap();
+    store.register("harbor", "2.1", &[], 2.0).unwrap();
+    assert_eq!(
+        store.member_counts().unwrap(),
+        std::collections::BTreeMap::from([("lantern".to_owned(), 1)])
+    );
+}
+
+#[test]
 fn register_replaces_lists_per_app() {
     let fixture = Store::new("register");
     let mut store = fixture.open();

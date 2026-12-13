@@ -264,6 +264,10 @@ computer's key, so the computer stays in its network. To retire a computer, run
 `1` when nothing is installed, or when Radio is installed but doesn't answer with the
 version it recorded (stopped, or not started yet).
 
+`radio about` prints what a screen shows about this Radio: whether it is running, its version, this
+computer's name, which app installed it, and each app that uses it with how many members that app
+registered on this computer.
+
 `radio restart` restarts the installed Radio through its launch agent (`launchctl kickstart -k`; on Linux,
 `systemctl --user restart`) and waits until it answers again, from a new process when the service manager
 names one. It prints `Radio restarted (version <v>)`, or exits `1` with `Radio is not installed`,
