@@ -4078,7 +4078,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5181,7 +5181,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5210,7 +5210,7 @@ fn schema_10_migrates_to_the_current_version() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -7049,7 +7049,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7256,7 +7256,7 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
+    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     let db = temp.open();
@@ -7361,7 +7361,7 @@ fn migrates_schema_eighteen_without_a_shared_mark() {
     let (db, _) = temp.found();
     let before = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
+    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7392,10 +7392,10 @@ fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
     db.set_shared_computer(true).unwrap();
     let networks = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
+    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 20);
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 21);
     assert_eq!(db.networks().unwrap(), networks);
     assert_eq!(db.fleet().unwrap(), fleet);
     assert!(db.shared_computer().unwrap());
@@ -7528,4 +7528,98 @@ fn in_no_network_counts_later_personals() {
     assert!(!db.in_no_network().unwrap());
     db.remove_later_personal(&id).unwrap();
     assert!(db.in_no_network().unwrap());
+}
+
+#[test]
+fn migrates_schema_twenty_preserving_computers() {
+    let temp = Temp::new();
+    key::private_folder(&temp.0).unwrap();
+    let conn = Connection::open(temp.path()).unwrap();
+    for schema in [SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
+        SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
+        SCHEMA_14, SCHEMA_13, SCHEMA_15, SCHEMA_16, SCHEMA_17, SCHEMA_18,
+        SCHEMA_19, SCHEMA_20] {
+        conn.execute_batch(schema).unwrap();
+    }
+    let key = "a".repeat(64);
+    conn.execute("INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added, last_addr) VALUES (?1, 'birch', 'accepted', NULL, 1, '[\"10.0.0.2:7341\"]', 7, '10.0.0.2:7341')", [&key]).unwrap();
+    conn.pragma_update(None, "user_version", 20).unwrap();
+    drop(conn);
+    let db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), 21);
+    let row = db.computers().unwrap().remove(0);
+    assert_eq!(row.name.as_deref(), Some("birch"));
+    assert_eq!(row.state, State::Accepted);
+    assert!(row.trusted);
+    assert_eq!(row.addrs, vec!["10.0.0.2:7341".parse::<SocketAddr>().unwrap()]);
+    assert_eq!(db.conn.query_row("SELECT last_seen FROM computers WHERE key = ?1", [&key], |r| r.get::<_, Option<i64>>(0)).unwrap(), None);
+    assert_eq!(db.conn.query_row("SELECT added FROM computers WHERE key = ?1", [&key], |r| r.get::<_, f64>(0)).unwrap(), 7.0);
+}
+
+#[test]
+fn last_seen_tracks_only_forward_on_accepted_computers() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let key = iroh::SecretKey::generate().public().to_string();
+    insert_computer(&db, &key, &[]);
+    assert_eq!(db.computer(&key).unwrap().last_seen, None);
+    assert_eq!(db.seen(&key, 100), Ok(true));
+    assert_eq!(db.computer(&key).unwrap().last_seen, Some(100));
+    assert_eq!(db.computer("birch").unwrap().last_seen, Some(100));
+    assert_eq!(db.computers().unwrap()[0].last_seen, Some(100));
+    assert_eq!(db.seen(&key, 90), Ok(false));
+    assert_eq!(db.seen(&key, 100), Ok(false));
+    assert_eq!(db.computer(&key).unwrap().last_seen, Some(100));
+    assert_eq!(db.seen(&key, 101), Ok(true));
+    assert_eq!(db.computer(&key).unwrap().last_seen, Some(101));
+}
+
+#[test]
+fn last_seen_ignores_pending_blocked_and_unknown_computers() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let key = iroh::SecretKey::generate().public().to_string();
+    insert_computer(&db, &key, &[]);
+    for state in ["pending", "blocked"] {
+        db.conn.execute("UPDATE computers SET state = ?1 WHERE key = ?2", params![state, key]).unwrap();
+        assert_eq!(db.seen(&key, 100), Ok(false));
+        assert_eq!(db.computer(&key).unwrap().last_seen, None);
+    }
+    let unknown = iroh::SecretKey::generate().public().to_string();
+    assert_eq!(db.seen(&unknown, 100), Ok(false));
+    assert_eq!(db.computers().unwrap().len(), 1);
+    assert!(find_computer(&db.conn, &unknown).unwrap().is_none());
+}
+
+#[test]
+fn last_seen_survives_reopening_the_store() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let key = iroh::SecretKey::generate().public().to_string();
+    insert_computer(&db, &key, &[]);
+    assert_eq!(db.seen(&key, 123), Ok(true));
+    drop(db);
+    assert_eq!(temp.open().computer(&key).unwrap().last_seen, Some(123));
+}
+
+#[test]
+fn last_seen_is_unknown_after_removal_or_leave() {
+    for left in [false, true] {
+        let temp = Temp::new();
+        let (mut db, node) = temp.found();
+        let peer = iroh::SecretKey::generate();
+        let key = peer.public().to_string();
+        insert_computer(&db, &key, &[]);
+        assert_eq!(db.seen(&key, 123), Ok(true));
+        if left {
+            let record = removal(&db, &peer, &peer.public(), 1);
+            db.apply(&node.public(), "garden", &record, 124.0).unwrap();
+        } else {
+            db.remove(&node, &key, 124.0).unwrap();
+        }
+        let row = db.computers().unwrap().remove(0);
+        assert_eq!(row.state, if left { State::Left } else { State::Removed });
+        assert_eq!(row.last_seen, None);
+        assert_eq!(db.seen(&key, 125), Ok(false));
+    }
 }

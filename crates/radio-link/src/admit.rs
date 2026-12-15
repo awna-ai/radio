@@ -55,6 +55,8 @@ pub trait Admission: Send + Sync + 'static {
     }
     /// A dial to `key` worked over `addr`.
     fn used(&self, _key: &EndpointId, _addr: std::net::SocketAddr) {}
+    /// A local member connection began or ended now.
+    fn seen(&self, _key: &EndpointId) {}
     fn status_file(&self) -> Option<std::path::PathBuf> {
         None
     }
@@ -81,6 +83,15 @@ impl Admission for Mutex<FleetDb> {
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {
         if let Ok(mut db) = self.lock() {
             let _ = db.used(&key.to_string(), addr);
+        }
+    }
+
+    fn seen(&self, key: &EndpointId) {
+        let Ok(at) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return;
+        };
+        if let Ok(mut db) = self.lock() {
+            let _ = db.seen(&key.to_string(), at.as_secs());
         }
     }
 

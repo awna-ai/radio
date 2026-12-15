@@ -32,7 +32,7 @@ use std::{
 };
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -274,6 +274,8 @@ CREATE TABLE later_personal (
 ) STRICT;
 ";
 
+const SCHEMA_21: &str = "ALTER TABLE computers ADD COLUMN last_seen INTEGER;";
+
 pub const PERSONAL_DIRECT: &str = "the personal network's connection is fixed";
 pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
 pub const DIRECT_PORT_RANGE: &str = "a network's link port is 1024 to 65535";
@@ -387,6 +389,7 @@ pub struct Computer {
     pub invited_by: Option<String>,
     pub trusted: bool,
     pub addrs: Vec<std::net::SocketAddr>,
+    pub last_seen: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied {
@@ -1580,6 +1583,7 @@ impl FleetDb {
                     invited_by: None,
                     trusted: false,
                     addrs: vec![],
+                    last_seen: None,
                 })
             })
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
@@ -1744,6 +1748,16 @@ impl FleetDb {
             )
             .map_err(|_| WRITE)?;
         Ok(true)
+    }
+    /// Keeps this computer's latest observed live connection time for an accepted member.
+    pub fn seen(&mut self, key: &str, at: u64) -> Result<bool, &'static str> {
+        self.conn
+            .execute(
+                "UPDATE computers SET last_seen = ?2 WHERE key = ?1 AND state = 'accepted' AND (last_seen IS NULL OR last_seen < ?2)",
+                params![key, i64::try_from(at).map_err(|_| WRITE)?],
+            )
+            .map(|changed| changed > 0)
+            .map_err(|_| WRITE)
     }
     pub fn last_addr(&self, key: &str) -> Result<Option<SocketAddr>, &'static str> {
         let text: Option<Option<String>> = self
@@ -3230,11 +3244,15 @@ fn computer_row(row: &Row<'_>) -> rusqlite::Result<Computer> {
         invited_by: row.get(3)?,
         trusted: row.get(4)?,
         addrs,
+        last_seen: row
+            .get::<_, Option<i64>>(7)?
+            .map(|at| u64::try_from(at).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()?,
     })
 }
 fn all_computers(conn: &Connection) -> Result<Vec<Computer>, &'static str> {
     let mut stmt = conn
-        .prepare("SELECT key, name, state, invited_by, trusted, addrs, last_addr FROM computers ORDER BY name")
+        .prepare("SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers ORDER BY name")
         .map_err(|_| READ)?;
     stmt.query_map([], computer_row)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
@@ -3242,7 +3260,7 @@ fn all_computers(conn: &Connection) -> Result<Vec<Computer>, &'static str> {
 }
 fn find_computer(conn: &Connection, key: &str) -> Result<Option<Computer>, &'static str> {
     conn.query_row(
-        "SELECT key, name, state, invited_by, trusted, addrs, last_addr FROM computers WHERE key = ?1",
+        "SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers WHERE key = ?1",
         [key],
         computer_row,
     )
@@ -3841,7 +3859,7 @@ fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
         return Err("not a computer");
     }
     conn.query_row(
-        "SELECT key, name, state, invited_by, trusted, addrs, last_addr FROM computers WHERE name = ?1",
+        "SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers WHERE name = ?1",
         [target],
         computer_row,
     )
@@ -4072,7 +4090,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=19 => {}
+        3..=20 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4141,6 +4159,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 20 {
         tx.execute_batch(SCHEMA_20).map_err(|_| WRITE)?;
+    }
+    if version < 21 {
+        tx.execute_batch(SCHEMA_21).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

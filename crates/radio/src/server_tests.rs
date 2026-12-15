@@ -559,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":38},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":39},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -1694,11 +1694,11 @@ fn computers_cross_the_socket() {
         .unwrap();
     let mut lantern_row = serde_json::json!({
         "id":lantern.public().to_string(), "name":"lantern", "state":"pending",
-        "invited_by":meadow.public().to_string(), "trusted":false
+        "invited_by":meadow.public().to_string(), "trusted":false, "last_seen":null
     });
     let mut meadow_row = serde_json::json!({
         "id":meadow.public().to_string(), "name":"meadow", "state":"accepted",
-        "invited_by":node.public().to_string(), "trusted":false
+        "invited_by":node.public().to_string(), "trusted":false, "last_seen":null
     });
     assert_eq!(
         send(&Request::ComputerList {}),
@@ -9061,7 +9061,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
+        conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = server
@@ -11588,6 +11588,22 @@ fn a_member_posts_to_the_real_home_over_a_real_link() {
     assert_eq!(first, Ok(1), "the home numbers the member's post");
     assert_eq!(retry, Ok(1), "a retry answers the first seq");
 
+    for server in [&mut receiver, &mut member] {
+        let path = server.fleet_db_path.as_ref().unwrap();
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute("UPDATE computers SET last_seen = 123", [])
+            .unwrap();
+        let current = now().unwrap() as u64;
+        let rows = server
+            .apply(Request::ComputerList {})
+            .unwrap()
+            .computers
+            .unwrap();
+        let at = rows[0].last_seen.unwrap();
+        assert!((current.saturating_sub(2)..=current + 2).contains(&at));
+    }
+
     let worker = start(receiver, 1);
     let read: Request = serde_json::from_value(serde_json::json!({
         "op":"read","room":"garden","networks":true
@@ -14105,4 +14121,31 @@ fn dispatch_held_turn_counts_in_the_round_open_at_release() {
     counted_held_turn_view(&outside, |value| {
         serde_json::to_value(server.dispatch(value).unwrap()).unwrap()
     });
+}
+
+#[test]
+fn computer_list_reports_unknown_and_stored_last_seen() {
+    let fixture = Fixture::new();
+    let mut server = fixture
+        .bind()
+        .with_link_dir(fixture.0.join("link"))
+        .with_fleet_db(fixture.0.join("fleet.db"));
+    server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap();
+    let key = radio_link::SecretKey::generate().public().to_string();
+    {
+        let conn = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+        conn.execute("INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added) VALUES (?1, 'birch', 'accepted', NULL, 0, '[]', 0)", [&key]).unwrap();
+    }
+    let response = serde_json::to_value(server.apply(Request::ComputerList {}).unwrap()).unwrap();
+    assert_eq!(
+        response["computers"][0].get("last_seen"),
+        Some(&serde_json::Value::Null)
+    );
+    server.fleet_db().unwrap().seen(&key, 123).unwrap();
+    let response = serde_json::to_value(server.apply(Request::ComputerList {}).unwrap()).unwrap();
+    assert_eq!(response["computers"][0]["last_seen"], 123);
 }

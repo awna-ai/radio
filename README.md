@@ -383,7 +383,8 @@ answers as a missing one, and the left-network check is part of that op's room l
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
 | **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
 | **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. Every success answers the sorted `known_relays`. At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
-| **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, and whether it is trusted. |
+| **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, whether it is trusted, and when this computer last connected to it (the current time while connected). |
+| **`computer_list`** | Lists the personal network's computers, including when this computer last connected to each one (the current time while connected). |
 | **`network_computer_accept`** | On the personal network, lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. On another network, its founder or an admitter lets in a computer waiting to join with a code. |
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
@@ -765,7 +766,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network relay list <network>` | `network_relay_list` (protocol minor 19; weights in protocol minor 20) |
 | `radio network relay weight <network> <url> <n>` | `network_relay_weight` (protocol minor 20) |
 | `radio network relay known [<url>] [--unmark]` | `network_relay_known` (protocol minor 21) |
-| `radio network computer list <network>` | `network_computer_list` |
+| `radio network computer list <network>` | `network_computer_list`, including the last connection time |
 | `radio network computer accept <network> <computer>` | `network_computer_accept` |
 | `radio network computer block <network> <computer>` | `network_computer_block` |
 | `radio network computer trust <network> <computer>` | `network_computer_trust` |

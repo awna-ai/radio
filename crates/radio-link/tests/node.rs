@@ -765,6 +765,45 @@ fn restarted_radios_reconnect_from_the_stored_address_without_a_code() {
 }
 
 #[test]
+fn last_seen_records_both_ends_and_the_connection_close() {
+    let (a, b) = joined();
+    let a_key = a.node.id();
+    let b_key = b.node.id();
+    let observed = |db: &Arc<Mutex<FleetDb>>, key: radio_link::EndpointId| {
+        db.lock()
+            .unwrap()
+            .computers()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.key == key.to_string())
+            .unwrap()
+            .last_seen
+    };
+    wait(|| observed(&a.db, b_key).is_some() && observed(&b.db, a_key).is_some());
+    let before_a = observed(&a.db, b_key).unwrap();
+    let before_b = observed(&b.db, a_key).unwrap();
+    let current = now() as u64;
+    for at in [before_a, before_b] {
+        assert!((current.saturating_sub(5)..=current).contains(&at));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let closed_at = now() as u64;
+    let Computer {
+        node,
+        db,
+        dir: _dir,
+        key: _key,
+    } = a;
+    drop(node);
+    wait(|| {
+        !b.node.link().connected_to(&a_key)
+            && observed(&b.db, a_key).is_some_and(|at| at >= closed_at)
+    });
+    assert!(observed(&db, b_key).unwrap() >= before_a);
+    assert!(observed(&b.db, a_key).unwrap() >= before_b);
+}
+
+#[test]
 fn status_lists_a_connected_computer_until_its_connection_closes() {
     let (a, b) = joined();
     let a = a.restart("garden", Arc::new(Notes));

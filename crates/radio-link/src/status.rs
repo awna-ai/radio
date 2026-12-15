@@ -1,4 +1,4 @@
-//! `status.json`: the computers this Radio is connected to, written whole on each connect and close.
+//! Observes member connections in the fleet store and writes `status.json` on each connect and close.
 use crate::{EndpointId, admit::Admission};
 use iroh::{
     TransportAddr,
@@ -49,8 +49,10 @@ impl Status {
         self.conns.lock().unwrap().push((key, weak.clone()));
         let status = self.clone();
         tokio::spawn(async move {
+            status.admission.seen(&key);
             status.write();
             weak.closed().await;
+            status.admission.seen(&key);
             status.write();
         });
     }

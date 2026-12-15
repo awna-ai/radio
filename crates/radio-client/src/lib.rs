@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 38;
+pub const PROTOCOL_MINOR: u32 = 39;
 
-/// The ops major 1, minor 38 serves, in this order.
+/// The ops major 1, minor 39 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -1133,6 +1133,9 @@ pub struct Computer {
     pub invited_by: Option<String>,
     /// Whether future invitations from this computer are accepted at once.
     pub trusted: bool,
+    /// This computer's last live connection, in Unix seconds; null when unknown.
+    #[serde(default)]
+    pub last_seen: Option<u64>,
 }
 
 /// A computer's signed record, with only the requesting app's section.
@@ -1172,12 +1175,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1210,7 +1213,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1219,7 +1222,7 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(&OPS[65..], &["about", "log_read"]);
     }
 
@@ -1309,7 +1312,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1346,7 +1349,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1374,7 +1377,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 38);
+        assert_eq!(PROTOCOL_MINOR, 39);
         assert_eq!(
             &OPS[20..23],
             &[
@@ -1456,5 +1459,21 @@ mod tests {
             let request: Request = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(serde_json::to_value(request).unwrap(), value);
         }
+    }
+}
+
+#[cfg(test)]
+mod computer_seen_tests {
+    use super::Computer;
+
+    #[test]
+    fn computer_last_seen_is_explicitly_null_for_an_older_daemon() {
+        let row: Computer = serde_json::from_value(serde_json::json!({
+            "id": "a".repeat(64), "state": "accepted", "trusted": false
+        }))
+        .unwrap();
+        assert_eq!(row.last_seen, None);
+        let value = serde_json::to_value(row).unwrap();
+        assert_eq!(value.get("last_seen"), Some(&serde_json::Value::Null));
     }
 }

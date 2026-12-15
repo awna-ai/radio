@@ -1773,9 +1773,16 @@ impl Server {
                 response.removed = Some(self.fleet_db()?.revoke_code(&id, now)?);
             }
             Request::ComputerList {} => {
-                let db = self.fleet_db()?;
-                db.fleet()?.ok_or("not in a fleet")?;
-                response.computers = Some(db.computers()?.into_iter().map(computer).collect());
+                let rows = {
+                    let db = self.fleet_db()?;
+                    db.fleet()?.ok_or("not in a fleet")?;
+                    db.computers()?
+                };
+                response.computers = Some(
+                    rows.into_iter()
+                        .map(|row| listed_computer(row, self.link.as_ref(), now as u64))
+                        .collect(),
+                );
             }
             Request::ComputerAccept { computer: target } => {
                 let row = match &self.link {
@@ -2179,10 +2186,19 @@ impl Server {
             Request::NetworkComputerList { network } => {
                 let info = self.require_network(&network)?;
                 if info.scope != "personal" {
-                    let db = self.network_store(&network)?;
+                    let rows = self.network_store(&network)?.computers()?;
+                    let links = self
+                        .network_links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let node = links.node(&network);
                     return Ok(Response {
                         network: Some(info),
-                        computers: Some(db.computers()?.into_iter().map(computer).collect()),
+                        computers: Some(
+                            rows.into_iter()
+                                .map(|row| listed_computer(row, node, now as u64))
+                                .collect(),
+                        ),
                         ..success()
                     });
                 }
@@ -3500,7 +3516,23 @@ fn computer(row: radio_link::fleet_db::Computer) -> Computer {
         state: row.state.as_str().into(),
         invited_by: row.invited_by,
         trusted: row.trusted,
+        last_seen: row.last_seen,
     }
+}
+
+fn listed_computer(
+    row: radio_link::fleet_db::Computer,
+    node: Option<&radio_link::node::Node>,
+    now: u64,
+) -> Computer {
+    let mut row = computer(row);
+    if row.state == "accepted"
+        && let Ok(id) = row.id.parse::<radio_link::EndpointId>()
+        && node.is_some_and(|node| node.link().connected_to(&id))
+    {
+        row.last_seen = Some(now);
+    }
+    row
 }
 
 fn listed_computer_records(
