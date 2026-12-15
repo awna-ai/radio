@@ -2141,6 +2141,91 @@ fn agent_text_refuses_paths_a_launch_agent_cannot_hold() {
 }
 
 #[test]
+fn services_manifest_paths_are_launchd_only() {
+    let home = Path::new("/home/wren");
+    assert_eq!(
+        Paths::for_platform(home, Platform::Systemd)
+            .unwrap()
+            .manifest,
+        None
+    );
+    assert_eq!(
+        Paths::for_platform(home, Platform::Launchd)
+            .unwrap()
+            .manifest,
+        Some(home.join(".config/awna/services.d/radio.toml"))
+    );
+}
+
+#[test]
+fn launchd_log_path_matches_the_services_manifest() {
+    let home = Path::new("/home/wren");
+    assert_eq!(
+        Paths::for_platform(home, Platform::Launchd).unwrap().log,
+        home.join(".local/state/radio/radio.log")
+    );
+}
+
+#[test]
+fn services_manifest_is_written_for_every_install() {
+    let f = Fixture::new();
+    let manifest = f.home.join(".config/awna/services.d/radio.toml");
+    let expected = "# Written by Radio's installer. The last app's uninstall removes it.\nproduct = \"Radio\"\n\n[[service]]\nid = \"radio\"\nname = \"Radio\"\nlabel = \"ai.awna.radio\"\nlogs = [\"~/.local/state/radio/radio.log\"]\n";
+    for (version, app, off) in [
+        ("1.0.0", "gardenapp", false),
+        ("1.0.0", "kiteapp", false),
+        ("2.0.0", "kiteapp", false),
+        ("3.0.0", "kiteapp", true),
+    ] {
+        f.fake.state.lock().unwrap().disabled = Some(Ok(off));
+        f.install(version, app);
+        assert!(manifest.is_file());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+        assert_eq!(mode(&manifest), 0o644);
+        fs::remove_file(&manifest).unwrap();
+    }
+    f.install("2.0.0", "kiteapp");
+    let sibling = manifest.with_file_name("other.toml");
+    fs::write(&sibling, b"keep").unwrap();
+    f.installer("2.0.0").uninstall("gardenapp").unwrap();
+    assert!(manifest.is_file());
+    f.installer("2.0.0").uninstall("kiteapp").unwrap();
+    assert!(!manifest.exists());
+    assert_eq!(fs::read(sibling).unwrap(), b"keep");
+    assert!(manifest.parent().unwrap().is_dir());
+}
+
+#[test]
+fn services_manifest_folder_file_does_not_block_uninstall() {
+    let f = Fixture::new();
+    f.install("1.0.0", "gardenapp");
+    let folder = f.home.join(".config/awna/services.d");
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(folder, b"keep").unwrap();
+
+    assert_eq!(
+        f.installer("1.0.0").uninstall("gardenapp"),
+        Ok(Uninstalled::Removed { last: true })
+    );
+    assert!(!f.paths().agent.exists());
+}
+
+#[test]
+fn services_manifest_refuses_a_folder_file() {
+    let f = Fixture::new();
+    let folder = f.home.join(".config/awna/services.d");
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::write(folder, b"keep").unwrap();
+    let failure = f.installer("1.0.0").install(&f.args("gardenapp"), 1);
+    assert!(failure.is_err());
+    let failure = failure.unwrap_err();
+    assert_eq!(failure.code, 1);
+    assert_eq!(failure.message, "the install files could not be written");
+    assert!(!f.paths().agent.exists());
+    assert!(!f.paths().clients.join("gardenapp.json").exists());
+}
+
+#[test]
 fn systemd_paths_put_the_unit_in_the_user_unit_folder() {
     let home = Path::new("/home/wren");
     let launchd = Paths::for_platform(home, Platform::Launchd).unwrap();

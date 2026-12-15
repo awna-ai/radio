@@ -46,6 +46,7 @@ unbuffered TLS server connection with a separate pooled read scratch buffer to k
 | Config | `~/.config/radio/` (0700): `node.key`, 0600, made by the first `id` or fleet op; `recovery.key`, 0600, written once by `fleet_init` for the person to move into a password manager and delete |
 | Binaries | `~/.local/libexec/radio/<version>/radio` |
 | Launch agent | `~/Library/LaunchAgents/ai.awna.radio.plist` |
+| Services manifest | `~/.config/awna/services.d/radio.toml` (0644, macOS only): names the launch agent and its log for a services page; written by every install, removed by the last uninstall |
 
 ## Installing
 
@@ -64,7 +65,8 @@ install logic every app calls with the `radio` binary it bundles (D6, D9):
    install's record or binary is missing or damaged, and never starts on a rooms store newer than
    itself.
 5. It records the app (a lowercase name) in `clients/<app>.json` with its handler, the only program
-   the daemon will ever run for that app.
+   the daemon will ever run for that app. On macOS it then writes
+   `~/.config/awna/services.d/radio.toml`.
 6. `--rooms` names an older rooms store to bring in, once per path.
 
 When an install would start or upgrade a turned-off service (disabled in launchd, masked in systemd),
@@ -77,7 +79,8 @@ Exit codes and what each case prints are in the README, *For app developers* →
 `install.json`, `install.lock`, and the socket and its lock (only when no daemon still holds that lock,
 and the socket only when it is one),
 and keeps the rooms, the log and all other data. An uninstall of an app that was never a client
-writes nothing. `radio status` prints the installed version, the clients and whether the socket answers.
+writes nothing. On macOS the last uninstall also removes the services manifest.
+`radio status` prints the installed version, the clients and whether the socket answers.
 `radio restart` restarts the loaded agent through the service manager, under the install lock, and waits
 for it to answer again.
 

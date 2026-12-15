@@ -352,6 +352,8 @@ fn install_status_and_uninstall_by_two_apps() {
             .success()
     );
     #[cfg(target_os = "linux")]
+    assert!(!f.home.join(".config/awna/services.d").exists());
+    #[cfg(target_os = "linux")]
     assert!(fs::read_to_string(f.agent()).unwrap().lines().any(|line| {
         line == format!(
             "ExecStart={} serve",
@@ -628,6 +630,67 @@ fn usage_errors_print_only_usage() {
     for args in cases {
         assert_output(&f.run(&args), 2, "", USAGE);
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn services_manifest_follows_the_last_client() {
+    let f = Fixture::new();
+    let folder = f.home.join(".config/awna/services.d");
+    let manifest = folder.join("radio.toml");
+    let expected = "# Written by Radio's installer. The last app's uninstall removes it.\nproduct = \"Radio\"\n\n[[service]]\nid = \"radio\"\nname = \"Radio\"\nlabel = \"ai.awna.radio\"\nlogs = [\"~/.local/state/radio/radio.log\"]\n";
+    assert_output(
+        &f.install("gardenapp"),
+        0,
+        &format!("radio {VERSION} installed for gardenapp\n"),
+        "",
+    );
+    assert!(manifest.is_file());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+    assert_eq!(
+        fs::metadata(&manifest).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    fs::remove_file(&manifest).unwrap();
+    assert_output(
+        &f.install("kiteapp"),
+        0,
+        &format!("radio {VERSION} is already installed; kiteapp is now a client\n"),
+        "",
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+    fs::write(folder.join("other.toml"), b"keep").unwrap();
+    assert!(f.run(&["uninstall", "--app", "gardenapp"]).status.success());
+    assert!(manifest.is_file());
+    assert!(f.run(&["uninstall", "--app", "kiteapp"]).status.success());
+    assert!(!manifest.exists());
+    assert_eq!(fs::read(folder.join("other.toml")).unwrap(), b"keep");
+    assert!(folder.is_dir());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn services_manifest_refuses_a_folder_file() {
+    let f = Fixture::new();
+    let folder = f.home.join(".config/awna/services.d");
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::write(folder, b"keep").unwrap();
+    assert_output(
+        &f.install("gardenapp"),
+        1,
+        "",
+        "radio: the install files could not be written\n",
+    );
+    assert!(
+        !f.home
+            .join("Library/LaunchAgents/ai.awna.radio.plist")
+            .exists()
+    );
+    assert!(
+        !f.home
+            .join(".local/state/radio/clients/gardenapp.json")
+            .exists()
+    );
 }
 
 #[test]

@@ -72,6 +72,8 @@ pub struct Paths {
     pub binaries: PathBuf,
     /// The per-user launch agent plist.
     pub agent: PathBuf,
+    /// The services manifest a services page reads; launchd only.
+    pub manifest: Option<PathBuf>,
 }
 
 impl Paths {
@@ -101,6 +103,10 @@ impl Paths {
             agent: match platform {
                 Platform::Launchd => home.join("Library/LaunchAgents/ai.awna.radio.plist"),
                 Platform::Systemd => home.join(".config/systemd/user").join(UNIT),
+            },
+            manifest: match platform {
+                Platform::Launchd => Some(home.join(".config/awna/services.d/radio.toml")),
+                Platform::Systemd => None,
             },
         })
     }
@@ -630,6 +636,12 @@ fn atomic_write(path: &Path, temp: &Path, bytes: &[u8], mode: u32) -> Result<(),
     result.map_err(|_| FILES.into())
 }
 
+fn manifest_text() -> String {
+    format!(
+        "# Written by Radio's installer. The last app's uninstall removes it.\nproduct = \"Radio\"\n\n[[service]]\nid = \"radio\"\nname = \"Radio\"\nlabel = \"{LABEL}\"\nlogs = [\"~/.local/state/radio/radio.log\"]\n"
+    )
+}
+
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let name = path
         .file_name()
@@ -909,6 +921,10 @@ impl Installer<'_> {
         self.binary_directories()?;
         self.agent_parents()?;
         self.clean_temps()?;
+        if let Some(path) = &self.paths.manifest {
+            let parent = path.parent().ok_or_else(|| Failure::new(1, FILES))?;
+            real_directory(parent).map_err(|_| Failure::new(1, FILES))?;
+        }
         let read = read_install(&self.paths);
         if read.binary_changed
             && read.record.as_ref().is_some_and(|record| {
@@ -1151,6 +1167,7 @@ impl Installer<'_> {
                 at: now,
             },
         )?;
+        self.write_manifest()?;
         let rooms = args.rooms.as_ref().map(|source| {
             if off {
                 return RoomsOutcome::Failed(
@@ -1317,6 +1334,17 @@ impl Installer<'_> {
             &self.paths.binaries,
         ] {
             real_directory(path)?;
+        }
+        Ok(())
+    }
+
+    fn write_manifest(&self) -> Result<(), String> {
+        if let Some(path) = &self.paths.manifest {
+            let parent = path.parent().ok_or(FILES)?;
+            public_dir(parent)?;
+            remove_temps(parent, |name| numbered_temp(name, ".radio.toml."))?;
+            let temp = path.with_file_name(format!(".radio.toml.{}.tmp", std::process::id()));
+            atomic_write(path, &temp, manifest_text().as_bytes(), 0o644)?;
         }
         Ok(())
     }
@@ -1541,6 +1569,10 @@ impl Installer<'_> {
         remove_file(&client)?;
         if last {
             remove_file(&self.paths.agent)?;
+            if let Some(path) = &self.paths.manifest {
+                // The next install rewrites a leftover manifest; an unusable folder must never stop uninstall.
+                let _ = fs::remove_file(path);
+            }
             self.clean_versions(&[], None)?;
             remove_file(&self.paths.record)?;
             match fs::read_dir(&self.paths.binaries) {
