@@ -799,6 +799,7 @@ fn last_seen_records_both_ends_and_the_connection_close() {
         !b.node.link().connected_to(&a_key)
             && observed(&b.db, a_key).is_some_and(|at| at >= closed_at)
     });
+    // The side that stops is not asserted past its start: its close may not be stored before it stops.
     assert!(observed(&db, b_key).unwrap() >= before_a);
     assert!(observed(&b.db, a_key).unwrap() >= before_b);
 }
