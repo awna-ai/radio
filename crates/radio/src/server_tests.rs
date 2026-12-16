@@ -10835,6 +10835,52 @@ fn pushed_admitter_changes_reach_the_members_store() {
 }
 
 #[test]
+fn network_computer_list_reports_stored_and_live_last_seen() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let member_id: radio_link::EndpointId = fixture.member_key.public();
+    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_admitter_add","network":fixture.network,"computer":member_id.to_string()})).unwrap().ok);
+    fixture.wait_for(|| {
+        fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&fixture.network)
+            .is_some_and(|node| node.link().connected_to(&member_id))
+    });
+    let other_id = radio_link::SecretKey::generate().public().to_string();
+    {
+        let conn = rusqlite::Connection::open(
+            fixture
+                .founder
+                .network_store_file(&fixture.network)
+                .unwrap(),
+        )
+        .unwrap();
+        conn.execute("INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added) VALUES (?1, 'birch', 'accepted', NULL, 0, '[]', 0)", [&other_id]).unwrap();
+        conn.execute("UPDATE computers SET last_seen = 123", [])
+            .unwrap();
+    }
+    let current = now().unwrap() as u64;
+    let response = fixture
+        .founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":fixture.network}))
+        .unwrap();
+    assert!(response.ok);
+    let computers = response.computers.unwrap();
+    let member = computers
+        .iter()
+        .find(|row| row.id == member_id.to_string())
+        .unwrap();
+    assert!((current - 2..=current + 2).contains(&member.last_seen.unwrap()));
+    assert!(computers.iter().any(|row| row.id == other_id));
+    for row in computers
+        .iter()
+        .filter(|row| row.id != member_id.to_string())
+    {
+        assert_eq!(row.last_seen, Some(123));
+    }
+}
+
+#[test]
 fn record_changes_without_a_running_link_do_not_log_a_push() {
     let (fixture, mut server, network) = relay_fixture();
     server.log = Log::open(&fixture.0.join("record.log")).unwrap();
