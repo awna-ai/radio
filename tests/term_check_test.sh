@@ -595,8 +595,10 @@ new_case batch-clean
 printf 'hello\n' > a.txt
 printf 'plain words\n' > b.txt
 ln -s hello-notes notes
-git add a.txt b.txt notes
+printf 'hello\n' > gone.txt
+git add a.txt b.txt notes gone.txt
 git commit -qm 'add text'
+rm gone.txt
 printf 'untracked\n' > u.txt
 : > "$tmp/grep-calls.log"
 term_path="$tmp/shim-log:$PATH"
@@ -658,6 +660,20 @@ hello
     printf 'foo%sBar\n' "$term_title"
 } > "$tmp/message.txt"
 expect chunk-boundary 1 'the message names a private term' --message "$tmp/message.txt"
+
+# A write that fails (a full disk, a file-size limit) fails the check closed.
+# The split copy of this file is larger than the limit, and the file is not.
+new_case write-limit
+{
+    yes 'aB aB aB aB' | head -c 600000
+    printf 'x%sZ\n' "$term_title"
+} > big.txt
+output=$(trap '' XFSZ; ulimit -f 700; "$BASH" scripts/term-check.sh 2>&1)
+actual=$?
+if [ "$actual" -ne 2 ]; then
+    printf 'term_check_test: FAIL %s/write-limit: expected exit 2, got %s\n' "$pass" "$actual"
+    failed=1
+fi
 
 new_case batch-unreadable
 printf 'hello\n' > a.txt

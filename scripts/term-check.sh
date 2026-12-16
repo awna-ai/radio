@@ -92,8 +92,9 @@ normalize() {
             $c =~ s/([A-Z])([A-Z][a-z])/$1 $2/g;
             $c =~ s/(?<=[A-Za-z])([0-9])/ $1/g;
             $c =~ s/([0-9])([A-Za-z])/$1 $2/g;
-            print $c;
+            print $c or exit 2;
         }
+        close(STDOUT) or exit 2;
     ' < "$1"
 }
 
@@ -105,8 +106,9 @@ nul_lines() {
         local $/ = \1048576;
         while (<STDIN>) {
             tr/\0/\n/;
-            print;
+            print or exit 2;
         }
+        close(STDOUT) or exit 2;
     ' < "$1"
 }
 
