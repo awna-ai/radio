@@ -635,6 +635,30 @@ if ! grep -q -e '^-I ' -e ' -I ' "$tmp/grep-calls.log"; then
     failed=1
 fi
 
+# Each batched file ends in a newline, so a term at a file's very end still reads as a whole word.
+new_case batch-file-end
+printf 'last %s' "$term_lower" > c.txt
+commit_file c.txt
+term_path=''
+expect batch-file-end 1 'term-check: c.txt:1 names a private term'
+
+# Each batched path ends in a newline, so a term at the start of the next file still reads as one.
+new_case batch-path-end
+printf 'hello\n' > a.txt
+printf '%s first\n' "$term_lower" > b.txt
+git add a.txt b.txt
+git commit -qm 'add text'
+expect batch-path-end 1 'term-check: b.txt:1 names a private term'
+
+# The split pass reads 1 MB at a time; a camel-case split that falls on that boundary still happens.
+new_case chunk-boundary
+hello
+{
+    head -c 1048573 /dev/zero | tr '\0' x
+    printf 'foo%sBar\n' "$term_title"
+} > "$tmp/message.txt"
+expect chunk-boundary 1 'the message names a private term' --message "$tmp/message.txt"
+
 new_case batch-unreadable
 printf 'hello\n' > a.txt
 commit_file a.txt
