@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Exit codes: 0 green, current, covered or already running; 1 failed (nothing
-# judged, nothing changed); 2 usage; 5 red with one culprit; 6 red across several commits.
+# judged, nothing changed); 2 usage; 5 red with one culprit; 6 red across several commits;
+# 75 the check cannot run on this host (nothing judged, nothing changed).
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 usage() {
@@ -156,12 +157,18 @@ run_check() {
     # Keep the check in its own process so failures retain normal errexit semantics.
     (cd "$work/wt" && exec "${check[@]}")
 }
+not_run() {
+    printf 'verify-main: the check cannot run on this host (exit 75); nothing changed\n'
+    exit 75
+}
 status=0
 run_check || status=$?
+if [ "$status" -eq 75 ]; then not_run; fi
 if [ "$status" -ne 0 ]; then
     printf 'verify-main: %s was red (exit %s); running it once more\n' "${head:0:12}" "$status"
     status=0
     run_check || status=$?
+    if [ "$status" -eq 75 ]; then not_run; fi
     if [ "$status" -eq 0 ]; then
         printf 'verify-main: %s passed on the rerun (the first run was red)\n' "${head:0:12}"
     fi
