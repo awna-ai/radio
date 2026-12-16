@@ -542,6 +542,31 @@ chmod +x "$tmp/shim-ignores-w/ggrep"
 term_path="$tmp/shim-ignores-w:$PATH"
 expect ggrep-ignores-w 2 'failed its self-test'
 
+new_case ggrep-first-pattern-only
+hello
+mkdir -p "$tmp/shim-first-pattern"
+printf '#!%s\n' "$BASH" > "$tmp/shim-first-pattern/ggrep"
+cat >> "$tmp/shim-first-pattern/ggrep" <<'SHIM'
+pattern=$(mktemp "$(dirname "$0")/pattern.XXXXXX")
+args=()
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -f ]; then
+        shift
+        sed -n '1p' "$1" > "$pattern"
+        args+=(-f "$pattern")
+    else
+        args+=("$1")
+    fi
+    shift
+done
+SHIM
+# The array expands when the generated shim runs.
+# shellcheck disable=SC2016
+printf 'exec "%s" "${args[@]}"\n' "$system_grep" >> "$tmp/shim-first-pattern/ggrep"
+chmod +x "$tmp/shim-first-pattern/ggrep"
+term_path="$tmp/shim-first-pattern:$PATH"
+expect ggrep-first-pattern-only 2 'failed its self-test'
+
 new_case no-ggrep
 mkdir -p "$tmp/shim-no-ggrep"
 for tool in bash git sed perl awk tr wc mktemp rm readlink cut sort dirname; do

@@ -28,8 +28,10 @@ history=''
 messages=''
 probe_list=''
 probe_hit=''
+probe_phrase=''
+probe_word=''
 probe_miss=''
-trap 'rm -f "$list" "$paths" "$scan" "$objects" "$history" "$normalized" "$messages" "$probe_list" "$probe_hit" "$probe_miss"' EXIT
+trap 'rm -f "$list" "$paths" "$scan" "$objects" "$history" "$normalized" "$messages" "$probe_list" "$probe_hit" "$probe_phrase" "$probe_word" "$probe_miss"' EXIT
 sed -e 's/\r$//' -e 's/[[:space:]]*$//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$terms" > "$list"
 if [ ! -s "$list" ]; then
     if [ "${RADIO_STRICT:-}" = 1 ]; then
@@ -41,18 +43,25 @@ if [ ! -s "$list" ]; then
 fi
 
 term_grep='grep'
-if command -v ggrep > /dev/null 2>&1; then
-    term_grep='ggrep'
-fi
+p=$(command -v ggrep || true)
+case "$p" in
+    /*) term_grep="$p" ;;
+esac
 probe_list=$(mktemp)
 probe_hit=$(mktemp)
+probe_phrase=$(mktemp)
+probe_word=$(mktemp)
 probe_miss=$(mktemp)
 printf 'zqxprobe\nlane zqx\n' > "$probe_list"
 printf 'a ZQXprobe b\n' > "$probe_hit"
+printf 'x LANE ZQX y\n' > "$probe_phrase"
+printf 'zqxprobes zqxprobe\n' > "$probe_word"
 printf 'zqxprobes\nxzqxprobe\nzqxprobe_1\nlane zqxs\n' > "$probe_miss"
 probe_hit_status=0
 probe_miss_status=0
-"$term_grep" -a -F -i -w -f "$probe_list" -- "$probe_hit" > /dev/null || probe_hit_status=$?
+for probe_input in "$probe_hit" "$probe_phrase" "$probe_word"; do
+    "$term_grep" -a -F -i -w -f "$probe_list" -- "$probe_input" > /dev/null || probe_hit_status=$?
+done
 "$term_grep" -a -F -i -w -f "$probe_list" -- "$probe_miss" > /dev/null || probe_miss_status=$?
 if [ "$probe_hit_status" -ne 0 ] || [ "$probe_miss_status" -ne 1 ]; then
     printf 'term-check: %s failed its self-test\n' "$term_grep" >&2
@@ -62,7 +71,7 @@ fi
 # normalize <file>: the file with identifier words split apart, on stdout.
 # The split pass skips complete sha512 integrity strings, which lockfiles hold.
 normalize() {
-    PERL5OPT='' PERL_UNICODE='' perl -C0 -pe '
+    PERL5OPT='' PERL_UNICODE='' PERLIO='' PERL5LIB='' PERLLIB='' perl -C0 -pe '
         s#(^|[^A-Za-z0-9_])sha512-[A-Za-z0-9+/]{86}==([^A-Za-z0-9+/=]|$)#$1 $2#g;
         s/_/ /g;
         s/([a-z0-9])([A-Z])/$1 $2/g;
@@ -129,9 +138,9 @@ while IFS= read -r -d '' path; do
         if hits "$root/$path"; then
             if [ "$text_status" -eq 0 ]; then
                 lines=$({
-                    "$term_grep" -a -F -i -w -I -n -f "$list" -- "$root/$path" || { [ "$?" -eq 1 ] || exit 2; }
+                    grep -a -F -i -w -I -n -f "$list" -- "$root/$path" || { [ "$?" -eq 1 ] || exit 2; }
                     normalize "$root/$path" > "$normalized" || exit 2
-                    "$term_grep" -a -F -i -w -n -f "$list" -- "$normalized" || { [ "$?" -eq 1 ] || exit 2; }
+                    grep -a -F -i -w -n -f "$list" -- "$normalized" || { [ "$?" -eq 1 ] || exit 2; }
                 } | cut -d: -f1 | sort -n -u) || exit 2
                 while IFS= read -r line; do
                     printf 'term-check: %s:%s names a private term\n' "$path" "$line"
