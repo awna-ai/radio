@@ -56,9 +56,14 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 printf '%s %s\n' "$(git rev-parse HEAD)" "$(pwd -P)" >> "$here/ran"
 printf '%s\n' "$#" "$@" > "$here/arguments"
+[ ! -f "$here/exit75" ] || exit 75
 [ ! -f RED ] || exit 1
 if [ -f "$here/flaky" ]; then
     rm "$here/flaky"
+    if [ -f "$here/then75" ]; then
+        rm "$here/then75"
+        : > "$here/exit75"
+    fi
     exit 1
 fi
 CHECK
@@ -186,6 +191,34 @@ verify 0
 runs 2
 contains "verify-main: ${head:0:12} passed on the rerun (the first run was red)"
 ref_is refs/green/main "$head"
+green=$head
+# A check that cannot run on this host (exit 75) judges nothing and changes nothing.
+verify_lock="$work/.git/verify-main.lock"
+push_commit not-run-first
+: > "$tmp/exit75"
+verify 75
+runs 1
+last 'verify-main: the check cannot run on this host (exit 75); nothing changed'
+ref_is refs/green/main "$green"
+ref_is refs/green/frozen ''
+[ ! -L "$verify_lock" ] || fail 'lock remains after exit 75'
+clean_worktrees
+rm "$tmp/exit75"
+push_commit not-run-second
+: > "$tmp/flaky"
+: > "$tmp/then75"
+verify 75
+runs 2
+contains "verify-main: ${head:0:12} was red (exit 1); running it once more"
+last 'verify-main: the check cannot run on this host (exit 75); nothing changed'
+ref_is refs/green/main "$green"
+ref_is refs/green/frozen ''
+[ ! -L "$verify_lock" ] || fail 'lock remains after exit 75'
+clean_worktrees
+rm "$tmp/exit75"
+verify 0
+runs 1
+last "green $head"
 green=$head
 push_commit red add RED
 red=$head
