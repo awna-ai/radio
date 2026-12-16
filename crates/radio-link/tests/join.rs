@@ -176,6 +176,13 @@ fn code(inviter: &Computer) -> JoinCode {
         .unwrap()
         .0
 }
+fn membership(db: &Mutex<FleetDb>) -> Vec<Row> {
+    let mut rows = db.lock().unwrap().computers().unwrap();
+    for row in &mut rows {
+        row.last_seen = None;
+    }
+    rows
+}
 fn row(computer: &Computer, key: EndpointId) -> Option<Row> {
     computer
         .db
@@ -618,7 +625,7 @@ async fn a_forged_record_is_reset_without_an_event() {
     .unwrap();
     let (sender, mut events) = mpsc::channel(64);
     let server = receiver.serve(sender);
-    let before = a.db.lock().unwrap().computers().unwrap();
+    let before = membership(&a.db);
     let other = SecretKey::generate();
     let mut record = membership::sign(
         RecordBody::Removal {
@@ -646,7 +653,7 @@ async fn a_forged_record_is_reset_without_an_event() {
         }
         other => panic!("expected bad-frame reset, got {other:?}"),
     }
-    assert_eq!(a.db.lock().unwrap().computers().unwrap(), before);
+    assert_eq!(membership(&a.db), before);
     common::empty(&mut events).await;
     bounded(receiver.close()).await;
     server.abort();
@@ -676,7 +683,7 @@ async fn a_replayed_introduction_changes_nothing() {
         &a.key,
     );
     join::block(&b.link, &b.db, &c.link.id().to_string()).unwrap();
-    let before = b.db.lock().unwrap().computers().unwrap();
+    let before = membership(&b.db);
     assert_eq!(
         join::apply(&b.link, &b.db, &replay, now()),
         Err("the record was already seen")
@@ -698,7 +705,7 @@ async fn a_replayed_introduction_changes_nothing() {
     })
     .await;
     assert_eq!(row(&b, c.link.id()).unwrap().state, State::Blocked);
-    assert_eq!(b.db.lock().unwrap().computers().unwrap(), before);
+    assert_eq!(membership(&b.db), before);
     stop(&[&a, &b, &c]).await;
 }
 
