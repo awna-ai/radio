@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -u -o pipefail
 
+system_grep=$(command -v grep)
+real_ggrep=$(command -v ggrep || true)
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -16,7 +19,11 @@ failed=0
 
 new_case() {
     case_number=$1
-    repo="$tmp/case-$case_number"
+    term_path=''
+    if [ "$pass" = system ]; then
+        term_path="$tmp/shim-system:$PATH"
+    fi
+    repo="$tmp/$pass-case-$case_number"
     mkdir -p "$repo/scripts"
     git init -q "$repo"
     git -C "$repo" config user.name Test
@@ -44,14 +51,14 @@ hello() {
 expect() {
     local name=$1 expected=$2 wanted=$3 output actual
     shift 3
-    output=$(bash scripts/term-check.sh "$@" 2>&1)
+    output=$(PATH="${term_path:-$PATH}" "$BASH" scripts/term-check.sh "$@" 2>&1)
     actual=$?
     if [ "$actual" -ne "$expected" ]; then
-        printf 'term_check_test: FAIL %s: expected exit %s, got %s\n' "$name" "$expected" "$actual"
+        printf 'term_check_test: FAIL %s/%s: expected exit %s, got %s\n' "$pass" "$name" "$expected" "$actual"
         failed=1
     fi
     if ! printf '%s\n' "$output" | grep -F -q -- "$wanted"; then
-        printf 'term_check_test: FAIL %s: expected diagnostic absent\n' "$name"
+        printf 'term_check_test: FAIL %s/%s: expected diagnostic absent\n' "$pass" "$name"
         failed=1
     fi
     case "$case_number" in
@@ -66,10 +73,13 @@ expect() {
             ;;
     esac
     if printf '%s\n' "$output" | grep -F -i -q -e "$term_lower" -e "$phrase"; then
-        printf 'term_check_test: FAIL %s: output exposed a private term\n' "$name"
+        printf 'term_check_test: FAIL %s/%s: output exposed a private term\n' "$pass" "$name"
         failed=1
     fi
 }
+
+run_cases() {
+    local pass=$1
 
 new_case 1
 hello
@@ -473,6 +483,82 @@ new_case 65
 printf 'x sha512-%s==\n' "$integrity_body" > notes.txt
 commit_file notes.txt
 expect integrity-after-space 0 'term-check: clean (1 files, 1 commits)'
+
+}
+
+mkdir -p "$tmp/shim-system"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$system_grep" > "$tmp/shim-system/ggrep"
+chmod +x "$tmp/shim-system/ggrep"
+run_cases default
+run_cases system
+
+pass=selection
+new_case ggrep-preferred
+mkdir -p "$tmp/shim-preferred"
+printf '#!/bin/sh\nprintf "called\\n" >> "%s"\nexec "%s" "$@"\n' \
+    "$tmp/ggrep.log" "${real_ggrep:-$system_grep}" > "$tmp/shim-preferred/ggrep"
+chmod +x "$tmp/shim-preferred/ggrep"
+term_path="$tmp/shim-preferred:$PATH"
+printf '%s\n' "$term_title" > notes.txt
+commit_file notes.txt
+expect ggrep-preferred 1 'notes.txt:1 names a private term'
+if [ ! -s "$tmp/ggrep.log" ]; then
+    printf 'term_check_test: FAIL %s/ggrep-preferred: ggrep was not called\n' "$pass"
+    failed=1
+fi
+
+new_case broken-ggrep
+hello
+mkdir -p "$tmp/shim-broken"
+printf '#!/bin/sh\nexit 2\n' > "$tmp/shim-broken/ggrep"
+chmod +x "$tmp/shim-broken/ggrep"
+term_path="$tmp/shim-broken:$PATH"
+expect broken-ggrep 2 'failed its self-test'
+
+new_case blind-ggrep
+hello
+mkdir -p "$tmp/shim-blind"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/shim-blind/ggrep"
+chmod +x "$tmp/shim-blind/ggrep"
+term_path="$tmp/shim-blind:$PATH"
+expect blind-ggrep 2 'failed its self-test'
+
+new_case ggrep-ignores-w
+hello
+mkdir -p "$tmp/shim-ignores-w"
+printf '#!%s\n' "$BASH" > "$tmp/shim-ignores-w/ggrep"
+cat >> "$tmp/shim-ignores-w/ggrep" <<'SHIM'
+args=()
+for arg in "$@"; do
+    if [ "$arg" != -w ]; then
+        args+=("$arg")
+    fi
+done
+SHIM
+# The array expands when the generated shim runs.
+# shellcheck disable=SC2016
+printf 'exec "%s" "${args[@]}"\n' "$system_grep" >> "$tmp/shim-ignores-w/ggrep"
+chmod +x "$tmp/shim-ignores-w/ggrep"
+term_path="$tmp/shim-ignores-w:$PATH"
+expect ggrep-ignores-w 2 'failed its self-test'
+
+new_case no-ggrep
+mkdir -p "$tmp/shim-no-ggrep"
+for tool in bash git sed perl awk tr wc mktemp rm readlink cut sort dirname; do
+    tool_path=$(command -v "$tool") || exit 1
+    ln -s "$tool_path" "$tmp/shim-no-ggrep/$tool" || exit 1
+done
+printf '#!/bin/sh\nprintf "called\\n" >> "%s"\nexec "%s" "$@"\n' \
+    "$tmp/grep.log" "$system_grep" > "$tmp/shim-no-ggrep/grep"
+chmod +x "$tmp/shim-no-ggrep/grep"
+term_path="$tmp/shim-no-ggrep"
+printf '%s\n' "$term_title" > notes.txt
+commit_file notes.txt
+expect no-ggrep 1 'notes.txt:1 names a private term'
+if [ ! -s "$tmp/grep.log" ]; then
+    printf 'term_check_test: FAIL %s/no-ggrep: grep was not called\n' "$pass"
+    failed=1
+fi
 
 if [ "$failed" -ne 0 ]; then
     exit 1
