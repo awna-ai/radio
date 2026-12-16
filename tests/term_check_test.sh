@@ -585,6 +585,64 @@ if [ ! -s "$tmp/grep.log" ]; then
     failed=1
 fi
 
+# A logging grep: the per-file pass runs `grep -I` on each file, and the batched pass runs none.
+mkdir -p "$tmp/shim-log"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' \
+    "$tmp/grep-calls.log" "$system_grep" > "$tmp/shim-log/grep"
+chmod +x "$tmp/shim-log/grep"
+
+new_case batch-clean
+printf 'hello\n' > a.txt
+printf 'plain words\n' > b.txt
+ln -s hello-notes notes
+git add a.txt b.txt notes
+git commit -qm 'add text'
+printf 'untracked\n' > u.txt
+: > "$tmp/grep-calls.log"
+term_path="$tmp/shim-log:$PATH"
+expect batch-clean 0 'term-check: clean (4 files, 1 commits)'
+if grep -q -e '^-I ' -e ' -I ' "$tmp/grep-calls.log"; then
+    printf 'term_check_test: FAIL %s/batch-clean: the per-file pass ran on a clean tree\n' "$pass"
+    failed=1
+fi
+
+new_case batch-hit
+printf 'hello\n' > a.txt
+printf 'hello\nthe %s app\n' "$term_upper" > b.txt
+ln -s "$term_lower-notes" docs
+printf 'struct %sClient;\n' "$term_title" > e.rs
+git add a.txt b.txt docs e.rs
+git commit -qm 'add text'
+printf '%s\n' "$term_title" > z.md
+: > "$tmp/grep-calls.log"
+output=$(PATH="$tmp/shim-log:$PATH" "$BASH" scripts/term-check.sh 2>&1)
+actual=$?
+wanted=$(printf '%s\n' \
+    'term-check: z.md:1 names a private term' \
+    'term-check: b.txt:2 names a private term' \
+    'term-check: the link docs points at a private term' \
+    'term-check: e.rs:1 names a private term')
+if [ "$actual" -ne 1 ]; then
+    printf 'term_check_test: FAIL %s/batch-hit: expected exit 1, got %s\n' "$pass" "$actual"
+    failed=1
+fi
+if [ "$(printf '%s\n' "$output" | grep -v '^term-check: the history ')" != "$wanted" ]; then
+    printf 'term_check_test: FAIL %s/batch-hit: the per-file diagnostics changed\n' "$pass"
+    failed=1
+fi
+if ! grep -q -e '^-I ' -e ' -I ' "$tmp/grep-calls.log"; then
+    printf 'term_check_test: FAIL %s/batch-hit: the per-file pass did not run\n' "$pass"
+    failed=1
+fi
+
+new_case batch-unreadable
+printf 'hello\n' > a.txt
+commit_file a.txt
+chmod 000 a.txt
+term_path=''
+expect batch-unreadable 2 'a.txt'
+chmod 644 a.txt
+
 if [ "$failed" -ne 0 ]; then
     exit 1
 fi

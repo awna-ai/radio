@@ -21,6 +21,8 @@ fi
 
 list=$(mktemp)
 paths=''
+batch=''
+batch_count=''
 scan=$(mktemp)
 normalized=$(mktemp)
 objects=''
@@ -31,7 +33,7 @@ probe_hit=''
 probe_phrase=''
 probe_word=''
 probe_miss=''
-trap 'rm -f "$list" "$paths" "$scan" "$objects" "$history" "$normalized" "$messages" "$probe_list" "$probe_hit" "$probe_phrase" "$probe_word" "$probe_miss"' EXIT
+trap 'rm -f "$list" "$paths" "$batch" "$batch_count" "$scan" "$objects" "$history" "$normalized" "$messages" "$probe_list" "$probe_hit" "$probe_phrase" "$probe_word" "$probe_miss"' EXIT
 sed -e 's/\r$//' -e 's/[[:space:]]*$//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$terms" > "$list"
 if [ ! -s "$list" ]; then
     if [ "${RADIO_STRICT:-}" = 1 ]; then
@@ -70,15 +72,84 @@ fi
 
 # normalize <file>: the file with identifier words split apart, on stdout.
 # The split pass skips complete sha512 integrity strings, which lockfiles hold.
+# It reads about 1 MB at a time, always up to a line's end, and no pattern
+# spans a newline, so it splits exactly as a line-by-line pass would. The two
+# lookbehind forms insert the same spaces as `s/([a-z0-9])([A-Z])/$1 $2/g` and
+# `s/([A-Za-z])([0-9])/$1 $2/g` (each pair's two classes are disjoint, so no
+# match overlaps the next), and scan many times faster.
 normalize() {
-    PERL5OPT='' PERL_UNICODE='' PERLIO='' PERL5LIB='' PERLLIB='' perl -C0 -pe '
-        s#(^|[^A-Za-z0-9_])sha512-[A-Za-z0-9+/]{86}==([^A-Za-z0-9+/=]|$)#$1 $2#g;
-        s/_/ /g;
-        s/([a-z0-9])([A-Z])/$1 $2/g;
-        s/([A-Z])([A-Z][a-z])/$1 $2/g;
-        s/([A-Za-z])([0-9])/$1 $2/g;
-        s/([0-9])([A-Za-z])/$1 $2/g
+    PERL5OPT='' PERL_UNICODE='' PERLIO='' PERL5LIB='' PERLLIB='' perl -C0 -e '
+        binmode STDIN;
+        binmode STDOUT;
+        while (defined(my $c = do { local $/ = \1048576; <STDIN> })) {
+            if (substr($c, -1) ne "\n") {
+                my $rest = <STDIN>;
+                $c .= $rest if defined $rest;
+            }
+            $c =~ s#(^|[^A-Za-z0-9_])sha512-[A-Za-z0-9+/]{86}==([^A-Za-z0-9+/=]|$)#$1 $2#mg;
+            $c =~ s/_/ /g;
+            $c =~ s/(?<=[a-z0-9])([A-Z])/ $1/g;
+            $c =~ s/([A-Z])([A-Z][a-z])/$1 $2/g;
+            $c =~ s/(?<=[A-Za-z])([0-9])/ $1/g;
+            $c =~ s/([0-9])([A-Za-z])/$1 $2/g;
+            print $c;
+        }
     ' < "$1"
+}
+
+# nul_lines <file>: the file with every NUL byte turned into a newline, on stdout.
+nul_lines() {
+    PERL5OPT='' PERL_UNICODE='' PERLIO='' PERL5LIB='' PERLLIB='' perl -C0 -e '
+        binmode STDIN;
+        binmode STDOUT;
+        local $/ = \1048576;
+        while (<STDIN>) {
+            tr/\0/\n/;
+            print;
+        }
+    ' < "$1"
+}
+
+# tree_batch <root> <count file> < <NUL-separated paths>: for each path that is
+# a link or a regular file, its link target or its contents, then the path
+# itself, each followed by a newline so no match crosses from one into the
+# next, on stdout; the number of such paths goes to <count file>. Any read
+# error exits nonzero.
+tree_batch() {
+    PERL5OPT='' PERL_UNICODE='' PERLIO='' PERL5LIB='' PERLLIB='' perl -C0 -e '
+        my ($root, $count) = @ARGV;
+        binmode STDIN;
+        binmode STDOUT;
+        local $/ = "\0";
+        my $files = 0;
+        while (defined(my $path = <STDIN>)) {
+            chomp $path;
+            my $full = "$root/$path";
+            if (-l $full) {
+                my $target = readlink $full;
+                defined $target or exit 2;
+                print "$target\n" or exit 2;
+            } elsif (-f _) {
+                open(my $fh, "<:raw", $full) or exit 2;
+                while (1) {
+                    my $n = read($fh, my $buf, 1048576);
+                    defined $n or exit 2;
+                    last if $n == 0;
+                    print $buf or exit 2;
+                }
+                close($fh) or exit 2;
+                print "\n" or exit 2;
+            } else {
+                next;
+            }
+            $files++;
+            print "$path\n" or exit 2;
+        }
+        open(my $out, ">", $count) or exit 2;
+        print $out "$files\n" or exit 2;
+        close($out) or exit 2;
+        close(STDOUT) or exit 2;
+    ' "$1" "$2"
 }
 
 # hits <file>: 0 on a hit, 1 on none; any grep error exits 2.
@@ -118,45 +189,63 @@ git -C "$root" ls-files -z --cached --others --exclude-standard > "$paths"
 files=0
 commits=0
 hit=0
-while IFS= read -r -d '' path; do
-    if [ ! -L "$root/$path" ] && [ ! -f "$root/$path" ]; then
-        continue
+# One pass over every file at once; the per-file pass below runs only when it
+# hits or fails, so its diagnostics stay exactly as they were.
+batch=$(mktemp)
+batch_count=$(mktemp)
+batch_clean=0
+if tree_batch "$root" "$batch_count" < "$paths" > "$batch"; then
+    batch_status=0
+    (hits "$batch") || batch_status=$?
+    if [ "$batch_status" -eq 1 ] && read -r files < "$batch_count"; then
+        case "$files" in
+            '' | *[!0-9]*) files=0 ;;
+            *) batch_clean=1 ;;
+        esac
     fi
-    files=$((files + 1))
-    if [ -L "$root/$path" ]; then
-        readlink "$root/$path" > "$scan" || exit 2
-        if hits "$scan"; then
-            printf 'term-check: the link %s points at a private term\n' "$path"
-            hit=1
+fi
+if [ "$batch_clean" -eq 0 ]; then
+    files=0
+    while IFS= read -r -d '' path; do
+        if [ ! -L "$root/$path" ] && [ ! -f "$root/$path" ]; then
+            continue
         fi
-    else
-        text_status=0
-        grep -I -e '' -- "$root/$path" > /dev/null || text_status=$?
-        if [ "$text_status" -gt 1 ]; then
-            exit 2
-        fi
-        if hits "$root/$path"; then
-            if [ "$text_status" -eq 0 ]; then
-                lines=$({
-                    grep -a -F -i -w -I -n -f "$list" -- "$root/$path" || { [ "$?" -eq 1 ] || exit 2; }
-                    normalize "$root/$path" > "$normalized" || exit 2
-                    grep -a -F -i -w -n -f "$list" -- "$normalized" || { [ "$?" -eq 1 ] || exit 2; }
-                } | cut -d: -f1 | sort -n -u) || exit 2
-                while IFS= read -r line; do
-                    printf 'term-check: %s:%s names a private term\n' "$path" "$line"
-                done <<< "$lines"
-            else
-                printf 'term-check: %s (binary) names a private term\n' "$path"
+        files=$((files + 1))
+        if [ -L "$root/$path" ]; then
+            readlink "$root/$path" > "$scan" || exit 2
+            if hits "$scan"; then
+                printf 'term-check: the link %s points at a private term\n' "$path"
+                hit=1
             fi
+        else
+            text_status=0
+            grep -I -e '' -- "$root/$path" > /dev/null || text_status=$?
+            if [ "$text_status" -gt 1 ]; then
+                exit 2
+            fi
+            if hits "$root/$path"; then
+                if [ "$text_status" -eq 0 ]; then
+                    lines=$({
+                        grep -a -F -i -w -I -n -f "$list" -- "$root/$path" || { [ "$?" -eq 1 ] || exit 2; }
+                        normalize "$root/$path" > "$normalized" || exit 2
+                        grep -a -F -i -w -n -f "$list" -- "$normalized" || { [ "$?" -eq 1 ] || exit 2; }
+                    } | cut -d: -f1 | sort -n -u) || exit 2
+                    while IFS= read -r line; do
+                        printf 'term-check: %s:%s names a private term\n' "$path" "$line"
+                    done <<< "$lines"
+                else
+                    printf 'term-check: %s (binary) names a private term\n' "$path"
+                fi
+                hit=1
+            fi
+        fi
+        printf '%s\n' "$path" > "$scan"
+        if hits "$scan"; then
+            printf 'term-check: the path %s names a private term\n' "$path"
             hit=1
         fi
-    fi
-    printf '%s\n' "$path" > "$scan"
-    if hits "$scan"; then
-        printf 'term-check: the path %s names a private term\n' "$path"
-        hit=1
-    fi
-done < "$paths"
+    done < "$paths"
+fi
 
 grafts=$(git -C "$root" rev-parse --git-path info/grafts) || exit 2
 case "$grafts" in
@@ -227,7 +316,7 @@ if ! git -C "$root" rev-list --all --objects >> "$history"; then
     echo 'term-check: git could not read the history' >&2
     exit 2
 fi
-tr '\0' '\n' < "$history" > "$scan" || exit 2
+nul_lines "$history" > "$scan" || exit 2
 if hits "$scan"; then
     history_hit=$hit
     hit=0
