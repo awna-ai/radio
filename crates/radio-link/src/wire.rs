@@ -16,7 +16,11 @@ pub const LINK_MAJOR: u32 = 1;
 /// older computer resets the stream, which the home reads as a failure and backs off.
 /// Minor 12 adds `Request::RoomStatus` on the personal link; an older computer resets the
 /// stream, which the member reads as a failure and backs off.
-pub const LINK_MINOR: u32 = 12;
+/// Minor 13 sends a personal join answer past 1,024 computers or 4,096 removed keys in chunks:
+/// the first answer says how many follow and the newcomer asks for each on the join connection.
+/// An older newcomer refuses such an answer as not valid, as the inviter refused that join
+/// before; an answer within those bounds is unchanged.
+pub const LINK_MINOR: u32 = 13;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -48,6 +52,12 @@ pub struct JoinRequest {
     pub consent: String,
     pub name: String,
     pub addrs: Vec<std::net::SocketAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinMore {
+    pub chunk: u32,
 }
 
 impl std::fmt::Debug for JoinRequest {

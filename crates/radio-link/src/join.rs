@@ -10,8 +10,8 @@ use crate::{
     fleet_db::{Applied, Computer, FleetDb, Recipient},
     frame::{self, CONTROL_CAP, RECORD_CAP},
     link::{Link, REFUSED},
-    membership::{JoinAnswer, NetworkJoinAnswer, SignedRecord},
-    wire::JoinRequest,
+    membership::{self, JoinAnswer, JoinAssembly, JoinChunk, NetworkJoinAnswer, SignedRecord},
+    wire::{JoinMore, JoinRequest},
 };
 
 /// The longest a leaving computer keeps its topic open to drain the broadcast.
@@ -57,7 +57,16 @@ pub async fn join(
         )
         .await?;
         send.finish().map_err(|_| UNANSWERED)?;
-        frame::read::<JoinAnswer, _>(&mut recv, RECORD_CAP).await
+        let answer = frame::read::<JoinAnswer, _>(&mut recv, RECORD_CAP).await?;
+        let mut assembly = JoinAssembly::new(answer)?;
+        for chunk in 1..=assembly.left() {
+            let (mut send, mut recv) = connection.open_bi().await.map_err(|_| UNANSWERED)?;
+            frame::write(&mut send, &JoinMore { chunk }, CONTROL_CAP).await?;
+            send.finish().map_err(|_| UNANSWERED)?;
+            let chunk = frame::read::<JoinChunk, _>(&mut recv, RECORD_CAP).await?;
+            assembly.push(chunk)?;
+        }
+        assembly.finish()
     })
     .await;
     let answer = match result {
@@ -255,12 +264,31 @@ pub async fn answer(
     link.refresh_addresses(db);
     let network = matches!(&answer, Answer::Network(_));
     let _ = timeout_at(deadline, async {
-        match &answer {
-            Answer::Personal(answer) => frame::write(&mut send, answer, RECORD_CAP).await?,
-            Answer::Network(answer) => frame::write(&mut send, answer, RECORD_CAP).await?,
-        }
+        let chunks = match answer {
+            Answer::Personal(answer) => {
+                let (first, chunks) = membership::split_join(answer);
+                frame::write(&mut send, &first, RECORD_CAP).await?;
+                chunks
+            }
+            Answer::Network(answer) => {
+                frame::write(&mut send, &answer, RECORD_CAP).await?;
+                Vec::new()
+            }
+        };
         send.finish().map_err(|_| UNANSWERED)?;
-        let _ = send.stopped().await;
+        if chunks.is_empty() {
+            let _ = send.stopped().await;
+        }
+        for (i, chunk) in (1..).zip(chunks) {
+            let (mut send, mut recv) = connection.accept_bi().await.map_err(|_| UNANSWERED)?;
+            let request: JoinMore = frame::read(&mut recv, CONTROL_CAP).await?;
+            if request.chunk != i {
+                break;
+            }
+            frame::write(&mut send, &chunk, RECORD_CAP).await?;
+            send.finish().map_err(|_| UNANSWERED)?;
+            let _ = send.stopped().await;
+        }
         Ok::<(), &'static str>(())
     })
     .await;

@@ -2068,9 +2068,11 @@ impl FleetDb {
             }
             return match current.map(|c| c.state) {
                 Some(State::Pending) => Ok(NetworkJoinAnswer::Waiting),
-                Some(State::Accepted) => Ok(NetworkJoinAnswer::Admitted {
-                    view: join_view(&tx, record, &own, own_name, &[], &key)?,
-                }),
+                Some(State::Accepted) => {
+                    let view = join_view(&tx, record, &own, own_name, &[], &key)?;
+                    network_view_fits(&view)?;
+                    Ok(NetworkJoinAnswer::Admitted { view })
+                }
                 _ => Err("not let in"),
             };
         }
@@ -2300,6 +2302,7 @@ impl FleetDb {
         }
         fleet::accept(None, &answer.fleet).map_err(|_| INVALID)?;
         if answer.fleet.body.id != code.network
+            || answer.chunks != 0
             || answer.computers.len() > COMPUTERS_MAX
             || answer.removed.len() > REMOVED_MAX
         {
@@ -2392,10 +2395,7 @@ impl FleetDb {
             return Err("not a fleet record");
         }
         fleet::accept(None, &answer.fleet).map_err(|_| INVALID)?;
-        if answer.fleet.body.id != code.fleet
-            || answer.computers.len() > COMPUTERS_MAX
-            || answer.removed.len() > REMOVED_MAX
-        {
+        if answer.fleet.body.id != code.fleet || answer.chunks != 0 {
             return Err(INVALID);
         }
         let own = node.to_string();
@@ -2414,8 +2414,13 @@ impl FleetDb {
         if !keys.contains(inviter.as_str()) {
             return Err(INVALID);
         }
+        let mut removed = HashSet::new();
         for key in &answer.removed {
-            if !wire::hex64(key) || key == &own || keys.contains(key.as_str()) {
+            if !wire::hex64(key)
+                || key == &own
+                || keys.contains(key.as_str())
+                || !removed.insert(key.as_str())
+            {
                 return Err(INVALID);
             }
         }
@@ -3766,6 +3771,13 @@ fn is_founder_store(conn: &Connection) -> Result<bool, &'static str> {
         .map_err(|_| READ)?;
     Ok(own.as_deref() == Some(load_fleet(conn)?.ok_or(READ)?.body.founder.as_str()))
 }
+fn network_view_fits(answer: &JoinAnswer) -> Result<(), &'static str> {
+    if answer.computers.len() > COMPUTERS_MAX || answer.removed.len() > REMOVED_MAX {
+        return Err("the fleet is too large to join");
+    }
+    Ok(())
+}
+
 fn join_view(
     tx: &Transaction<'_>,
     fleet: FleetRecord,
@@ -3810,9 +3822,6 @@ fn join_view(
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|_| READ)?
     };
-    if computers.len() > COMPUTERS_MAX || removed.len() > REMOVED_MAX {
-        return Err("the fleet is too large to join");
-    }
     let mut others: Vec<_> = computers.iter().skip(1).collect();
     others.sort_by(|a, b| a.key.cmp(&b.key));
     let mut records = Vec::new();
@@ -3830,6 +3839,7 @@ fn join_view(
     }
     let records = select_records(records);
     Ok(JoinAnswer {
+        chunks: 0,
         fleet,
         computers,
         removed,

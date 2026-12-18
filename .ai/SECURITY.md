@@ -1138,6 +1138,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 | A send whose answer is lost after the file landed reports a failure, so a retry can find the name taken | the other computer's `deliveries` lists what arrived; the name is never overwritten | file delivery step, 2026-11-13 | if apps need exactly-once sends |
 
 | Link minor 6 can still link to minor 7 and hears removals and leaves directly | minor 7 keeps serving pushed membership and computer records for an older peer; introductions and announcements reach minor 6 only after upgrading or through the later catch-up | fleet topic step, 2026-11-20 | when the later catch-up is built |
+| A personal join whose whole snapshot does not reach the newcomer within the join connection's frame deadline (5 s by default) fails, so a very large fleet can still be too slow to join over a slow path | the deadline bounds what an unauthenticated join connection holds; the chunks lift the size bound, not the time bound | join snapshot in chunks, 2026-12-18 | when a fleet's snapshot outgrows the deadline |
 
 ## Who to tell
 
@@ -1235,3 +1236,4 @@ missing objects, and reads ref names.
 - 2026-12-12: the screen's Computers and Status views render Radio's strings as text, keep 15-minute join codes only in the view's memory and revoke open codes best effort on cancel or leaving; Restart and opening the log file stay with the host, and there is no off control.
 - 2026-12-18: a deliberation's decoded block values are cleaned as the room cleans a post (D36), so a JSON-escaped hidden character no longer reaches the record or the result.
 - 2026-12-18: the screen's Panels view cleans each decoded `items`, `draft` and `objections` value with the room cleaner's set, as the daemon does (D36), so a JSON-escaped hidden character no longer shows in that view.
+- 2026-12-18: the personal join answer comes in chunks of at most 1,024 computers and 4,096 removed keys (link minor 13); the newcomer refuses a chunk past those bounds, an empty chunk, a repeated key or a chunk more than announced, and `joined` refuses an unassembled answer and a repeated removed key.

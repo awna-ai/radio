@@ -1,6 +1,6 @@
 use crate::{computer_record::ComputerRecord, fleet::FleetRecord};
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
+use std::{collections::HashSet, net::SocketAddr};
 
 pub const CONSENT_DOMAIN: &[u8] = b"radio join consent 1\n";
 pub const MEMBERSHIP_DOMAIN: &[u8] = b"radio membership 1\n";
@@ -49,6 +49,114 @@ pub struct JoinAnswer {
     pub removed: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<ComputerRecord>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub chunks: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinChunk {
+    pub computers: Vec<Known>,
+    pub removed: Vec<String>,
+}
+
+pub fn split_join(mut answer: JoinAnswer) -> (JoinAnswer, Vec<JoinChunk>) {
+    let mut computers = answer
+        .computers
+        .split_off(answer.computers.len().min(COMPUTERS_MAX))
+        .into_iter();
+    let mut removed = answer
+        .removed
+        .split_off(answer.removed.len().min(REMOVED_MAX))
+        .into_iter();
+    let mut chunks = Vec::new();
+    while computers.len() != 0 || removed.len() != 0 {
+        chunks.push(JoinChunk {
+            computers: computers.by_ref().take(COMPUTERS_MAX).collect(),
+            removed: removed.by_ref().take(REMOVED_MAX).collect(),
+        });
+    }
+    answer.chunks = chunks.len() as u32;
+    (answer, chunks)
+}
+
+const INVALID: &str = "the join answer is not valid";
+
+pub struct JoinAssembly {
+    answer: JoinAnswer,
+    computers: HashSet<String>,
+    removed: HashSet<String>,
+}
+
+impl JoinAssembly {
+    pub fn new(first: JoinAnswer) -> Result<Self, &'static str> {
+        let mut computers = HashSet::new();
+        let mut removed = HashSet::new();
+        Self::check(
+            &mut computers,
+            &mut removed,
+            &first.computers,
+            &first.removed,
+        )?;
+        Ok(Self {
+            answer: first,
+            computers,
+            removed,
+        })
+    }
+
+    fn check(
+        computers: &mut HashSet<String>,
+        removed: &mut HashSet<String>,
+        known: &[Known],
+        keys: &[String],
+    ) -> Result<(), &'static str> {
+        if known.len() > COMPUTERS_MAX || keys.len() > REMOVED_MAX {
+            return Err(INVALID);
+        }
+        for computer in known {
+            if removed.contains(&computer.key) || !computers.insert(computer.key.clone()) {
+                return Err(INVALID);
+            }
+        }
+        for key in keys {
+            if computers.contains(key) || !removed.insert(key.clone()) {
+                return Err(INVALID);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn left(&self) -> u32 {
+        self.answer.chunks
+    }
+
+    pub fn push(&mut self, chunk: JoinChunk) -> Result<(), &'static str> {
+        if self.left() == 0 || (chunk.computers.is_empty() && chunk.removed.is_empty()) {
+            return Err(INVALID);
+        }
+        Self::check(
+            &mut self.computers,
+            &mut self.removed,
+            &chunk.computers,
+            &chunk.removed,
+        )?;
+        self.answer.computers.extend(chunk.computers);
+        self.answer.removed.extend(chunk.removed);
+        self.answer.chunks -= 1;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<JoinAnswer, &'static str> {
+        if self.left() != 0 {
+            return Err(INVALID);
+        }
+        Ok(self.answer)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
