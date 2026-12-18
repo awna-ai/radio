@@ -10,6 +10,7 @@ use std::{
 /// One question Radio puts to the person on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ask {
+    pub(crate) confirm_label: String,
     pub(crate) header: String,
     pub(crate) message: String,
 }
@@ -190,6 +191,8 @@ mod macos {
     const UTF8: u32 = 0x0800_0100;
     /// kCFUserNotificationCautionAlertLevel (CFUserNotification.h).
     const CAUTION: usize = 2;
+    /// kCFUserNotificationNoDefaultButtonFlag (CFUserNotification.h).
+    const NO_DEFAULT_BUTTON: usize = 1 << 5;
     /// The response's button is one of the four response values; the bits above them carry
     /// check boxes and pop-ups (CFUserNotification.h).
     const BUTTON_MASK: usize = 0x3;
@@ -221,24 +224,24 @@ mod macos {
         }
     }
 
-    /// Shows `ask` as a caution alert with Confirm and Cancel, and waits for the answer.
+    /// Shows `ask` as a caution alert with the action and Cancel, and waits for the answer.
     pub(super) fn display(ask: &Ask) -> Answer {
         let strings = (
             CfString::new(&ask.header),
             CfString::new(&ask.message),
-            CfString::new("Confirm"),
+            CfString::new(&ask.confirm_label),
             CfString::new("Cancel"),
         );
         let (Some(header), Some(message), Some(confirm), Some(cancel)) = strings else {
             return Answer::Failed;
         };
-        let mut response: usize = 0;
+        let mut response = CANCEL;
         // SAFETY: every string is a live CFString owned above; the null URLs and other button
         // are allowed by CFUserNotification.h; `response` is writable for the call.
         let code = unsafe {
             CFUserNotificationDisplayAlert(
                 ALERT_TIMEOUT.as_secs_f64(),
-                CAUTION,
+                CAUTION | NO_DEFAULT_BUTTON,
                 ptr::null(),
                 ptr::null(),
                 ptr::null(),

@@ -890,8 +890,8 @@ private than the room's. The answer is `held: true` and a `held_id`, and nothing
 person `outbox_list`'s `held_posts`, and on their word ask to send one with `outbox_approve` (an
 edited `body` needs your leak check's result again) or to drop it with `outbox_decline`. From
 protocol minor 41 neither step happens when asked: the answer is `confirming: true`, Radio shows
-the person its own alert on this computer with the exact text, and only their Confirm there sends
-or drops it. Cancel, or no answer within two minutes, leaves it held; read `outbox_list` to see
+the person its own alert on this computer with the exact text, and only Approve sends it
+or Decline drops it. Cancel, or no answer within two minutes, leaves it held; read `outbox_list` to see
 when it has gone. With the socket `radio()` from *3. Talk to it*, where `room` is a room of a
 network:
 

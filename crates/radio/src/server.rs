@@ -3177,8 +3177,41 @@ impl Server {
             ),
             format!("From: {} {}", held.author.kind, held.author.name),
         ];
+        match held.kind {
+            HeldKind::Status => {
+                if let Some(key) = &held.key {
+                    lines.push(format!("Key: {key}"));
+                }
+                if let Some(at) = held.expires_at {
+                    lines.push(format!("Expires: {at}"));
+                }
+            }
+            HeldKind::Convene => match held
+                .terms
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<HeldConvene>(raw).ok())
+            {
+                Some(terms) => {
+                    lines.push(format!("Deliberation: {}", terms.kind));
+                    let seats = terms
+                        .seats
+                        .into_iter()
+                        .map(|seat| seat.name)
+                        .collect::<Vec<_>>();
+                    lines.push(format!("Seats: {}", seats.join(", ")));
+                    if let Some(n) = terms.n {
+                        lines.push(format!("Results needed: {n}"));
+                    }
+                    if let Some(time_box) = terms.time_box {
+                        lines.push(format!("Time box: {time_box}"));
+                    }
+                }
+                None => lines.push("Terms: unreadable".into()),
+            },
+            _ => {}
+        }
         let mut text = held.body.as_str();
-        let header = if let Some((body, as_member)) = approve {
+        let confirm_label = if let Some((body, as_member)) = approve {
             // A turn is sent as its own seat, whatever `as` asks (`approve` refuses one).
             lines.push(match (held.kind, as_member) {
                 (HeldKind::Turn, _) => {
@@ -3187,20 +3220,27 @@ impl Server {
                 // `as` is the request's own text, checked only when applied: shown on one line.
                 (_, Some(member)) => match radio_rooms::clean_author(&author(member.clone())) {
                     Ok(member) => format!("Sent as: {} {}", member.kind, member.name),
-                    Err(_) => format!("Sent as: {} {}", member.kind, member.name)
-                        .replace(char::is_control, " "),
+                    Err(_) => format!("Sent as: {} {}", member.kind, member.name).replace(
+                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                        " ",
+                    ),
                 },
                 (_, None) => "Sent as: you".into(),
             });
             text = body.unwrap_or(text);
-            "Approve a held post?"
+            "Approve"
         } else {
-            "Decline a held post?"
+            "Decline"
         };
         lines.push(String::new());
-        lines.push(text.into());
+        lines.push(match held.kind {
+            HeldKind::Room | HeldKind::Convene => radio_rooms::clean_title(text),
+            HeldKind::Status => radio_rooms::clean_status_line(text),
+            HeldKind::Post | HeldKind::Turn => radio_rooms::clean_body(text),
+        });
         Ask {
-            header: header.into(),
+            confirm_label: confirm_label.into(),
+            header: format!("{confirm_label} a held post?"),
             message: lines.join("\n"),
         }
     }
@@ -3236,8 +3276,10 @@ impl Server {
             .confirmed
             .drain(..)
             .collect();
+        let stopping = self.stopping();
         steps
             .into_iter()
+            .take_while(|_| !stopping.load(Ordering::SeqCst))
             .map(|step| {
                 let op = step.kind.op();
                 let result = self.apply_step(step);
@@ -3454,18 +3496,14 @@ impl Server {
     pub fn serve(mut self) {
         let pusher = self.start_relay_pusher();
         while !self.stopping.load(Ordering::SeqCst) {
-            // Never wait in accept longer than the poll, so confirmed steps apply without a request.
-            let readable = readable(&self.listener, CONFIRM_POLL);
-            let busy = self.busy();
-            let guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
-            if !self.stopping.load(Ordering::SeqCst) {
-                self.apply_confirmed();
-            }
-            let incoming = if readable {
+            let incoming = if readable(&self.listener, CONFIRM_POLL) {
                 self.listener.incoming().next()
             } else {
                 None
             };
+            let busy = self.busy();
+            let guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
+            self.apply_confirmed();
             match incoming {
                 Some(Ok(stream)) => {
                     if self.stopping.load(Ordering::SeqCst) {

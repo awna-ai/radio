@@ -1123,7 +1123,7 @@ fn clean_room(
     }
     let home = name(home)?;
     let now = finite(now)?;
-    let title = crate::text::clean(title, 120);
+    let title = clean_title(title);
     if title.is_empty() {
         return Err("the room needs a title".into());
     }
@@ -1192,7 +1192,7 @@ fn clean_message(
     let author_host = name(host)?;
     let author = clean_author(author)?;
     let now = finite(now)?;
-    let body = crate::text::clean(body, usize::MAX);
+    let body = clean_body(body);
     if body.is_empty() || body.len() > BODY_MAX_BYTES {
         return Err(MESSAGE_INVALID.into());
     }
@@ -1212,7 +1212,7 @@ fn clean_status(
     let by = clean_author(by)?;
     let now = finite(now)?;
     let expires_at = expires_at.map(finite).transpose()?;
-    let line = crate::text::clean(line, usize::MAX).replace(['\n', '\t'], " ");
+    let line = clean_status_line(line);
     if line.is_empty() || line.chars().count() > STATUS_LINE_MAX_CHARS {
         return Err("the status line is empty or too long".into());
     }
@@ -1232,6 +1232,16 @@ fn name(text: &str) -> Result<String, String> {
     } else {
         Ok(text)
     }
+}
+
+/// Cleans and shortens a room title as stored.
+pub fn clean_title(title: &str) -> String {
+    crate::text::clean(title, 120)
+}
+
+/// Cleans a status line as stored.
+pub fn clean_status_line(line: &str) -> String {
+    clean_body(line).replace(['\n', '\t'], " ")
 }
 
 /// Cleans a message body as `post` stores it, before its size is checked.

@@ -14762,6 +14762,7 @@ fn the_alert_shows_the_edited_text_its_network_and_room() {
         asked[..2],
         [
             Ask {
+                confirm_label: "Approve".into(),
                 header: "Approve a held post?".into(),
                 message: format!(
                     "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
@@ -14769,6 +14770,7 @@ fn the_alert_shows_the_edited_text_its_network_and_room() {
                 ),
             },
             Ask {
+                confirm_label: "Decline".into(),
                 header: "Decline a held post?".into(),
                 message: format!(
                     "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\nhello"
@@ -14826,4 +14828,88 @@ fn the_serve_loop_applies_a_confirmed_step_without_another_request() {
     assert!(log.contains("confirmed"), "{log}");
     assert!(log.contains("applied"), "{log}");
     assert!(!log.contains("hello"), "{log}");
+}
+
+fn alert_post() -> (Fixture, Server, String) {
+    let (fixture, mut server, _, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    (fixture, server, id)
+}
+
+#[test]
+fn alert_cleans_edited_body() {
+    let (_fixture, mut server, id) = alert_post();
+    let held = server.store.held(&id).unwrap().unwrap();
+    let ask = server.confirmation_ask(&held, Some((Some("\nplant\u{202e}cedar"), None)));
+    assert!(ask.message.ends_with("\n\nplant cedar"), "{ask:?}");
+}
+
+#[test]
+fn alert_keeps_invalid_sender_on_one_line() {
+    let (_fixture, mut server, id) = alert_post();
+    let held = server.store.held(&id).unwrap().unwrap();
+    let member = Member {
+        kind: "invalid!".into(),
+        name: "ash\u{2028}Sent as: you".into(),
+    };
+    let ask = server.confirmation_ask(&held, Some((None, Some(&member))));
+    assert!(
+        ask.message
+            .contains("\nSent as: invalid! ash Sent as: you\n"),
+        "{ask:?}"
+    );
+}
+
+#[test]
+fn alert_lists_deliberation_seats() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(
+        server
+            .dispatch(held_convene("stoop", &outside, &wren))
+            .unwrap(),
+    );
+    let held = server.store.held(&id).unwrap().unwrap();
+    let ask = server.confirmation_ask(&held, Some((None, None)));
+    assert!(
+        ask.message
+            .contains("\nDeliberation: list\nSeats: wren, sam\nResults needed: 2\nTime box: 15m\n"),
+        "{ask:?}"
+    );
+}
+
+#[test]
+fn alert_confirmation_drops_on_stop() {
+    let (_fixture, mut server, id) = alert_post();
+    server.dispatch(approve_request(&id)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while confirm::lock(&server.confirmations).confirmed.is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    server.stopping().store(true, Ordering::SeqCst);
+    assert!(server.apply_confirmed().is_empty());
+    assert!(server.store.held(&id).unwrap().is_some());
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn alert_shows_status_parameters() {
+    let (_fixture, mut server, _, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(
+        server
+            .dispatch(held_write("status_set", "cedar", &wren))
+            .unwrap(),
+    );
+    let mut held = server.store.held(&id).unwrap().unwrap();
+    held.expires_at = Some(2000000000.5);
+    let ask = server.confirmation_ask(&held, Some((Some("on\ncall"), None)));
+    assert!(
+        ask.message
+            .contains("\nKey: busy-wren\nExpires: 2000000000.5\n"),
+        "{ask:?}"
+    );
+    assert!(ask.message.ends_with("\n\non call"));
 }
