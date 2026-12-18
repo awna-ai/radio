@@ -2330,6 +2330,11 @@ impl FleetDb {
                 return Err(INVALID);
             }
         }
+        let names_by_key: HashMap<&str, &str> = answer
+            .computers
+            .iter()
+            .map(|computer| (computer.key.as_str(), computer.name.as_str()))
+            .collect();
         let mut record_keys = HashSet::new();
         for record in &answer.records {
             let body = &record.body;
@@ -2338,10 +2343,7 @@ impl FleetDb {
                 || body.fleet != answer.fleet.body.id
                 || body.key == own
                 || !record_keys.insert(&body.key)
-                || !answer
-                    .computers
-                    .iter()
-                    .any(|computer| computer.key == body.key && computer.name == body.name)
+                || names_by_key.get(body.key.as_str()) != Some(&body.name.as_str())
             {
                 return Err(INVALID);
             }
@@ -2424,6 +2426,11 @@ impl FleetDb {
                 return Err(INVALID);
             }
         }
+        let names_by_key: HashMap<&str, &str> = answer
+            .computers
+            .iter()
+            .map(|computer| (computer.key.as_str(), computer.name.as_str()))
+            .collect();
         let mut record_keys = HashSet::new();
         for record in &answer.records {
             let body = &record.body;
@@ -2431,10 +2438,7 @@ impl FleetDb {
                 || body.fleet != answer.fleet.body.id
                 || body.key == own
                 || !record_keys.insert(&body.key)
-                || !answer
-                    .computers
-                    .iter()
-                    .any(|computer| computer.key == body.key && computer.name == body.name)
+                || names_by_key.get(body.key.as_str()) != Some(&body.name.as_str())
             {
                 return Err(INVALID);
             }

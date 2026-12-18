@@ -18,8 +18,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// stream, which the member reads as a failure and backs off.
 /// Minor 13 sends a personal join answer past 1,024 computers or 4,096 removed keys in chunks:
 /// the first answer says how many follow and the newcomer asks for each on the join connection.
-/// An older newcomer refuses such an answer as not valid, as the inviter refused that join
-/// before; an answer within those bounds is unchanged.
+/// An older newcomer cannot read such an answer and reports that the computer did not answer,
+/// as the inviter refused that join before; an answer within those bounds is unchanged.
 pub const LINK_MINOR: u32 = 13;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";

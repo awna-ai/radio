@@ -7,6 +7,8 @@ pub const MEMBERSHIP_DOMAIN: &[u8] = b"radio membership 1\n";
 pub const ADDRS_MAX: usize = 2;
 pub const COMPUTERS_MAX: usize = 1024;
 pub const REMOVED_MAX: usize = 4096;
+/// The most chunks a personal join answer may announce: 257 parts hold 263,168 computers, past the 171,000 a fleet is planned for.
+pub const JOIN_CHUNKS_MAX: u32 = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -94,6 +96,9 @@ pub struct JoinAssembly {
 
 impl JoinAssembly {
     pub fn new(first: JoinAnswer) -> Result<Self, &'static str> {
+        if first.chunks > JOIN_CHUNKS_MAX {
+            return Err(INVALID);
+        }
         let mut computers = HashSet::new();
         let mut removed = HashSet::new();
         Self::check(

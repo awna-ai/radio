@@ -5869,7 +5869,7 @@ fn an_accepted_newcomer_takes_the_view_whole() {
         joined.joined_network(&newcomer.public(), &code, &view, 10.0),
         Err("already in a fleet")
     );
-    for case in 0..5 {
+    for case in 0..6 {
         let empty_temp = Temp::new();
         let mut empty = empty_temp.open();
         let mut invalid = view.clone();
@@ -5884,13 +5884,14 @@ fn an_accepted_newcomer_takes_the_view_whole() {
                 .addrs
                 .push("127.0.0.1:7000".parse().unwrap()),
             3 => invalid.fleet.signature = "0".repeat(128),
+            4 => invalid.chunks = 1,
             _ => {
                 empty
                     .add_network(&"d".repeat(64), "maple", Scope::Internal)
                     .unwrap();
             }
         }
-        let expected = if case == 4 {
+        let expected = if case == 5 {
             "already in a fleet"
         } else {
             "the join answer is not valid"

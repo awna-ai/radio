@@ -302,6 +302,15 @@ fn an_answer_within_the_bounds_splits_into_itself() {
 }
 
 #[test]
+fn the_assembly_refuses_more_chunks_than_the_cap() {
+    let mut first = snapshot(1, 1);
+    first.chunks = JOIN_CHUNKS_MAX + 1;
+    assert_eq!(JoinAssembly::new(first.clone()).err(), Some(INVALID));
+    first.chunks = JOIN_CHUNKS_MAX;
+    assert!(JoinAssembly::new(first).is_ok());
+}
+
+#[test]
 fn the_assembly_refuses_a_chunk_that_breaks_the_bound_or_repeats_a_key() {
     let invalid = "the join answer is not valid";
     let mut first = snapshot(1, 1);
@@ -316,6 +325,15 @@ fn the_assembly_refuses_a_chunk_that_breaks_the_bound_or_repeats_a_key() {
         (vec![], (1..=4097).map(|n| format!("{n:064x}")).collect()),
         (first.computers.clone(), vec![]),
         (vec![], first.removed.clone()),
+        (
+            vec![Known {
+                key: first.removed[0].clone(),
+                name: "computer-x".into(),
+                invited_by: None,
+                addrs: vec![],
+            }],
+            vec![],
+        ),
         (vec![], vec![first.computers[0].key.clone()]),
         (vec![], vec![]),
     ] {
