@@ -3625,6 +3625,51 @@ fn a_seat_is_its_member_however_the_name_is_spelled() {
 }
 
 #[test]
+fn an_escaped_hidden_character_never_reaches_the_result() {
+    let fixture = Fixture::new();
+    let worker = start(fixture.bind(), 4);
+    let socket = fixture.socket();
+    let sam = serde_json::json!({"kind":"human","name":"sam"});
+    let ada = serde_json::json!({"kind":"human","name":"ada"});
+    let convene = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_convene","room":"council","title":"Council","author":sam,"kind":"text","seats":[sam, ada]}),
+    );
+    assert_eq!(convene["ok"], true);
+    let turn = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"council","author":sam,"body":"```deliberation\nposition: propose\ndraft: \"plant oaks\"\n```"}),
+    );
+    assert_eq!(turn["deliberation"]["posted"], serde_json::json!([sam]));
+    let escapes = r"\u00ad\u061c\ufe0f\u206a\u3164\udb40\udc49";
+    let body = format!(
+        "```deliberation\nposition: propose\ndraft: \"plant{escapes} elms\"\nobjections: \"no{escapes}\"\n```"
+    );
+    assert!(body.is_ascii());
+    let ada_turn = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_turn","room":"council","author":ada,"body":body}),
+    );
+    assert_eq!(ada_turn["deliberation"]["round"], 1);
+    let result = call(
+        &socket,
+        serde_json::json!({"v":1,"op":"deliberation_result","room":"council"}),
+    )
+    .to_string();
+    assert!(result.contains("elms"), "{result}");
+    for c in "\u{00ad}\u{061c}\u{fe0f}\u{206a}\u{3164}\u{e0049}".chars() {
+        assert!(!result.contains(c), "{c:?} in {result}");
+        assert!(
+            !result.contains(&format!("\\u{:04x}", c as u32)),
+            "{result}"
+        );
+    }
+    assert!(!result.contains(r"\udb40"));
+    assert!(!result.contains(r"\udc49"));
+    worker.join().unwrap();
+}
+
+#[test]
 fn a_time_box_that_runs_out_ends_the_deliberation_open_with_its_result() {
     let fixture = Fixture::new();
     let worker = start(fixture.bind(), 8);

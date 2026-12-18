@@ -162,6 +162,46 @@ fn a_turn_by_anyone_but_a_seat_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn an_escaped_hidden_character_in_a_text_turn_never_reaches_the_record() {
+    for (escape, c) in [
+        (r"\u00ad", '\u{00ad}'),
+        (r"\u061c", '\u{061c}'),
+        (r"\ufe0f", '\u{fe0f}'),
+        (r"\u206a", '\u{206a}'),
+        (r"\u3164", '\u{3164}'),
+        (r"\udb40\udc49", '\u{e0049}'),
+    ] {
+        let mut record = Record::convene("text", None, seats(&["sam", "ada"])).unwrap();
+        let body = format!(
+            "```deliberation\nposition: propose\ndraft: \"plant{escape} elms\"\nobjections: \"no{escape}\"\n```"
+        );
+        assert!(body.is_ascii());
+        assert_eq!(record.turn(&seat("ada"), &body), Ok(false));
+        let json = record.to_json().unwrap();
+        assert!(json.contains("elms"));
+        assert!(!json.contains(c), "{c:?} in {json}");
+        assert!(!json.contains(escape), "{json}");
+    }
+}
+
+#[test]
+fn an_escaped_hidden_character_in_a_list_item_is_cleaned_and_items_stay_distinct() {
+    let mut record = Record::convene("list", Some(2), seats(&["sam", "ada"])).unwrap();
+    let body = "```deliberation\nposition: propose\nitems: [\"oak\\u00ad\", \"oak\"]\n```";
+    assert_eq!(record.turn(&seat("ada"), body), Ok(false));
+    assert_eq!(record.pending["ada"].items, ["oak"]);
+}
+
+#[test]
+fn a_list_item_that_is_only_an_escaped_hidden_character_is_refused() {
+    let mut record = Record::convene("list", Some(2), seats(&["sam", "ada"])).unwrap();
+    let before = record.to_json().unwrap();
+    let body = "```deliberation\nposition: propose\nitems: [\"\\u00ad\"]\n```";
+    assert_eq!(record.turn(&seat("ada"), body), Err(NOT_BLOCK.to_owned()));
+    assert_eq!(record.to_json().unwrap(), before);
+}
+
+#[test]
 fn a_round_steps_only_once_every_seat_has_posted_and_a_seat_posts_once() {
     let mut record = Record::convene("list", Some(2), seats(&["juniper", "fern", "moss"])).unwrap();
     assert_eq!(record.result().unwrap_err(), NO_ROUND);
