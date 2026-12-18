@@ -264,6 +264,7 @@ mod tests {
                 computers: vec![],
                 removed: vec![],
                 records: vec![computer()],
+                chunks: 0,
             })
             .unwrap(),
         ] {
@@ -454,6 +455,7 @@ mod tests {
             computers: vec![],
             removed: vec![],
             records: vec![record],
+            chunks: 0,
         };
         assert_eq!(frame(&framed(serde_json::to_vec(&answer).unwrap())), 1);
         answer.fleet.body.version += 1;
