@@ -947,7 +947,9 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   with only the title the person typed and the room id made from it or typed, with no `author` (the person's room, never held) and no
   `network`.
 - The screen's Panels view renders every displayed string from Radio as text, including turn items,
-  drafts and objections. The result's `markdown` is never rendered; Copy as text copies it to the
+  drafts and objections. It cleans each decoded turn value (items, draft, objections) with the room
+  cleaner's set before it shows it.
+  The result's `markdown` is never rendered; Copy as text copies it to the
   clipboard only on a click. The person only interjects, as a plain `post` as `human`, on Interject
   or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step. The list asks a closed panel's state
   again only when its room has new messages.
@@ -1232,4 +1234,4 @@ missing objects, and reads ref names.
 - 2026-12-12: the deliberation view gives each counted turn's round and when a timed box ends; the Panels view groups turns by those rounds, so a seat's plain post that quotes a block no longer shows as a turn. A human post is still marked interjected whatever its name.
 - 2026-12-12: the screen's Computers and Status views render Radio's strings as text, keep 15-minute join codes only in the view's memory and revoke open codes best effort on cancel or leaving; Restart and opening the log file stay with the host, and there is no off control.
 - 2026-12-18: a deliberation's decoded block values are cleaned as the room cleans a post (D36), so a JSON-escaped hidden character no longer reaches the record or the result.
-- 2026-12-18: accepted gap: the screen's Panels view reads a turn's block from the post body itself, so a JSON-escaped hidden character still shows in that view's items, draft and objections (as text, never markup); the record and the result are clean (D36). A later change cleans the decoded values in the view too.
+- 2026-12-18: the screen's Panels view cleans each decoded `items`, `draft` and `objections` value with the room cleaner's set, as the daemon does (D36), so a JSON-escaped hidden character no longer shows in that view.
