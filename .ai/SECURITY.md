@@ -614,8 +614,15 @@ when applying it.
   `room_invite` adds only a computer accepted in the room's own network, at most 1,000 to a room; and
   the home numbers a post that arrives over that network's link only when the connection's key (never
   a frame field) is a participant, checked in the same store transaction that numbers it. Every other
-  case answers `no_room`, so a non-participant learns nothing about the room. **Not built:** signed
-  posts, a receiving Radio's own participant check, fingerprints, display names and vouches.
+  case answers `no_room`, so a non-participant learns nothing about the room, and the check is read
+  once before the store's write lock, so a sender who may not post never holds it. A post whose
+  author kind is `human` is refused (`bad_post`), so a remote author is never served as `human`.
+  **Not built:** signed posts, a receiving Radio's own participant check, fingerprints, display
+  names and vouches, removing a participant (a computer removed from the network keeps its row but
+  cannot connect), holding `room_invite` for the person's review (N4; the network admin ops are not
+  held either), per-network rates (N14), and fencing: once a client opts in with `networks: true`,
+  `read` serves a participant's text with the room's `room_network` and `room_scope` but no
+  per-message marker.
   Tests: `crates/radio-rooms/src/store_tests.rs` `participant_*`; `crates/radio/src/server_tests.rs`
   `room_invite_adds_an_accepted_member_after_the_opener`, `room_invite_refuses_in_order`,
   `a_network_room_takes_posts_from_its_participants_only`.

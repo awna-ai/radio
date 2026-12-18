@@ -2958,9 +2958,8 @@ impl Server {
         if computer != opener && db.standing(&key)? != radio_link::admit::Standing::Accepted {
             return Err(NOT_NETWORK_MEMBER.into());
         }
-        Ok(self
-            .store
-            .add_participant(room, &network, &self.host, &opener, computer)?)
+        self.store
+            .add_participant(room, &network, &self.host, &opener, computer)
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {

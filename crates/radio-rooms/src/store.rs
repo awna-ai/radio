@@ -685,21 +685,17 @@ impl RoomStore {
         now: f64,
         opener: Option<&str>,
     ) -> Result<u64, String> {
+        if let Some(opener) = opener {
+            // A plain read first, so a sender who may not post never waits for the write lock.
+            require_participant(&self.conn, room, network, home, sender, opener)?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_member_room(&tx, room, network, home)?;
         if let Some(opener) = opener {
-            let participants = participants(&tx, room)?;
-            let admitted = if participants.is_empty() {
-                sender == opener
-            } else {
-                participants.iter().any(|key| key == sender)
-            };
-            if !admitted {
-                return Err("no such room".into());
-            }
+            require_participant(&tx, room, network, home, sender, opener)?;
         }
         let previous: Option<(String, i64)> = tx
             .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
@@ -1383,6 +1379,32 @@ fn participants(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
                 .collect::<Result<Vec<String>, _>>()
         })
         .map_err(|_| UNREADABLE.into())
+}
+
+/// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the
+/// room has none stored, not its opener.
+fn require_participant(
+    conn: &Connection,
+    room: &str,
+    network: &str,
+    home: &str,
+    sender: &str,
+    opener: &str,
+) -> Result<(), String> {
+    require_member_room(conn, room, network, home)?;
+    let admitted: bool = conn
+        .prepare_cached(
+            "SELECT CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
+                THEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1 AND key = ?2)
+                ELSE ?2 = ?3 END",
+        )
+        .and_then(|mut stmt| stmt.query_row(params![room, sender, opener], |row| row.get(0)))
+        .map_err(|_| UNREADABLE)?;
+    if admitted {
+        Ok(())
+    } else {
+        Err("no such room".into())
+    }
 }
 
 fn insert_participant(

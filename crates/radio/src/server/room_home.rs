@@ -4,7 +4,7 @@ use radio_link::{
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
 };
 use radio_rooms::{
-    Author, HOMED_ELSEWHERE, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit,
+    Author, HOMED_ELSEWHERE, HUMAN, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit,
 };
 use std::{
     path::Path,
@@ -156,6 +156,10 @@ impl RoomHome for NetworkHome {
             return Err(NO_ROOM);
         }
         let post = incoming.post;
+        // Another network's author is never the person at this computer.
+        if post.author_kind == HUMAN {
+            return Err(BAD_POST);
+        }
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         self.store

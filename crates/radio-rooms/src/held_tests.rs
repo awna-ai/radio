@@ -236,8 +236,9 @@ fn a_store_from_before_the_hold_gains_an_empty_held_table() {
         .conn()
         .execute_batch(&format!(
             "DROP TABLE held;
+             DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);
@@ -671,11 +672,12 @@ fn a_store_with_held_posts_keeps_them_when_rooms_can_be_held() {
     let fixture = Store::new("held-room-pre");
     let mut store = fixture.open();
     rooms(&mut store);
-    let last = MIGRATIONS.len() - 1;
+    let last = MIGRATIONS.len() - 2;
     store
         .conn()
         .execute_batch(&format!(
             "DROP TABLE held;
+             DROP TABLE room_participants;
              {}
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({last});
              INSERT INTO held (id, room, author_host, author_kind, author, body, kind, leak_check, held_at)

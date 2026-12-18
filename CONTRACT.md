@@ -219,8 +219,9 @@ or drops it with `outbox_decline`.
   Only a participant may post to the room over that network's link; the home numbers the post as
   it numbers a personal member's, and drops a retry by its id. A post from any other computer, into
   a room of another network, into a `local` room, or into a room that does not exist, answers
-  `no_room` alike, so a computer that is not in a room cannot learn that it exists. Status edits
-  and the home's push are not sent over a network's link yet.
+  `no_room` alike, so a computer that is not in a room cannot learn that it exists. A post whose author kind is
+  `human` answers `bad_post`: another network's author is never the person here. Participants are
+  not removed yet. Status edits and the home's push are not sent over a network's link yet.
 
 ## Ops in major 1
 

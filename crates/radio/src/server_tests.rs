@@ -14386,10 +14386,13 @@ fn room_invite_refuses_in_order() {
         .unwrap()
         .set_shared_computer(true)
         .unwrap();
-    assert_eq!(
-        room_invite(&mut server, "garden", &cedar, true),
-        Err(SHARED_NO_ROOMS.into())
-    );
+    for (room, computer) in [("garden", cedar.as_str()), ("missing", "not a key")] {
+        assert_eq!(
+            room_invite(&mut server, room, computer, true),
+            Err(SHARED_NO_ROOMS.into()),
+            "a shared computer refuses before any other check"
+        );
+    }
 }
 
 #[test]
@@ -14412,6 +14415,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         room_home::NetworkHome::open(&fixture.db(), "test-host".into(), network.clone(), opener)
             .unwrap();
     let mut post = member_room_post();
+    post.author_kind = "helper".into();
     let stranger = radio_link::SecretKey::generate().public();
     let other_network = "cd".repeat(32);
     for (room, from, arrived_on) in [
@@ -14437,6 +14441,20 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         );
     }
     post.room = "garden".into();
+    post.author_kind = "human".into();
+    let human = Incoming {
+        from: cedar.public(),
+        from_name: "cedar",
+        network: &network,
+        post: &post,
+    };
+    assert_eq!(
+        home.post(&human),
+        Err(radio_link::wire::BAD_POST),
+        "another network's author is never the person here"
+    );
+    assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+    post.author_kind = "helper".into();
     let incoming = Incoming {
         from: cedar.public(),
         from_name: "cedar",
@@ -14452,4 +14470,19 @@ fn a_network_room_takes_posts_from_its_participants_only() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].author_host, "cedar");
     assert_eq!(messages[0].body, post.body);
+}
+
+#[test]
+fn network_links_get_the_room_store_except_on_a_shared_computer() {
+    let (_fixture, mut server, _network) = relay_fixture();
+    assert_eq!(
+        server.network_sync().unwrap().rooms,
+        Some(server.rooms_db_path.clone())
+    );
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    assert_eq!(server.network_sync().unwrap().rooms, None);
 }

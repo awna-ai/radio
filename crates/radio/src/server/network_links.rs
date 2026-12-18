@@ -434,16 +434,26 @@ impl NetworkLinks {
                 row.scope == Scope::Internal && row.state == "member",
             ));
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
-                let rooms = match &config.rooms {
-                    Some(path) => Some(Arc::new(super::room_home::NetworkHome::open(
-                        path,
-                        config.host.clone(),
-                        id.clone(),
-                        key.public().to_string(),
-                    )?)
-                        as Arc<dyn radio_link::room::RoomHome>),
-                    None => None,
-                };
+                // A room store that will not open leaves the link up, with no rooms.
+                let rooms =
+                    config.rooms.as_ref().and_then(
+                        |path| match super::room_home::NetworkHome::open(
+                            path,
+                            config.host.clone(),
+                            id.clone(),
+                            key.public().to_string(),
+                        ) {
+                            Ok(home) => Some(Arc::new(home) as Arc<dyn radio_link::room::RoomHome>),
+                            Err(error) => {
+                                config.log.event(
+                                    "network",
+                                    "rooms_off",
+                                    &[("network", Field::Text(id)), ("error", Field::Text(error))],
+                                );
+                                None
+                            }
+                        },
+                    );
                 Node::start_network(
                     key,
                     parsed,
