@@ -660,8 +660,9 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
 
 Every op is also a `radio` command, so a shell script, a quick test or an app in any language can
 use Radio by running the binary it bundles. Each command sends exactly its op's request over the
-socket and prints Radio's answer, unchanged, as one line of JSON. It adds no op, field or phrase:
-the socket stays the contract.
+socket and prints Radio's answer, unchanged, as one line of JSON. It adds no op, field or phrase,
+except that `radio outbox approve` and `decline` also say `waiting for your confirmation on this
+computer` on stderr when the answer is `confirming: true`: the socket stays the contract.
 
 Python, with nothing but the standard library (3.7 or newer, so macOS's own `python3` runs it):
 
@@ -886,16 +887,20 @@ rules.
 Radio holds a member's post, status line or turn for the person (protocol minor 34) when the member
 isn't bound to an external room's network, or when the write's `drafted_from` names a network more
 private than the room's. The answer is `held: true` and a `held_id`, and nothing is sent. Show the
-person `outbox_list`'s `held_posts`, and on their word send one with `outbox_approve` (an edited
-`body` needs your leak check's result again) or drop it with `outbox_decline`. With the socket
-`radio()` from *3. Talk to it*, where `room` is a room of a network:
+person `outbox_list`'s `held_posts`, and on their word ask to send one with `outbox_approve` (an
+edited `body` needs your leak check's result again) or to drop it with `outbox_decline`. From
+protocol minor 41 neither step happens when asked: the answer is `confirming: true`, Radio shows
+the person its own alert on this computer with the exact text, and only their Confirm there sends
+or drops it. Cancel, or no answer within two minutes, leaves it held; read `outbox_list` to see
+when it has gone. With the socket `radio()` from *3. Talk to it*, where `room` is a room of a
+network:
 
 ```python
 answer = radio({"v": 1, "op": "post", "room": room, "networks": True,
                 "author": {"kind": "helper", "name": "ada"}, "body": "A summary.",
                 "leak_check": "passed"})
 if answer.get("held"):
-    # Only once the person has said yes:
+    # Only once the person has said yes; Radio then asks them to confirm in its own alert:
     radio({"v": 1, "op": "outbox_approve", "id": answer["held_id"]})
 ```
 
