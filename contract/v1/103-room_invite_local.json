@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "room_invite", "room": "garden", "computer": "invalid"},
+  "response": {"ok": false, "error": "the room takes no invitations"},
+  "exact": true
+}

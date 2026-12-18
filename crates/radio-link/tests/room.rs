@@ -283,12 +283,22 @@ async fn a_revoked_member_never_reaches_the_room_home() {
 }
 
 #[tokio::test]
-async fn a_network_link_resets_room_posts() {
+async fn a_network_link_accepts_only_room_posts() {
     let fake = Arc::new(Fake::default());
     let (target, sender, connection, _, _) =
         fixture_home(Some(fake.clone()), true, true, Limits::default()).await;
-    assert_reset(&connection, &post()).await;
-    assert!(fake.calls.lock().unwrap().is_empty());
+    assert_reset(&connection, &push()).await;
+    assert_reset(&connection, &status_edit(Some("busy"))).await;
+    assert_eq!(
+        request(&connection, &post()).await,
+        Ok(serde_json::json!({"type":"posted", "seq":17}))
+    );
+    {
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].2, common::FLEET);
+    }
     bounded(target.close()).await;
     bounded(sender.close()).await;
 }

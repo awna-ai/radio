@@ -873,9 +873,8 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::Room { post } => {
-                if !matches!(reach, Reach::Personal(_)) {
-                    return Err(UNANSWERED);
-                }
+                // A network link takes room posts too: the home checks the room's network and
+                // its participants.
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }

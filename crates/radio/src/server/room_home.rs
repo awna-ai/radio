@@ -122,6 +122,67 @@ impl RoomHome for Home {
     }
 }
 
+/// The room home a network link serves: rooms of that one network, homed here, take posts from
+/// their participants only. Every other post answers `no_room`, so nobody else learns a room exists.
+pub(super) struct NetworkHome {
+    store: Mutex<RoomStore>,
+    host: String,
+    network: String,
+    /// This computer's key in the network: a room's first participant.
+    opener: String,
+}
+
+impl NetworkHome {
+    pub(super) fn open(
+        path: &Path,
+        host: String,
+        network: String,
+        opener: String,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            store: Mutex::new(
+                RoomStore::open(path).map_err(|_| "the room store could not be opened")?,
+            ),
+            host,
+            network,
+            opener,
+        })
+    }
+}
+
+impl RoomHome for NetworkHome {
+    fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
+        if incoming.network != self.network {
+            return Err(NO_ROOM);
+        }
+        let post = incoming.post;
+        let author = Author::member(&post.author_kind, &post.author);
+        let now = super::now().map_err(|_| ROOM_STORE)?;
+        self.store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .post_from_participant(
+                &post.room,
+                &self.network,
+                &self.host,
+                &incoming.from.to_string(),
+                &post.id,
+                incoming.from_name,
+                &author,
+                &post.body,
+                post.sent as f64 / 1000.0,
+                now,
+                &self.opener,
+            )
+            .map_err(|error| refusal(&error))
+    }
+
+    /// Status edits on a network room are not taken yet.
+    fn status(&self, _incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
+        Err(NO_ROOM)
+    }
+}
+
 /// The wire refusal for a store error on a member's room write. Only a store fault is worth a
 /// retry; anything the home will refuse again must not hold the member's queue behind it.
 fn refusal(error: &str) -> &'static str {

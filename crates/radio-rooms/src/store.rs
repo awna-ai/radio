@@ -236,7 +236,21 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX held_room ON held (room);
     CREATE INDEX held_network ON held (network);
 ",
+    "
+    CREATE TABLE room_participants (
+        room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        key TEXT NOT NULL CHECK (length(key) = 64 AND key NOT GLOB '*[^0-9a-f]*'),
+        position INTEGER NOT NULL CHECK (position >= 0),
+        PRIMARY KEY (room, key),
+        UNIQUE (room, position)
+    ) STRICT;
+",
 ];
+
+/// The most participants one room keeps.
+pub const PARTICIPANTS_MAX: i64 = 1_000;
+/// The refusal for an invitation past [`PARTICIPANTS_MAX`].
+pub const TOO_MANY_PARTICIPANTS: &str = "the room has too many participants";
 
 /// The reserved kind for the person at the computer.
 pub const HUMAN: &str = "human";
@@ -571,11 +585,122 @@ impl RoomStore {
         sent_at: f64,
         now: f64,
     ) -> Result<u64, String> {
+        self.post_from_remote(
+            room,
+            network,
+            home,
+            sender,
+            id,
+            author_host,
+            author,
+            body,
+            sent_at,
+            now,
+            None,
+        )
+    }
+
+    /// [`Self::post_from_member`] for a room with participants: the sender must be one of them,
+    /// or, while none is stored, the room's opener. Anything else answers `no such room`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_from_participant(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        sender: &str,
+        id: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        sent_at: f64,
+        now: f64,
+        opener: &str,
+    ) -> Result<u64, String> {
+        self.post_from_remote(
+            room,
+            network,
+            home,
+            sender,
+            id,
+            author_host,
+            author,
+            body,
+            sent_at,
+            now,
+            Some(opener),
+        )
+    }
+
+    /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
+    /// participant when it has none. Answers every participant, first to last.
+    pub fn add_participant(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        opener: &str,
+        key: &str,
+    ) -> Result<Vec<String>, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_member_room(&tx, room, network, home)?;
+        let mut participants = participants(&tx, room)?;
+        if participants.is_empty() {
+            insert_participant(&tx, room, opener, 0)?;
+            participants.push(opener.to_owned());
+        }
+        if !participants.iter().any(|stored| stored == key) {
+            let count = i64::try_from(participants.len()).map_err(|_| UNREADABLE)?;
+            if count >= PARTICIPANTS_MAX {
+                return Err(TOO_MANY_PARTICIPANTS.into());
+            }
+            let next: i64 = tx
+                .prepare_cached(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM room_participants WHERE room = ?1",
+                )
+                .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+                .map_err(|_| UNREADABLE)?;
+            insert_participant(&tx, room, key, next)?;
+            participants.push(key.to_owned());
+        }
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(participants)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_from_remote(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        sender: &str,
+        id: &str,
+        author_host: &str,
+        author: &Author,
+        body: &str,
+        sent_at: f64,
+        now: f64,
+        opener: Option<&str>,
+    ) -> Result<u64, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        require_member_room(&tx, room, network, home)?;
+        if let Some(opener) = opener {
+            let participants = participants(&tx, room)?;
+            let admitted = if participants.is_empty() {
+                sender == opener
+            } else {
+                participants.iter().any(|key| key == sender)
+            };
+            if !admitted {
+                return Err("no such room".into());
+            }
+        }
         let previous: Option<(String, i64)> = tx
             .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
             .and_then(|mut stmt| {
@@ -1251,6 +1376,27 @@ fn apply_status_clear(
 }
 
 /// Requires a networked room homed here, by this name, on the sender's network.
+fn participants(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
+    conn.prepare_cached("SELECT key FROM room_participants WHERE room = ?1 ORDER BY position")
+        .and_then(|mut stmt| {
+            stmt.query_map([room], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()
+        })
+        .map_err(|_| UNREADABLE.into())
+}
+
+fn insert_participant(
+    conn: &Connection,
+    room: &str,
+    key: &str,
+    position: i64,
+) -> Result<(), String> {
+    conn.prepare_cached("INSERT INTO room_participants (room, key, position) VALUES (?1, ?2, ?3)")
+        .and_then(|mut stmt| stmt.execute(params![room, key, position]))
+        .map(|_| ())
+        .map_err(|_| UNWRITABLE.into())
+}
+
 fn require_member_room(
     conn: &Connection,
     room: &str,

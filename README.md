@@ -374,6 +374,13 @@ with `that network was left`. Each op keeps its own order of checks: a hidden ro
 answers as a missing one, and the left-network check is part of that op's room lookup. A room whose network is no longer in the index refuses writes with
 `no such network`. Reads never save time-box expiry in those rooms (protocol minor 18).
 
+A room of an internal or external network has participants: the computers that may post to it over
+that network's link (protocol minor 40). The computer that opened it is the first. To let another
+computer in, send `room_invite` with the `room`, `networks: true` and `computer`, that computer's
+id in the room's network as `network_computer_list` shows it; it must already be accepted there. The
+answer lists every participant, first to last. A post from any other computer answers as if the room
+did not exist.
+
 ### This computer and its network
 
 | Op | What it does |

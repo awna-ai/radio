@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 39
+Protocol minor: 40
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -212,6 +212,15 @@ or drops it with `outbox_decline`.
   the member answers how far it holds so the home can resume there.
 - Room ids are shared across networks, so opening an id another network's room holds is refused
   even when that room is not shown.
+- A room of an internal or external network (neither `local` nor this computer's personal
+  network) has **participants** (minor 40): each is one computer's id in that network, the key it
+  joined that network with. The computer that opened the room is its first participant, and
+  `room_invite` adds an accepted computer of the room's network after it, at most 1,000 to a room.
+  Only a participant may post to the room over that network's link; the home numbers the post as
+  it numbers a personal member's, and drops a retry by its id. A post from any other computer, into
+  a room of another network, into a `local` room, or into a room that does not exist, answers
+  `no_room` alike, so a computer that is not in a room cannot learn that it exists. Status edits
+  and the home's push are not sent over a network's link yet.
 
 ## Ops in major 1
 
@@ -330,6 +339,7 @@ Other phrases and refusal markings stay the same.
 | `code_list` | none | `codes: [{id, name?, created, expires_at, uses}]` | The open join codes, oldest first, without their secrets |
 | `code_revoke` | `id` | `removed` | Closes an open join code |
 | `computer_list` | none | `computers: [{id, name?, state, invited_by?, trusted, last_seen}]` | This computer's view of its fleet: every other computer, by name, then those removed or gone, by id. `id` is a computer's link id; `state` is `accepted` (it may connect), `pending` (introduced by a computer this one doesn't trust, and waiting for the person to accept it), `blocked` (refused here only), `removed` or `left`; `invited_by` is its inviter's id; `trusted` means a computer it invites is accepted here at once. `last_seen` is when this computer last held a live link connection to that one, in seconds since the Unix epoch, the current time while connected, kept across restarts, and `null` when it never connected or no longer keeps the computer (removed or left); it is this computer's own observation, never a value another computer sends. Radio stores it when a connection begins and when it ends, so a connection cut short by Radio stopping or the computer losing power may read the time it began. The `computer` answer of `computer_accept`, `computer_block` and `computer_trust`, and of their network forms, carries the same field with the stored value, never the current time. |
+| `room_invite` | `room`, `computer`, optional `networks` | `participants` | Minor 40. Adds an accepted computer of the room's network to the room's participants and answers them all, first to last, the room's opener first. Checks in order: on a shared computer, `a shared computer holds no rooms of its own`; the room lookup must find a visible room (`no such room` otherwise) homed here (`the room is homed on another computer` for a cached room) whose network is writable (`that network was left` for a left row, `no such network` for a missing row); the room must belong to an internal or external network (`the room takes no invitations` for a `local` or personal-network room); `computer` must be a computer id, 64 lowercase hex characters (`not a computer id`); and that computer must be accepted in the room's network (`that computer is not a member of the network`, also for a computer still waiting to join). A room holds at most 1,000 participants (`the room has too many participants`). Inviting a participant again changes nothing. Posts no room message |
 | `computer_accept` | `computer` | `computer` | Lets a pending or blocked computer connect. `computer` is its name or its id |
 | `computer_block` | `computer` | `computer` | Refuses a computer on this computer only; never sent to the others. `computer_accept` lifts it |
 | `computer_trust` | `computer` | `computer` | Marks an accepted computer trusted: the computers it invites from now on are accepted here without asking |
@@ -553,3 +563,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 37 adds `time_box_ends` and `turns` to the deliberation view, so a screen shows the time left and groups turns by the round Radio counted them in.
 - Minor 38 adds `name` to `about`, this computer's own name, and `members` to each of its `apps`, the number of members that app registered on this computer, so a screen names this computer and counts each app's members. In `radio-client`, `About` gains `name` and `AppUse` gains `members`, both `Option`, so a Rust app that builds either by hand adds `None`.
 - Minor 39 adds `last_seen` to each `computer_list` and `network_computer_list` entry, this computer's own last live connection time in Unix seconds, current while connected, kept across restarts, and `null` when unknown or removed or left. The `computer` answers of `computer_accept`, `computer_block` and `computer_trust` carry the stored value. In `radio-client`, `Computer` gains `last_seen: Option<u64>`, so a Rust app that builds one by hand adds `None`.
+- Minor 40 adds `room_invite` and a room's participants (§ *Rooms*): a room of an internal or external network takes posts over that network's link only from its participants. The network link takes those posts with no new link minor; a home before minor 40 resets them, as before. In `radio-client`, `Request::RoomInvite` is new and `Response` gains `participants`, an `Option`, so a Rust app that builds a `Response` by hand adds `None`.

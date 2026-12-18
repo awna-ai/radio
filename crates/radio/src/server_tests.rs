@@ -559,7 +559,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":39},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":40},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -10779,6 +10779,7 @@ impl RecordPushFixture {
                 sync.clients.clone(),
                 sync.shared.clone(),
                 Some(sync.record_hook()),
+                None,
             )
             .unwrap();
             server.network_links.lock().unwrap().insert_for_test(
@@ -10956,6 +10957,7 @@ fn the_network_record_hook_does_not_keep_links_alive() {
         )),
         clients: None,
         shared: Arc::default(),
+        rooms: None,
     };
     let hook = config.record_hook();
     hook();
@@ -14239,4 +14241,215 @@ fn computer_list_reports_unknown_and_stored_last_seen() {
     server.fleet_db().unwrap().seen(&key, 123).unwrap();
     let response = serde_json::to_value(server.apply(Request::ComputerList {}).unwrap()).unwrap();
     assert_eq!(response["computers"][0]["last_seen"], 123);
+}
+
+/// Puts a computer named `name` in the network's waiting list, as a network code's join does.
+fn network_waiter(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
+    let created = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap();
+    let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
+    let newcomer = radio_link::SecretKey::generate();
+    let (mut db, founder) = server.network_store_and_key(network).unwrap();
+    let consent = radio_link::membership::consent(
+        &newcomer,
+        network,
+        &founder.public().to_string(),
+        name,
+        &[],
+    );
+    db.admit_network(
+        &founder,
+        "test-host",
+        &code,
+        &newcomer.public(),
+        name,
+        &[],
+        &consent,
+        now().unwrap(),
+    )
+    .unwrap();
+    newcomer
+}
+
+/// An internal network with a room `garden` on it and an accepted computer `cedar`; answers the
+/// network, this computer's key in it and cedar's key.
+fn invite_fixture() -> (Fixture, Server, String, String, radio_link::SecretKey) {
+    let (fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    let cedar = network_waiter(&mut server, &network, "cedar");
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_computer_accept","network":network,"computer":"cedar"
+        }))
+        .unwrap();
+    let opener = server
+        .network_store_and_key(&network)
+        .unwrap()
+        .1
+        .public()
+        .to_string();
+    (fixture, server, network, opener, cedar)
+}
+
+fn room_invite(
+    server: &mut Server,
+    room: &str,
+    computer: &str,
+    networks: bool,
+) -> Result<Vec<String>, String> {
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"room_invite","room":room,"computer":computer,"networks":networks
+        }))
+        .map(|answer| {
+            answer
+                .participants
+                .expect("room_invite answers its participants")
+        })
+}
+
+#[test]
+fn room_invite_adds_an_accepted_member_after_the_opener() {
+    let (_fixture, mut server, _network, opener, cedar) = invite_fixture();
+    let cedar = cedar.public().to_string();
+    let both = vec![opener.clone(), cedar.clone()];
+    assert_eq!(
+        room_invite(&mut server, "garden", &cedar, true),
+        Ok(both.clone())
+    );
+    assert_eq!(
+        room_invite(&mut server, "garden", &cedar, true),
+        Ok(both.clone()),
+        "a repeat changes nothing"
+    );
+    assert_eq!(
+        room_invite(&mut server, "garden", &opener, true),
+        Ok(both),
+        "the opener is already in"
+    );
+    assert!(
+        server.store.since("garden", 0, 500).unwrap().is_empty(),
+        "an invitation posts no room message"
+    );
+}
+
+#[test]
+fn room_invite_refuses_in_order() {
+    let (_fixture, mut server, network, _opener, cedar) = invite_fixture();
+    let cedar = cedar.public().to_string();
+    let personal = room_post_network(&mut server);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
+        .unwrap();
+    server
+        .dispatch(room_network_open("create_room", "hearth", &personal))
+        .unwrap();
+    for (room, computer, networks, error) in [
+        ("garden", cedar.as_str(), false, "no such room"),
+        ("missing", cedar.as_str(), true, "no such room"),
+        ("porch", "not a key", true, NO_INVITATIONS),
+        ("hearth", "not a key", true, NO_INVITATIONS),
+    ] {
+        assert_eq!(
+            room_invite(&mut server, room, computer, networks),
+            Err(error.into()),
+            "{room}"
+        );
+    }
+    for bad in [
+        String::new(),
+        cedar.to_uppercase(),
+        cedar[..63].to_owned(),
+        "g".repeat(64),
+    ] {
+        assert_eq!(
+            room_invite(&mut server, "garden", &bad, true),
+            Err(NOT_COMPUTER_ID.into()),
+            "{bad}"
+        );
+    }
+    let waiting = network_waiter(&mut server, &network, "birch")
+        .public()
+        .to_string();
+    let stranger = radio_link::SecretKey::generate().public().to_string();
+    for outsider in [waiting, stranger] {
+        assert_eq!(
+            room_invite(&mut server, "garden", &outsider, true),
+            Err(NOT_NETWORK_MEMBER.into())
+        );
+    }
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    assert_eq!(
+        room_invite(&mut server, "garden", &cedar, true),
+        Err(SHARED_NO_ROOMS.into())
+    );
+}
+
+#[test]
+fn a_network_room_takes_posts_from_its_participants_only() {
+    use radio_link::{
+        room::{Incoming, RoomHome},
+        wire::NO_ROOM,
+    };
+    let (fixture, mut server, network, opener, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    room_invite(&mut server, "garden", &cedar_id, true).unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
+        .unwrap();
+    server
+        .store
+        .create_room("elsewhere", "test-host", "Room", 1.0, &"ef".repeat(32))
+        .unwrap();
+    let home =
+        room_home::NetworkHome::open(&fixture.db(), "test-host".into(), network.clone(), opener)
+            .unwrap();
+    let mut post = member_room_post();
+    let stranger = radio_link::SecretKey::generate().public();
+    let other_network = "cd".repeat(32);
+    for (room, from, arrived_on) in [
+        ("garden", stranger, network.as_str()),
+        ("garden", cedar.public(), other_network.as_str()),
+        ("porch", cedar.public(), network.as_str()),
+        ("elsewhere", cedar.public(), network.as_str()),
+        ("missing", cedar.public(), network.as_str()),
+    ] {
+        post.room = room.into();
+        let incoming = Incoming {
+            from,
+            from_name: "cedar",
+            network: arrived_on,
+            post: &post,
+        };
+        assert_eq!(home.post(&incoming), Err(NO_ROOM), "{room} from {from}");
+    }
+    for room in ["garden", "porch", "elsewhere"] {
+        assert!(
+            server.store.since(room, 0, 500).unwrap().is_empty(),
+            "{room}"
+        );
+    }
+    post.room = "garden".into();
+    let incoming = Incoming {
+        from: cedar.public(),
+        from_name: "cedar",
+        network: &network,
+        post: &post,
+    };
+    assert_eq!(home.post(&incoming), Ok(1));
+    assert_eq!(home.post(&incoming), Ok(1), "a retried post keeps its seq");
+    let read = server
+        .dispatch(serde_json::json!({"v":1,"op":"read","room":"garden","networks":true}))
+        .unwrap();
+    let messages = read.messages.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].author_host, "cedar");
+    assert_eq!(messages[0].body, post.body);
 }

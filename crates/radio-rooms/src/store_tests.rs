@@ -3727,3 +3727,97 @@ fn failing_turn_record_rolls_back_the_appended_message_and_keeps_the_old_record(
         Some("seq:1")
     );
 }
+
+#[test]
+fn participant_invitations_require_the_network_and_home() {
+    let fixture = Store::new("participant-home");
+    let mut store = fixture.open();
+    store
+        .create_room("room", "node-a", "Room", 1.0, NET_A)
+        .unwrap();
+    store
+        .create_room("private", "node-a", "Private", 1.0, "local")
+        .unwrap();
+    for (room, network, home) in [
+        ("private", "local", "node-a"),
+        ("room", NET_B, "node-a"),
+        ("room", NET_A, "node-b"),
+        ("absent", NET_A, "node-a"),
+    ] {
+        assert_eq!(
+            store.add_participant(room, network, home, NET_A, NET_B),
+            Err("no such room".into())
+        );
+    }
+    store
+        .conn()
+        .execute(
+            "INSERT INTO room_cache VALUES ('room', ?1, 0, 1.0)",
+            [NET_A],
+        )
+        .unwrap();
+    assert_eq!(
+        store.add_participant("room", NET_A, "node-a", NET_A, NET_B),
+        Err(HOMED_ELSEWHERE.into())
+    );
+}
+
+#[test]
+fn participant_invitations_keep_order_and_allow_repeats_at_capacity() {
+    let fixture = Store::new("participant-cap");
+    let mut store = fixture.open();
+    store
+        .create_room("room", "node-a", "Room", 1.0, NET_A)
+        .unwrap();
+    let mut invite = |key: &str| store.add_participant("room", NET_A, "node-a", NET_A, key);
+    let first = invite(NET_B).unwrap();
+    assert_eq!(first, [NET_A, NET_B]);
+    assert_eq!(invite(NET_B), Ok(first.clone()));
+    assert_eq!(invite(NET_A), Ok(first));
+    for i in 2..1000 {
+        invite(&format!("{i:064x}")).unwrap();
+    }
+    assert_eq!(invite(NET_B).unwrap().len(), 1000);
+    assert_eq!(
+        invite(&"c".repeat(64)),
+        Err("the room has too many participants".into())
+    );
+}
+
+#[test]
+fn participant_posts_require_the_opener_or_an_invitation_before_numbering() {
+    let fixture = Store::new("participant-post");
+    let mut store = fixture.open();
+    store
+        .create_room("room", "node-a", "Room", 1.0, NET_A)
+        .unwrap();
+    let post = |store: &mut RoomStore, sender: &str, opener: &str| {
+        store.post_from_participant(
+            "room",
+            NET_A,
+            "node-a",
+            sender,
+            &"d".repeat(32),
+            "node-b",
+            &author(),
+            "post",
+            2.0,
+            3.0,
+            opener,
+        )
+    };
+    assert_eq!(post(&mut store, NET_B, NET_A), Err("no such room".into()));
+    assert!(store.tail("room", 10).unwrap().is_empty());
+    assert_eq!(post(&mut store, NET_A, NET_A), Ok(1));
+    store
+        .add_participant("room", NET_A, "node-a", NET_A, NET_B)
+        .unwrap();
+    let stranger = "c".repeat(64);
+    assert_eq!(
+        post(&mut store, &stranger, &stranger),
+        Err("no such room".into())
+    );
+    assert_eq!(post(&mut store, NET_B, NET_A), Ok(2));
+    assert_eq!(post(&mut store, NET_B, NET_A), Ok(2));
+    assert_eq!(store.tail("room", 10).unwrap().len(), 2);
+}

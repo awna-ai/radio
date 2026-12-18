@@ -134,6 +134,7 @@ impl Node {
         clients: Option<std::path::PathBuf>,
         shared: Arc<crate::admit::Shared>,
         on_record: Option<Arc<dyn Fn() + Send + Sync>>,
+        rooms: Option<Arc<dyn crate::room::RoomHome>>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -148,7 +149,7 @@ impl Node {
             db.clone() as Arc<dyn Admission>,
             limits.clone(),
             Local {
-                rooms: None,
+                rooms,
                 room_cache: None,
                 rooms_only: false,
                 shared,

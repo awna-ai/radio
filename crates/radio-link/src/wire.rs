@@ -16,6 +16,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// older computer resets the stream, which the home reads as a failure and backs off.
 /// Minor 12 adds `Request::RoomStatus` on the personal link; an older computer resets the
 /// stream, which the member reads as a failure and backs off.
+/// Minor 12 also covers `Request::Room` on a network link, from a room's participants, which
+/// needs no new minor: a home without it resets the stream, as it did before.
 /// Minor 13 sends a personal join answer past 1,024 computers or 4,096 removed keys in chunks:
 /// the first answer says how many follow and the newcomer asks for each on the join connection.
 /// An older newcomer cannot read such an answer and reports that the computer did not answer,

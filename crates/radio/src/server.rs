@@ -45,6 +45,9 @@ const REFUSED: &str = "refused: another user";
 const UNBOUND: &str = "radio.sock could not be set up";
 pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
 pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
+pub const NO_INVITATIONS: &str = "the room takes no invitations";
+pub const NOT_COMPUTER_ID: &str = "not a computer id";
+pub const NOT_NETWORK_MEMBER: &str = "that computer is not a member of the network";
 pub const SHARED_ROOMS_ONLY: &str = "a shared computer's personal networks carry rooms only";
 pub const LATER_PORT_ONLY: &str = "--port is only for a shared computer's later personal network";
 pub const LATER_NEEDS_PORT: &str = "a shared computer's later personal network needs --port <port>";
@@ -1610,6 +1613,13 @@ impl Server {
                 self.store.replace_deliberation(&room, &record.to_json()?)?;
                 response.deliberation = Some(record.view());
             }
+            Request::RoomInvite {
+                room,
+                computer,
+                networks,
+            } => {
+                response.participants = Some(self.room_invite(&room, &computer, networks)?);
+            }
             Request::OutboxList { network } => {
                 if let Some(network) = &network {
                     if !radio_rooms::is_network_id(network) {
@@ -2914,6 +2924,43 @@ impl Server {
             return Err(NOT_A_NAME.into());
         }
         random_id()
+    }
+
+    /// Adds an accepted member of a room's network to the room's participants, the room's
+    /// opener first, and answers them all. Personal and local rooms take no invitations.
+    fn room_invite(
+        &mut self,
+        room: &str,
+        computer: &str,
+        networks: bool,
+    ) -> Result<Vec<String>, String> {
+        if self.shared_computer()? {
+            return Err(SHARED_NO_ROOMS.into());
+        }
+        self.require_writable_room(room, networks)?;
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        if network == "local"
+            || self
+                .fleet_db()?
+                .personal_network()?
+                .is_some_and(|row| row.id == network)
+        {
+            return Err(NO_INVITATIONS.into());
+        }
+        let key = radio_rooms::is_network_id(computer)
+            .then(|| computer.parse::<radio_link::EndpointId>().ok())
+            .flatten()
+            .filter(|key| key.to_string() == computer)
+            .ok_or(NOT_COMPUTER_ID)?;
+        let (db, own) = self.network_store_and_key(&network)?;
+        let opener = own.public().to_string();
+        // This computer's own key has no accepted row in its own network store.
+        if computer != opener && db.standing(&key)? != radio_link::admit::Standing::Accepted {
+            return Err(NOT_NETWORK_MEMBER.into());
+        }
+        Ok(self
+            .store
+            .add_participant(room, &network, &self.host, &opener, computer)?)
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {

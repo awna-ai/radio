@@ -120,6 +120,8 @@ pub(super) struct NetworkSync {
     pub(super) deliveries: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
     pub(super) clients: Option<PathBuf>,
     pub(super) shared: Arc<radio_link::admit::Shared>,
+    /// The room store a network link's room home writes to; none on a shared computer.
+    pub(super) rooms: Option<PathBuf>,
 }
 
 impl NetworkSync {
@@ -135,6 +137,7 @@ impl NetworkSync {
             deliveries,
             clients,
             shared,
+            rooms,
         } = self.clone();
         let links = Arc::downgrade(&links);
         let scheduled = Arc::new(AtomicBool::new(false));
@@ -153,6 +156,7 @@ impl NetworkSync {
             let deliveries = deliveries.clone();
             let clients = clients.clone();
             let shared = shared.clone();
+            let rooms = rooms.clone();
             if std::thread::Builder::new()
                 .name("radio-network-rebind".into())
                 .spawn(move || {
@@ -172,6 +176,7 @@ impl NetworkSync {
                         deliveries,
                         clients,
                         shared,
+                        rooms,
                     };
                     if let Err(error) = sync.run() {
                         sync.log
@@ -429,6 +434,16 @@ impl NetworkLinks {
                 row.scope == Scope::Internal && row.state == "member",
             ));
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
+                let rooms = match &config.rooms {
+                    Some(path) => Some(Arc::new(super::room_home::NetworkHome::open(
+                        path,
+                        config.host.clone(),
+                        id.clone(),
+                        key.public().to_string(),
+                    )?)
+                        as Arc<dyn radio_link::room::RoomHome>),
+                    None => None,
+                };
                 Node::start_network(
                     key,
                     parsed,
@@ -443,6 +458,7 @@ impl NetworkLinks {
                     config.clients.clone(),
                     config.shared.clone(),
                     Some(config.record_hook()),
+                    rooms,
                 )
             });
             match started {
@@ -507,6 +523,7 @@ impl Server {
                 .clone(),
             clients: self.clients_dir.clone(),
             shared: self.shared.clone(),
+            rooms: (!self.shared_computer()?).then(|| self.rooms_db_path.clone()),
         })
     }
 
@@ -741,6 +758,7 @@ mod tests {
             )),
             clients: None,
             shared: Arc::default(),
+            rooms: None,
         };
         let row = radio_link::fleet_db::LaterPersonal {
             id: "b".repeat(64),

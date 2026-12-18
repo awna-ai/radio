@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 39
+      "minor": 40
     },
     "majors": [
       1
@@ -80,7 +80,8 @@
       "outbox_approve",
       "outbox_decline",
       "about",
-      "log_read"
+      "log_read",
+      "room_invite"
     ]
   },
   "exact": false
