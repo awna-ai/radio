@@ -1072,6 +1072,7 @@ fn answer(node: &iroh::SecretKey) -> (JoinCode, JoinAnswer) {
     let fleet = fleet::found(node, "garden").unwrap().0;
     let code = JoinCode::new(fleet.body.id.clone(), node.public(), Hints::default()).unwrap();
     let answer = JoinAnswer {
+        chunks: 0,
         fleet,
         computers: vec![
             Known {
@@ -2057,22 +2058,28 @@ fn local_leave_keeps_state_until_forgotten() {
 }
 
 #[test]
-fn admitting_oversize_answer_rolls_back_code_computer_counter_and_record() {
+fn admitting_into_a_fleet_past_the_old_bounds_gives_the_whole_view() {
     let temp = Temp::new();
     let (mut db, node) = temp.found();
     let newcomer_secret = iroh::SecretKey::generate();
     let newcomer = newcomer_secret.public();
-    for n in 0..=REMOVED_MAX {
-        db.conn
-            .execute(
-                "INSERT INTO tombstones VALUES (?1, NULL, ?2, 10.0)",
-                params![format!("{n:064x}"), node.public().to_string()],
-            )
-            .unwrap();
+    let tx = db.conn.transaction().unwrap();
+    for n in 0..3000 {
+        tx.execute(
+            "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+                    VALUES (?1, ?2, 'accepted', NULL, 0, '[]', 10.0)",
+            params![
+                iroh::SecretKey::generate().public().to_string(),
+                format!("computer-{n}")
+            ],
+        )
+        .unwrap();
     }
+    insert_removed(&tx, &node);
+    tx.commit().unwrap();
     let (code, _) = mint(&mut db, &node, 10.0);
-    assert_eq!(
-        db.admit(
+    let (view, _) = db
+        .admit(
             &node,
             "lantern",
             &addr(),
@@ -2085,46 +2092,43 @@ fn admitting_oversize_answer_rolls_back_code_computer_counter_and_record() {
                 &code.fleet,
                 &node.public().to_string(),
                 "orchard",
-                &addr()
+                &addr(),
             ),
-            10.0
+            10.0,
         )
-        .err(),
-        Some("the fleet is too large to join")
-    );
-    assert!(db.join_open(10.0).unwrap());
-    assert_eq!(count(&db, "computers"), 0);
-    assert_eq!(count(&db, "records"), 0);
-    assert_eq!(
-        db.conn
-            .query_row("SELECT next_counter FROM local", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    db.conn.execute("DELETE FROM tombstones", []).unwrap();
-    assert_eq!(
-        db.admit(
-            &node,
-            "lantern",
-            &addr(),
-            &code,
-            &newcomer,
-            "orchard",
-            &addr(),
-            &membership::consent(
-                &newcomer_secret,
-                &code.fleet,
-                &node.public().to_string(),
-                "orchard",
-                &addr()
-            ),
-            10.0
+        .unwrap();
+    assert_eq!(view.computers.len(), 3001);
+    assert_eq!(view.computers[0].key, node.public().to_string());
+    assert_eq!(view.removed.len(), 5000);
+}
+
+fn insert_removed(tx: &Transaction<'_>, signer: &iroh::SecretKey) {
+    let key = signer.public().to_string();
+    for n in 0..5000 {
+        tx.execute(
+            "INSERT INTO tombstones VALUES (?1, NULL, ?2, 10.0)",
+            params![format!("{n:064x}"), key],
         )
-        .unwrap()
-        .1
-        .unwrap()
-        .counter(),
-        1
+        .unwrap();
+    }
+}
+
+#[test]
+fn admitting_a_network_newcomer_past_the_bounds_is_still_refused() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let newcomer = iroh::SecretKey::generate();
+    let (code, _) = db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
+    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    let tx = db.conn.transaction().unwrap();
+    insert_removed(&tx, &founder);
+    tx.commit().unwrap();
+    assert_eq!(
+        network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
+        Err("the fleet is too large to join")
     );
 }
 
@@ -2369,7 +2373,7 @@ fn a_hostile_computer_cannot_claim_another_inviters_newcomer() {
 }
 
 #[test]
-fn joining_refuses_more_than_the_computer_limit() {
+fn joining_takes_an_assembled_answer_past_the_old_bounds() {
     let inviter = iroh::SecretKey::generate();
     let node = iroh::SecretKey::generate();
     let (code, mut answer) = answer(&inviter);
@@ -2385,13 +2389,10 @@ fn joining_refuses_more_than_the_computer_limit() {
     assert_eq!(answer.computers.len(), COMPUTERS_MAX + 1);
     let temp = Temp::new();
     let mut db = temp.open();
-    assert_eq!(
-        db.joined(&node.public(), &code, &answer, 10.0),
-        Err("the join answer is not valid")
-    );
-    for table in ["fleet", "computers", "local", "tombstones"] {
-        assert_eq!(count(&db, table), 0);
-    }
+    answer.removed = (0..5000).map(|n| format!("{n:064x}")).collect();
+    db.joined(&node.public(), &code, &answer, 10.0).unwrap();
+    assert_eq!(count(&db, "computers"), 1025);
+    assert_eq!(count(&db, "tombstones"), 5000);
 }
 
 fn computer_record(
@@ -5925,6 +5926,7 @@ fn personal_store_refuses_network_joins() {
         Some("not a network store")
     );
     let view = JoinAnswer {
+        chunks: 0,
         fleet: record,
         computers: vec![],
         removed: vec![],
@@ -7621,5 +7623,22 @@ fn last_seen_is_unknown_after_removal_or_leave() {
         assert_eq!(row.state, if left { State::Left } else { State::Removed });
         assert_eq!(row.last_seen, None);
         assert_eq!(db.seen(&key, 125), Ok(false));
+    }
+}
+
+#[test]
+fn joining_refuses_an_unassembled_answer() {
+    let inviter = iroh::SecretKey::generate();
+    let node = iroh::SecretKey::generate();
+    let (code, mut answer) = answer(&inviter);
+    answer.chunks = 1;
+    let temp = Temp::new();
+    let mut db = temp.open();
+    assert_eq!(
+        db.joined(&node.public(), &code, &answer, 10.0),
+        Err("the join answer is not valid")
+    );
+    for table in ["fleet", "computers", "local", "tombstones"] {
+        assert_eq!(count(&db, table), 0);
     }
 }

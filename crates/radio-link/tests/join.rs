@@ -1766,3 +1766,48 @@ async fn a_scoped_members_signed_leave_reaches_its_founder_and_cannot_replay() {
     }
     stop(&[&founder, &member]).await;
 }
+
+#[tokio::test]
+async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
+    let a = computer("garden", Limits::default()).await;
+    let b = computer("birch", Limits::default()).await;
+    found(&a);
+    let signer = a.key.public().to_string();
+    let mut expected = std::collections::HashSet::from([signer.clone()]);
+    {
+        let mut conn = rusqlite::Connection::open(a._dir.0.join("fleet.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        for n in 0..3000 {
+            let key = SecretKey::generate().public().to_string();
+            tx.execute(
+                "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+                 VALUES (?1, ?2, 'accepted', NULL, 0, '[]', 10.0)",
+                rusqlite::params![key, format!("computer-{n}")],
+            )
+            .unwrap();
+            expected.insert(key);
+        }
+        for n in 0..5000 {
+            tx.execute(
+                "INSERT INTO tombstones VALUES (?1, NULL, ?2, 10.0)",
+                rusqlite::params![format!("{n:064x}"), signer],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    enter(&a, &b).await;
+    let rows = b.db.lock().unwrap().computers().unwrap();
+    assert_eq!(rows.len(), 3001);
+    for row in rows {
+        assert!(expected.remove(&row.key));
+    }
+    assert!(expected.is_empty());
+    let conn = rusqlite::Connection::open(b._dir.0.join("fleet.db")).unwrap();
+    let removed: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tombstones", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(removed, 5000);
+    drop(conn);
+    stop(&[&a, &b]).await;
+}

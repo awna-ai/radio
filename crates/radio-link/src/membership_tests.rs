@@ -230,6 +230,7 @@ fn network_join_answers_round_trip_and_refuse_unknown_fields() {
     let founder = iroh::SecretKey::generate();
     let (fleet, _) = crate::fleet::found_network(&founder, &"a".repeat(64), "garden").unwrap();
     let view = JoinAnswer {
+        chunks: 0,
         fleet,
         computers: vec![],
         removed: vec![],
@@ -254,4 +255,81 @@ fn network_join_answers_round_trip_and_refuse_unknown_fields() {
         }
     }
     assert!(serde_json::from_value::<NetworkJoinAnswer>(json!({"state": "unknown"})).is_err());
+}
+
+fn snapshot(computers: usize, removed: usize) -> JoinAnswer {
+    let node = iroh::SecretKey::generate();
+    JoinAnswer {
+        fleet: crate::fleet::found(&node, "garden").unwrap().0,
+        computers: (0..computers)
+            .map(|n| Known {
+                key: iroh::SecretKey::generate().public().to_string(),
+                name: format!("computer-{n}"),
+                invited_by: None,
+                addrs: vec![],
+            })
+            .collect(),
+        removed: (0..removed).map(|n| format!("{n:064x}")).collect(),
+        records: vec![],
+        chunks: 0,
+    }
+}
+
+#[test]
+fn a_large_answer_splits_into_bounded_chunks_and_assembles_back() {
+    let original = snapshot(3000, 5000);
+    let (first, chunks) = split_join(original.clone());
+    assert_eq!(first.computers.len(), 1024);
+    assert_eq!(first.removed.len(), 4096);
+    assert_eq!(first.chunks, 2);
+    assert_eq!(chunks.len(), 2);
+    let mut assembly = JoinAssembly::new(first).unwrap();
+    for chunk in chunks {
+        assert!(chunk.computers.len() <= COMPUTERS_MAX);
+        assert!(chunk.removed.len() <= REMOVED_MAX);
+        assembly.push(chunk).unwrap();
+    }
+    assert_eq!(assembly.finish().unwrap(), original);
+}
+
+#[test]
+fn an_answer_within_the_bounds_splits_into_itself() {
+    let original = snapshot(1024, 4096);
+    let (first, chunks) = split_join(original.clone());
+    assert!(chunks.is_empty());
+    assert_eq!(first, original);
+    assert!(serde_json::to_value(first).unwrap().get("chunks").is_none());
+}
+
+#[test]
+fn the_assembly_refuses_a_chunk_that_breaks_the_bound_or_repeats_a_key() {
+    let invalid = "the join answer is not valid";
+    let mut first = snapshot(1, 1);
+    first.chunks = 1;
+    let large = snapshot(1025, 0);
+    let next = JoinChunk {
+        computers: vec![large.computers[0].clone()],
+        removed: vec![],
+    };
+    for (computers, removed) in [
+        (large.computers.clone(), vec![]),
+        (vec![], (1..=4097).map(|n| format!("{n:064x}")).collect()),
+        (first.computers.clone(), vec![]),
+        (vec![], first.removed.clone()),
+        (vec![], vec![first.computers[0].key.clone()]),
+        (vec![], vec![]),
+    ] {
+        let mut assembly = JoinAssembly::new(first.clone()).unwrap();
+        assert_eq!(
+            assembly.push(JoinChunk { computers, removed }),
+            Err(invalid)
+        );
+    }
+    assert_eq!(
+        JoinAssembly::new(first.clone()).unwrap().finish(),
+        Err(invalid)
+    );
+    first.chunks = 0;
+    assert_eq!(JoinAssembly::new(first).unwrap().push(next), Err(invalid));
+    assert_eq!(JoinAssembly::new(large).err(), Some(invalid));
 }

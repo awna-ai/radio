@@ -349,6 +349,7 @@ fn frame_body(g: &mut Gen) -> Vec<u8> {
         _ => {
             let node = key(g);
             let answer = JoinAnswer {
+                chunks: 0,
                 fleet: fleet::found(&node, &name(g)).unwrap().0,
                 computers: vec![],
                 removed: vec![],
