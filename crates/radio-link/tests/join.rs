@@ -1798,11 +1798,14 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
     }
     enter(&a, &b).await;
     let rows = b.db.lock().unwrap().computers().unwrap();
-    assert_eq!(rows.len(), 3001);
-    for row in rows {
+    let accepted = rows.iter().filter(|row| row.state == State::Accepted);
+    assert_eq!(accepted.clone().count(), 3001);
+    for row in accepted {
         assert!(expected.remove(&row.key));
     }
     assert!(expected.is_empty());
+    let removed = rows.iter().filter(|row| row.state == State::Removed);
+    assert_eq!(removed.count(), 5000);
     let conn = rusqlite::Connection::open(b._dir.0.join("fleet.db")).unwrap();
     let removed: i64 = conn
         .query_row("SELECT COUNT(*) FROM tombstones", [], |r| r.get(0))
