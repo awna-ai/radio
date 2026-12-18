@@ -147,15 +147,20 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
 
 /// The response's button is one of the four response values; the bits above them carry
 /// check boxes and pop-ups (CFUserNotification.h).
+#[cfg(any(target_os = "macos", test))]
 const BUTTON_MASK: usize = 0x3;
 /// kCFUserNotificationDefaultResponse, AlternateResponse and CancelResponse
 /// (CFUserNotification.h); measured on macOS, the timeout answers the cancel response.
+#[cfg(any(target_os = "macos", test))]
 const DEFAULT: usize = 0;
+#[cfg(any(target_os = "macos", test))]
 const ALTERNATE: usize = 1;
+#[cfg(any(target_os = "macos", test))]
 const CANCEL: usize = 3;
 
 /// The answer an alert's response flags give. Cancel is the default button, so Return or a
 /// stray key press never confirms; the action is the alternate button.
+#[cfg(any(target_os = "macos", test))]
 fn answer_for(response: usize) -> Answer {
     match response & BUTTON_MASK {
         DEFAULT => Answer::Cancelled,
