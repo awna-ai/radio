@@ -3183,7 +3183,7 @@ impl Server {
                     lines.push(format!("Key: {key}"));
                 }
                 if let Some(at) = held.expires_at {
-                    lines.push(format!("Expires: {at}"));
+                    lines.push(format!("Expires: {}", crate::log::utc(at.max(0.0) as u64)));
                 }
             }
             HeldKind::Convene => match held
@@ -3193,10 +3193,11 @@ impl Server {
             {
                 Some(terms) => {
                     lines.push(format!("Deliberation: {}", terms.kind));
+                    // Seats are the request's own text, checked only when applied: each on one line.
                     let seats = terms
                         .seats
                         .into_iter()
-                        .map(|seat| seat.name)
+                        .map(|seat| one_line_member(&seat))
                         .collect::<Vec<_>>();
                     lines.push(format!("Seats: {}", seats.join(", ")));
                     if let Some(n) = terms.n {
@@ -3218,13 +3219,7 @@ impl Server {
                     format!("Sent as: {} {}", held.author.kind, held.author.name)
                 }
                 // `as` is the request's own text, checked only when applied: shown on one line.
-                (_, Some(member)) => match radio_rooms::clean_author(&author(member.clone())) {
-                    Ok(member) => format!("Sent as: {} {}", member.kind, member.name),
-                    Err(_) => format!("Sent as: {} {}", member.kind, member.name).replace(
-                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-                        " ",
-                    ),
-                },
+                (_, Some(member)) => format!("Sent as: {}", one_line_member(member)),
                 (_, None) => "Sent as: you".into(),
             });
             text = body.unwrap_or(text);
@@ -3232,12 +3227,18 @@ impl Server {
         } else {
             "Decline"
         };
-        lines.push(String::new());
-        lines.push(match held.kind {
+        let text = match held.kind {
             HeldKind::Room | HeldKind::Convene => radio_rooms::clean_title(text),
             HeldKind::Status => radio_rooms::clean_status_line(text),
             HeldKind::Post | HeldKind::Turn => radio_rooms::clean_body(text),
-        });
+        };
+        lines.push(format!(
+            "Text: {}, {}",
+            counted(text.lines().count(), "line"),
+            counted(text.len(), "byte")
+        ));
+        lines.push(String::new());
+        lines.push(collapse_blank_runs(&text));
         Ask {
             confirm_label: confirm_label.into(),
             header: format!("{confirm_label} a held post?"),
@@ -3858,6 +3859,45 @@ fn computer_record(
         roles: body.roles,
         section: body.apps.get(app).cloned(),
     }
+}
+
+/// A member as the alert shows it: kind and name cleaned as the store keeps them, or, for one
+/// the store would refuse, the same text cleaned onto one line.
+fn one_line_member(member: &Member) -> String {
+    match radio_rooms::clean_author(&author(member.clone())) {
+        Ok(member) => format!("{} {}", member.kind, member.name),
+        Err(_) => radio_rooms::clean_status_line(&format!("{} {}", member.kind, member.name)),
+    }
+}
+
+/// `n` and the word, plural unless `n` is one.
+fn counted(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The alert's text: each run of three or more blank lines shown as one counted line, so a
+/// long gap cannot push the rest of the text out of view. Nothing else changes.
+fn collapse_blank_runs(text: &str) -> String {
+    fn flush(shown: &mut Vec<String>, run: &mut Vec<&str>) {
+        if run.len() >= 3 {
+            shown.push(format!("[{} blank lines]", run.len()));
+        } else {
+            shown.extend(run.iter().map(|line| (*line).to_owned()));
+        }
+        run.clear();
+    }
+    let mut shown = Vec::new();
+    let mut run = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            run.push(line);
+        } else {
+            flush(&mut shown, &mut run);
+            shown.push(line.to_owned());
+        }
+    }
+    flush(&mut shown, &mut run);
+    shown.join("\n")
 }
 
 fn author(member: Member) -> Author {

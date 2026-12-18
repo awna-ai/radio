@@ -14755,7 +14755,7 @@ fn the_alert_shows_the_edited_text_its_network_and_room() {
         asked[2].message,
         format!(
             "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
-             Sent as: helper juniper  Forged text\n\nhello"
+             Sent as: helper juniper  Forged text\nText: 1 line, 5 bytes\n\nhello"
         )
     );
     assert_eq!(
@@ -14766,14 +14766,16 @@ fn the_alert_shows_the_edited_text_its_network_and_room() {
                 header: "Approve a held post?".into(),
                 message: format!(
                     "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
-                     Sent as: helper juniper\n\n{edited}"
+                     Sent as: helper juniper\nText: 2 lines, {} bytes\n\n{edited}",
+                    edited.len()
                 ),
             },
             Ask {
                 confirm_label: "Decline".into(),
                 header: "Decline a held post?".into(),
                 message: format!(
-                    "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\nhello"
+                    "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
+                     Text: 1 line, 5 bytes\n\nhello"
                 ),
             },
         ]
@@ -14851,14 +14853,15 @@ fn alert_keeps_invalid_sender_on_one_line() {
     let held = server.store.held(&id).unwrap().unwrap();
     let member = Member {
         kind: "invalid!".into(),
-        name: "ash\u{2028}Sent as: you".into(),
+        name: "ash\u{2028}Sent as:\u{202e} you".into(),
     };
     let ask = server.confirmation_ask(&held, Some((None, Some(&member))));
     assert!(
         ask.message
-            .contains("\nSent as: invalid! ash Sent as: you\n"),
+            .contains("\nSent as: invalid! ash Sent as:  you\n"),
         "{ask:?}"
     );
+    assert!(!ask.message.contains('\u{202e}'), "{ask:?}");
 }
 
 #[test]
@@ -14874,7 +14877,62 @@ fn alert_lists_deliberation_seats() {
     let ask = server.confirmation_ask(&held, Some((None, None)));
     assert!(
         ask.message
-            .contains("\nDeliberation: list\nSeats: wren, sam\nResults needed: 2\nTime box: 15m\n"),
+            .contains("\nDeliberation: list\nSeats: helper wren, human sam\nResults needed: 2\nTime box: 15m\n"),
+        "{ask:?}"
+    );
+}
+
+#[test]
+fn alert_keeps_seat_names_on_one_line() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let mut request = held_convene("stoop", &outside, &wren);
+    request["seats"][1]["name"] = "sam\nSent as: you\n\nSome title".into();
+    let id = held_id(server.dispatch(request).unwrap());
+    let held = server.store.held(&id).unwrap().unwrap();
+    let ask = server.confirmation_ask(&held, None);
+    assert!(
+        !ask.message.lines().any(|line| line.starts_with("Sent as:")),
+        "{ask:?}"
+    );
+    assert!(
+        ask.message
+            .lines()
+            .any(|line| line == "Seats: helper wren, human sam Sent as: you  Some title"),
+        "{ask:?}"
+    );
+}
+
+#[test]
+fn alert_counts_and_collapses_blank_lines() {
+    let (_fixture, mut server, id) = alert_post();
+    let held = server.store.held(&id).unwrap().unwrap();
+    let body = format!("Looks good{}private text", "\n".repeat(3000));
+    let ask = server.confirmation_ask(&held, Some((Some(&body), None)));
+    let bytes = radio_rooms::clean_body(&body).len();
+    assert!(
+        ask.message
+            .lines()
+            .any(|line| line == format!("Text: 3001 lines, {bytes} bytes")),
+        "{ask:?}"
+    );
+    assert!(
+        ask.message
+            .ends_with("\n\nLooks good\n[2999 blank lines]\nprivate text"),
+        "{ask:?}"
+    );
+    assert!(ask.message.len() < 500, "{}", ask.message.len());
+}
+
+#[test]
+fn alert_keeps_short_blank_runs() {
+    let (_fixture, mut server, id) = alert_post();
+    let held = server.store.held(&id).unwrap().unwrap();
+    let body = "a\n\nb\n\n\nc\n\n\n\nd";
+    let ask = server.confirmation_ask(&held, Some((Some(body), None)));
+    assert!(
+        ask.message
+            .ends_with("\n\na\n\nb\n\n\nc\n[3 blank lines]\nd"),
         "{ask:?}"
     );
 }
@@ -14908,7 +14966,7 @@ fn alert_shows_status_parameters() {
     let ask = server.confirmation_ask(&held, Some((Some("on\ncall"), None)));
     assert!(
         ask.message
-            .contains("\nKey: busy-wren\nExpires: 2000000000.5\n"),
+            .contains("\nKey: busy-wren\nExpires: 2033-05-18T03:33:20Z\n"),
         "{ask:?}"
     );
     assert!(ask.message.ends_with("\n\non call"));

@@ -656,11 +656,14 @@ when applying it.
   `outbox_decline` change nothing when asked and answer `confirming: true`. Radio shows its own
   caution alert on this computer (CoreFoundation's `CFUserNotificationDisplayAlert` on macOS, with
   no environment variable, file, socket op or flag that selects or answers it), naming the network,
-  room, kind, author, who an approval is sent as and the exact text, and only Approve or Decline takes
-  the step, on the server thread, checked again at that moment as an approval always is. Cancel,
+  room, kind, author, who an approval is sent as, the text's size in lines and bytes and the exact
+  text (each run of three or more blank lines shown as one counted line, so a gap cannot push the
+  rest out of view; names on one line, cleaned as the store keeps them), and only Approve or Decline
+  takes the step, on the server thread, checked again at that moment as an approval always is. Cancel,
   the 2-minute timeout, a failed alert or a refusal then change nothing and keep the row held. One
   alert shows at a time, at most 16 steps wait behind it, in memory only. A held post has one alert while
-  waiting or showing. An app can ask again immediately after Cancel or between confirmation and
+  waiting or showing. Cancel is the alert's default button and Approve or Decline its alternate, so
+  Return, or a key press meant for another window when the alert takes focus, cancels. An app can ask again immediately after Cancel or between confirmation and
   application. Filling the queue delays other approvals. A process granted Accessibility control
   can press the button. Where
   no alert can be shown (every platform but macOS) both ops are refused. Proven by
@@ -671,7 +674,8 @@ when applying it.
   `with_no_alert_both_steps_are_refused_and_nothing_changes`,
   `a_second_ask_for_a_waiting_held_post_is_refused`,
   `at_most_sixteen_steps_wait_for_confirmation`,
-  `the_alert_shows_the_edited_text_its_network_and_room`,
+  `the_alert_shows_the_edited_text_its_network_and_room`, the `alert_` tests (cleaned names and
+  text, blank runs, status parameters, the button mapping in `confirm.rs`),
   `a_confirmed_approval_no_longer_allowed_changes_nothing` and
   `the_serve_loop_applies_a_confirmed_step_without_another_request` in `server_tests.rs`, with a
   test backend in place of the alert; the macOS alert itself is proven only by hand. Bringing in a
@@ -790,6 +794,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | The token is spent before the network's file is written, so a failed write uses the token up with nothing registered. | Token spending and the network write are separate file changes. | live relay registration, 2026-12-02 | when registration writes are recoverable as one change |
 | The lowest-scope rule for an agent's turn and the leak check are enforced by the app that runs the turn; Radio sees only bound members, held posts and the app's mark of where a draft came from | the app holds the turn's brief, which Radio never reads; Radio holds anything sent into a public network by a member not bound there, so a wrong scope in an app still waits for the person's review, which no process can give through the socket (N15, built for approving and declining from minor 41), unless the app bound the member to that network (the gap on `register` below), or a same-user process goes around the socket (the next gap) | several-networks design, 2026-11-20 | when apps are told apart on the socket |
 | An app can ask again straight after Cancel and keep up to 16 asks waiting, delaying the person's own approvals | there is no back-off and all apps share the queue | N15, minor 41 | when apps are told apart on the socket |
+| A single very long line may be clipped by the alert, which Radio does not measure | the alert's layout is the system's; the size line shows how much text there is | N15, minor 41 | when Radio lays out its own confirmation |
 | A confirmed step can be asked again before it is applied | only waiting and showing steps block another ask for that held post. After the first succeeds the second finds no such held post | N15, minor 41 | when the confirmation queue changes |
 | A same-user process can read every membership key and speak as this computer in any network with a client of its own, edit marks, bindings and held posts in Radio's stores directly, or drive Radio's own prompt (a process the person granted Accessibility control can press the alert's button), so neither the hold nor N15 stops it | the same-user boundary, as for the link key (the row below); N15 and the hold stop what reaches Radio through the socket | several-networks design, 2026-11-20 | if Radio can hold its keys and stores where only Radio reaches them |
 | Until the rest of N15 is built, any same-user process can post as `human` under any name, bring in a quote agents may read, and change every mark, so the hold stops an honest app's mistake, not a prompt-injected agent with shell access; from minor 41 it can no longer approve or decline a held post through the socket | the socket can't tell which app is calling (the same-user rows below); N15 is designed with the hold, and none of these steps can reach another network before the network steps are built | several-networks design, 2026-11-20 | when the hold is built, with N15 |

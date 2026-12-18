@@ -132,8 +132,9 @@ or drops it with `outbox_decline`.
 - **Approving and declining take the person's own confirmation** (minor 41, SECURITY N15).
   `outbox_approve` and `outbox_decline` change nothing when asked. They answer `confirming: true`,
   and Radio shows its own alert on this computer, outside the socket, naming the network, room,
-  kind, author, for an approval who it is sent as, and the exact text. Only Approve or Decline takes the
-  step, checked again as the op describes at that moment; Cancel, the alert's 2-minute timeout or
+  kind, author, for an approval who it is sent as, the text's size, and the exact text (each run of
+  three or more blank lines shown as one counted line). Cancel is the alert's default button, so
+  Return cancels. Only Approve or Decline takes the step, checked again as the op describes at that moment; Cancel, the alert's 2-minute timeout or
   an alert that fails changes nothing, and the write stays held. A refusal at that moment changes
   nothing either, and is in Radio's log, not in any answer. What can be checked first is checked
   when asked (`no such held post`, `an edited post needs its leak check again`, a leak check

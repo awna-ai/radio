@@ -145,9 +145,29 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
     }
 }
 
+/// The response's button is one of the four response values; the bits above them carry
+/// check boxes and pop-ups (CFUserNotification.h).
+const BUTTON_MASK: usize = 0x3;
+/// kCFUserNotificationDefaultResponse, AlternateResponse and CancelResponse
+/// (CFUserNotification.h); measured on macOS, the timeout answers the cancel response.
+const DEFAULT: usize = 0;
+const ALTERNATE: usize = 1;
+const CANCEL: usize = 3;
+
+/// The answer an alert's response flags give. Cancel is the default button, so Return or a
+/// stray key press never confirms; the action is the alternate button.
+fn answer_for(response: usize) -> Answer {
+    match response & BUTTON_MASK {
+        DEFAULT => Answer::Cancelled,
+        ALTERNATE => Answer::Confirmed,
+        CANCEL => Answer::TimedOut,
+        _ => Answer::Failed,
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{ALERT_TIMEOUT, Answer, Ask};
+    use super::{ALERT_TIMEOUT, Answer, Ask, CANCEL, answer_for};
     use std::{ffi::c_void, ptr};
 
     // Signatures from the macOS SDK's CoreFoundation headers:
@@ -193,14 +213,6 @@ mod macos {
     const CAUTION: usize = 2;
     /// kCFUserNotificationNoDefaultButtonFlag (CFUserNotification.h).
     const NO_DEFAULT_BUTTON: usize = 1 << 5;
-    /// The response's button is one of the four response values; the bits above them carry
-    /// check boxes and pop-ups (CFUserNotification.h).
-    const BUTTON_MASK: usize = 0x3;
-    /// kCFUserNotificationDefaultResponse, AlternateResponse and CancelResponse
-    /// (CFUserNotification.h); measured on macOS, the timeout answers the cancel response.
-    const DEFAULT: usize = 0;
-    const ALTERNATE: usize = 1;
-    const CANCEL: usize = 3;
 
     /// A CFString this module created, released when dropped.
     struct CfString(*const c_void);
@@ -224,7 +236,8 @@ mod macos {
         }
     }
 
-    /// Shows `ask` as a caution alert with the action and Cancel, and waits for the answer.
+    /// Shows `ask` as a caution alert and waits for the answer. Cancel takes the default
+    /// button's place (the one Return presses) and the action the alternate button's.
     pub(super) fn display(ask: &Ask) -> Answer {
         let strings = (
             CfString::new(&ask.header),
@@ -247,8 +260,8 @@ mod macos {
                 ptr::null(),
                 header.0,
                 message.0,
-                confirm.0,
                 cancel.0,
+                confirm.0,
                 ptr::null(),
                 &mut response,
             )
@@ -256,11 +269,32 @@ mod macos {
         if code != 0 {
             return Answer::Failed;
         }
-        match response & BUTTON_MASK {
-            DEFAULT => Answer::Confirmed,
-            ALTERNATE => Answer::Cancelled,
-            CANCEL => Answer::TimedOut,
-            _ => Answer::Failed,
-        }
+        answer_for(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Answer, answer_for};
+
+    #[test]
+    fn alert_answer_default_button_cancels() {
+        assert_eq!(answer_for(0), Answer::Cancelled);
+    }
+
+    #[test]
+    fn alert_answer_alternate_button_confirms() {
+        assert_eq!(answer_for(1), Answer::Confirmed);
+    }
+
+    #[test]
+    fn alert_answer_cancel_response_times_out() {
+        assert_eq!(answer_for(3), Answer::TimedOut);
+        assert_eq!(answer_for(3 | 1 << 8), Answer::TimedOut);
+    }
+
+    #[test]
+    fn alert_answer_other_response_fails() {
+        assert_eq!(answer_for(2), Answer::Failed);
     }
 }
