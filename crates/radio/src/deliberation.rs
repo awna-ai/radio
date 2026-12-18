@@ -4,9 +4,9 @@
 use radio_client::{Deliberation, DeliberationResult, DeliberationRound, Member};
 use radio_panels::{
     Block, DeliberationState, Kind, Outcome, ProtocolError, RoundReport, TimeBox, build_result,
-    parse_block, render_markdown, step_round, timebox_decision,
+    match_key, parse_block, render_markdown, step_round, timebox_decision,
 };
-use radio_rooms::Author;
+use radio_rooms::{Author, clean_body};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -205,6 +205,7 @@ impl Record {
             &known,
         )
         .ok_or(NOT_BLOCK)?;
+        let block = clean_block(block)?;
         let mut next = self.clone();
         next.pending.insert(seat.name, block);
         if next.pending.len() < next.seats.len() {
@@ -314,6 +315,21 @@ impl Seat {
             name: self.name.clone(),
         }
     }
+}
+
+/// JSON escapes can restore characters the room cleaned from the body.
+fn clean_block(mut block: Block) -> Result<Block, String> {
+    block.draft = block.draft.map(|draft| clean_body(&draft));
+    block.objections = clean_body(&block.objections);
+    for item in &mut block.items {
+        *item = clean_body(item);
+        if item.is_empty() {
+            return Err(NOT_BLOCK.to_owned());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    block.items.retain(|item| seen.insert(match_key(item)));
+    Ok(block)
 }
 
 fn outcome(closed: Option<Outcome>) -> &'static str {

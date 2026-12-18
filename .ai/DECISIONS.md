@@ -2,6 +2,14 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-18: D36. A deliberation's decoded values are cleaned as the room cleans a post
+
+Radio cleans the body before reading the block, then cleans the decoded `draft`, `objections` and
+each `items` entry the same way. A hidden character becomes a space whether sent raw or escaped.
+An item left empty refuses the turn with the usual phrase, and items left equal count once.
+Refusing escaped characters would cost a client that escapes all non-ASCII text a whole turn for
+one emoji variation selector that would only become a space if sent raw. `radio-panels` is unchanged.
+
 ## 2026-12-07: D35. Radio's screen is a Vue package in `ui/`, shipped as source
 
 Radio's screen is built once, as the Vue package `radio-ui` in `ui/`, and each app installs it with

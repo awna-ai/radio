@@ -452,7 +452,9 @@ id being `<seat name>.r<round>` of an earlier round's draft, and for a `text` on
 `ratings: {"<another seat's name>": <0 to 10>}`; and for either kind, optionally
 `objections: "<at most 600 characters>"`. Radio cleans the body as it cleans any post (controls and
 invisible characters become spaces) before it reads the block, so the block it counts is the one
-the room shows.
+the room shows. Each value the block decodes (`draft`, `objections`, each `items` entry) is cleaned
+the same way after it is read, so an escaped character the room strips is stripped too; an item
+left empty refuses the turn, and items left equal count once.
 Values are JSON. Only the last complete block counts. The last seat's turn steps the round,
 or `deliberation_step`, which steps it with the seats that have posted.
 The deliberation is `agreed` when, in that round, every seat but the holdouts (seats that
