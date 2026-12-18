@@ -10,4 +10,4 @@ description = "Radio's rooms store"
 
 [dependencies]
 rusqlite = { version = "=0.40.2", features = ["bundled", "hooks", "limits"] }
-libc = "=0.2.189"
+libc = "=0.2.191"
