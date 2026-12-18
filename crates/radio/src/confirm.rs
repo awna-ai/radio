@@ -1,0 +1,263 @@
+//! Radio's own confirmation of the person's steps: an alert it shows itself, outside the socket.
+use crate::log::{Field, Log};
+use radio_client::Member;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+/// One question Radio puts to the person on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub(crate) header: String,
+    pub(crate) message: String,
+}
+
+/// How the person answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Confirmed,
+    Cancelled,
+    TimedOut,
+    Failed,
+}
+
+impl Answer {
+    /// The answer's word in the log.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed_out",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Shows one alert and waits for its answer. Blocking; called only on the dialog thread.
+pub(crate) type Confirm = dyn Fn(&Ask) -> Answer + Send + Sync;
+
+/// The alert's timeout.
+pub(crate) const ALERT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// This computer's backend, or None where Radio cannot show an alert.
+pub(crate) fn system() -> Option<Arc<Confirm>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Arc::new(macos::display))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// A step the person asked for over the socket, waiting for their confirmation.
+pub(crate) struct Step {
+    pub(crate) held_id: String,
+    pub(crate) kind: StepKind,
+    pub(crate) ask: Ask,
+}
+
+/// What a confirmed step does, with what was asked at the time.
+pub(crate) enum StepKind {
+    Approve {
+        body: Option<String>,
+        leak_check: Option<String>,
+        as_member: Option<Member>,
+    },
+    Decline,
+}
+
+impl StepKind {
+    /// The op that asked for the step.
+    pub(crate) fn op(&self) -> &'static str {
+        match self {
+            Self::Approve { .. } => "outbox_approve",
+            Self::Decline => "outbox_decline",
+        }
+    }
+}
+
+/// The steps waiting for, or given, confirmation; in memory only, so dropped when Radio stops.
+#[derive(Default)]
+pub(crate) struct Queue {
+    /// True while a dialog thread runs.
+    pub(crate) showing: bool,
+    /// The held id of the step on screen.
+    pub(crate) on_screen: Option<String>,
+    pub(crate) waiting: VecDeque<Step>,
+    pub(crate) confirmed: VecDeque<Step>,
+}
+
+impl Queue {
+    /// True when a step for `held_id` waits or is on screen.
+    pub(crate) fn asked(&self, held_id: &str) -> bool {
+        self.on_screen.as_deref() == Some(held_id)
+            || self.waiting.iter().any(|step| step.held_id == held_id)
+    }
+}
+
+pub(crate) type Confirmations = Mutex<Queue>;
+
+pub(crate) fn lock(confirmations: &Confirmations) -> std::sync::MutexGuard<'_, Queue> {
+    confirmations.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The dialog thread: shows the waiting steps one at a time, oldest first, until none waits.
+pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log: &Log) {
+    // A backend that panics ends the thread; the next ask starts another.
+    struct Ended<'a>(&'a Confirmations);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                let mut queue = lock(self.0);
+                queue.showing = false;
+                queue.on_screen = None;
+            }
+        }
+    }
+    let _ended = Ended(confirmations);
+    loop {
+        let step = {
+            let mut queue = lock(confirmations);
+            let Some(step) = queue.waiting.pop_front() else {
+                queue.showing = false;
+                queue.on_screen = None;
+                return;
+            };
+            queue.on_screen = Some(step.held_id.clone());
+            step
+        };
+        let answer = confirm(&step.ask);
+        log.event(
+            "confirm",
+            answer.word(),
+            &[("op", Field::Text(step.kind.op()))],
+        );
+        let mut queue = lock(confirmations);
+        queue.on_screen = None;
+        if answer == Answer::Confirmed {
+            queue.confirmed.push_back(step);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{ALERT_TIMEOUT, Answer, Ask};
+    use std::{ffi::c_void, ptr};
+
+    // Signatures from the macOS SDK's CoreFoundation headers:
+    // CFString.h: CFStringRef CFStringCreateWithBytes(CFAllocatorRef alloc, const UInt8 *bytes,
+    //   CFIndex numBytes, CFStringEncoding encoding, Boolean isExternalRepresentation);
+    // CFBase.h: void CFRelease(CFTypeRef cf);
+    // CFUserNotification.h: SInt32 CFUserNotificationDisplayAlert(CFTimeInterval timeout,
+    //   CFOptionFlags flags, CFURLRef iconURL, CFURLRef soundURL, CFURLRef localizationURL,
+    //   CFStringRef alertHeader, CFStringRef alertMessage, CFStringRef defaultButtonTitle,
+    //   CFStringRef alternateButtonTitle, CFStringRef otherButtonTitle,
+    //   CFOptionFlags *responseFlags);
+    // CFOptionFlags is unsigned long and CFIndex signed long (CFBase.h), CFTimeInterval double
+    // (CFDate.h), CFStringEncoding UInt32 (CFString.h), SInt32 int and Boolean unsigned char
+    // (MacTypes.h).
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(
+            alloc: *const c_void,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+        fn CFUserNotificationDisplayAlert(
+            timeout: f64,
+            flags: usize,
+            icon_url: *const c_void,
+            sound_url: *const c_void,
+            localization_url: *const c_void,
+            alert_header: *const c_void,
+            alert_message: *const c_void,
+            default_button_title: *const c_void,
+            alternate_button_title: *const c_void,
+            other_button_title: *const c_void,
+            response_flags: *mut usize,
+        ) -> i32;
+    }
+
+    /// kCFStringEncodingUTF8 (CFString.h).
+    const UTF8: u32 = 0x0800_0100;
+    /// kCFUserNotificationCautionAlertLevel (CFUserNotification.h).
+    const CAUTION: usize = 2;
+    /// The response's button is one of the four response values; the bits above them carry
+    /// check boxes and pop-ups (CFUserNotification.h).
+    const BUTTON_MASK: usize = 0x3;
+    /// kCFUserNotificationDefaultResponse, AlternateResponse and CancelResponse
+    /// (CFUserNotification.h); measured on macOS, the timeout answers the cancel response.
+    const DEFAULT: usize = 0;
+    const ALTERNATE: usize = 1;
+    const CANCEL: usize = 3;
+
+    /// A CFString this module created, released when dropped.
+    struct CfString(*const c_void);
+
+    impl CfString {
+        fn new(text: &str) -> Option<Self> {
+            let length = isize::try_from(text.len()).ok()?;
+            // SAFETY: the pointer and length describe `text`'s live UTF-8 bytes, which
+            // CoreFoundation copies; a null allocator is the default allocator.
+            let string =
+                unsafe { CFStringCreateWithBytes(ptr::null(), text.as_ptr(), length, UTF8, 0) };
+            (!string.is_null()).then_some(Self(string))
+        }
+    }
+
+    impl Drop for CfString {
+        fn drop(&mut self) {
+            // SAFETY: the string was created non-null by CFStringCreateWithBytes, which this
+            // value owns, and it is released exactly once.
+            unsafe { CFRelease(self.0) }
+        }
+    }
+
+    /// Shows `ask` as a caution alert with Confirm and Cancel, and waits for the answer.
+    pub(super) fn display(ask: &Ask) -> Answer {
+        let strings = (
+            CfString::new(&ask.header),
+            CfString::new(&ask.message),
+            CfString::new("Confirm"),
+            CfString::new("Cancel"),
+        );
+        let (Some(header), Some(message), Some(confirm), Some(cancel)) = strings else {
+            return Answer::Failed;
+        };
+        let mut response: usize = 0;
+        // SAFETY: every string is a live CFString owned above; the null URLs and other button
+        // are allowed by CFUserNotification.h; `response` is writable for the call.
+        let code = unsafe {
+            CFUserNotificationDisplayAlert(
+                ALERT_TIMEOUT.as_secs_f64(),
+                CAUTION,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                header.0,
+                message.0,
+                confirm.0,
+                cancel.0,
+                ptr::null(),
+                &mut response,
+            )
+        };
+        if code != 0 {
+            return Answer::Failed;
+        }
+        match response & BUTTON_MASK {
+            DEFAULT => Answer::Confirmed,
+            ALTERNATE => Answer::Cancelled,
+            CANCEL => Answer::TimedOut,
+            _ => Answer::Failed,
+        }
+    }
+}

@@ -1,5 +1,13 @@
-use radio_client::{Member, REQUEST_MAX_BYTES, Request};
-use std::{fs::File, io::Read, path::PathBuf};
+use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::PathBuf,
+};
+
+/// Said on stderr when `radio outbox approve` or `decline` waits for the person's confirmation in
+/// Radio's own alert.
+pub const CONFIRMING: &str = "waiting for your confirmation on this computer";
 
 /// Where a post body or app section will be read after argument parsing.
 #[derive(Debug, PartialEq)]
@@ -655,6 +663,22 @@ impl Command {
         }
         Ok(self.request)
     }
+}
+
+/// Prints Radio's answer line unchanged on `stdout`, and [`CONFIRMING`] on `stderr` when the
+/// answer waits for the person's confirmation; only the answer line's write can fail.
+pub fn write_answer(
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    response: &Response,
+    line: &str,
+) -> io::Result<()> {
+    writeln!(stdout, "{line}")?;
+    stdout.flush()?;
+    if response.confirming == Some(true) {
+        let _ = writeln!(stderr, "{CONFIRMING}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

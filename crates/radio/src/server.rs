@@ -5,6 +5,7 @@ mod room_cache;
 mod room_home;
 mod room_outbox;
 mod room_push;
+use crate::confirm::{self, Ask, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 use radio_client::{
@@ -67,6 +68,13 @@ const NOT_BOUND_THERE: &str = "that member is not bound to that network";
 const TURN_AS_SEAT: &str = "a held turn is sent as its seat";
 const ROOM_AS_COMPUTER: &str = "a held room is opened by this computer";
 const NOT_A_NAME: &str = "not a name";
+const NO_CONFIRM: &str = "this computer cannot show Radio's confirmation";
+const ALREADY_ASKED: &str = "that held post already waits for confirmation";
+const TOO_MANY_ASKS: &str = "too many steps wait for confirmation";
+/// The most steps that wait for the person's confirmation behind the one on screen.
+const WAITING_MAX: usize = 16;
+/// The longest the server waits for a connection before it applies confirmed steps.
+const CONFIRM_POLL: Duration = Duration::from_millis(200);
 /// The longest author name the home's link takes in a member's post.
 const NAME_MAX_BYTES: usize = 64;
 const NOT_LINK_NAME: &str =
@@ -150,6 +158,9 @@ pub struct Server {
     log: Log,
     busy: Arc<Mutex<()>>,
     stopping: Arc<AtomicBool>,
+    /// The person's confirmation outside the socket, or None where Radio cannot ask for it.
+    confirm: Option<Arc<confirm::Confirm>>,
+    confirmations: Arc<confirm::Confirmations>,
 }
 
 /// The running build's hash, read once per process: the build cannot change while it runs.
@@ -187,6 +198,27 @@ impl Server {
     ) -> Self {
         self.relay_transport = transport;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_confirm(mut self, confirm: Option<Arc<confirm::Confirm>>) -> Self {
+        self.confirm = confirm;
+        self
+    }
+
+    /// Waits until no dialog thread runs, then applies every confirmed step, answering each
+    /// step's result in order.
+    #[cfg(test)]
+    pub(crate) fn settle_confirmations(&mut self) -> Vec<Result<Response, String>> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while confirm::lock(&self.confirmations).showing {
+            assert!(
+                Instant::now() < deadline,
+                "a confirmation alert is still showing"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.apply_confirmed()
     }
 
     #[cfg(test)]
@@ -302,6 +334,9 @@ impl Server {
             log: Log::none(),
             busy: Arc::new(Mutex::new(())),
             stopping: Arc::new(AtomicBool::new(false)),
+            // Tests never show a real alert: each picks its own backend with `with_confirm`.
+            confirm: if cfg!(test) { None } else { confirm::system() },
+            confirmations: Arc::default(),
         })
     }
 
@@ -755,9 +790,7 @@ impl Server {
         let room_write = existing_room_write.is_some()
             || matches!(
                 &request,
-                Request::CreateRoom { .. }
-                    | Request::DeliberationConvene { .. }
-                    | Request::OutboxApprove { .. }
+                Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
             );
         if let Some((room, true)) = existing_room_write
             && !matches!(
@@ -1642,12 +1675,36 @@ impl Server {
                 body,
                 leak_check,
                 as_member,
-            } => self.approve(&id, body, leak_check, as_member, now, &mut response)?,
-            Request::OutboxDecline { id } => {
-                if !self.store.remove_held(&id)? {
-                    return Err(radio_rooms::NO_SUCH_HELD.into());
+            } => {
+                // What can be checked with no change is checked now, as `approve` checks it.
+                if let Some(word) = &leak_check {
+                    leak_check_word(word)?;
                 }
-                response.declined = Some(true);
+                let held = self.store.held(&id)?.ok_or(radio_rooms::NO_SUCH_HELD)?;
+                if body.is_some() && leak_check.is_none() {
+                    return Err(EDIT_NEEDS_CHECK.into());
+                }
+                let ask = self.confirmation_ask(&held, Some((body.as_deref(), as_member.as_ref())));
+                self.ask_confirmation(Step {
+                    held_id: id,
+                    kind: StepKind::Approve {
+                        body,
+                        leak_check,
+                        as_member,
+                    },
+                    ask,
+                })?;
+                response.confirming = Some(true);
+            }
+            Request::OutboxDecline { id } => {
+                let held = self.store.held(&id)?.ok_or(radio_rooms::NO_SUCH_HELD)?;
+                let ask = self.confirmation_ask(&held, None);
+                self.ask_confirmation(Step {
+                    held_id: id,
+                    kind: StepKind::Decline,
+                    ask,
+                })?;
+                response.confirming = Some(true);
             }
             Request::StatusClear {
                 room,
@@ -3089,6 +3146,145 @@ impl Server {
         Record::convene(&terms.kind, terms.n, seats)?.time_boxed(terms.time_box.as_deref(), now)
     }
 
+    /// The alert for approving (with the edited body and `as` asked for) or declining `held`.
+    fn confirmation_ask(
+        &mut self,
+        held: &radio_rooms::Held,
+        approve: Option<(Option<&str>, Option<&Member>)>,
+    ) -> Ask {
+        // The name is shown only when it reads cleanly; the id alone never fails the ask.
+        let name = self
+            .fleet_db()
+            .ok()
+            .and_then(|db| db.network(&held.network).ok())
+            .map(|row| row.name)
+            .filter(|name| radio_link::wire::member_name(name));
+        let mut lines = vec![
+            match name {
+                Some(name) => format!("Network: {} ({name})", held.network),
+                None => format!("Network: {}", held.network),
+            },
+            format!("Room: {}", held.room),
+            format!(
+                "Kind: {}",
+                match held.kind {
+                    HeldKind::Post => "post",
+                    HeldKind::Status => "status line",
+                    HeldKind::Turn => "turn",
+                    HeldKind::Room => "room",
+                    HeldKind::Convene => "deliberation",
+                }
+            ),
+            format!("From: {} {}", held.author.kind, held.author.name),
+        ];
+        let mut text = held.body.as_str();
+        let header = if let Some((body, as_member)) = approve {
+            // A turn is sent as its own seat, whatever `as` asks (`approve` refuses one).
+            lines.push(match (held.kind, as_member) {
+                (HeldKind::Turn, _) => {
+                    format!("Sent as: {} {}", held.author.kind, held.author.name)
+                }
+                // `as` is the request's own text, checked only when applied: shown on one line.
+                (_, Some(member)) => match radio_rooms::clean_author(&author(member.clone())) {
+                    Ok(member) => format!("Sent as: {} {}", member.kind, member.name),
+                    Err(_) => format!("Sent as: {} {}", member.kind, member.name)
+                        .replace(char::is_control, " "),
+                },
+                (_, None) => "Sent as: you".into(),
+            });
+            text = body.unwrap_or(text);
+            "Approve a held post?"
+        } else {
+            "Decline a held post?"
+        };
+        lines.push(String::new());
+        lines.push(text.into());
+        Ask {
+            header: header.into(),
+            message: lines.join("\n"),
+        }
+    }
+
+    /// Puts `step` behind the alert on screen, starting the dialog thread when none runs.
+    fn ask_confirmation(&self, step: Step) -> Result<(), String> {
+        let backend = self.confirm.clone().ok_or(NO_CONFIRM)?;
+        let mut queue = confirm::lock(&self.confirmations);
+        if queue.asked(&step.held_id) {
+            return Err(ALREADY_ASKED.into());
+        }
+        if queue.waiting.len() >= WAITING_MAX {
+            return Err(TOO_MANY_ASKS.into());
+        }
+        queue.waiting.push_back(step);
+        if !queue.showing {
+            let confirmations = Arc::clone(&self.confirmations);
+            let log = self.log.clone();
+            let spawned = std::thread::Builder::new()
+                .spawn(move || confirm::show_waiting(&confirmations, &*backend, &log));
+            if spawned.is_err() {
+                queue.waiting.pop_back();
+                return Err(NO_CONFIRM.into());
+            }
+            queue.showing = true;
+        }
+        Ok(())
+    }
+
+    /// Applies every step the person confirmed, on the server thread, oldest first.
+    fn apply_confirmed(&mut self) -> Vec<Result<Response, String>> {
+        let steps: Vec<Step> = confirm::lock(&self.confirmations)
+            .confirmed
+            .drain(..)
+            .collect();
+        steps
+            .into_iter()
+            .map(|step| {
+                let op = step.kind.op();
+                let result = self.apply_step(step);
+                match &result {
+                    Ok(_) => self
+                        .log
+                        .event("confirm", "applied", &[("op", Field::Text(op))]),
+                    Err(error) => self.log.event(
+                        "confirm",
+                        "refused",
+                        &[("op", Field::Text(op)), ("error", Field::Text(error))],
+                    ),
+                }
+                result
+            })
+            .collect()
+    }
+
+    /// Takes one confirmed step as its op took it before minor 41, checked again now.
+    fn apply_step(&mut self, step: Step) -> Result<Response, String> {
+        let mut response = success();
+        match step.kind {
+            StepKind::Approve {
+                body,
+                leak_check,
+                as_member,
+            } => {
+                self.approve(
+                    &step.held_id,
+                    body,
+                    leak_check,
+                    as_member,
+                    now()?,
+                    &mut response,
+                )?;
+                self.wake_rooms();
+            }
+            StepKind::Decline => {
+                if !self.store.remove_held(&step.held_id)? {
+                    return Err(radio_rooms::NO_SUCH_HELD.into());
+                }
+                response.declined = Some(true);
+            }
+        }
+        Ok(response)
+    }
+
     /// Opens a held room, or convenes a held deliberation, as this computer, at approval time.
     fn approve_room(
         &mut self,
@@ -3258,18 +3454,30 @@ impl Server {
     pub fn serve(mut self) {
         let pusher = self.start_relay_pusher();
         while !self.stopping.load(Ordering::SeqCst) {
-            let incoming = self.listener.incoming().next();
+            // Never wait in accept longer than the poll, so confirmed steps apply without a request.
+            let readable = readable(&self.listener, CONFIRM_POLL);
+            let busy = self.busy();
+            let guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
+            if !self.stopping.load(Ordering::SeqCst) {
+                self.apply_confirmed();
+            }
+            let incoming = if readable {
+                self.listener.incoming().next()
+            } else {
+                None
+            };
             match incoming {
                 Some(Ok(stream)) => {
                     if self.stopping.load(Ordering::SeqCst) {
                         drop(stream);
                         break;
                     }
-                    let busy = self.busy();
-                    let _guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
                     self.serve_one(stream);
                 }
-                Some(Err(_)) => std::thread::sleep(ACCEPT_BACKOFF),
+                Some(Err(_)) => {
+                    drop(guard);
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                }
                 None => {}
             }
         }
@@ -3630,6 +3838,28 @@ fn scope_rank(scope: &str) -> u8 {
         "local" | "personal" => 3,
         "internal" => 2,
         _ => 1,
+    }
+}
+
+/// Waits up to `timeout` for a connection on `listener`; true when accept will not wait.
+fn readable(listener: &UnixListener, timeout: Duration) -> bool {
+    let mut fd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    loop {
+        // SAFETY: `fd` is one initialized pollfd, writable for the call, and the count is 1.
+        let ready = unsafe { libc::poll(&mut fd, 1, millis) };
+        if ready >= 0 {
+            // An error or hang-up is readable too, so accept reports it and backs off.
+            return ready > 0;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            std::thread::sleep(ACCEPT_BACKOFF);
+            return false;
+        }
     }
 }
 

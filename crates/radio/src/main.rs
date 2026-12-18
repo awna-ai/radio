@@ -183,10 +183,13 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
         let (response, line) =
             radio_client::request_line(&radio_client::socket_path(&home), &request)
                 .map_err(|phrase| (1, format!("radio: {phrase}")))?;
-        let mut stdout = io::stdout().lock();
-        if writeln!(stdout, "{line}")
-            .and_then(|()| stdout.flush())
-            .is_err()
+        if radio::cli::write_answer(
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+            &response,
+            &line,
+        )
+        .is_err()
         {
             std::process::exit(1);
         }

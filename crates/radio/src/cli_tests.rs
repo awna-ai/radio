@@ -1,4 +1,4 @@
-use super::{BodySource, Command, parse};
+use super::{BodySource, CONFIRMING, Command, parse, write_answer};
 use radio_client::{Member, REQUEST_MAX_BYTES, Request};
 use std::{
     fs,
@@ -763,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 40);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 41);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -2049,6 +2049,27 @@ fn outbox_commands_list_approve_and_decline_held_writes() {
     ] {
         assert!(parse(&args(bad)).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn a_step_waiting_for_confirmation_says_so_on_stderr() {
+    let line = r#"{"ok":true,"confirming":true}"#;
+    let response: radio_client::Response = serde_json::from_str(line).unwrap();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    write_answer(&mut stdout, &mut stderr, &response, line).unwrap();
+    assert_eq!(String::from_utf8(stdout).unwrap(), format!("{line}\n"));
+    assert_eq!(
+        String::from_utf8(stderr).unwrap(),
+        "waiting for your confirmation on this computer\n"
+    );
+    assert_eq!(CONFIRMING, "waiting for your confirmation on this computer");
+    // Any other answer, a decline's before minor 41 included, prints only its line.
+    let line = r#"{"ok":true,"declined":true}"#;
+    let response: radio_client::Response = serde_json::from_str(line).unwrap();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    write_answer(&mut stdout, &mut stderr, &response, line).unwrap();
+    assert_eq!(String::from_utf8(stdout).unwrap(), format!("{line}\n"));
+    assert!(stderr.is_empty());
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::confirm::Answer;
 use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response, request, socket_path};
 use radio_rooms::{Author, RoomStore};
 use std::net::SocketAddr;
@@ -559,7 +560,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":40},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":41},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5306,6 +5307,8 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         log: Log::none(),
         busy: Arc::new(Mutex::new(())),
         stopping: Arc::new(AtomicBool::new(false)),
+        confirm: None,
+        confirmations: Arc::default(),
     }
 }
 
@@ -13203,7 +13206,8 @@ fn a_bound_member_queues_nothing_for_a_cached_room_of_another_network() {
 fn held_fixture() -> (Fixture, Server, String, String) {
     use radio_link::fleet_db::Scope;
     let fixture = Fixture::new();
-    let mut server = room_network_server(&fixture);
+    let mut server =
+        room_network_server(&fixture).with_confirm(Some(answering(Answer::Confirmed).0));
     let (outside, inside) = ("ab".repeat(32), "cd".repeat(32));
     for (id, name, scope) in [
         (&outside, "orchard", Scope::External),
@@ -13443,14 +13447,14 @@ fn approving_a_held_write_sends_it_once_and_declining_drops_it() {
     let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
     let first = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
     let approve = |id: &str| serde_json::json!({"v":1,"op":"outbox_approve","id":id});
-    let sent = server.dispatch(approve(&first)).unwrap();
+    let sent = confirmed(&mut server, approve(&first)).unwrap();
     let posted = messages(&server, "cedar");
     assert_eq!(posted.len(), 1);
     assert_eq!(sent.seq, Some(posted[0].seq));
     assert_eq!(posted[0].author.kind, "human");
     assert_eq!(posted[0].body, "hello");
     assert_eq!(
-        server.dispatch(approve(&first)).unwrap_err(),
+        confirmed(&mut server, approve(&first)).unwrap_err(),
         "no such held post"
     );
     assert_eq!(messages(&server, "cedar").len(), 1);
@@ -13459,19 +13463,19 @@ fn approving_a_held_write_sends_it_once_and_declining_drops_it() {
     let mut edited = approve(&second);
     edited["body"] = serde_json::json!("hello, edited");
     assert_eq!(
-        server.dispatch(edited.clone()).unwrap_err(),
+        confirmed(&mut server, edited.clone()).unwrap_err(),
         "an edited post needs its leak check again"
     );
     let mut unbound = approve(&second);
     unbound["as"] = wren.clone();
     assert_eq!(
-        server.dispatch(unbound).unwrap_err(),
+        confirmed(&mut server, unbound).unwrap_err(),
         "that member is not bound to that network"
     );
     assert_eq!(messages(&server, "cedar").len(), 1);
     edited["leak_check"] = serde_json::json!("passed");
     edited["as"] = juniper.clone();
-    server.dispatch(edited).unwrap();
+    confirmed(&mut server, edited).unwrap();
     let posted = messages(&server, "cedar");
     assert_eq!(posted.len(), 2);
     assert_eq!(posted[1].author.name, "juniper");
@@ -13482,24 +13486,28 @@ fn approving_a_held_write_sends_it_once_and_declining_drops_it() {
             .dispatch(held_write("status_set", "cedar", &wren))
             .unwrap(),
     );
-    server.dispatch(approve(&third)).unwrap();
+    confirmed(&mut server, approve(&third)).unwrap();
     let lines = server.store.status("cedar", 0.0).unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].set_by.kind, "human");
     // Declining drops it for good.
     let fourth = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
-    let declined = server
-        .dispatch(serde_json::json!({"v":1,"op":"outbox_decline","id":fourth}))
-        .unwrap();
+    let declined = confirmed(
+        &mut server,
+        serde_json::json!({"v":1,"op":"outbox_decline","id":fourth}),
+    )
+    .unwrap();
     assert_eq!(declined.declined, Some(true));
     assert_eq!(
-        server.dispatch(approve(&fourth)).unwrap_err(),
+        confirmed(&mut server, approve(&fourth)).unwrap_err(),
         "no such held post"
     );
     assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"outbox_decline","id":fourth}))
-            .unwrap_err(),
+        confirmed(
+            &mut server,
+            serde_json::json!({"v":1,"op":"outbox_decline","id":fourth})
+        )
+        .unwrap_err(),
         "no such held post"
     );
     // The two posts and the status line's logged set.
@@ -13514,9 +13522,11 @@ fn an_approval_after_leaving_the_network_sends_nothing_and_keeps_the_row() {
     let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
     server.fleet_db().unwrap().leave_network(&outside).unwrap();
     assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
-            .unwrap_err(),
+        confirmed(
+            &mut server,
+            serde_json::json!({"v":1,"op":"outbox_approve","id":id})
+        )
+        .unwrap_err(),
         "that network was left"
     );
     assert!(messages(&server, "cedar").is_empty());
@@ -13539,11 +13549,11 @@ fn a_held_turn_is_sent_with_its_round_at_approval() {
     let mut approve = serde_json::json!({"v":1,"op":"outbox_approve","id":id,"as":sam});
     // A turn is its seat's: the person approves it, and it is sent as that seat.
     assert_eq!(
-        server.dispatch(approve.clone()).unwrap_err(),
+        confirmed(&mut server, approve.clone()).unwrap_err(),
         "a held turn is sent as its seat"
     );
     approve.as_object_mut().unwrap().remove("as");
-    let sent = server.dispatch(approve).unwrap();
+    let sent = confirmed(&mut server, approve).unwrap();
     assert!(sent.seq.is_some());
     let posted = messages(&server, "panel");
     assert_eq!(posted.len(), 1);
@@ -13612,9 +13622,11 @@ fn a_held_post_into_a_cached_room_is_queued_at_approval() {
             .unwrap(),
     );
     assert!(server.store.outbox("garden").unwrap().is_empty());
-    let sent = server
-        .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
-        .unwrap();
+    let sent = confirmed(
+        &mut server,
+        serde_json::json!({"v":1,"op":"outbox_approve","id":id}),
+    )
+    .unwrap();
     assert_eq!(sent.queued, Some(true));
     let queued = server.store.outbox("garden").unwrap();
     assert_eq!(queued.len(), 1);
@@ -13644,9 +13656,11 @@ fn a_held_turn_whose_seat_was_bound_elsewhere_since_is_refused_at_approval() {
         )
         .unwrap();
     assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
-            .unwrap_err(),
+        confirmed(
+            &mut server,
+            serde_json::json!({"v":1,"op":"outbox_approve","id":id})
+        )
+        .unwrap_err(),
         "the member is bound to another network"
     );
     assert!(messages(&server, "panel").is_empty());
@@ -13656,9 +13670,11 @@ fn a_held_turn_whose_seat_was_bound_elsewhere_since_is_refused_at_approval() {
         .dispatch(serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.2","members":[]}))
         .unwrap();
     assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id}))
-            .unwrap_err(),
+        confirmed(
+            &mut server,
+            serde_json::json!({"v":1,"op":"outbox_approve","id":id})
+        )
+        .unwrap_err(),
         "not a member"
     );
     assert_eq!(held_list(&mut server).len(), 1);
@@ -13710,8 +13726,7 @@ fn an_approval_into_a_cached_room_refuses_a_name_its_home_would_refuse() {
             .unwrap(),
     );
     assert_eq!(
-        server
-            .dispatch(serde_json::json!({"v":1,"op":"outbox_approve","id":id,"as":{"kind":"helper","name":long}}))
+        confirmed(&mut server, serde_json::json!({"v":1,"op":"outbox_approve","id":id,"as":{"kind":"helper","name":long}}))
             .unwrap_err(),
         "not a name"
     );
@@ -13878,18 +13893,18 @@ fn approving_a_held_room_opens_it_once_and_declining_drops_it() {
     let mut chosen = approve(&room);
     chosen["as"] = serde_json::json!({"kind":"helper","name":"juniper"});
     assert_eq!(
-        server.dispatch(chosen).unwrap_err(),
+        confirmed(&mut server, chosen).unwrap_err(),
         "a held room is opened by this computer"
     );
     let mut edited = approve(&room);
     edited["body"] = serde_json::json!("Front porch");
     assert_eq!(
-        server.dispatch(edited.clone()).unwrap_err(),
+        confirmed(&mut server, edited.clone()).unwrap_err(),
         "an edited post needs its leak check again"
     );
     assert_eq!(server.store.room("porch").unwrap(), None);
     edited["leak_check"] = serde_json::json!("passed");
-    let opened = server.dispatch(edited).unwrap();
+    let opened = confirmed(&mut server, edited).unwrap();
     assert_eq!(opened.seq, None);
     let row = server.store.room("porch").unwrap().unwrap();
     assert_eq!(row.title, "Front porch");
@@ -13897,7 +13912,7 @@ fn approving_a_held_room_opens_it_once_and_declining_drops_it() {
     assert_eq!(row.network, outside);
     assert_eq!(server.store.deliberation("porch").unwrap(), None);
     assert_eq!(
-        server.dispatch(approve(&room)).unwrap_err(),
+        confirmed(&mut server, approve(&room)).unwrap_err(),
         "no such held post"
     );
     // A held deliberation is convened at approval, its time box counted from then.
@@ -13907,7 +13922,7 @@ fn approving_a_held_room_opens_it_once_and_declining_drops_it() {
             .unwrap(),
     );
     let before = now().unwrap();
-    server.dispatch(approve(&convene)).unwrap();
+    confirmed(&mut server, approve(&convene)).unwrap();
     assert_eq!(
         server.store.room("stoop").unwrap().unwrap().title,
         "Which way?"
@@ -13938,11 +13953,13 @@ fn approving_a_held_room_opens_it_once_and_declining_drops_it() {
             .dispatch(held_room("shed", &outside, Some(&wren)))
             .unwrap(),
     );
-    server
-        .dispatch(serde_json::json!({"v":1,"op":"outbox_decline","id":dropped}))
-        .unwrap();
+    confirmed(
+        &mut server,
+        serde_json::json!({"v":1,"op":"outbox_decline","id":dropped}),
+    )
+    .unwrap();
     assert_eq!(
-        server.dispatch(approve(&dropped)).unwrap_err(),
+        confirmed(&mut server, approve(&dropped)).unwrap_err(),
         "no such held post"
     );
     assert_eq!(server.store.room("shed").unwrap(), None);
@@ -13967,7 +13984,7 @@ fn a_refused_room_approval_opens_nothing_and_keeps_the_row() {
     // The id was taken since.
     server.dispatch(held_room("porch", &outside, None)).unwrap();
     assert_eq!(
-        server.dispatch(approve(&taken)).unwrap_err(),
+        confirmed(&mut server, approve(&taken)).unwrap_err(),
         "the room already exists"
     );
     // A seat unregistered since is refused at approval.
@@ -13979,7 +13996,7 @@ fn a_refused_room_approval_opens_nothing_and_keeps_the_row() {
         )
         .unwrap();
     assert_eq!(
-        server.dispatch(approve(&convene)).unwrap_err(),
+        confirmed(&mut server, approve(&convene)).unwrap_err(),
         "not a member"
     );
     assert_eq!(server.store.room("stoop").unwrap(), None);
@@ -13993,7 +14010,7 @@ fn a_refused_room_approval_opens_nothing_and_keeps_the_row() {
         )
         .unwrap();
     assert_eq!(
-        server.dispatch(approve(&convene)).unwrap_err(),
+        confirmed(&mut server, approve(&convene)).unwrap_err(),
         "that network was left"
     );
     assert_eq!(server.store.room("stoop").unwrap(), None);
@@ -14196,8 +14213,25 @@ fn socket_held_turn_counts_in_the_round_open_at_release() {
     let (fixture, mut server, outside, _) = held_fixture();
     fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
     server.listener = UnixListener::bind(fixture.socket()).unwrap();
-    let worker = start(server, 6);
-    counted_held_turn_view(&outside, |value| call(&fixture.socket(), value));
+    // The approval answers `confirming`; its confirmed result is applied after that request.
+    let (settled_tx, settled) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        for _ in 0..6 {
+            let (stream, _) = server.listener.accept().unwrap();
+            server.serve_one(stream);
+            for result in server.settle_confirmations() {
+                settled_tx.send(result).unwrap();
+            }
+        }
+    });
+    counted_held_turn_view(&outside, |value| {
+        let answer = call(&fixture.socket(), value);
+        if answer["confirming"] != true {
+            return answer;
+        }
+        let result = settled.recv_timeout(Duration::from_secs(5)).unwrap();
+        serde_json::to_value(result.unwrap()).unwrap()
+    });
     worker.join().unwrap();
 }
 
@@ -14212,7 +14246,12 @@ fn dispatch_turn_views_list_only_counted_message_seqs() {
 fn dispatch_held_turn_counts_in_the_round_open_at_release() {
     let (_fixture, mut server, outside, _) = held_fixture();
     counted_held_turn_view(&outside, |value| {
-        serde_json::to_value(server.dispatch(value).unwrap()).unwrap()
+        let answer = if value["op"] == "outbox_approve" {
+            confirmed(&mut server, value)
+        } else {
+            server.dispatch(value)
+        };
+        serde_json::to_value(answer.unwrap()).unwrap()
     });
 }
 
@@ -14485,4 +14524,306 @@ fn network_links_get_the_room_store_except_on_a_shared_computer() {
         .set_shared_computer(true)
         .unwrap();
     assert_eq!(server.network_sync().unwrap().rooms, None);
+}
+
+/// A confirmation backend that answers `answer` and records each alert it was asked to show.
+fn answering(answer: Answer) -> (Arc<confirm::Confirm>, Arc<Mutex<Vec<Ask>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let confirm: Arc<confirm::Confirm> = Arc::new(move |ask: &Ask| {
+        seen.lock().unwrap().push(ask.clone());
+        answer
+    });
+    (confirm, asked)
+}
+
+/// A backend that keeps each alert open until the test drops `release`, then answers Cancelled.
+/// `shown` receives one message per alert put on screen.
+fn holding() -> (
+    Arc<confirm::Confirm>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (shown_tx, shown) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let confirm: Arc<confirm::Confirm> = Arc::new(move |_: &Ask| {
+        let _ = shown_tx.send(());
+        let _ = released.lock().unwrap().recv();
+        Answer::Cancelled
+    });
+    (confirm, shown, release)
+}
+
+/// Asks for an approval or decline, checks that it waits for confirmation, then applies it as
+/// the person confirmed it and answers the applied step's result.
+fn confirmed(server: &mut Server, request: serde_json::Value) -> Result<Response, String> {
+    let asked = server.dispatch(request)?;
+    assert_eq!(asked.confirming, Some(true), "{asked:?}");
+    assert_eq!((asked.seq, asked.declined), (None, None));
+    let mut settled = server.settle_confirmations();
+    assert_eq!(settled.len(), 1);
+    settled.pop().unwrap()
+}
+
+fn approve_request(id: &str) -> serde_json::Value {
+    serde_json::json!({"v":1,"op":"outbox_approve","id":id})
+}
+
+fn decline_request(id: &str) -> serde_json::Value {
+    serde_json::json!({"v":1,"op":"outbox_decline","id":id})
+}
+
+#[test]
+fn an_approval_over_the_socket_changes_nothing_until_confirmed() {
+    let (_fixture, mut server, _, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    let asked = server.dispatch(approve_request(&id)).unwrap();
+    assert_eq!(asked.confirming, Some(true));
+    assert_eq!(
+        serde_json::to_value(&asked).unwrap(),
+        serde_json::json!({"ok":true,"confirming":true})
+    );
+    assert_eq!(held_list(&mut server).len(), 1);
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn a_decline_over_the_socket_changes_nothing_until_confirmed() {
+    let (_fixture, mut server, _, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    let asked = server.dispatch(decline_request(&id)).unwrap();
+    assert_eq!(
+        serde_json::to_value(&asked).unwrap(),
+        serde_json::json!({"ok":true,"confirming":true})
+    );
+    assert_eq!(held_list(&mut server).len(), 1);
+    let settled = server.settle_confirmations();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].as_ref().unwrap().declined, Some(true));
+    assert!(held_list(&mut server).is_empty());
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn a_confirmed_approval_applies_the_asked_step_once() {
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, asked) = answering(Answer::Confirmed);
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    let other = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    server.dispatch(approve_request(&id)).unwrap();
+    assert!(messages(&server, "cedar").is_empty());
+    let settled = server.settle_confirmations();
+    assert_eq!(settled.len(), 1);
+    let posted = messages(&server, "cedar");
+    assert_eq!(posted.len(), 1);
+    assert_eq!(settled[0].as_ref().unwrap().seq, Some(posted[0].seq));
+    assert_eq!(posted[0].body, "hello");
+    assert!(server.settle_confirmations().is_empty());
+    assert_eq!(messages(&server, "cedar").len(), 1);
+    let listed = held_list(&mut server);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], other);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_cancelled_timed_out_or_failed_alert_keeps_the_row_held() {
+    for answer in [Answer::Cancelled, Answer::TimedOut, Answer::Failed] {
+        let (_fixture, server, _, _) = held_fixture();
+        let (confirm, asked) = answering(answer);
+        let mut server = server.with_confirm(Some(confirm));
+        let wren = serde_json::json!({"kind":"helper","name":"wren"});
+        let approved = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+        let declined = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+        server.dispatch(approve_request(&approved)).unwrap();
+        server.dispatch(decline_request(&declined)).unwrap();
+        assert!(server.settle_confirmations().is_empty(), "{answer:?}");
+        assert_eq!(asked.lock().unwrap().len(), 2, "{answer:?}");
+        assert_eq!(held_list(&mut server).len(), 2, "{answer:?}");
+        assert!(messages(&server, "cedar").is_empty(), "{answer:?}");
+    }
+}
+
+#[test]
+fn with_no_alert_both_steps_are_refused_and_nothing_changes() {
+    let (_fixture, server, _, _) = held_fixture();
+    let mut server = server.with_confirm(None);
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    for request in [approve_request(&id), decline_request(&id)] {
+        assert_eq!(server.dispatch(request).unwrap_err(), NO_CONFIRM);
+    }
+    assert_eq!(NO_CONFIRM, "this computer cannot show Radio's confirmation");
+    // What can be checked with no change is still checked first.
+    assert_eq!(
+        server
+            .dispatch(approve_request(&"0".repeat(32)))
+            .unwrap_err(),
+        "no such held post"
+    );
+    assert!(server.settle_confirmations().is_empty());
+    assert_eq!(held_list(&mut server).len(), 1);
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn a_second_ask_for_a_waiting_held_post_is_refused() {
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, shown, release) = holding();
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let on_screen = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    let waiting = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    server.dispatch(approve_request(&on_screen)).unwrap();
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    server.dispatch(decline_request(&waiting)).unwrap();
+    for id in [&on_screen, &waiting] {
+        for request in [approve_request(id), decline_request(id)] {
+            assert_eq!(server.dispatch(request).unwrap_err(), ALREADY_ASKED);
+        }
+    }
+    assert_eq!(
+        ALREADY_ASKED,
+        "that held post already waits for confirmation"
+    );
+    drop(release);
+    assert!(server.settle_confirmations().is_empty());
+    assert_eq!(held_list(&mut server).len(), 2);
+}
+
+#[test]
+fn at_most_sixteen_steps_wait_for_confirmation() {
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, shown, release) = holding();
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..WAITING_MAX + 2)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    server.dispatch(approve_request(&ids[0])).unwrap();
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    for id in &ids[1..=WAITING_MAX] {
+        assert_eq!(
+            server.dispatch(approve_request(id)).unwrap().confirming,
+            Some(true)
+        );
+    }
+    assert_eq!(
+        server
+            .dispatch(decline_request(&ids[WAITING_MAX + 1]))
+            .unwrap_err(),
+        TOO_MANY_ASKS
+    );
+    assert_eq!(
+        (WAITING_MAX, TOO_MANY_ASKS),
+        (16, "too many steps wait for confirmation")
+    );
+    drop(release);
+    assert!(server.settle_confirmations().is_empty());
+    assert_eq!(held_list(&mut server).len(), WAITING_MAX + 2);
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn the_alert_shows_the_edited_text_its_network_and_room() {
+    let (_fixture, server, outside, _) = held_fixture();
+    let (confirm, asked) = answering(Answer::Cancelled);
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    let edited = "Plant the cedar\n  beside the gate, <b>not</b> the fence";
+    let mut approve = approve_request(&id);
+    approve["body"] = serde_json::json!(edited);
+    approve["leak_check"] = serde_json::json!("passed");
+    approve["as"] = serde_json::json!({"kind":"helper","name":"juniper"});
+    server.dispatch(approve).unwrap();
+    server.settle_confirmations();
+    server.dispatch(decline_request(&id)).unwrap();
+    server.settle_confirmations();
+    // An `as` that would break the alert's lines is shown on one line (and refused if confirmed).
+    let mut forged = approve_request(&id);
+    forged["as"] = serde_json::json!({"kind":"helper","name":"juniper\n\nForged text"});
+    server.dispatch(forged).unwrap();
+    server.settle_confirmations();
+    let asked = asked.lock().unwrap();
+    assert_eq!(
+        asked[2].message,
+        format!(
+            "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
+             Sent as: helper juniper  Forged text\n\nhello"
+        )
+    );
+    assert_eq!(
+        asked[..2],
+        [
+            Ask {
+                header: "Approve a held post?".into(),
+                message: format!(
+                    "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\
+                     Sent as: helper juniper\n\n{edited}"
+                ),
+            },
+            Ask {
+                header: "Decline a held post?".into(),
+                message: format!(
+                    "Network: {outside} (orchard)\nRoom: cedar\nKind: post\nFrom: helper wren\n\nhello"
+                ),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_confirmed_approval_no_longer_allowed_changes_nothing() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    server.dispatch(approve_request(&id)).unwrap();
+    server.fleet_db().unwrap().leave_network(&outside).unwrap();
+    let settled = server.settle_confirmations();
+    assert_eq!(settled, [Err("that network was left".to_owned())]);
+    assert!(messages(&server, "cedar").is_empty());
+    assert_eq!(held_list(&mut server).len(), 1);
+}
+
+#[test]
+fn the_serve_loop_applies_a_confirmed_step_without_another_request() {
+    let (fixture, server, _, _) = held_fixture();
+    let log_path = fixture.0.join("radio.log");
+    let mut server = server.with_log(Log::open(&log_path).unwrap());
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+    fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
+    server.listener = UnixListener::bind(fixture.socket()).unwrap();
+    let stopping = server.stopping();
+    let serving = thread::spawn(move || server.serve());
+    let asked = call(&fixture.socket(), approve_request(&id));
+    assert_eq!(asked, serde_json::json!({"ok":true,"confirming":true}));
+    // The store is read directly, so no further request reaches the socket meanwhile.
+    let reader = fixture.reader();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !reader.held_list(None).unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the confirmed step was not applied"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(reader.since("cedar", 0, 10).unwrap().len(), 1);
+    let listed = call(
+        &fixture.socket(),
+        serde_json::json!({"v":1,"op":"outbox_list"}),
+    );
+    assert_eq!(listed["held_posts"], serde_json::json!([]));
+    stopping.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    let log = fs::read_to_string(&log_path).unwrap();
+    assert!(log.contains("confirmed"), "{log}");
+    assert!(log.contains("applied"), "{log}");
+    assert!(!log.contains("hello"), "{log}");
 }

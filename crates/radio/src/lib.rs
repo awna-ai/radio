@@ -1,4 +1,5 @@
 pub mod cli;
+mod confirm;
 mod deliberation;
 pub mod handler;
 pub mod install;
