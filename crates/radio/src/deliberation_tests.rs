@@ -185,7 +185,7 @@ fn an_escaped_hidden_character_in_a_text_turn_never_reaches_the_record() {
 }
 
 #[test]
-fn an_escaped_hidden_character_in_a_list_item_is_cleaned_and_items_stay_distinct() {
+fn an_escaped_hidden_character_in_a_list_item_is_cleaned_and_equal_items_count_once() {
     let mut record = Record::convene("list", Some(2), seats(&["sam", "ada"])).unwrap();
     let body = "```deliberation\nposition: propose\nitems: [\"oak\\u00ad\", \"oak\"]\n```";
     assert_eq!(record.turn(&seat("ada"), body), Ok(false));
