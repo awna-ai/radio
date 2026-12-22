@@ -1803,8 +1803,7 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
         }
         tx.commit().unwrap();
     }
-    // Not `enter`: it also waits for the two to be topic neighbors, which comes only
-    // after the topic has tried many of the 3,000 computers that have no address.
+    // Not `enter`: its shared wait is too short for a join this large.
     timeout(LARGE, join::join(&b.link, &b.key, &b.db, &code(&a), now()))
         .await
         .expect("the join timed out")
@@ -1824,8 +1823,7 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
         .unwrap();
     assert_eq!(removed, 5000);
     drop(conn);
-    // No `stop`: a link closes only behind the topic's pending dials, past the shared
-    // wait on a busy computer. This test's own runtime ends their tasks as it returns.
+    stop(&[&a, &b]).await;
 }
 
 /// Adds `n` accepted computers to a store, each with these addresses, and returns their keys.
