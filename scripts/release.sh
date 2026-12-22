@@ -157,6 +157,122 @@ fi
 # v0 writes a separator _ between the length and a name that starts with _.
 crate_names=$(awk '{ printf "%s%d%s%s", (NR > 1 ? "|" : ""), length($0), (substr($0, 1, 1) == "_" ? "_" : ""), $0 }' "$work/crates") || fail "$crate_failure"
 
+# Both targets share one graph. Follow normal edges even through workspace crates.
+notice_error=$(perl - "$work/metadata" "$work/THIRD-PARTY-NOTICES" 2> /dev/null <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use File::Spec;
+use Cwd qw(realpath);
+
+open my $input, "<:raw", $ARGV[0] or die;
+my $data = decode_json(do { local $/; <$input> });
+my %workspace = map { $_ => 1 } @{$data->{workspace_members}};
+my %packages = map { $_->{id} => $_ } @{$data->{packages}};
+my @roots = grep { $_->{name} eq "radio" && $workspace{$_->{id}} } @{$data->{packages}};
+@roots == 1 or die;
+ref $data->{resolve}{nodes} eq "ARRAY" or die;
+my %nodes = map { $_->{id} => $_ } @{$data->{resolve}{nodes}};
+my @pending = ($roots[0]{id});
+my (%seen, @linked);
+while (@pending) {
+    my $id = pop @pending;
+    next if $seen{$id}++;
+    my $package = $packages{$id} or die;
+    my $node = $nodes{$id} or die;
+    push @linked, $package unless $workspace{$id};
+    ref $node->{deps} eq "ARRAY" or die;
+    for my $dep (@{$node->{deps}}) {
+        ref $dep->{dep_kinds} eq "ARRAY" or die;
+        push @pending, $dep->{pkg} if grep { exists $_->{kind} && !defined $_->{kind} } @{$dep->{dep_kinds}};
+    }
+}
+
+sub candidates {
+    my ($dir) = @_;
+    opendir my $dh, $dir or die;
+    return map { "$dir/$_" } grep { /^(licen[cs]e|copying|notice|unlicense|copyright)/i } readdir $dh;
+}
+
+sub refuse {
+    print "$_[0]\n";
+    exit 0;
+}
+
+my $missing = 0;
+my @blocks;
+for my $pkg (sort {
+    $a->{name} cmp $b->{name} || $a->{version} cmp $b->{version} || $a->{id} cmp $b->{id}
+} @linked) {
+    my $heading = "$pkg->{name} $pkg->{version}";
+    my (undef, $folder) = File::Spec->splitpath($pkg->{manifest_path});
+    my $dir = realpath($folder) or die;
+    my $root = $dir;
+    while (!-f "$root/.cargo-ok") {
+        my $parent = realpath("$root/..") or die;
+        if ($parent eq $root) {
+            $root = $dir;
+            last;
+        }
+        $root = $parent;
+    }
+    my @paths = candidates($dir);
+    @paths = candidates($root) if !@paths && $root ne $dir;
+    push @paths, File::Spec->rel2abs($pkg->{license_file}, $dir) if defined $pkg->{license_file};
+    my (@files, %included);
+    for my $path (@paths) {
+        my $name = (File::Spec->splitpath($path))[2];
+        my $message = "the licence file $name of $heading";
+        my $error = "$message can't be read";
+        my $real = realpath($path) // refuse($error);
+        $real eq $root || index($real, "$root/") == 0 or refuse("$message leads outside its package");
+        next if -d $real || $included{$name}{$real}++;
+        -f $real && -s $real <= 262144 or refuse($error);
+        open my $fh, "<:raw", $real or refuse($error);
+        my $size = read $fh, my $bytes, 262145;
+        defined $size && $size <= 262144 && $size == -s $fh && $bytes !~ /\0/ or refuse($error);
+        push @files, [$name, $bytes];
+    }
+    @files = sort { $a->[0] cmp $b->[0] } @files;
+    ++$missing unless @files;
+    my $names = @files ? join(", ", map { $_->[0] } @files) : "none in the package";
+    my $license = $pkg->{license} // "not stated";
+    my $repository = $pkg->{repository} // "not stated";
+    my $block = "=" x 80 . "\n$heading\nLicence: $license\nSource: $pkg->{source}\nRepository: $repository\nFiles: ";
+    utf8::encode($block);
+    $block .= "$names\n" . "-" x 80 . "\n";
+    for my $file (@files) {
+        $block .= "--- $file->[0] ---\n$file->[1]";
+        $block .= "\n" unless $file->[1] =~ /\n\z/;
+    }
+    push @blocks, $block;
+}
+
+my $count = scalar @linked;
+open my $out, ">:raw", $ARGV[1] or die;
+print $out <<HEADER;
+Third-party notices for radio $roots[0]{version}
+
+The radio binary in this archive links the crates below. Each crate's licence and notice files follow its
+heading, as its package ships them. Radio's own licence is in LICENSE.
+
+$count crates; $missing of them ship no licence file, and their licence is the one their entry names.
+
+HEADER
+print $out @blocks;
+close $out or die;
+PERL
+) || fail 'could not write the third-party notices'
+[ -z "$notice_error" ] || fail "$notice_error"
+for path in "$HOME" "$work" "$root"; do
+    if grep -a -F -q -- "$path" "$work/THIRD-PARTY-NOTICES" > /dev/null 2>&1; then
+        fail 'the third-party notices hold a build path'
+    else
+        status=$?
+        [ "$status" -eq 1 ] || fail 'could not scan the third-party notices'
+    fi
+done
+
 # The short scan reads one partition of the binary. READ: the header and load commands; __TEXT __cstring, __const,
 # __ustring and __oslogstring; __DATA and __DATA_CONST __const, __data, __static_data and __thread_data; in __LINKEDIT the
 # symbol strings, the bind, weak-bind and lazy-bind streams and the chained fixups. __TEXT,__text is read on its own, in a
@@ -478,6 +594,8 @@ for i in 0 1; do
     chmod 755 "$work/stage/$folder/radio"
     cp "$work/src/LICENSE" "$work/stage/$folder/LICENSE"
     chmod 644 "$work/stage/$folder/LICENSE"
+    cp "$work/THIRD-PARTY-NOTICES" "$work/stage/$folder/THIRD-PARTY-NOTICES"
+    chmod 644 "$work/stage/$folder/THIRD-PARTY-NOTICES"
     if [ "$os" = Darwin ]; then
         tar_flags=(--uid 0 --gid 0 --uname root --gname wheel --no-mac-metadata --no-xattrs)
     else

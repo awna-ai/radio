@@ -71,17 +71,48 @@ elif [ "$1" = metadata ]; then
         empty) printf '{"packages":[]}\n'; exit 0 ;;
         noradio) printf '{"packages":[{"name":"other","targets":[{"kind":["lib"],"crate_types":["lib"],"name":"other"}]}]}\n'; exit 0 ;;
     esac
-    printf '{"packages":[{"name":"radio","targets":[{"kind":["bin"],"crate_types":["bin"],"name":"radio","src_path":"x"},{"kind":["test"],"crate_types":["bin"],"name":"zztest"}]}'
-    for crate in ${STUB_CRATES:-}; do
-        printf ',{"name":"%s","targets":[{"kind":["lib"],"crate_types":["lib"],"name":"%s"}]}' "$crate" "$crate"
-    done
-    for crate in ${STUB_CDYLIB_CRATES:-}; do
-        printf ',{"name":"%s","targets":[{"kind":["lib","cdylib"],"crate_types":["lib","cdylib"],"name":"%s"}]}' "$crate" "$crate"
-    done
-    for crate in ${STUB_CDYLIB_ONLY_CRATES:-}; do
-        printf ',{"name":"%s","targets":[{"kind":["cdylib"],"crate_types":["cdylib"],"name":"%s"}]}' "$crate" "$crate"
-    done
-    printf ']}\n'
+    printf '{"packages":[{"name":"radio","id":"radio 0.1.0","version":"0.1.0","source":null,"license":null,"repository":"https://example.invalid/radio","manifest_path":"%s/crates/radio/Cargo.toml","targets":[{"kind":["bin"],"crate_types":["bin"],"name":"radio","src_path":"x"},{"kind":["test"],"crate_types":["bin"],"name":"zztest"}]}' "$PWD"
+    deps=
+    nodes=
+    stub_crate() {
+        local name=$1 types=$2 kind=$3 dir="$STUB_ROOT/crates/$1"
+        mkdir -p "$dir"
+        : > "$dir/.cargo-ok"
+        case "$name" in
+            "${STUB_NOTICE_NOFILE:-}") ;;
+            "${STUB_NOTICE_ROOTFILE:-}")
+                printf '%s root licence\n' "$name" > "$dir/LICENSE"
+                dir="$dir/sub"
+                mkdir -p "$dir" ;;
+            "${STUB_NOTICE_LINK:-}")
+                printf 'outside secret\n' > "$STUB_ROOT/outside-secret"
+                ln -s "$STUB_ROOT/outside-secret" "$dir/LICENSE-MIT" ;;
+            "${STUB_NOTICE_INLINK:-}")
+                printf '%s linked licence\n' "$name" > "$dir/real-licence"
+                ln -s "../$name/real-licence" "$dir/LICENSE-MIT" ;;
+            *)
+                printf '%s test licence' "$name" > "$dir/LICENSE-MIT"
+                if [ -n "${STUB_NOTICE_PATH:-}" ]; then
+                    printf '%s' "$HOME" >> "$dir/LICENSE-MIT"
+                    unset STUB_NOTICE_PATH
+                fi ;;
+        esac
+        printf ',{"name":"%s","id":"%s 0.1.0","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","license":"MIT","repository":"https://example.invalid/%s","manifest_path":"%s/Cargo.toml","targets":[{"kind":[%s],"crate_types":[%s],"name":"%s"}]}' "$name" "$name" "$name" "$dir" "$types" "$types" "$name"
+        deps+="${deps:+,}"'{"pkg":"'"$name"' 0.1.0","dep_kinds":[{"kind":'"$kind"',"target":null}]}'
+        nodes+=',{"id":"'"$name"' 0.1.0","deps":[]}'
+    }
+    for crate in ${STUB_CRATES:-}; do stub_crate "$crate" '"lib"' null; done
+    for crate in ${STUB_CDYLIB_CRATES:-}; do stub_crate "$crate" '"lib","cdylib"' null; done
+    for crate in ${STUB_CDYLIB_ONLY_CRATES:-}; do stub_crate "$crate" '"cdylib"' null; done
+    if [ -n "${STUB_NOTICE_DEV:-}" ]; then
+        stub_crate devonly '"lib"' '"dev"'
+        stub_crate buildonly '"lib"' '"build"'
+    fi
+    printf '],"workspace_members":["radio 0.1.0"]'
+    if [ "${STUB_METADATA:-}" != noresolve ]; then
+        printf ',"resolve":{"nodes":[{"id":"radio 0.1.0","deps":[%s]}%s]}' "$deps" "$nodes"
+    fi
+    printf '}\n'
 else
     git rev-parse HEAD >> "$STUB_ROOT/calls/cargo-head"
     target='' dest=''
@@ -466,6 +497,8 @@ new_case() {
     unset STUB_GH_CORRUPT_ARCHIVE STUB_GH_DROP STUB_GH_EXTRA GH_REPO
     unset STUB_BINARY_TEXT STUB_BINARY_TAIL STUB_TARGETS STUB_LIPO_ARCH STUB_GH_EXISTS STUB_GH_CORRUPT STUB_STRIP_FAIL
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS STUB_BINARY_TRIE STUB_OTOOL STUB_METADATA STUB_CRATES
+    rm -rf "$tmp/crates"
+    unset STUB_NOTICE_DEV STUB_NOTICE_NOFILE STUB_NOTICE_ROOTFILE STUB_NOTICE_LINK STUB_NOTICE_INLINK STUB_NOTICE_PATH
     unset STUB_CDYLIB_CRATES STUB_CDYLIB_ONLY_CRATES STUB_BINARY_CODE STUB_REGION STUB_REGION_AFTER
     export RADIO_TERMS_FILE="$tmp/terms.txt"
     git init -q -b main "$repo" || exit 1
@@ -575,6 +608,38 @@ new_case 5
 export RADIO_TERMS_FILE="$tmp/absent.txt"
 refused 1 'release: no term list' v0.1.0
 
+check_notices() {
+    local folder=$1 missing=$2 crate file
+    shift 2
+    tar -xOzf "$out/$folder.tar.gz" "$folder/THIRD-PARTY-NOTICES" > "$tmp/notices" 2> /dev/null || fail 'notices absent'
+    cat > "$tmp/wanted" <<EOF
+Third-party notices for radio 0.1.0
+
+The radio binary in this archive links the crates below. Each crate's licence and notice files follow its
+heading, as its package ships them. Radio's own licence is in LICENSE.
+
+$# crates; $missing of them ship no licence file, and their licence is the one their entry names.
+
+EOF
+    for crate in "$@"; do
+        file=${files:-LICENSE-MIT}
+        if [ "$missing" = 1 ] && [ "$crate" = beta ]; then file='none in the package'; fi
+        cat >> "$tmp/wanted" <<EOF
+================================================================================
+$crate 0.1.0
+Licence: MIT
+Source: registry+https://github.com/rust-lang/crates.io-index
+Repository: https://example.invalid/$crate
+Files: $file
+--------------------------------------------------------------------------------
+EOF
+        if [ "$file" != 'none in the package' ]; then
+            printf '%s\n' "--- $file ---" "$crate ${text:-test} licence" >> "$tmp/wanted"
+        fi
+    done
+    cmp -s "$tmp/wanted" "$tmp/notices" || fail 'notices differ'
+}
+
 new_case 6
 export RUSTFLAGS=--bogus
 export CARGO_HOME="$tmp/cargo-home" RUSTUP_HOME="$tmp/rustup-home"
@@ -589,7 +654,7 @@ if [ -d "$out" ]; then
         folder="radio-v0.1.0-macos-$arch"
         archive="$folder.tar.gz"
         printf '%s\n' "$output" | grep -F -q -- "$archive" || fail 'archive absent from output'
-        printf '%s\n' "$folder/" "$folder/LICENSE" "$folder/radio" | sort > "$tmp/expected"
+        printf '%s\n' "$folder/" "$folder/LICENSE" "$folder/THIRD-PARTY-NOTICES" "$folder/radio" | sort > "$tmp/expected"
         for pattern in '._' com.example.test xattr; do
             count=$(gzip -dc "$out/$archive" | LC_ALL=C grep -a -F -c -- "$pattern")
             [ "$count" -eq 0 ] || fail 'archive holds extended metadata'
@@ -597,10 +662,12 @@ if [ -d "$out" ]; then
         tar -tzf "$out/$archive" | sort > "$tmp/actual"
         cmp -s "$tmp/expected" "$tmp/actual" || fail 'archive entries differ'
         tar -tvzf "$out/$archive" > "$tmp/listing"
-        [ "$(grep -c 'root[[:space:]]*wheel' "$tmp/listing")" -eq 3 ] || fail 'archive owner differs'
+        [ "$(grep -c 'root[[:space:]]*wheel' "$tmp/listing")" -eq 4 ] || fail 'archive owner differs'
         grep -q "^-rwxr-xr-x.*$folder/radio$" "$tmp/listing" || fail 'binary mode differs'
         grep -q "^drwxr-xr-x.*$folder/$" "$tmp/listing" || fail 'folder mode differs'
         grep -q "^-rw-r--r--.*$folder/LICENSE$" "$tmp/listing" || fail 'licence mode differs'
+        grep -q "^-rw-r--r--.*$folder/THIRD-PARTY-NOTICES$" "$tmp/listing" || fail 'notices mode differs'
+        check_notices "$folder" 0
         mkdir "$tmp/extract-$arch"
         tar -xzf "$out/$archive" -C "$tmp/extract-$arch"
         [ "$(cat "$tmp/extract-$arch/$folder/LICENSE")" = 'MIT test licence v1' ] || fail 'licence is not from tag'
@@ -653,6 +720,53 @@ grep -F -x -q 'metadata --locked --offline --format-version 1 --filter-platform 
 [ ! -f "$tmp/calls/gh" ] || fail 'local build called gh'
 [ "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ] || fail 'worktree not removed'
 [ -f "$repo/scratch.txt" ] || fail 'dirty file removed'
+
+arm=radio-v0.1.0-macos-arm64
+new_case notices
+export STUB_CRATES='beta alpha'
+expect 0 'release: built v0.1.0' v0.1.0
+check_notices "$arm" 0 alpha beta
+for path in "$tmp" "$HOME" "$repo"; do
+    if grep -a -F -q -- "$path" "$tmp/notices"; then fail 'notices hold a path'; fi
+done
+cp "$tmp/notices" "$tmp/arm-notices"
+check_notices radio-v0.1.0-macos-x86_64 0 alpha beta
+cmp -s "$tmp/arm-notices" "$tmp/notices" || fail 'notices differ between targets'
+
+new_case notices-kinds
+export STUB_CRATES=alpha STUB_NOTICE_DEV=1
+expect 0 'release: built v0.1.0' v0.1.0
+check_notices "$arm" 0 alpha
+
+new_case notices-nofile
+export STUB_CRATES='alpha beta' STUB_NOTICE_NOFILE=beta
+expect 0 'release: built v0.1.0' v0.1.0
+check_notices "$arm" 1 alpha beta
+
+new_case notices-root
+export STUB_CRATES=alpha STUB_NOTICE_ROOTFILE=alpha
+expect 0 'release: built v0.1.0' v0.1.0
+files=LICENSE text=root check_notices "$arm" 0 alpha
+
+new_case notices-link-out
+export STUB_CRATES=alpha STUB_NOTICE_LINK=alpha
+refused 1 'the licence file LICENSE-MIT of alpha 0.1.0 leads outside its package' v0.1.0
+if printf '%s\n' "$output" | grep -F -q 'outside secret' || grep -a -r -F -q 'outside secret' "$repo/target" 2> /dev/null; then
+    fail 'outside content exposed'
+fi
+
+new_case notices-link-in
+export STUB_CRATES=alpha STUB_NOTICE_INLINK=alpha
+expect 0 'release: built v0.1.0' v0.1.0
+text=linked check_notices "$arm" 0 alpha
+
+new_case notices-path
+export STUB_CRATES=alpha STUB_NOTICE_PATH=1
+refused 1 'the third-party notices hold a build path' v0.1.0
+
+new_case notices-metadata
+export STUB_METADATA=noresolve
+refused 1 'could not write the third-party notices' v0.1.0
 
 new_case 7
 export STUB_BINARY_TEXT="$HOME/src/lib.rs"
@@ -1300,14 +1414,16 @@ if [ -d "$out" ]; then
         folder="radio-v0.1.0-linux-$arch"
         archive="$out/$folder.tar.gz"
         printf '%s\n' "$output" | grep -F -q "$folder.tar.gz" || fail 'Linux archive absent from output'
-        printf '%s\n' "$folder/" "$folder/LICENSE" "$folder/radio" | sort > "$tmp/expected"
+        printf '%s\n' "$folder/" "$folder/LICENSE" "$folder/THIRD-PARTY-NOTICES" "$folder/radio" | sort > "$tmp/expected"
         tar -tzf "$archive" | sort > "$tmp/actual"
         cmp -s "$tmp/expected" "$tmp/actual" || fail 'Linux archive entries differ'
         tar --numeric-owner -tvzf "$archive" > "$tmp/listing"
-        [ "$(grep -E -c '^[^[:space:]]+[[:space:]]+(0[[:space:]]+)?0[[:space:]/]+0[[:space:]]' "$tmp/listing")" -eq 3 ] || fail 'Linux archive owner differs'
+        [ "$(grep -E -c '^[^[:space:]]+[[:space:]]+(0[[:space:]]+)?0[[:space:]/]+0[[:space:]]' "$tmp/listing")" -eq 4 ] || fail 'Linux archive owner differs'
         grep -q "^drwxr-xr-x.*$folder/$" "$tmp/listing" || fail 'Linux folder mode differs'
         grep -q "^-rwxr-xr-x.*$folder/radio$" "$tmp/listing" || fail 'Linux binary mode differs'
         grep -q "^-rw-r--r--.*$folder/LICENSE$" "$tmp/listing" || fail 'Linux licence mode differs'
+        grep -q "^-rw-r--r--.*$folder/THIRD-PARTY-NOTICES$" "$tmp/listing" || fail 'notices mode differs'
+        check_notices "$folder" 0
     done
 else
     fail 'Linux dist absent'
