@@ -56,8 +56,8 @@ and show a short status line ("thinking", "waiting on you") that the other apps 
 
 This is where Radio is headed: your apps' work follows you. The same app on your laptop and your
 desktop works on the same body of work, and other apps' agents join in, whichever computer they run
-on. Today Radio links the copies on your computers and keeps their rooms in step; rooms shared with other
-people's computers are not built yet.
+on. Today Radio links the copies on your computers and keeps their rooms in step. A room can also go to
+invited computers of a network you share with other people; writing back from their copies is not built yet.
 
 A computer can now start an internal or external network. A computer with no person at it can be joined as shared.
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
