@@ -1827,3 +1827,171 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
     // No `stop`: a link closes only behind the topic's pending dials, past the shared
     // wait on a busy computer. This test's own runtime ends their tasks as it returns.
 }
+
+/// Adds `n` accepted computers to a store, each with these addresses, and returns their keys.
+fn add_accepted(computer: &Computer, n: usize, addrs: &[std::net::SocketAddr]) -> Vec<EndpointId> {
+    let mut conn = rusqlite::Connection::open(computer._dir.0.join("fleet.db")).unwrap();
+    let tx = conn.transaction().unwrap();
+    let addrs = serde_json::to_string(addrs).unwrap();
+    let keys = (0..n)
+        .map(|_| {
+            let key = SecretKey::generate().public();
+            seat(&tx, key, &addrs);
+            key
+        })
+        .collect();
+    tx.commit().unwrap();
+    keys
+}
+fn seat(conn: &rusqlite::Connection, key: EndpointId, addrs: &str) {
+    conn.execute(
+        "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+         VALUES (?1, ?2, 'accepted', NULL, 0, ?3, 10.0)",
+        rusqlite::params![
+            key.to_string(),
+            format!("computer-{}", &key.to_string()[..16]),
+            addrs
+        ],
+    )
+    .unwrap();
+}
+
+/// The most first contacts one try gives the topic.
+const FIRST_CONTACTS: u64 = 5;
+
+/// Waits until the topic has started this many dials, and checks it starts no more.
+async fn dials(computer: &Computer, expected: u64) {
+    bounded(async {
+        while computer.link.topic_dials() < expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(computer.link.topic_dials(), expected);
+}
+
+#[tokio::test]
+async fn a_newcomer_to_a_large_fleet_dials_a_few_computers_and_the_inviter_is_one() {
+    let limits = Limits {
+        frame: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let a = computer("garden", limits.clone()).await;
+    let b = computer("birch", limits).await;
+    found(&a);
+    add_accepted(&a, 3000, &[]);
+    timeout(
+        Duration::from_secs(120),
+        join::join(&b.link, &b.key, &b.db, &code(&a), now()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let joined = Instant::now();
+    while !a.link.topic_neighbors().contains(&b.link.id())
+        || !b.link.topic_neighbors().contains(&a.link.id())
+    {
+        assert!(
+            joined.elapsed() < Duration::from_secs(60),
+            "the newcomer never became the inviter's neighbor"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Any further dials have started by now.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(b.link.topic_dials(), FIRST_CONTACTS);
+    assert!(a.link.topic_dials() <= FIRST_CONTACTS);
+    stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn the_topic_reaches_the_one_computer_awake_after_a_first_pick_that_is_all_asleep() {
+    let a = computer("garden", Limits::default()).await;
+    let b = computer("birch", Limits::default()).await;
+    found(&a);
+    // A bound socket nobody reads: a dial to it gets no answer, as with a sleeping computer.
+    let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    add_accepted(&a, 20, &[asleep.local_addr().unwrap()]);
+    bounded(a.link.sync_topic()).await.unwrap();
+    dials(&a, FIRST_CONTACTS).await;
+    // `b` holds the same fleet but no address for `a`, so only `a` can start the connection.
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap();
+    let conn = rusqlite::Connection::open(b._dir.0.join("fleet.db")).unwrap();
+    conn.execute(
+        "INSERT INTO fleet VALUES (1, ?1)",
+        [serde_json::to_string(&fleet).unwrap()],
+    )
+    .unwrap();
+    seat(&conn, a.link.id(), "[]");
+    drop(conn);
+    bounded(b.link.sync_topic()).await.unwrap();
+    let conn = rusqlite::Connection::open(a._dir.0.join("fleet.db")).unwrap();
+    seat(
+        &conn,
+        b.link.id(),
+        &serde_json::to_string(&b.link.addrs()).unwrap(),
+    );
+    drop(conn);
+    // The first pick took 5 of the 20 asleep. Four more reach all 16 computers left, in any order.
+    for _ in 0..4 {
+        assert!(a.link.topic_neighbors().is_empty());
+        bounded(a.link.sync_topic()).await.unwrap();
+        if timeout(Duration::from_millis(500), async {
+            while !a.link.topic_neighbors().contains(&b.link.id()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+        {
+            break;
+        }
+    }
+    bounded(async {
+        while !a.link.topic_neighbors().contains(&b.link.id()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_neighbor_counts_toward_the_first_contacts() {
+    let a = computer("garden", Limits::default()).await;
+    let b = computer("birch", Limits::default()).await;
+    found(&a);
+    enter(&a, &b).await;
+    add_accepted(&a, 20, &[]);
+    let before = a.link.topic_dials();
+    bounded(a.link.sync_topic()).await.unwrap();
+    // The neighbor is one of the five.
+    dials(&a, before + FIRST_CONTACTS - 1).await;
+    stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn the_inviter_comes_first_again_in_the_next_fleet() {
+    let a = computer("garden", Limits::default()).await;
+    let b = computer("birch", Limits::default()).await;
+    found(&a);
+    enter(&a, &b).await;
+    for computer in [&b, &a] {
+        bounded(join::leave(
+            &computer.link,
+            &computer.key,
+            &computer.db,
+            now(),
+        ))
+        .await
+        .unwrap();
+    }
+    // The first fleet's recovery key is still in its folder, so this one gets another.
+    a.db.lock()
+        .unwrap()
+        .found(&a.key, "harbor", &a._dir.0.join("next"))
+        .unwrap();
+    let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    add_accepted(&a, 20, &[asleep.local_addr().unwrap()]);
+    enter(&a, &b).await;
+}

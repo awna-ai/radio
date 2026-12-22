@@ -2,7 +2,10 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     os::fd::OwnedFd,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -242,6 +245,8 @@ pub struct Gate {
     files: Arc<Mutex<Files>>,
     pub(crate) deliveries: Arc<tokio::sync::Semaphore>,
     pub(crate) status: Option<Arc<crate::status::Status>>,
+    /// Gossip dials started, answered or not.
+    pub(crate) topic_dials: AtomicU64,
 }
 
 #[derive(Default)]
@@ -404,6 +409,7 @@ impl Gate {
             limits,
             live: Mutex::new(Vec::new()),
             files: Arc::new(Mutex::new(Files::default())),
+            topic_dials: AtomicU64::new(0),
         }
     }
 
@@ -528,6 +534,9 @@ impl Gate {
 
 impl EndpointHooks for Gate {
     async fn before_connect(&self, remote: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
+        if Some(alpn) == self.alpns.gossip {
+            self.topic_dials.fetch_add(1, Ordering::Relaxed);
+        }
         let standing = self.admission.standing(&remote.id);
         if ((alpn == self.alpns.main || Some(alpn) == self.alpns.gossip)
             && standing == Standing::Accepted)

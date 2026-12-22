@@ -575,6 +575,12 @@ impl Link {
             .map_or_else(Vec::new, |topic| topic.neighbors())
     }
 
+    /// How many dials the topic has started, for tests.
+    #[doc(hidden)]
+    pub fn topic_dials(&self) -> u64 {
+        self.gate.topic_dials.load(Ordering::Relaxed)
+    }
+
     #[doc(hidden)]
     pub fn connected_to(&self, key: &EndpointId) -> bool {
         self.gate.connected_to(key)
