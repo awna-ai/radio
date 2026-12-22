@@ -15324,11 +15324,13 @@ fn a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order() {
     // The home goes away: what is written meanwhile waits, in the order it was written.
     fixture.stop_founder_link();
     let wren = serde_json::json!({"kind":"human","name":"wren"});
-    queued(
+    // The person's own post waits for them in Radio's alert, and is queued once they confirm it.
+    let posted = human_posted(
         &mut fixture.member,
-        "post",
-        serde_json::json!({"author":wren,"body":"while you were away"}),
+        serde_json::json!({"v":1,"op":"post","room":"garden","networks":true,"author":wren,"body":"while you were away"}),
     );
+    assert_eq!(posted.queued, Some(true));
+    assert!(posted.post_id.is_some());
     queued(
         &mut fixture.member,
         "status_set",

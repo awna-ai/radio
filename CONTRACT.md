@@ -37,7 +37,7 @@ them against these lines. They are independent of the repo's semver tags.
   `{"ok": true, "radio": "<semver>", "protocol": {"major": <n>, "minor": <n>}, "majors": [<n>, …], "ops": [<op>, …]}`.
   A client calls it once per process and then uses only the ops and optional fields that minor lists.
 - **Within a major, change is additive only.** A new op or a new optional field is a minor bump. Nothing
-  is removed, and nothing changes meaning. One exception, twice so far (minors 41 and 43): an op that
+  is removed, and nothing changes meaning. One exception, three times so far (minors 41, 43 and 44): an op that
   takes one of the person's own steps (SECURITY N15) may come to wait for their confirmation. It then
   answers `confirming: true` without the fields it gave once the step was taken, so an app that acts on
   the step reads `confirming` or the list again.
@@ -179,8 +179,8 @@ or drops it with `outbox_decline`.
 - **The person's own posts take the same confirmation** (minor 44, SECURITY N15). A `post` by a
   `human` author into a room of any network but the personal one writes nothing when asked. It is
   checked as any post is, answers `confirming: true` with no `seq`, `queued` or `post_id`, and Radio
-  shows the same alert, headed *Post this as you?*, with the network, the room, who it is sent as,
-  the text's size and the exact text. Only Post there writes it, or queues it for a cached room's
+  shows the same alert, headed *Post this as you?*, with the network, the room, whether another computer
+  keeps it, who it is sent as, the text's size and the exact text. Only Post there writes it, or queues it for a cached room's
   home, checked again at that moment and only into that very room, not a later one of the same name. Cancel, the
   timeout, a failed alert, a refusal then or Radio stopping leaves nothing behind: such a post is not
   a held write and `outbox_list` never shows it, so an app keeps the person's text until it reads the
