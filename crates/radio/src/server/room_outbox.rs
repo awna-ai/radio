@@ -1128,6 +1128,33 @@ mod tests {
     }
 
     #[test]
+    fn another_persons_home_that_comes_back_gets_one_early_turn() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW);
+        let start = Instant::now();
+        let mut worker = Outbox::default();
+        let sent = std::cell::Cell::new(0);
+        // Off, back within the backoff, and failing still.
+        for (second, connected, expected) in [(0, false, 1), (1, true, 2), (2, true, 2)] {
+            worker
+                .step(
+                    &mut store,
+                    &STRANGERS,
+                    NOW,
+                    || start + Duration::from_secs(second),
+                    posts(|_, _| {
+                        sent.set(sent.get() + 1);
+                        Err("temporary failure")
+                    }),
+                    |_| connected,
+                )
+                .unwrap();
+            assert_eq!(sent.get(), expected, "at second {second}");
+        }
+    }
+
+    #[test]
     fn another_persons_slow_home_keeps_only_its_turn() {
         for (homes, expected) in [(&STRANGERS, 2), (&OWN, 4)] {
             let files = Fixture::new();

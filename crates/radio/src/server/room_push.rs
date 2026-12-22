@@ -204,9 +204,14 @@ impl Pusher {
             }
             Audience::Personal(fleet) => fleet.clone(),
         };
-        if let Some(network) = self.push_cycle(&fleet) {
-            self.outbox_step(&network);
-        }
+        self.push_cycle(&fleet);
+        let network = fleet
+            .lock()
+            .ok()
+            .and_then(|fleet| fleet.personal_network().ok()?)
+            .map(|network| network.id);
+        // With no network to send to, what waited too long is still given up.
+        self.outbox_step(&network.unwrap_or_default());
         false
     }
 
@@ -274,19 +279,22 @@ impl Pusher {
         step.unwrap_or(false)
     }
 
-    /// Sends this computer's rooms to the person's others, answering the personal network's id.
-    fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) -> Option<String> {
-        let now = super::now().ok()?;
+    fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) {
+        let Ok(now) = super::now() else { return };
         if self.pruned.elapsed() >= PRUNE && self.store.prune_cache(now).is_ok() {
             self.pruned = Instant::now();
         }
         let peers = {
-            let fleet = fleet.lock().ok()?;
-            let network = fleet.personal_network().ok()??;
+            let Ok(fleet) = fleet.lock() else { return };
+            let Ok(Some(network)) = fleet.personal_network() else {
+                return;
+            };
             if network.state != "member" {
-                return None;
+                return;
             }
-            let computers = fleet.computers().ok()?;
+            let Ok(computers) = fleet.computers() else {
+                return;
+            };
             (network.id, computers)
         };
         for computer in peers.1 {
@@ -317,7 +325,6 @@ impl Pusher {
                 self.failures.remove(&key);
             }
         }
-        Some(peers.0)
     }
 
     fn send_batches(&mut self, key: EndpointId, network: &str) -> Result<(), String> {
@@ -761,6 +768,54 @@ mod tests {
             [(home, "meadow".to_owned()), (home, "Digging".to_owned())],
             "its own network's room only, in the order written"
         );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_personal_worker_gives_up_old_writes_with_no_network_to_send_to() {
+        let (folder, mut worker, line, [home, own]) =
+            network_worker("personal", |_, push| Ok(all(push)));
+        let fleet = FleetDb::open(&folder.join("fleet.db")).unwrap();
+        assert!(fleet.personal_network().unwrap().is_none());
+        worker.audience = Audience::Personal(Arc::new(Mutex::new(fleet)));
+        worker.turn = None;
+        let old = crate::server::now().unwrap() - 25.0 * 60.0 * 60.0;
+        let push = radio_rooms::ParticipantPush {
+            batch: Batch {
+                room: "meadow".into(),
+                title: "Meadow".into(),
+                created: old,
+                after: 0,
+                from_start: true,
+                messages: Vec::new(),
+                status: Vec::new(),
+            },
+            after: 0,
+            keys: vec![home.to_string(), own.to_string()],
+        };
+        let store = &mut worker.store;
+        store
+            .cache_participant_push(
+                &"cd".repeat(32),
+                &own.to_string(),
+                "birch",
+                &home.to_string(),
+                &push,
+                |_| None,
+                old,
+            )
+            .unwrap();
+        let wren = Author::human("wren");
+        store
+            .queue_post("meadow", "maple", &wren, "hello", &"a".repeat(32), old)
+            .unwrap();
+        worker.cycle();
+        assert!(
+            worker.store.outbox("meadow").unwrap()[0]
+                .failed_at
+                .is_some()
+        );
+        assert!(line.written.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(folder);
     }
 

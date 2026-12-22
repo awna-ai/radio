@@ -359,6 +359,20 @@ fn a_participants_line_belongs_to_its_computer_as_well_as_its_member() {
         Err(OWNED.into()),
         "a line set here is nobody else's"
     );
+    assert_eq!(
+        local(&mut store, &person, "Mine now"),
+        Err(OWNED.into()),
+        "a member here of the kind another computer's person goes by is a member"
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 6, &member(), set("shed", "Open")),
+        Ok(Some(4))
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 7, &person, clear("shed")),
+        Ok(Some(5))
+    );
+    let there = || Some("b".repeat(64));
     let authors: Vec<Option<String>> = store
         .conn
         .prepare("SELECT author_key FROM messages WHERE room = 'room' ORDER BY seq")
@@ -369,7 +383,7 @@ fn a_participants_line_belongs_to_its_computer_as_well_as_its_member() {
         .unwrap();
     assert_eq!(
         authors,
-        [Some("b".repeat(64)), Some("b".repeat(64)), None],
+        [there(), there(), None, there(), there()],
         "each event names the computer it came from"
     );
 }

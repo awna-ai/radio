@@ -3219,11 +3219,9 @@ impl Server {
             },
             format!("Room: {}", held.room),
         ];
-        // A network room kept elsewhere: whoever its home lets in later is sent this too.
-        if held.network != "local"
-            && self.store.is_cached(&held.room).unwrap_or(true)
-            && self.room_scope(&held.network).ok().as_deref() != Some("personal")
-        {
+        // A room kept elsewhere: whoever its home lets in later is sent this too. No write into a
+        // room of the person's own computers is held, so this is always another network's.
+        if self.store.is_cached(&held.room).unwrap_or(true) {
             lines
                 .push("Kept by: another computer, which chooses who gets it, now and later".into());
         }
