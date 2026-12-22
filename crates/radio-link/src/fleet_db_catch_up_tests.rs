@@ -550,7 +550,7 @@ fn what_would_be_refused_is_not_asked_for() {
         version: 1,
         sections: false,
     };
-    // The first was seen before, so already refused or applied. It comes before the day's limit is
+    // The first was seen before, so already applied or held. It comes before the day's limit is
     // reached: one of three introductions is used, so two of the rest are asked for.
     let mut theirs: Vec<_> = (1..7).map(|counter| from(&trusted, counter)).collect();
     theirs.push(from(&blocked, 1));
