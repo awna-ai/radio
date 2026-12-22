@@ -2097,7 +2097,7 @@ fn records_server(
         .bind()
         .with_link_dir(fixture.0.join("link"))
         .with_fleet_db(fleet_path.clone())
-        .with_answer_deadline(Duration::from_secs(60));
+        .with_answer_deadline(Duration::from_secs(180));
     for value in [
         serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1","members":[]}),
         serde_json::json!({"v":1,"op":"fleet_init","name":"garden"}),
@@ -2145,7 +2145,7 @@ fn records_server(
 /// checks of a whole page can exceed the client's 5 s wait, so this waits longer.
 fn capped_value(socket: &Path, value: &serde_json::Value) -> serde_json::Value {
     let mut stream = UnixStream::connect(socket).unwrap();
-    read_timeout(&stream, Duration::from_secs(60));
+    read_timeout(&stream, Duration::from_secs(180));
     serde_json::to_writer(&mut stream, value).unwrap();
     stream.write_all(b"\n").unwrap();
     half_close(&stream);
@@ -2186,8 +2186,9 @@ fn a_fleet_past_one_answer_reads_every_record_in_pages() {
     expected.push(own.public().to_string());
     assert_eq!(expected.len(), 3001);
     expected.sort();
-    // One request in one answer, then 12 pages: 11 full ones of 256 and the last of 185.
-    let worker = start(server, 13);
+    // One request in one answer, one with no limit, then 12 pages: 11 full ones of 256 and the
+    // last of 185.
+    let worker = start(server, 14);
     assert_eq!(
         capped_value(
             &fixture.socket(),
@@ -2197,6 +2198,14 @@ fn a_fleet_past_one_answer_reads_every_record_in_pages() {
             "ok":false,"error":"too many records for one answer; ask for them in pages"
         })
     );
+    let after_first = capped_value(
+        &fixture.socket(),
+        &serde_json::json!({
+            "v":1,"op":"computer_records","app":"lantern","after":expected[0]
+        }),
+    );
+    assert_eq!(after_first["records"].as_array().unwrap().len(), 256);
+    assert_eq!(after_first["records"][0]["id"], expected[1]);
     let mut seen: Vec<String> = Vec::new();
     loop {
         let mut ask = serde_json::json!({

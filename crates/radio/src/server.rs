@@ -1210,7 +1210,10 @@ impl Server {
                 self.fleet_db()?.fleet()?.ok_or("not in a fleet")?;
                 let dir = self.link_dir.as_deref().unwrap();
                 let node = radio_link::key::load_or_create(dir)?;
-                if let Some(link) = &self.link {
+                // The fetch looks at every computer, so a read in pages starts it once.
+                if after.is_none()
+                    && let Some(link) = &self.link
+                {
                     link.fetch_records();
                 }
                 // A request with neither field is an older client's, which reads one answer.
