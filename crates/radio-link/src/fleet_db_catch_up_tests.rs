@@ -956,6 +956,49 @@ fn a_reply_never_splits_an_introduction_from_the_removal_asked_with_it() {
 }
 
 #[test]
+fn a_full_reply_sends_both_records_of_a_removed_computer_or_neither() {
+    let mut a = founder();
+    let gone = [(); 3].map(|()| iroh::SecretKey::generate());
+    let names = ["harbor", "meadow", "quarry"];
+    for (key, name) in gone.iter().zip(names) {
+        admit_new(&mut a.db, &a.node, key, name, 10.0);
+    }
+    for name in names {
+        a.db.remove(&a.node, name, 12.0).unwrap();
+    }
+    let wanted: Vec<_> = gone
+        .iter()
+        .map(|key| Wanted {
+            key: key.public().to_string(),
+            introduction: true,
+            removal: true,
+            record: false,
+        })
+        .collect();
+    for (limit, pairs) in [(6, 3), (5, 2), (4, 2), (3, 1), (2, 1)] {
+        let reply = a
+            .db
+            .catch_up_reply_within(&a.key(), &wanted, limit, catch_up::BYTES_MAX)
+            .unwrap();
+        let mut sent: Vec<_> = reply
+            .membership
+            .iter()
+            .map(|record| match &record.body {
+                RecordBody::Introduction { newcomer, .. } => (newcomer.clone(), 0),
+                RecordBody::Removal { subject, .. } => (subject.clone(), 1),
+            })
+            .collect();
+        sent.sort();
+        let mut both: Vec<_> = gone[..pairs]
+            .iter()
+            .flat_map(|key| [0, 1].map(|kind| (key.public().to_string(), kind)))
+            .collect();
+        both.sort();
+        assert_eq!(sent, both, "{limit}");
+    }
+}
+
+#[test]
 fn removals_come_first_in_a_full_request() {
     let a = founder();
     let mut theirs = vec![];

@@ -508,8 +508,9 @@ section per app.
   step adds.
 - Each computer keeps the signed form of every personal-network introduction and removal it signs
   or applies, so that catch-up can hand them to a computer that was off. It will compare signed
-  records only: a member let in or removed before a computer upgraded to keep them is not in that
-  computer's digest. A computer that joins still gets every member in its join answer.
+  records only. A member let in or removed before a computer upgraded to keep them, or before that
+  computer joined, shows in its digest only by the member's own computer record, until another
+  computer offers the signed form. A computer that joins still gets every member in its join answer.
 - Link minor 9 carries a network's changed record from its founder to the other members, who check
   it and move their link to the homes it names; a member at minor 8 keeps its old record until it
   upgrades and asks for the newest one (link minor 14, below).

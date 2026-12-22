@@ -3631,6 +3631,16 @@ fn may_remove(
     }
     Ok(())
 }
+/// Whether `signer` is the fleet's founder, neither removed nor blocked here.
+fn founder_may_remove(
+    conn: &Connection,
+    fleet: &FleetRecord,
+    signer: &str,
+) -> Result<bool, &'static str> {
+    Ok(signer == fleet.body.founder
+        && !tombstoned(conn, signer)?
+        && !find_computer(conn, signer)?.is_some_and(|c| c.state == State::Blocked))
+}
 fn apply_removal(
     tx: &Transaction<'_>,
     node: &iroh::EndpointId,
@@ -3642,10 +3652,7 @@ fn apply_removal(
     if tombstoned(tx, subject)? {
         return Err("the computer was already removed");
     }
-    let founder = fleet.body.founder.as_str();
-    let founder_ok = signer == founder
-        && !tombstoned(tx, founder)?
-        && !find_computer(tx, founder)?.is_some_and(|c| c.state == State::Blocked);
+    let founder_ok = founder_may_remove(tx, fleet, signer)?;
     let leaving = signer == subject;
     if !leaving
         && !founder_ok
@@ -4026,6 +4033,16 @@ fn keep_record(
         tx.execute(
             "INSERT OR IGNORE INTO fleet_records (epoch, version, record) SELECT json_extract(record, '$.body.epoch'), json_extract(record, '$.body.version'), record FROM fleet",
             [],
+        )
+        .map_err(|_| WRITE)?;
+        // A computer that left and joined again starts its counter over. What it signs now
+        // matters more than a kept record with the same counter, and must not fail on it.
+        tx.execute(
+            "DELETE FROM membership_records WHERE signer = ?1 AND counter = ?2",
+            params![
+                record.signer(),
+                i64::try_from(record.counter()).map_err(|_| WRITE)?
+            ],
         )
         .map_err(|_| WRITE)?;
     }
