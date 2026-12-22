@@ -1524,9 +1524,11 @@ fn text_cleaning_preserves_helper_boundaries() {
     );
     for (lo, hi) in [
         (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
         (0x061C, 0x061C),
         (0x115F, 0x1160),
-        (0x180E, 0x180E),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
         (0x200B, 0x200F),
         (0x2028, 0x202E),
         (0x2060, 0x206F),
@@ -1535,8 +1537,9 @@ fn text_cleaning_preserves_helper_boundaries() {
         (0xFEFF, 0xFEFF),
         (0xFFA0, 0xFFA0),
         (0xFFF9, 0xFFFB),
+        (0x1BCA0, 0x1BCA3),
         (0x1D173, 0x1D17A),
-        (0xE0000, 0xE007F),
+        (0xE0000, 0xE0FFF),
     ] {
         for code in lo..=hi {
             assert!(is_invisible(char::from_u32(code).unwrap()));
@@ -1666,7 +1669,8 @@ fn invisible_formats_and_fillers_are_spaces_in_bodies_statuses_and_names() {
     let mut store = fixture.room();
     for code in [
         0x00AD, 0x061C, 0x180E, 0x200B, 0x2028, 0x202A, 0x2060, 0x206F, 0xFE00, 0xFEFF, 0xFFF9,
-        0x1D173, 0xE0000, 0x115F, 0x1160, 0x3164, 0xFFA0,
+        0x1D173, 0xE0000, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x034F, 0x17B4, 0x180B, 0x1BCA0, 0xE0100,
+        0xE01EF,
     ] {
         let c = char::from_u32(code).unwrap();
         let input = format!("{c}a{c}b{c}");

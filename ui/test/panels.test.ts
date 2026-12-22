@@ -20,8 +20,8 @@ it('reads list text and agree turns and rejects malformed turns', () => {
   for (const value of [block('position: wait'), block('position: propose\nitems: ['), 'no block', block('position: agree\nitems: [1]'), block('position: agree\ndraft: {}')]) expect(parseTurn(value)).toBeNull()
 })
 it('cleans escaped hidden characters in decoded values as the room does', () => {
-  const turn = parseTurn(block('position: propose\nitems: ["o\\u00adak", "\\u202eelm", "a\\u0007b"]\ndraft: "Plant\\u200btrees \\u2028"\nobjections: "too\\udb40\\udc41 shady"'))
-  expect(turn?.items).toEqual(['o ak', 'elm', 'a b'])
+  const turn = parseTurn(block('position: propose\nitems: ["o\\u00adak", "\\u202eelm", "a\\u0007b", "f\\udb40\\udd00ern\\u034f"]\ndraft: "Plant\\u200btrees \\u2028"\nobjections: "too\\udb40\\udc41 shady"'))
+  expect(turn?.items).toEqual(['o ak', 'elm', 'a b', 'f ern'])
   expect(turn?.draft).toBe('Plant trees')
   expect(turn?.objections).toBe('too  shady')
   expect(parseTurn(block('position: propose\ndraft: "a\\nb\\tc"'))?.draft).toBe('a\nb\tc')
