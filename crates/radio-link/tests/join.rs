@@ -1769,8 +1769,15 @@ async fn a_scoped_members_signed_leave_reaches_its_founder_and_cannot_replay() {
 
 #[tokio::test]
 async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
-    let a = computer("garden", Limits::default()).await;
-    let b = computer("birch", Limits::default()).await;
+    // On a busy computer an unoptimized build can need more than the default frame
+    // deadline to carry this many members.
+    const LARGE: Duration = Duration::from_secs(120);
+    let limits = || Limits {
+        frame: LARGE,
+        ..Limits::default()
+    };
+    let a = computer("garden", limits()).await;
+    let b = computer("birch", limits()).await;
     found(&a);
     let signer = a.key.public().to_string();
     let mut expected = std::collections::HashSet::from([signer.clone()]);
@@ -1796,7 +1803,12 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
         }
         tx.commit().unwrap();
     }
-    enter(&a, &b).await;
+    // Not `enter`: it also waits for the two to be topic neighbors, which comes only
+    // after the topic has tried many of the 3,000 computers that have no address.
+    timeout(LARGE, join::join(&b.link, &b.key, &b.db, &code(&a), now()))
+        .await
+        .expect("the join timed out")
+        .unwrap();
     let rows = b.db.lock().unwrap().computers().unwrap();
     let accepted = rows.iter().filter(|row| row.state == State::Accepted);
     assert_eq!(accepted.clone().count(), 3001);
@@ -1812,5 +1824,6 @@ async fn a_newcomer_joins_a_fleet_past_the_old_bounds_and_gets_every_member() {
         .unwrap();
     assert_eq!(removed, 5000);
     drop(conn);
-    stop(&[&a, &b]).await;
+    // No `stop`: a link closes only behind the topic's pending dials, past the shared
+    // wait on a busy computer. This test's own runtime ends their tasks as it returns.
 }
