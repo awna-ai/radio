@@ -163,6 +163,7 @@ use strict;
 use warnings;
 use JSON::PP;
 use File::Spec;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK);
 use Cwd qw(realpath);
 
 open my $input, "<:raw", $ARGV[0] or die;
@@ -191,7 +192,7 @@ while (@pending) {
 sub candidates {
     my ($dir) = @_;
     opendir my $dh, $dir or die;
-    return map { "$dir/$_" } grep { /^(licen[cs]e|copying|notice|unlicense|copyright)/i } readdir $dh;
+    return map { "$dir/$_" } grep { /^(licen[cs]e|copying|notice|unlicense|copyright|third)/i } readdir $dh;
 }
 
 sub refuse {
@@ -201,10 +202,14 @@ sub refuse {
 
 my $missing = 0;
 my @blocks;
+my $total = 0;
+my $too_large = "the third-party notices are over 16 MiB";
 for my $pkg (sort {
     $a->{name} cmp $b->{name} || $a->{version} cmp $b->{version} || $a->{id} cmp $b->{id}
 } @linked) {
     my $heading = "$pkg->{name} $pkg->{version}";
+    defined $pkg->{source} && $pkg->{source} =~ /\A(?:registry|sparse|git)\+/
+        or refuse("the crate $heading comes from a folder on this computer");
     my (undef, $folder) = File::Spec->splitpath($pkg->{manifest_path});
     my $dir = realpath($folder) or die;
     my $root = $dir;
@@ -222,15 +227,24 @@ for my $pkg (sort {
     my (@files, %included);
     for my $path (@paths) {
         my $name = (File::Spec->splitpath($path))[2];
+        $name =~ /\A[A-Za-z0-9._+-]+\z/ or refuse("a licence file of $heading has a name the notices can't hold");
         my $message = "the licence file $name of $heading";
         my $error = "$message can't be read";
         my $real = realpath($path) // refuse($error);
         $real eq $root || index($real, "$root/") == 0 or refuse("$message leads outside its package");
         next if -d $real || $included{$name}{$real}++;
-        -f $real && -s $real <= 262144 or refuse($error);
-        open my $fh, "<:raw", $real or refuse($error);
+        @files < 16 or refuse("$heading has more than 16 licence files");
+        my ($dev, $ino) = (stat $real)[0,1];
+        defined $ino or refuse($error);
+        sysopen my $fh, $real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or refuse($error);
+        -f $fh or refuse($error);
+        my ($opened_dev, $opened_ino) = (stat $fh)[0,1];
+        defined $opened_ino && $dev == $opened_dev && $ino == $opened_ino or refuse($error);
         my $size = read $fh, my $bytes, 262145;
-        defined $size && $size <= 262144 && $size == -s $fh && $bytes !~ /\0/ or refuse($error);
+        defined $size or refuse($error);
+        $size <= 262144 or refuse("$message is over 256 KiB");
+        $size == -s $fh or refuse($error);
+        $bytes !~ /\0/ or refuse("$message holds a NUL byte");
         push @files, [$name, $bytes];
     }
     @files = sort { $a->[0] cmp $b->[0] } @files;
@@ -245,21 +259,26 @@ for my $pkg (sort {
         $block .= "--- $file->[0] ---\n$file->[1]";
         $block .= "\n" unless $file->[1] =~ /\n\z/;
     }
+    $total += length $block;
+    $total <= 16777216 or refuse($too_large);
     push @blocks, $block;
 }
 
 my $count = scalar @linked;
-open my $out, ">:raw", $ARGV[1] or die;
-print $out <<HEADER;
+my $header = <<HEADER;
 Third-party notices for radio $roots[0]{version}
 
-The radio binary in this archive links the crates below. Each crate's licence and notice files follow its
-heading, as its package ships them. Radio's own licence is in LICENSE.
+The crates below are every crate that the radio package reaches through its normal dependencies in this
+workspace, which can be more than the binary in this archive links. Each crate's licence and notice files follow
+its heading, as its package ships them. Radio's own licence is in LICENSE; the Rust standard library's licences
+are those of the Rust project.
 
 $count crates; $missing of them ship no licence file, and their licence is the one their entry names.
 
 HEADER
-print $out @blocks;
+$total + length($header) <= 16777216 or refuse($too_large);
+open my $out, ">:raw", $ARGV[1] or die;
+print $out $header, @blocks or die;
 close $out or die;
 PERL
 ) || fail 'could not write the third-party notices'
@@ -267,6 +286,18 @@ PERL
 for path in "$HOME" "$work" "$root"; do
     if grep -a -F -q -- "$path" "$work/THIRD-PARTY-NOTICES" > /dev/null 2>&1; then
         fail 'the third-party notices hold a build path'
+    else
+        status=$?
+        [ "$status" -eq 1 ] || fail 'could not scan the third-party notices'
+    fi
+done
+
+for words in "$long" "$short"; do
+    [ -s "$words" ] || continue
+    flags=(-a -F -i)
+    if [ "$words" = "$short" ]; then flags+=(-w); fi
+    if grep "${flags[@]}" -f "$words" -- "$work/THIRD-PARTY-NOTICES" > /dev/null 2>&1; then
+        fail 'the third-party notices name a private term'
     else
         status=$?
         [ "$status" -eq 1 ] || fail 'could not scan the third-party notices'

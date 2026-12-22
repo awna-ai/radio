@@ -198,9 +198,10 @@ A tag that has a release on GitHub also carries the binary ready-built, so you d
 | `radio-<tag>-macos-x86_64.tar.gz` | Intel |
 | `SHA256SUMS` | the checksums |
 
-starting with `v0.1.0`. Each archive includes `THIRD-PARTY-NOTICES`, which lists the crates linked
-into the binary and their licence texts, and if your app ships the binary, it must ship this file
-beside `LICENSE`.
+starting with `v0.1.0`. Each archive includes `THIRD-PARTY-NOTICES`, which lists the crates the binary
+may link and their licence texts. If your app ships the binary, it must ship this file beside
+`LICENSE`. If you build Radio from source, you can write the same file with `scripts/release.sh`
+or you must gather these notices yourself.
 
 Fetch with `curl` (or `gh release download`), check, and unpack:
 

@@ -74,11 +74,17 @@ elif [ "$1" = metadata ]; then
     printf '{"packages":[{"name":"radio","id":"radio 0.1.0","version":"0.1.0","source":null,"license":null,"repository":"https://example.invalid/radio","manifest_path":"%s/crates/radio/Cargo.toml","targets":[{"kind":["bin"],"crate_types":["bin"],"name":"radio","src_path":"x"},{"kind":["test"],"crate_types":["bin"],"name":"zztest"}]}' "$PWD"
     deps=
     nodes=
+    members='"radio 0.1.0"'
     stub_crate() {
+        local source='"registry+https://github.com/rust-lang/crates.io-index"' license_file=null
         local name=$1 types=$2 kind=$3 dir="$STUB_ROOT/crates/$1"
         mkdir -p "$dir"
         : > "$dir/.cargo-ok"
         case "$name" in
+            "${STUB_NOTICE_BIG:-}") perl -e 'print "x" x 262145' > "$dir/LICENSE-MIT" ;;
+            "${STUB_NOTICE_NUL:-}") printf 'a\0b' > "$dir/LICENSE-MIT" ;;
+            "${STUB_NOTICE_MANY:-}")
+                for i in {1..17}; do : > "$dir/LICENSE-$i"; done ;;
             "${STUB_NOTICE_NOFILE:-}") ;;
             "${STUB_NOTICE_ROOTFILE:-}")
                 printf '%s root licence\n' "$name" > "$dir/LICENSE"
@@ -97,8 +103,15 @@ elif [ "$1" = metadata ]; then
                     unset STUB_NOTICE_PATH
                 fi ;;
         esac
-        printf ',{"name":"%s","id":"%s 0.1.0","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","license":"MIT","repository":"https://example.invalid/%s","manifest_path":"%s/Cargo.toml","targets":[{"kind":[%s],"crate_types":[%s],"name":"%s"}]}' "$name" "$name" "$name" "$dir" "$types" "$types" "$name"
-        deps+="${deps:+,}"'{"pkg":"'"$name"' 0.1.0","dep_kinds":[{"kind":'"$kind"',"target":null}]}'
+        if [ "$name" = "${STUB_NOTICE_LOCAL:-}" ]; then source=null; fi
+        if [ "$name" = "${STUB_NOTICE_LICENSE_FILE:-}" ]; then license_file='"/etc/hosts"'; fi
+        if [ "$name" = "${STUB_NOTICE_BADNAME:-}" ]; then : > "$dir/LICENSE x"; fi
+        if [ "$name" = "${STUB_NOTICE_THIRD:-}" ]; then printf '%s third party\n' "$name" > "$dir/THIRD_PARTY"; fi
+        if [ -n "${STUB_NOTICE_TERM:-}" ]; then printf '%s' "$STUB_NOTICE_TERM" >> "$dir/LICENSE-MIT"; fi
+        printf ',{"name":"%s","id":"%s 0.1.0","version":"0.1.0","source":%s,"license_file":%s,"license":"MIT","repository":"https://example.invalid/%s","manifest_path":"%s/Cargo.toml","targets":[{"kind":[%s],"crate_types":[%s],"name":"%s"}]}' "$name" "$name" "$source" "$license_file" "$name" "$dir" "$types" "$types" "$name"
+        local kinds='{"kind":'"$kind"',"target":null}'
+        if [ -n "${4:-}" ]; then kinds+=',{"kind":'"$4"',"target":null}'; fi
+        deps+="${deps:+,}"'{"pkg":"'"$name"' 0.1.0","dep_kinds":['"$kinds"']}'
         nodes+=',{"id":"'"$name"' 0.1.0","deps":[]}'
     }
     for crate in ${STUB_CRATES:-}; do stub_crate "$crate" '"lib"' null; done
@@ -108,7 +121,17 @@ elif [ "$1" = metadata ]; then
         stub_crate devonly '"lib"' '"dev"'
         stub_crate buildonly '"lib"' '"build"'
     fi
-    printf '],"workspace_members":["radio 0.1.0"]'
+    if [ -n "${STUB_NOTICE_WALK:-}" ]; then
+        members+=',"radiolib 0.1.0"'
+        printf ',{"name":"radiolib","id":"radiolib 0.1.0","version":"0.1.0","source":null,"manifest_path":"%s/crates/radiolib/Cargo.toml","targets":[]}' "$PWD"
+        radio_deps=${deps}${deps:+,}'{"pkg":"radiolib 0.1.0","dep_kinds":[{"kind":null,"target":null}]}'
+        deps=
+        stub_crate deep '"lib"' null
+        nodes+=',{"id":"radiolib 0.1.0","deps":['"$deps"']}'
+        deps=$radio_deps
+        stub_crate mixed '"lib"' '"dev"' null
+    fi
+    printf '],"workspace_members":[%s]' "$members"
     if [ "${STUB_METADATA:-}" != noresolve ]; then
         printf ',"resolve":{"nodes":[{"id":"radio 0.1.0","deps":[%s]}%s]}' "$deps" "$nodes"
     fi
@@ -498,6 +521,8 @@ new_case() {
     unset STUB_BINARY_TEXT STUB_BINARY_TAIL STUB_TARGETS STUB_LIPO_ARCH STUB_GH_EXISTS STUB_GH_CORRUPT STUB_STRIP_FAIL
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS STUB_BINARY_TRIE STUB_OTOOL STUB_METADATA STUB_CRATES
     rm -rf "$tmp/crates"
+    unset STUB_NOTICE_WALK STUB_NOTICE_LOCAL STUB_NOTICE_BADNAME STUB_NOTICE_BIG STUB_NOTICE_NUL
+    unset STUB_NOTICE_MANY STUB_NOTICE_THIRD STUB_NOTICE_TERM STUB_NOTICE_LICENSE_FILE
     unset STUB_NOTICE_DEV STUB_NOTICE_NOFILE STUB_NOTICE_ROOTFILE STUB_NOTICE_LINK STUB_NOTICE_INLINK STUB_NOTICE_PATH
     unset STUB_CDYLIB_CRATES STUB_CDYLIB_ONLY_CRATES STUB_BINARY_CODE STUB_REGION STUB_REGION_AFTER
     export RADIO_TERMS_FILE="$tmp/terms.txt"
@@ -615,8 +640,10 @@ check_notices() {
     cat > "$tmp/wanted" <<EOF
 Third-party notices for radio 0.1.0
 
-The radio binary in this archive links the crates below. Each crate's licence and notice files follow its
-heading, as its package ships them. Radio's own licence is in LICENSE.
+The crates below are every crate that the radio package reaches through its normal dependencies in this
+workspace, which can be more than the binary in this archive links. Each crate's licence and notice files follow
+its heading, as its package ships them. Radio's own licence is in LICENSE; the Rust standard library's licences
+are those of the Rust project.
 
 $# crates; $missing of them ship no licence file, and their licence is the one their entry names.
 
@@ -633,7 +660,9 @@ Repository: https://example.invalid/$crate
 Files: $file
 --------------------------------------------------------------------------------
 EOF
-        if [ "$file" != 'none in the package' ]; then
+        if [ "$file" = 'LICENSE-MIT, THIRD_PARTY' ]; then
+            printf '%s\n' '--- LICENSE-MIT ---' "$crate test licence" '--- THIRD_PARTY ---' "$crate third party" >> "$tmp/wanted"
+        elif [ "$file" != 'none in the package' ]; then
             printf '%s\n' "--- $file ---" "$crate ${text:-test} licence" >> "$tmp/wanted"
         fi
     done
@@ -767,6 +796,44 @@ refused 1 'the third-party notices hold a build path' v0.1.0
 new_case notices-metadata
 export STUB_METADATA=noresolve
 refused 1 'could not write the third-party notices' v0.1.0
+
+new_case notices-walk
+export STUB_NOTICE_WALK=1
+expect 0 'release: built v0.1.0' v0.1.0
+check_notices "$arm" 0 deep mixed
+
+new_case notices-third
+export STUB_CRATES=alpha STUB_NOTICE_THIRD=alpha
+expect 0 'release: built v0.1.0' v0.1.0
+files='LICENSE-MIT, THIRD_PARTY' check_notices "$arm" 0 alpha
+
+new_case notices-local
+export STUB_CRATES=alpha STUB_NOTICE_LOCAL=alpha
+refused 1 'the crate alpha 0.1.0 comes from a folder on this computer' v0.1.0
+
+new_case notices-name
+export STUB_CRATES=alpha STUB_NOTICE_BADNAME=alpha
+refused 1 "has a name the notices can't hold" v0.1.0
+
+new_case notices-big
+export STUB_CRATES=alpha STUB_NOTICE_BIG=alpha
+refused 1 'is over 256 KiB' v0.1.0
+
+new_case notices-nul
+export STUB_CRATES=alpha STUB_NOTICE_NUL=alpha
+refused 1 'holds a NUL byte' v0.1.0
+
+new_case notices-many
+export STUB_CRATES=alpha STUB_NOTICE_MANY=alpha
+refused 1 'has more than 16 licence files' v0.1.0
+
+new_case notices-term
+export STUB_CRATES=alpha STUB_NOTICE_TERM="$term_title"
+refused 1 'the third-party notices name a private term' v0.1.0
+
+new_case notices-license-file
+export STUB_CRATES=alpha STUB_NOTICE_LICENSE_FILE=alpha
+refused 1 'leads outside its package' v0.1.0
 
 new_case 7
 export STUB_BINARY_TEXT="$HOME/src/lib.rs"
