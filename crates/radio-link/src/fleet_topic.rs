@@ -9,12 +9,23 @@ use iroh::{EndpointAddr, TransportAddr, address_lookup::memory::MemoryLookup};
 use iroh_gossip::{Gossip, api::GossipSender};
 use std::{
     collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::task::JoinHandle;
+
+/// The most computers the topic is given to dial at once, counting the neighbours it has.
+/// Gossip keeps five neighbours, so more first contacts would only push others out.
+const FIRST_CONTACTS: usize = 5;
+
+/// An accepted computer the topic could dial.
+pub(crate) struct Contact {
+    id: EndpointId,
+    has_address: bool,
+}
 
 struct Subscription {
     fleet: String,
@@ -31,6 +42,8 @@ pub(crate) struct FleetTopic {
     bar: Arc<Mutex<ReceiveBar>>,
     subscription: Mutex<Option<Subscription>>,
     subscribing: tokio::sync::Mutex<()>,
+    /// The computers given as first contacts since the last time all of them had been.
+    tried: Mutex<HashSet<EndpointId>>,
     closed: AtomicBool,
     fetches: Mutex<HashMap<EndpointId, Fetching>>,
     fetch_generation: AtomicU64,
@@ -48,6 +61,7 @@ impl FleetTopic {
             bar: Arc::new(Mutex::new(ReceiveBar::new())),
             subscription: Mutex::new(None),
             subscribing: tokio::sync::Mutex::new(()),
+            tried: Mutex::new(HashSet::new()),
             closed: AtomicBool::new(false),
             fetches: Mutex::new(HashMap::new()),
             fetch_generation: AtomicU64::new(0),
@@ -111,12 +125,13 @@ impl FleetTopic {
         &self,
         db: &Mutex<FleetDb>,
         own: EndpointId,
-    ) -> Result<Vec<EndpointId>, &'static str> {
+    ) -> Result<Vec<Contact>, &'static str> {
         let db = db.lock().map_err(|_| "the fleet store is busy")?;
         let computers = db.computers()?;
         let mut members = self.members.lock().unwrap();
         let mut accepted = HashSet::new();
         let mut listed = HashSet::new();
+        let mut contacts = Vec::new();
         for computer in computers
             .into_iter()
             .filter(|c| matches!(c.state, State::Accepted | State::Pending | State::Blocked))
@@ -125,6 +140,10 @@ impl FleetTopic {
             if key != own {
                 listed.insert(key);
                 if computer.state == State::Accepted {
+                    contacts.push(Contact {
+                        id: key,
+                        has_address: !computer.addrs.is_empty(),
+                    });
                     self.lookup.set_endpoint_info(EndpointAddr::from_parts(
                         key,
                         computer.addrs.into_iter().map(TransportAddr::Ip),
@@ -137,7 +156,7 @@ impl FleetTopic {
             self.lookup.remove_endpoint_info(*key);
         }
         *members = TopicMembers { accepted, listed };
-        Ok(members.accepted.iter().copied().collect())
+        Ok(contacts)
     }
 
     pub(crate) async fn sync(&self, link: &Link) -> Result<(), &'static str> {
@@ -151,7 +170,11 @@ impl FleetTopic {
             self.clear();
             return Ok(());
         };
-        let bootstrap = self.refresh(&db, link.id())?;
+        let mut contacts = self.refresh(&db, link.id())?;
+        let inviter = db
+            .lock()
+            .map_err(|_| "the fleet store is busy")?
+            .inviter()?;
         let sender = self
             .subscription
             .lock()
@@ -160,16 +183,25 @@ impl FleetTopic {
             .filter(|s| s.fleet == fleet.body.id)
             .map(|s| s.sender.clone());
         if let Some(sender) = sender {
+            let neighbors = self.neighbors();
+            contacts.retain(|contact| !neighbors.contains(&contact.id));
+            let wanted = FIRST_CONTACTS.saturating_sub(neighbors.len());
+            let first = first_contacts(contacts, inviter, wanted, &mut self.tried.lock().unwrap());
             sender
-                .join_peers(bootstrap)
+                .join_peers(first)
                 .await
                 .map_err(|_| "the fleet topic stopped")?;
             return Ok(());
         }
         self.drop_subscription();
+        let first = {
+            let mut tried = self.tried.lock().unwrap();
+            tried.clear();
+            first_contacts(contacts, inviter, FIRST_CONTACTS, &mut tried)
+        };
         let topic = self
             .gossip
-            .subscribe(topic::topic_id(&fleet.body.id), bootstrap)
+            .subscribe(topic::topic_id(&fleet.body.id), first)
             .await
             .map_err(|_| "the fleet topic could not be joined")?;
         let (sender, mut receiver) = topic.split();
@@ -299,6 +331,43 @@ impl FleetTopic {
     }
 }
 
+/// Picks at most `wanted` computers for the topic to dial.
+///
+/// The inviter and the computers with an address go first: those not tried yet, the inviter
+/// ahead of the others, and the rest in a random order. No computer is picked a second time
+/// before every one of them has been picked once, so a fleet that is mostly asleep is worked
+/// through and not guessed at. A computer with no address only fills a place left over, since
+/// a dial to it can succeed only over a path the endpoint already knows.
+fn first_contacts(
+    mut contacts: Vec<Contact>,
+    inviter: Option<EndpointId>,
+    wanted: usize,
+    tried: &mut HashSet<EndpointId>,
+) -> Vec<EndpointId> {
+    let is_inviter = |contact: &Contact| Some(contact.id) == inviter;
+    let reachable = |contact: &Contact| contact.has_address || is_inviter(contact);
+    // Keyed at random, so no computer can choose a key that is picked more often.
+    let order = RandomState::new();
+    contacts.sort_by_cached_key(|contact| {
+        (
+            !reachable(contact),
+            tried.contains(&contact.id),
+            !is_inviter(contact),
+            order.hash_one(contact.id),
+        )
+    });
+    let untried = contacts
+        .iter()
+        .filter(|contact| reachable(contact) && !tried.contains(&contact.id))
+        .count();
+    if untried <= wanted {
+        tried.clear();
+    }
+    contacts.truncate(wanted);
+    tried.extend(contacts.iter().map(|contact| contact.id));
+    contacts.into_iter().map(|contact| contact.id).collect()
+}
+
 /// The minimum pause after a computer-record fetch fails.
 const FETCH_RETRY_AFTER: f64 = 60.0;
 
@@ -344,6 +413,90 @@ fn claim_fetch(fetches: &mut HashMap<EndpointId, Fetching>, id: EndpointId, now:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contacts(n: usize, has_address: bool) -> Vec<Contact> {
+        (0..n)
+            .map(|_| Contact {
+                id: crate::SecretKey::generate().public(),
+                has_address,
+            })
+            .collect()
+    }
+    fn copy(contacts: &[Contact]) -> Vec<Contact> {
+        contacts
+            .iter()
+            .map(|c| Contact {
+                id: c.id,
+                has_address: c.has_address,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_inviter_is_the_first_contact_even_with_no_address() {
+        let mut fleet = contacts(50, true);
+        fleet.extend(contacts(1, false));
+        let inviter = fleet[50].id;
+        let picked = first_contacts(fleet, Some(inviter), 5, &mut HashSet::new());
+        assert_eq!(picked.len(), 5);
+        assert_eq!(picked[0], inviter);
+    }
+
+    #[test]
+    fn computers_with_an_address_are_picked_before_those_without() {
+        let known = contacts(3, true);
+        let mut fleet = contacts(50, false);
+        fleet.extend(copy(&known));
+        let mut tried = HashSet::new();
+        // Every pick holds the three, however many of the others were tried.
+        for _ in 0..4 {
+            let picked = first_contacts(copy(&fleet), None, 5, &mut tried);
+            assert_eq!(picked.len(), 5);
+            assert!(known.iter().all(|c| picked[..3].contains(&c.id)));
+        }
+    }
+
+    #[test]
+    fn every_computer_is_picked_once_before_any_is_picked_again() {
+        let fleet = contacts(23, true);
+        let inviter = fleet[7].id;
+        let mut tried = HashSet::new();
+        for _round in 0..3 {
+            let mut seen = HashSet::new();
+            for _ in 0..4 {
+                let picked = first_contacts(copy(&fleet), Some(inviter), 5, &mut tried);
+                assert_eq!(picked.len(), 5);
+                assert!(picked.iter().all(|id| seen.insert(*id)));
+            }
+            // The fifth pick takes the three left, and two again.
+            seen.extend(first_contacts(copy(&fleet), Some(inviter), 5, &mut tried));
+            assert_eq!(seen.len(), 23);
+            tried.clear();
+        }
+    }
+
+    #[test]
+    fn the_first_pick_differs_from_one_computer_to_the_next() {
+        let fleet = contacts(3000, true);
+        let picks: HashSet<_> = (0..20)
+            .flat_map(|_| first_contacts(copy(&fleet), None, 5, &mut HashSet::new()))
+            .collect();
+        assert!(
+            picks.len() > 80,
+            "{} of 100 picks were distinct",
+            picks.len()
+        );
+    }
+
+    #[test]
+    fn a_small_fleet_is_picked_whole_every_time() {
+        let fleet = contacts(4, true);
+        let mut tried = HashSet::new();
+        for _ in 0..3 {
+            assert_eq!(first_contacts(copy(&fleet), None, 5, &mut tried).len(), 4);
+        }
+        assert!(first_contacts(fleet, None, 0, &mut tried).is_empty());
+    }
 
     #[test]
     fn a_second_fetch_is_not_started_while_one_is_in_flight() {

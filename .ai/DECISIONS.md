@@ -96,6 +96,12 @@ an app asks for computer records; the call lists held records at once and fetche
 background. Link minor 7 speaks gossip; minor 6 still links and hears removals and leaves directly,
 but hears introductions and record announcements only after upgrading or through the catch-up a later step adds.
 
+Added 2026-12-22: the topic is given at most five computers to dial at a time, counting the
+neighbours it has, not every accepted one. Five is how many neighbours gossip keeps. The inviter
+goes first, then accepted computers with a stored address in random order, and none is given twice
+before all of them have been given once. A computer with no stored address only fills a place left over.
+While there is no neighbour, each re-join (after 1 second, doubling to 60) gives the next five.
+
 ## 2026-11-20: D28. A deliberation's round can be stepped with the seats that posted
 
 `deliberation_step` (protocol minor 13, additive within major 1) steps an open round with the

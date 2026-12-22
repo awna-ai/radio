@@ -1593,6 +1593,21 @@ impl FleetDb {
         computers.extend(removed);
         Ok(computers)
     }
+    /// The computer whose code this one joined with; none on the founder.
+    pub(crate) fn inviter(&self) -> Result<Option<iroh::EndpointId>, &'static str> {
+        let inviter: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT invited_by FROM local WHERE one = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| READ)?;
+        inviter
+            .flatten()
+            .map(|key| key.parse().map_err(|_| READ))
+            .transpose()
+    }
+
     pub fn network_members(&self) -> Result<Vec<String>, &'static str> {
         work_together_members(&self.conn)
     }
