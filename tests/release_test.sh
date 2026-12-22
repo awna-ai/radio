@@ -261,7 +261,7 @@ else
     chmod 755 "$dest/$target/release/radio"
     while IFS= read -r variable; do
         case "$variable" in
-            SDKROOT|RUSTC|CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*)
+            SDKROOT|MACOSX_DEPLOYMENT_TARGET|RUSTC|CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*)
                 printf '%s\n' "$variable" >> "$STUB_ROOT/calls/cargo-overrides" ;;
         esac
     done < <(compgen -e)
@@ -293,7 +293,10 @@ case "$mode" in
     empty) exit 0 ;;
     before) line="$private $line" ;;
     after) line="$line $private" ;;
-    lines) printf 'warning: %s\n' "$private" ;;
+    lines)
+        printf 'warning: %s\n' "$private"
+        # An address on stderr has the shape of a version.
+        printf '10.0.0.5\n' >&2 ;;
 esac
 printf '%s\n' "$line" "$@"
 case "$mode" in
@@ -603,7 +606,8 @@ command_not_found_handle() {
 new_case() {
     case_number=$1
     cases=$((cases + 1))
-    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT STUB_PACK STUB_TOOL STUB_TOOL_MODE SDKROOT
+    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT STUB_PACK STUB_TOOL STUB_TOOL_MODE
+    unset SDKROOT MACOSX_DEPLOYMENT_TARGET
     repo="$tmp/case-$case_number"
     mkdir -p "$repo/scripts"
     rm -rf "$tmp/calls" "$tmp/server"
@@ -830,7 +834,7 @@ refused 1 'release: no term list' v0.1.0
 new_case 6
 export RUSTFLAGS=--bogus
 export CARGO_HOME="$tmp/cargo-home" RUSTUP_HOME="$tmp/rustup-home"
-export SDKROOT=/bogus RUSTC=bogus CARGO_BUILD_JOBS=1 CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=bogus CARGO_PROFILE_RELEASE_LTO=true
+export SDKROOT=/bogus MACOSX_DEPLOYMENT_TARGET=99.0 RUSTC=bogus CARGO_BUILD_JOBS=1 CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=bogus CARGO_PROFILE_RELEASE_LTO=true
 expect 0 'release: to publish it, run: bash scripts/release.sh v0.1.0 --publish' v0.1.0
 printf '%s\n' radio-v0.1.0-macos-arm64.tar.gz radio-v0.1.0-macos-x86_64.tar.gz SHA256SUMS | sort > "$tmp/expected"
 if [ -d "$out" ]; then

@@ -19,8 +19,8 @@ fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 unset GIT_ALTERNATE_OBJECT_DIRECTORIES GH_REPO GH_HOST RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset GZIP TAR_OPTIONS TAR_WRITER_OPTIONS
-# rustc links with the SDK it names, and the release notes name the default one.
-unset SDKROOT
+# The first picks the SDK that rustc links with, the second the oldest macOS it builds for. The notes would show neither.
+unset SDKROOT MACOSX_DEPLOYMENT_TARGET
 while IFS= read -r variable; do
     case "$variable" in CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*) unset "$variable" ;; esac
 done < <(compgen -e)
@@ -142,7 +142,7 @@ fi
 tool_version() {
     local failure="could not read the $1 version" pattern="^$2\$" output line
     shift 2
-    output=$("$@" 2>&1) || fail "$failure"
+    output=$("$@" 2> /dev/null) || fail "$failure"
     while IFS= read -r line; do
         if [[ "$line" =~ $pattern ]]; then
             printf '%s\n' "${BASH_REMATCH[1]}"
@@ -150,6 +150,10 @@ tool_version() {
         fi
     done <<< "$output"
     fail "$failure"
+}
+# ld prints its version on stderr.
+linker() {
+    xcrun --sdk macosx ld -v 2>&1
 }
 work=$(mktemp -d "$temp_dir/radio-release.XXXXXX")
 work=$(cd "$work" && pwd -P)
@@ -163,7 +167,7 @@ if [ "$publish" -eq 1 ]; then
     number='[0-9]+(\.[0-9]+)*'
     macos_version=$(tool_version macOS "($number)" sw_vers -productVersion) || exit 1
     xcode_version=$(tool_version Xcode "Xcode ($number)" xcodebuild -version) || exit 1
-    linker_version=$(tool_version linker "@\(#\)PROGRAM:ld +PROJECT:(ld-$number)" xcrun --sdk macosx ld -v) || exit 1
+    linker_version=$(tool_version linker "@\(#\)PROGRAM:ld +PROJECT:(ld-$number)" linker) || exit 1
     sdk_version=$(tool_version SDK "($number)" xcrun --sdk macosx --show-sdk-version) || exit 1
     rust_version=$(tool_version Rust "(rustc $number \([0-9a-f]+ [0-9]{4}-[0-9]{2}-[0-9]{2}\))" rustc -V) || exit 1
 fi
