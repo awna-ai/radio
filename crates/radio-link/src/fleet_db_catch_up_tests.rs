@@ -420,14 +420,16 @@ fn a_known_change_keeps_only_a_signature_that_had_the_right() {
         member
     };
     for (right, signer) in [(true, &a_key), (false, &other)] {
-        let mut member = start();
-        let reply = Reply {
+        // Each store has its own fleet, so its records are made for it.
+        let signed = |member: &Member| Reply {
             membership: vec![
                 intro(&member.db, signer, &peer, "harbor", 1),
                 removal(&member.db, signer, &gone.public(), 2),
             ],
             computers: vec![],
         };
+        let mut member = start();
+        let reply = signed(&member);
         let theirs = [
             Entry {
                 key: peer.public().to_string(),
@@ -457,12 +459,16 @@ fn a_known_change_keeps_only_a_signature_that_had_the_right() {
         assert_eq!(member.take(&reply, 11.0).kept, 0);
         // A signature is still checked before it is kept.
         let mut member = start();
+        let reply = signed(&member);
         let mut forged = reply.clone();
         for record in &mut forged.membership {
             record.signature = "0".repeat(128);
         }
-        assert_eq!(member.take(&forged, 10.0).kept, 0);
+        let caught = member.take(&forged, 10.0);
+        assert_eq!((caught.kept, caught.dropped.len()), (0, 2));
         assert!(member.entries().is_empty());
+        // Nothing but the signature was wrong with them.
+        assert_eq!(member.take(&reply, 10.0).kept, if right { 2 } else { 0 });
     }
     // The founder and the computer itself can always have removed it.
     for leaving in [false, true] {
