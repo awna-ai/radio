@@ -117,7 +117,7 @@ fn requests_are_answered_on_a_turn_and_malformed_ones_spend_nothing() {
     let (own, from, turns) = (key(), key(), Turns::default());
     let ask = |request| answer(&Holds(true), &turns, &own, &from, WINDOW, request);
     let digest = || Request::CatchUp {
-        digest: Digest::of(&Holds::entries()[..1]),
+        digest: Box::new(Digest::of(&Holds::entries()[..1])),
     };
     let list = |buckets: &[u8], after: Option<&str>| Request::CatchUpEntries {
         buckets: buckets.into(),
@@ -177,7 +177,7 @@ fn a_store_without_a_personal_network_answers_nothing() {
     let (own, from, turns) = (key(), key(), Turns::default());
     for request in [
         Request::CatchUp {
-            digest: Digest::of(&[]),
+            digest: Box::new(Digest::of(&[])),
         },
         Request::CatchUpEntries {
             buckets: vec![1],

@@ -218,7 +218,14 @@ fn the_largest_requests_and_pages_fit_their_frames() {
         ENTRIES_PAGE
     ];
     let size = |bytes: Vec<u8>| bytes.len();
-    assert!(size(serde_json::to_vec(&wire::Request::CatchUp { digest }).unwrap()) <= CONTROL_CAP);
+    assert!(
+        size(
+            serde_json::to_vec(&wire::Request::CatchUp {
+                digest: Box::new(digest)
+            })
+            .unwrap()
+        ) <= CONTROL_CAP
+    );
     assert!(
         size(serde_json::to_vec(&wire::Request::CatchUpRecords { wanted }).unwrap()) <= CONTROL_CAP
     );
@@ -301,11 +308,109 @@ fn a_reply_keeps_only_what_was_asked_for() {
         .iter()
         .map(|part| (part.membership.len(), part.computers.len()))
         .collect();
-    assert_eq!(sizes, [(3, 0), (1, 0), (0, 2)]);
+    assert_eq!(sizes, [(4, 0), (0, 2)]);
     let whole = parts.into_iter().fold(Reply::default(), |mut whole, part| {
         whole.membership.extend(part.membership);
         whole.computers.extend(part.computers);
         whole
     });
     assert_eq!(whole, everything);
+}
+
+/// `count` keys let in one after another by one signer. The key at `at` is removed again at the
+/// end when `at` is within them.
+fn let_in(count: usize, at: usize) -> Vec<SignedRecord> {
+    use crate::{SecretKey, membership};
+    let inviter = SecretKey::generate();
+    let signer = inviter.public().to_string();
+    let keys: Vec<String> = (0..count)
+        .map(|_| SecretKey::generate().public().to_string())
+        .collect();
+    let mut records: Vec<_> = keys
+        .iter()
+        .zip(1..)
+        .map(|(newcomer, counter)| {
+            membership::sign(
+                RecordBody::Introduction {
+                    fleet: "a".repeat(64),
+                    inviter: signer.clone(),
+                    counter,
+                    newcomer: newcomer.clone(),
+                    name: "cedar".into(),
+                    addrs: vec![],
+                    consent: String::new(),
+                },
+                &inviter,
+            )
+        })
+        .collect();
+    if let Some(subject) = keys.get(at) {
+        records.push(membership::sign(
+            RecordBody::Removal {
+                fleet: "a".repeat(64),
+                signer,
+                counter: count as u64 + 1,
+                subject: subject.clone(),
+            },
+            &inviter,
+        ));
+    }
+    records
+}
+
+#[test]
+fn a_part_never_ends_between_a_computers_introduction_and_its_removal() {
+    let sizes = |membership: Vec<SignedRecord>| -> Vec<usize> {
+        let reply = Reply {
+            membership,
+            computers: vec![],
+        };
+        let parts: Vec<Reply> = reply.parts(4).collect();
+        let joined: Vec<_> = parts
+            .iter()
+            .flat_map(|part| part.membership.clone())
+            .collect();
+        assert_eq!(joined, reply.membership);
+        parts.iter().map(|part| part.membership.len()).collect()
+    };
+    assert_eq!(sizes(let_in(9, 9)), [4, 4, 1]);
+    assert_eq!(sizes(let_in(9, 5)), [4, 6]);
+    assert_eq!(sizes(let_in(9, 0)), [10]);
+}
+
+#[test]
+fn a_reply_keeps_one_record_of_a_kind_for_a_key() {
+    let mut membership = let_in(1, 0);
+    let key = match &membership[0].body {
+        RecordBody::Introduction { newcomer, .. } => newcomer.clone(),
+        RecordBody::Removal { subject, .. } => subject.clone(),
+    };
+    let once = membership.clone();
+    membership.extend(once.clone());
+    let owner = crate::SecretKey::generate();
+    let record = |version| {
+        crate::computer_record::sign(
+            crate::computer_record::ComputerBody {
+                fleet: "a".repeat(64),
+                key: owner.public().to_string(),
+                version,
+                name: "cedar".into(),
+                roles: vec![],
+                addrs: vec![],
+                apps: Default::default(),
+            },
+            &owner,
+        )
+    };
+    let reply = Reply {
+        membership,
+        computers: vec![record(1), record(2), record(3)],
+    };
+    let wanted = [
+        wants(&key, true, true, false),
+        wants(&owner.public().to_string(), false, false, true),
+    ];
+    let kept = reply.only(&wanted);
+    assert_eq!(kept.membership, once);
+    assert_eq!(kept.computers, [record(1)]);
 }

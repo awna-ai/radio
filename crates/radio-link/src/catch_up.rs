@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use std::collections::{HashMap, HashSet};
 
 /// One bucket for each first hex digit of a key.
 pub const BUCKETS: usize = 16;
@@ -200,30 +201,67 @@ pub fn valid_wanted(wanted: &[Wanted]) -> bool {
 }
 
 impl Reply {
-    /// Leaves out every record `wanted` did not ask for, so a peer can't add its own choice.
+    /// Leaves out every record `wanted` did not ask for and every repeat, so a peer can't add its
+    /// own choice, or more records than were asked for.
     pub fn only(mut self, wanted: &[Wanted]) -> Self {
-        let asked = |key: &str, kind: fn(&Wanted) -> bool| {
-            wanted.iter().any(|one| one.key == key && kind(one))
-        };
+        let mut introductions = HashSet::new();
+        let mut removals = HashSet::new();
+        let mut computers = HashSet::new();
+        for one in wanted {
+            let key = one.key.as_str();
+            if one.introduction {
+                introductions.insert(key);
+            }
+            if one.removal {
+                removals.insert(key);
+            }
+            if one.record {
+                computers.insert(key);
+            }
+        }
         self.membership.retain(|record| match &record.body {
-            RecordBody::Introduction { newcomer, .. } => asked(newcomer, |one| one.introduction),
-            RecordBody::Removal { subject, .. } => asked(subject, |one| one.removal),
+            RecordBody::Introduction { newcomer, .. } => introductions.remove(newcomer.as_str()),
+            RecordBody::Removal { subject, .. } => removals.remove(subject.as_str()),
         });
         self.computers
-            .retain(|record| asked(&record.body.key, |one| one.record));
+            .retain(|record| computers.remove(record.body.key.as_str()));
         self
     }
 
-    /// The same records in the same order, at most `size` at a time.
+    /// The same records in the same order, about `size` at a time. A part goes on past `size` to
+    /// a removal whose introduction is in it: between two parts the link serves other computers,
+    /// and the removed one must not be let in there.
     pub fn parts(&self, size: usize) -> impl Iterator<Item = Self> {
-        let membership = self.membership.chunks(size).map(|records| Self {
-            membership: records.to_vec(),
-            computers: Vec::new(),
-        });
-        membership.chain(self.computers.chunks(size).map(|records| Self {
-            membership: Vec::new(),
-            computers: records.to_vec(),
-        }))
+        let removed: HashMap<&str, usize> = self
+            .membership
+            .iter()
+            .enumerate()
+            .filter_map(|(at, record)| match &record.body {
+                RecordBody::Removal { subject, .. } => Some((subject.as_str(), at)),
+                RecordBody::Introduction { .. } => None,
+            })
+            .collect();
+        let mut membership = Vec::new();
+        let (mut start, mut until) = (0, 0);
+        for (at, record) in self.membership.iter().enumerate() {
+            if let RecordBody::Introduction { newcomer, .. } = &record.body {
+                until = until.max(removed.get(newcomer.as_str()).copied().unwrap_or(0));
+            }
+            let last = at + 1 == self.membership.len();
+            if last || (at + 1 - start >= size && at >= until) {
+                membership.push(Self {
+                    membership: self.membership[start..=at].to_vec(),
+                    computers: Vec::new(),
+                });
+                start = at + 1;
+            }
+        }
+        membership
+            .into_iter()
+            .chain(self.computers.chunks(size).map(|records| Self {
+                membership: Vec::new(),
+                computers: records.to_vec(),
+            }))
     }
 }
 

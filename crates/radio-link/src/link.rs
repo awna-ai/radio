@@ -1820,7 +1820,7 @@ impl Peer {
         match self
             .exchange(
                 &Request::CatchUp {
-                    digest: digest.clone(),
+                    digest: Box::new(digest.clone()),
                 },
                 RECORD_CAP,
             )

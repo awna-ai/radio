@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const LINK_MAJOR: u32 = 1;
-/// Minor 7 speaks gossip. Minor 6 still links, but hears membership changes only after
-/// upgrading.
+/// Minor 7 speaks gossip. Minor 6 still links and hears removals and leaves directly, but hears
+/// introductions and announcements only after upgrading.
 /// Minor 8 adds work together records on network links; an older member drops them,
 /// so its `delivered` count is lower and the flag stays false there.
 /// Minor 8 also covers a network link's `not_together` refusal and its withheld sectioned
@@ -129,7 +129,7 @@ pub enum Request {
         version: u64,
     },
     CatchUp {
-        digest: crate::catch_up::Digest,
+        digest: Box<crate::catch_up::Digest>,
     },
     CatchUpEntries {
         buckets: Vec<u8>,

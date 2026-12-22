@@ -1203,3 +1203,103 @@ async fn the_personal_link_refuses_a_work_together_record() {
     bounded(a.close()).await;
     bounded(b.close()).await;
 }
+
+#[tokio::test]
+async fn catch_up_answers_outside_what_was_asked_are_refused_or_left_out() {
+    use radio_link::catch_up::{Differing, Digest, Entry, Reply, Wanted};
+    let asker_book = Book::new();
+    let (asker, _) = bind(asker_book.clone(), Limits::default()).await;
+    let liar_book = Book::new();
+    liar_book.set(asker.id(), Standing::Accepted);
+    let liar = bounded(radio_link::endpoint::bind(
+        SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        Arc::new(radio_link::admit::Gate::new(liar_book, Limits::default())),
+    ))
+    .await
+    .unwrap();
+    asker_book.set(liar.id(), Standing::Accepted);
+    let addrs = liar.bound_sockets();
+    let accept = async { bounded(liar.accept()).await.unwrap().await.unwrap() };
+    let (peer, connection) = tokio::join!(asker.dial(liar.id(), &addrs), accept);
+    let peer = peer.unwrap();
+    let answers = async |answer: Answer| {
+        let (mut send, mut recv) = bounded(connection.accept_bi()).await.unwrap();
+        let _: Request = bounded(frame::read(&mut recv, CONTROL_CAP)).await.unwrap();
+        bounded(frame::write(&mut send, &answer, CONTROL_CAP))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+    };
+
+    let digest = Digest::of(&[]);
+    let listed = |buckets: &[u8]| -> Vec<Differing> {
+        buckets
+            .iter()
+            .map(|&bucket| Differing { bucket, count: 1 })
+            .collect()
+    };
+    for (buckets, taken) in [(&[3, 5][..], true), (&[5, 3], false), (&[16], false)] {
+        let differing = listed(buckets);
+        let (actual, ()) = tokio::join!(
+            peer.ask_catch_up(&digest),
+            answers(Answer::CatchUp {
+                differing: differing.clone()
+            })
+        );
+        assert_eq!(actual.is_ok(), taken, "{buckets:?}");
+    }
+
+    let entry = |digit: &str| Entry {
+        key: digit.repeat(64),
+        membership: None,
+        version: 1,
+        sections: false,
+    };
+    for (digit, taken) in [("3", true), ("5", false)] {
+        let (actual, ()) = tokio::join!(
+            peer.catch_up_entries(&[3], None),
+            answers(Answer::CatchUpEntries {
+                entries: vec![entry(digit)]
+            })
+        );
+        assert_eq!(actual.is_ok(), taken, "{digit}");
+    }
+
+    let record = |key: &SecretKey| {
+        radio_link::computer_record::sign(
+            radio_link::computer_record::ComputerBody {
+                fleet: FLEET.into(),
+                key: key.public().to_string(),
+                version: 1,
+                name: "alpha".into(),
+                roles: vec![],
+                addrs: vec![],
+                apps: Default::default(),
+            },
+            key,
+        )
+    };
+    let (asked, unasked) = (
+        record(&SecretKey::generate()),
+        record(&SecretKey::generate()),
+    );
+    let wanted = [Wanted {
+        key: asked.body.key.clone(),
+        introduction: false,
+        removal: false,
+        record: true,
+    }];
+    let (actual, ()) = tokio::join!(
+        peer.catch_up_records(&wanted),
+        answers(Answer::CatchUpRecords {
+            reply: Reply {
+                membership: vec![],
+                computers: vec![unasked, asked.clone()],
+            }
+        })
+    );
+    assert_eq!(actual.unwrap().computers, [asked]);
+    bounded(asker.close()).await;
+    bounded(liar.close()).await;
+}

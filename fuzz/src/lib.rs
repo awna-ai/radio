@@ -292,7 +292,7 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::CatchUp {
-                digest: catch_up::Digest::of(&[listed()]),
+                digest: Box::new(catch_up::Digest::of(&[listed()])),
             })
             .unwrap(),
             serde_json::to_vec(&Request::CatchUpEntries {

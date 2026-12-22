@@ -29,7 +29,7 @@ const FOLLOW_UPS: usize = PAGES + PULLS;
 const ROUND_MAX: Duration = Duration::from_secs(120);
 const BUSY: &str = "the fleet store is busy";
 
-/// The most records applied before the link's other work gets a turn.
+/// About how many records are applied before the link's other work gets a turn.
 const AT_ONCE: usize = 64;
 
 /// Which computers sent a digest lately, and how many requests each may still make on it.
