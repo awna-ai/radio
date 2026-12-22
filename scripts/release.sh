@@ -19,6 +19,8 @@ fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 unset GIT_ALTERNATE_OBJECT_DIRECTORIES GH_REPO GH_HOST RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset GZIP TAR_OPTIONS TAR_WRITER_OPTIONS
+# rustc links with the SDK it names, and the release notes name the default one.
+unset SDKROOT
 while IFS= read -r variable; do
     case "$variable" in CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*) unset "$variable" ;; esac
 done < <(compgen -e)
@@ -78,7 +80,7 @@ awk -v min="$whole_file_min_length" 'length($0) >= min' "$list" > "$long" || fai
 awk -v min="$whole_file_min_length" 'length($0) < min' "$list" > "$short" || fail 'could not split the term list'
 
 if [ "$publish" -eq 1 ]; then
-    tools+=(gh)
+    tools+=(gh sw_vers xcodebuild xcrun rustc)
 fi
 for tool in "${tools[@]}"; do
     command -v "$tool" > /dev/null 2>&1 || fail "$tool is missing"
@@ -135,6 +137,20 @@ if [ "$publish" -eq 1 ]; then
         fi
     fi
 fi
+# Print the pattern's first group from the first line of a tool's output that matches whole, and nothing else of it:
+# the notes are public, and a tool's output can name a folder, an account or a computer.
+tool_version() {
+    local failure="could not read the $1 version" pattern="^$2\$" output line
+    shift 2
+    output=$("$@" 2>&1) || fail "$failure"
+    while IFS= read -r line; do
+        if [[ "$line" =~ $pattern ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+            return
+        fi
+    done <<< "$output"
+    fail "$failure"
+}
 work=$(mktemp -d "$temp_dir/radio-release.XXXXXX")
 work=$(cd "$work" && pwd -P)
 git -C "$root" worktree add -q --detach "$work/src" "$commit" 2> /dev/null || fail 'could not copy the tag'
@@ -142,6 +158,15 @@ cd "$work/src"
 id=$(cargo pkgid -p radio 2> /dev/null) || fail 'could not read the workspace version'
 version=${id##*[#@]}
 [ "v$version" = "$tag" ] || fail "$tag is not the workspace version $version"
+if [ "$publish" -eq 1 ]; then
+    # Read in the copy of the tag, whose pinned Rust rustc then names.
+    number='[0-9]+(\.[0-9]+)*'
+    macos_version=$(tool_version macOS "($number)" sw_vers -productVersion) || exit 1
+    xcode_version=$(tool_version Xcode "Xcode ($number)" xcodebuild -version) || exit 1
+    linker_version=$(tool_version linker "@\(#\)PROGRAM:ld +PROJECT:(ld-$number)" xcrun --sdk macosx ld -v) || exit 1
+    sdk_version=$(tool_version SDK "($number)" xcrun --sdk macosx --show-sdk-version) || exit 1
+    rust_version=$(tool_version Rust "(rustc $number \([0-9a-f]+ [0-9]{4}-[0-9]{2}-[0-9]{2}\))" rustc -V) || exit 1
+fi
 unset RUSTFLAGS CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_RUSTFLAGS
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/home"$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"$'\x1f'"--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"$'\x1f'"--remap-path-prefix=$work=/build"
 export CARGO_ENCODED_RUSTFLAGS
@@ -670,6 +695,8 @@ The \`radio\` daemon for macOS, built from $tag ($commit).
 - \`radio-$tag-macos-arm64.tar.gz\`: Apple silicon
 - \`radio-$tag-macos-x86_64.tar.gz\`: Intel
 - \`SHA256SUMS\`: check a download with \`shasum -a 256 -c SHA256SUMS --ignore-missing\`
+
+Built with macOS $macos_version, Xcode $xcode_version, linker $linker_version, macOS SDK $sdk_version and $rust_version.
 
 Signed ad hoc, not notarised. Ship it inside your app, whose signature and notarisation cover it; see
 *For app developers* in the README.
