@@ -433,7 +433,9 @@ mod tests {
     fn network_frames_count_only_verified_records() {
         let (mut record, _) = fleet::found(&node(), "garden").unwrap();
         let encoded = |record| framed(serde_json::to_vec(&Request::Network { record }).unwrap());
-        assert_eq!(frame(&encoded(record.clone())), 1);
+        // A network request and a network answer share one encoding, so a verified record counts
+        // once as each.
+        assert_eq!(frame(&encoded(record.clone())), 2);
         record.body.version += 1;
         assert_eq!(frame(&encoded(record)), 0);
     }
