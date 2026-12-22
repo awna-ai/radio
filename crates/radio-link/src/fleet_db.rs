@@ -2385,12 +2385,7 @@ impl FleetDb {
         )
         .map_err(|_| WRITE)?;
         keep_fleet_record(&tx, &answer.fleet)?;
-        for known in &answer.computers {
-            insert_computer(&tx, known, State::Accepted, now)?;
-        }
-        for key in &answer.removed {
-            store_tombstone(&tx, key, None, &inviter, now)?;
-        }
+        store_members(&tx, answer, &inviter, now)?;
         for record in &answer.records {
             if record.body.apps.is_empty() {
                 store_computer_record(&tx, record)?;
@@ -2484,12 +2479,7 @@ impl FleetDb {
             &answer.fleet.body.name,
             Scope::Personal,
         )?;
-        for known in &answer.computers {
-            insert_computer(&tx, known, State::Accepted, now)?;
-        }
-        for key in &answer.removed {
-            store_tombstone(&tx, key, None, &inviter, now)?;
-        }
+        store_members(&tx, answer, &inviter, now)?;
         for record in &answer.records {
             store_computer_record(&tx, record)?;
         }
@@ -3156,11 +3146,15 @@ fn load_computer_record(
     text.map(|text| parse_computer_record(&text)).transpose()
 }
 fn store_computer_record(conn: &Connection, record: &ComputerRecord) -> Result<(), &'static str> {
-    conn.execute(
+    execute_cached(
+        conn,
         "INSERT INTO computer_records (key, version, record) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET version = excluded.version, record = excluded.record",
-        params![record.body.key, i64::try_from(record.body.version).map_err(|_| WRITE)?, serde_json::to_string(record).map_err(|_| WRITE)?]
-    ).map_err(|_| WRITE)?;
-    Ok(())
+        params![
+            record.body.key,
+            i64::try_from(record.body.version).map_err(|_| WRITE)?,
+            serde_json::to_string(record).map_err(|_| WRITE)?
+        ],
+    )
 }
 fn select_records<T>(records: impl IntoIterator<Item = (T, usize)>) -> Vec<T> {
     let mut remaining = JOIN_RECORDS_MAX;
@@ -3945,13 +3939,40 @@ fn introductions_since(conn: &Connection, signer: &str, since: f64) -> Result<i6
     .map_err(|_| READ)
 }
 
+/// Stores a join answer's computers and removed keys. An answer can name thousands, so the
+/// records behind the holds they settle are dropped once, after the last of them.
+fn store_members(
+    tx: &Transaction<'_>,
+    answer: &JoinAnswer,
+    inviter: &str,
+    now: f64,
+) -> Result<(), &'static str> {
+    for known in &answer.computers {
+        insert_computer_row(tx, known, State::Accepted, now)?;
+    }
+    for key in &answer.removed {
+        store_tombstone_row(tx, key, None, inviter, now)?;
+    }
+    drop_discarded_holds(tx)
+}
 fn insert_computer(
     conn: &Connection,
     known: &Known,
     state: State,
     now: f64,
 ) -> Result<(), &'static str> {
-    conn.execute(
+    insert_computer_row(conn, known, state, now)?;
+    drop_discarded_holds(conn)
+}
+/// The caller runs `drop_discarded_holds` after its last row.
+fn insert_computer_row(
+    conn: &Connection,
+    known: &Known,
+    state: State,
+    now: f64,
+) -> Result<(), &'static str> {
+    execute_cached(
+        conn,
         "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
         params![
             known.key,
@@ -3961,12 +3982,8 @@ fn insert_computer(
             serde_json::to_string(&known.addrs).map_err(|_| WRITE)?,
             now
         ],
-    )
-    .map_err(|_| WRITE)?;
-    conn.execute("DELETE FROM held WHERE subject = ?1", [&known.key])
-        .map_err(|_| WRITE)?;
-    drop_discarded_holds(conn)?;
-    Ok(())
+    )?;
+    execute_cached(conn, "DELETE FROM held WHERE subject = ?1", [&known.key])
 }
 fn store_tombstone(
     tx: &Transaction<'_>,
@@ -3975,16 +3992,34 @@ fn store_tombstone(
     signer: &str,
     now: f64,
 ) -> Result<(), &'static str> {
-    tx.execute(
+    store_tombstone_row(tx, key, name, signer, now)?;
+    drop_discarded_holds(tx)
+}
+/// The caller runs `drop_discarded_holds` after its last row.
+fn store_tombstone_row(
+    tx: &Transaction<'_>,
+    key: &str,
+    name: Option<&str>,
+    signer: &str,
+    now: f64,
+) -> Result<(), &'static str> {
+    execute_cached(
+        tx,
         "INSERT OR IGNORE INTO tombstones VALUES (?1, ?2, ?3, ?4)",
         params![key, name, signer, now],
-    )
-    .map_err(|_| WRITE)?;
-    tx.execute("DELETE FROM join_requests WHERE key = ?1", [key])
+    )?;
+    execute_cached(tx, "DELETE FROM join_requests WHERE key = ?1", [key])?;
+    execute_cached(tx, "DELETE FROM held WHERE subject = ?1", [key])
+}
+/// Runs a write whose prepared statement the connection keeps for the next row.
+fn execute_cached(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<(), &'static str> {
+    conn.prepare_cached(sql)
+        .and_then(|mut stmt| stmt.execute(params))
         .map_err(|_| WRITE)?;
-    tx.execute("DELETE FROM held WHERE subject = ?1", [key])
-        .map_err(|_| WRITE)?;
-    drop_discarded_holds(tx)?;
     Ok(())
 }
 fn drop_discarded_holds(tx: &Connection) -> Result<(), &'static str> {
