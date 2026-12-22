@@ -86,3 +86,226 @@ fn a_removed_key_reads_the_same_whoever_removed_it() {
     assert_eq!(digest.buckets[3].count, 1);
     assert_eq!(digest, Digest::of(&[removed('6', 9)]));
 }
+
+fn wants(key: &str, introduction: bool, removal: bool, record: bool) -> Wanted {
+    Wanted {
+        key: key.into(),
+        introduction,
+        removal,
+        record,
+    }
+}
+
+#[test]
+fn a_page_lists_only_the_buckets_asked_for_after_the_last_key() {
+    let entries: Vec<_> = [('1', '1'), ('1', '2'), ('3', '1'), ('a', '1')]
+        .map(|(first, rest)| introduced(key(first, rest), '5', 1, 0))
+        .into();
+    let keys = |page: Vec<Entry>| page.into_iter().map(|e| e.key).collect::<Vec<_>>();
+    assert_eq!(
+        keys(page(entries.clone(), &[1, 10], None)),
+        [key('1', '1'), key('1', '2'), key('a', '1')]
+    );
+    assert_eq!(
+        keys(page(entries, &[1, 10], Some(&key('1', '1')))),
+        [key('1', '2'), key('a', '1')]
+    );
+    let many: Vec<_> = (0..ENTRIES_PAGE + 1)
+        .map(|i| introduced(format!("{i:064x}"), '5', 1, 0))
+        .collect();
+    let first = page(many.clone(), &[0], None);
+    assert_eq!(first, many[..ENTRIES_PAGE]);
+    let last = &first[ENTRIES_PAGE - 1].key;
+    assert_eq!(page(many.clone(), &[0], Some(last)), many[ENTRIES_PAGE..]);
+}
+
+#[test]
+fn a_request_names_buckets_once_and_in_order_and_whole_keys() {
+    for ok in [&[0][..], &[15], &[0, 7, 15]] {
+        assert!(valid_buckets(ok), "{ok:?}");
+    }
+    for refused in [&[][..], &[16], &[3, 3], &[4, 3]] {
+        assert!(!valid_buckets(refused), "{refused:?}");
+    }
+    let good = wants(&key('1', '1'), true, false, false);
+    assert!(valid_wanted(&vec![good.clone(); WANTED_PAGE]));
+    assert!(!valid_wanted(&vec![good.clone(); WANTED_PAGE + 1]));
+    assert!(!valid_wanted(&[]));
+    assert!(!valid_wanted(&[good, wants("1", true, false, false)]));
+}
+
+#[test]
+fn an_answer_outside_what_was_asked_is_refused() {
+    let differing = |buckets: &[u8]| -> Vec<_> {
+        buckets
+            .iter()
+            .map(|&bucket| Differing { bucket, count: 1 })
+            .collect()
+    };
+    for ok in [&[][..], &[0, 15]] {
+        assert!(valid_differing(&differing(ok)), "{ok:?}");
+    }
+    for refused in [&[16][..], &[2, 2], &[2, 1]] {
+        assert!(!valid_differing(&differing(refused)), "{refused:?}");
+    }
+
+    let a = introduced(key('1', '1'), '5', 1, 0);
+    let b = introduced(key('1', '2'), '5', 1, 0);
+    let none = Entry {
+        membership: None,
+        ..b.clone()
+    };
+    assert!(valid_page(&[], &[1], None));
+    assert!(valid_page(&[a.clone(), none], &[1], None));
+    assert!(valid_page(
+        &[a.clone(), b.clone()],
+        &[1],
+        Some(&key('1', '0'))
+    ));
+    assert!(!valid_page(&[b.clone(), a.clone()], &[1], None), "order");
+    assert!(!valid_page(&[a.clone(), a.clone()], &[1], None), "twice");
+    assert!(
+        !valid_page(std::slice::from_ref(&a), &[2], None),
+        "a bucket not asked for"
+    );
+    assert!(
+        !valid_page(std::slice::from_ref(&a), &[1], Some(&a.key)),
+        "a key already listed"
+    );
+    assert!(!valid_page(
+        &[introduced("1".into(), '5', 1, 0)],
+        &[1],
+        None
+    ));
+    for membership in [
+        Membership::Introduced {
+            signer: "5".into(),
+            counter: 1,
+        },
+        Membership::Removed {
+            signer: "5".into(),
+            counter: 1,
+        },
+    ] {
+        let entry = Entry {
+            membership: Some(membership),
+            ..a.clone()
+        };
+        assert!(!valid_page(&[entry], &[1], None), "a signer that is no key");
+    }
+    let many: Vec<_> = (0..ENTRIES_PAGE + 1)
+        .map(|i| introduced(format!("{i:064x}"), '5', 1, 0))
+        .collect();
+    assert!(valid_page(&many[..ENTRIES_PAGE], &[0], None));
+    assert!(!valid_page(&many, &[0], None));
+}
+
+#[test]
+fn the_largest_requests_and_pages_fit_their_frames() {
+    use crate::frame::{CONTROL_CAP, RECORD_CAP};
+    let digest = Digest {
+        buckets: [Bucket {
+            count: u32::MAX,
+            hash: [255; 32],
+        }; BUCKETS],
+    };
+    let wanted = vec![wants(&key('f', 'f'), true, true, true); WANTED_PAGE];
+    let entries = vec![
+        Entry {
+            sections: true,
+            ..introduced(key('f', 'f'), 'f', u64::MAX, u64::MAX)
+        };
+        ENTRIES_PAGE
+    ];
+    let size = |bytes: Vec<u8>| bytes.len();
+    assert!(size(serde_json::to_vec(&wire::Request::CatchUp { digest }).unwrap()) <= CONTROL_CAP);
+    assert!(
+        size(serde_json::to_vec(&wire::Request::CatchUpRecords { wanted }).unwrap()) <= CONTROL_CAP
+    );
+    assert!(
+        size(serde_json::to_vec(&wire::Answer::CatchUpEntries { entries }).unwrap()) <= RECORD_CAP
+    );
+    // A reply's records are at most this many bytes, with a comma between them.
+    const { assert!(BYTES_MAX + RECORDS_MAX + 1024 <= RECORD_CAP) };
+}
+
+#[test]
+fn a_reply_keeps_only_what_was_asked_for() {
+    use crate::{SecretKey, computer_record::ComputerBody, membership};
+    let [inviter, a, b] = [(); 3].map(|()| SecretKey::generate());
+    let introduction = |of: &SecretKey| {
+        membership::sign(
+            RecordBody::Introduction {
+                fleet: "a".repeat(64),
+                inviter: inviter.public().to_string(),
+                counter: 1,
+                newcomer: of.public().to_string(),
+                name: "cedar".into(),
+                addrs: vec![],
+                consent: String::new(),
+            },
+            &inviter,
+        )
+    };
+    let removal = |of: &SecretKey| {
+        membership::sign(
+            RecordBody::Removal {
+                fleet: "a".repeat(64),
+                signer: inviter.public().to_string(),
+                counter: 2,
+                subject: of.public().to_string(),
+            },
+            &inviter,
+        )
+    };
+    let record = |of: &SecretKey| {
+        crate::computer_record::sign(
+            ComputerBody {
+                fleet: "a".repeat(64),
+                key: of.public().to_string(),
+                version: 1,
+                name: "cedar".into(),
+                roles: vec![],
+                addrs: vec![],
+                apps: Default::default(),
+            },
+            of,
+        )
+    };
+    let everything = Reply {
+        membership: vec![introduction(&a), removal(&a), introduction(&b), removal(&b)],
+        computers: vec![record(&a), record(&b)],
+    };
+    let only = |a_wants: [bool; 3]| {
+        let [introduction, removal, record] = a_wants;
+        everything.clone().only(&[wants(
+            &a.public().to_string(),
+            introduction,
+            removal,
+            record,
+        )])
+    };
+    assert_eq!(only([true, false, false]).membership, [introduction(&a)]);
+    assert_eq!(only([false, true, false]).membership, [removal(&a)]);
+    assert_eq!(
+        only([false, false, true]),
+        Reply {
+            membership: vec![],
+            computers: vec![record(&a)],
+        }
+    );
+    assert!(only([true, true, false]).computers.is_empty());
+
+    let parts: Vec<_> = everything.parts(3).collect();
+    let sizes: Vec<_> = parts
+        .iter()
+        .map(|part| (part.membership.len(), part.computers.len()))
+        .collect();
+    assert_eq!(sizes, [(3, 0), (1, 0), (0, 2)]);
+    let whole = parts.into_iter().fold(Reply::default(), |mut whole, part| {
+        whole.membership.extend(part.membership);
+        whole.computers.extend(part.computers);
+        whole
+    });
+    assert_eq!(whole, everything);
+}

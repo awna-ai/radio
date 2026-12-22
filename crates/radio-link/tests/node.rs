@@ -1234,17 +1234,15 @@ fn a_computer_that_slept_through_a_thousand_changes_catches_up_within_two_rounds
     }
     assert_eq!(changes, 1000);
 
-    let woke = Instant::now();
     let b = b.wake(
         "birch",
         Arc::new(radio_link::handler::NoHandlers),
         catching_up(),
     );
     within(Duration::from_secs(60), "never caught up", || {
-        b.node.link().catch_up_rounds() >= 2 || digest(&a) == digest(&b)
+        b.node.link().catch_up_rounds() >= 2
     });
     assert_eq!(digest(&a), digest(&b));
-    println!("caught up {:?} after waking", woke.elapsed());
     let db = b.db.lock().unwrap();
     for key in &stay {
         assert_eq!(
@@ -1253,7 +1251,10 @@ fn a_computer_that_slept_through_a_thousand_changes_catches_up_within_two_rounds
         );
     }
     for key in &gone {
-        assert_eq!(db.computer(&key.to_string()).unwrap().state, State::Removed);
+        assert_eq!(
+            db.computer(&key.to_string()).unwrap_err(),
+            "the computer was removed"
+        );
     }
     for key in stay.iter().step_by(2) {
         assert_eq!(db.computer_record(key).unwrap().unwrap().body.version, 7);
@@ -1329,4 +1330,48 @@ fn a_removal_learned_by_catch_up_closes_the_removed_computers_connections() {
     within(Duration::from_secs(5), "the connection stayed open", || {
         !b.node.link().connected_to(&c.node.id())
     });
+}
+
+#[test]
+fn a_computer_answers_one_digest_a_window_and_only_that_rounds_requests() {
+    use radio_link::catch_up::{Digest, Wanted};
+    let (a, b) = joined();
+    let own = b.node.id().to_string();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let peer = bounded(b.node.link().dial(a.node.id(), &a.node.addrs()))
+                .await
+                .unwrap();
+            let bucket = [u8::from_str_radix(&own[..1], 16).unwrap()];
+            assert_eq!(
+                bounded(peer.catch_up_entries(&bucket, None)).await,
+                Err("busy")
+            );
+            let differing = bounded(peer.ask_catch_up(&Digest::of(&[]))).await.unwrap();
+            assert_eq!(differing.len(), 1);
+            assert_eq!(differing[0].bucket, bucket[0]);
+            let entries = bounded(peer.catch_up_entries(&bucket, None)).await.unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].key, own);
+            let wanted = Wanted {
+                key: own.clone(),
+                introduction: true,
+                removal: false,
+                record: false,
+            };
+            let reply = bounded(peer.catch_up_records(&[wanted])).await.unwrap();
+            assert_eq!(reply.membership.len(), 1);
+            assert_eq!(reply.membership[0].verify(), Ok(()));
+            assert_eq!(
+                bounded(peer.ask_catch_up(&Digest::of(&[]))).await,
+                Err("busy")
+            );
+            // Being removed ends it at once, whatever is left of the turn.
+            a.db.lock().unwrap().remove(&a.key, "birch", now()).unwrap();
+            assert!(bounded(peer.catch_up_entries(&bucket, None)).await.is_err());
+            common::closed(peer.connection(), REFUSED).await;
+        });
 }

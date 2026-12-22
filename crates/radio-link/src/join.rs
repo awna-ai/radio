@@ -370,6 +370,23 @@ fn effects_from(link: &Link, db: &Mutex<FleetDb>, applied: &Applied, arrival: Op
     }
 }
 
+/// The effects of a catch-up reply's changes, with the accepted computers read again once. False
+/// when one of them took this computer out.
+pub(crate) fn caught_up(link: &Link, db: &Mutex<FleetDb>, applied: &[Applied]) -> bool {
+    for applied in applied {
+        match applied {
+            Applied::Removed(key) => link.close_key(key),
+            Applied::LeftFleet => {
+                link.close_all();
+                return false;
+            }
+            _ => {}
+        }
+    }
+    link.refresh_addresses(db);
+    true
+}
+
 pub fn block(link: &Link, db: &Mutex<FleetDb>, target: &str) -> Result<Computer, &'static str> {
     let computer = {
         let mut db = db.lock().map_err(|_| READ)?;

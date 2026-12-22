@@ -1801,6 +1801,11 @@ fn network_version_window(malformed: bool) {
             bounded(peer.ask_network_version(&network, original.body.version)).await,
             Err(radio_link::wire::BUSY)
         );
+        // The catch-up of signed records is the personal link's alone.
+        assert_eq!(
+            bounded(peer.ask_catch_up(&radio_link::catch_up::Digest::of(&[]))).await,
+            Err("the computer did not answer")
+        );
         tokio::time::sleep(window + Duration::from_millis(200)).await;
         assert_eq!(
             bounded(peer.ask_network_version(&network, newer.body.version)).await,

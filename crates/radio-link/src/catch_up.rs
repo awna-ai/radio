@@ -1,6 +1,11 @@
 //! What a computer holds of its personal network, compared by key prefix. A computer that missed
 //! records asks a neighbour which prefixes differ, then for the signed records it lacks.
-use crate::{computer_record::ComputerRecord, membership::SignedRecord};
+use crate::{
+    computer_record::ComputerRecord,
+    membership::{RecordBody, SignedRecord},
+    wire,
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 /// One bucket for each first hex digit of a key.
@@ -9,47 +14,71 @@ pub const BUCKETS: usize = 16;
 pub const RECORDS_MAX: usize = 1024;
 /// The most bytes of records in one reply, so it fits a 1 MiB frame.
 pub const BYTES_MAX: usize = 768 * 1024;
+/// The most entries in one page of a computer's list, so it fits a 1 MiB frame.
+pub const ENTRIES_PAGE: usize = 2048;
+/// The most keys one link request names, so it fits a 64 KiB frame.
+pub const WANTED_PAGE: usize = 256;
 const DOMAIN: &[u8] = b"radio catch-up digest 1\n";
 
 /// The signed membership record held for a key, named by its signer and counter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Membership {
     Introduced { signer: String, counter: u64 },
     Removed { signer: String, counter: u64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Entry {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership: Option<Membership>,
     /// The version of the computer's own record; 0 when none is held.
     pub version: u64,
     /// Whether that record carries app sections, which a shared computer never takes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sections: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Bucket {
     pub count: u32,
+    #[serde(with = "hash_hex")]
     pub hash: [u8; 32],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Digest {
     pub buckets: [Bucket; BUCKETS],
 }
 
+/// A bucket where two computers differ, and how many entries the answering one has in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Differing {
+    pub bucket: u8,
+    pub count: u32,
+}
+
 /// The records a computer lacks for one key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Wanted {
     pub key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub introduction: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub record: bool,
 }
 
 /// Membership records in the order the sender kept them, then computer records.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reply {
     pub membership: Vec<SignedRecord>,
     pub computers: Vec<ComputerRecord>,
@@ -106,6 +135,111 @@ impl Digest {
         (0..BUCKETS)
             .filter(|&at| self.buckets[at] != other.buckets[at])
             .collect()
+    }
+
+    /// The buckets that differ from `theirs`, with this computer's count for each.
+    pub fn against(&self, theirs: &Self) -> Vec<Differing> {
+        self.differing(theirs)
+            .into_iter()
+            .map(|at| Differing {
+                bucket: at as u8,
+                count: self.buckets[at].count,
+            })
+            .collect()
+    }
+}
+
+/// The entries in `buckets` whose keys come after `after`, at most `ENTRIES_PAGE`. `entries` is in
+/// key order. There may be more after a full page.
+pub fn page(mut entries: Vec<Entry>, buckets: &[u8], after: Option<&str>) -> Vec<Entry> {
+    entries.retain(|entry| {
+        in_buckets(&entry.key, buckets) && after.is_none_or(|after| entry.key.as_str() > after)
+    });
+    entries.truncate(ENTRIES_PAGE);
+    entries
+}
+
+fn in_buckets(key: &str, buckets: &[u8]) -> bool {
+    bucket(key).is_some_and(|at| buckets.contains(&(at as u8)))
+}
+
+/// Whether these name at least one bucket, each once and in order.
+pub fn valid_buckets(buckets: &[u8]) -> bool {
+    !buckets.is_empty()
+        && buckets.iter().all(|&at| usize::from(at) < BUCKETS)
+        && buckets.is_sorted_by(|a, b| a < b)
+}
+
+pub fn valid_differing(differing: &[Differing]) -> bool {
+    differing
+        .iter()
+        .all(|one| usize::from(one.bucket) < BUCKETS)
+        && differing.is_sorted_by(|a, b| a.bucket < b.bucket)
+}
+
+/// Whether a page answers a request for `buckets` after `after`: keys in order and in those
+/// buckets, no more than a page, and every signer a key.
+pub fn valid_page(entries: &[Entry], buckets: &[u8], after: Option<&str>) -> bool {
+    entries.len() <= ENTRIES_PAGE
+        && entries.is_sorted_by(|a, b| a.key < b.key)
+        && entries.iter().all(|entry| {
+            wire::hex64(&entry.key)
+                && in_buckets(&entry.key, buckets)
+                && after.is_none_or(|after| entry.key.as_str() > after)
+                && match &entry.membership {
+                    None => true,
+                    Some(
+                        Membership::Introduced { signer, .. } | Membership::Removed { signer, .. },
+                    ) => wire::hex64(signer),
+                }
+        })
+}
+
+pub fn valid_wanted(wanted: &[Wanted]) -> bool {
+    (1..=WANTED_PAGE).contains(&wanted.len()) && wanted.iter().all(|one| wire::hex64(&one.key))
+}
+
+impl Reply {
+    /// Leaves out every record `wanted` did not ask for, so a peer can't add its own choice.
+    pub fn only(mut self, wanted: &[Wanted]) -> Self {
+        let asked = |key: &str, kind: fn(&Wanted) -> bool| {
+            wanted.iter().any(|one| one.key == key && kind(one))
+        };
+        self.membership.retain(|record| match &record.body {
+            RecordBody::Introduction { newcomer, .. } => asked(newcomer, |one| one.introduction),
+            RecordBody::Removal { subject, .. } => asked(subject, |one| one.removal),
+        });
+        self.computers
+            .retain(|record| asked(&record.body.key, |one| one.record));
+        self
+    }
+
+    /// The same records in the same order, at most `size` at a time.
+    pub fn parts(&self, size: usize) -> impl Iterator<Item = Self> {
+        let membership = self.membership.chunks(size).map(|records| Self {
+            membership: records.to_vec(),
+            computers: Vec::new(),
+        });
+        membership.chain(self.computers.chunks(size).map(|records| Self {
+            membership: Vec::new(),
+            computers: records.to_vec(),
+        }))
+    }
+}
+
+mod hash_hex {
+    use data_encoding::HEXLOWER;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(hash: &[u8; 32], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&HEXLOWER.encode(hash))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<[u8; 32], D::Error> {
+        HEXLOWER
+            .decode(String::deserialize(from)?.as_bytes())
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| D::Error::custom("not a hash"))
     }
 }
 

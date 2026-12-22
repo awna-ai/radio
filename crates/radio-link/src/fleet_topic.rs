@@ -227,7 +227,7 @@ impl FleetTopic {
                 let message = match event {
                     Ok(iroh_gossip::api::Event::Received(message)) => message,
                     Ok(iroh_gossip::api::Event::Lagged) => {
-                        // Lost removals and leaves are covered by their direct sends and announcements by the next one; an introduction sent only on the topic is lost until catch-up.
+                        // Lost removals and leaves are covered by their direct sends and announcements by the next one; an introduction sent only on the topic comes with the next catch-up.
                         continue;
                     }
                     _ => continue,

@@ -67,6 +67,20 @@ pub trait Admission: Send + Sync + 'static {
     fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
         None
     }
+    /// What this computer holds of the personal network, for another computer's catch-up.
+    fn catch_up_digest(&self, _own: &EndpointId) -> Option<crate::catch_up::Digest> {
+        None
+    }
+    fn catch_up_entries(&self, _own: &EndpointId) -> Option<Vec<crate::catch_up::Entry>> {
+        None
+    }
+    fn catch_up_reply(
+        &self,
+        _own: &EndpointId,
+        _wanted: &[crate::catch_up::Wanted],
+    ) -> Option<crate::catch_up::Reply> {
+        None
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -89,6 +103,22 @@ impl Admission for Mutex<FleetDb> {
 
     fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
         self.lock().ok().and_then(|db| db.fleet().ok().flatten())
+    }
+
+    fn catch_up_digest(&self, own: &EndpointId) -> Option<crate::catch_up::Digest> {
+        self.lock().ok()?.catch_up_digest(own).ok()
+    }
+
+    fn catch_up_entries(&self, own: &EndpointId) -> Option<Vec<crate::catch_up::Entry>> {
+        self.lock().ok()?.catch_up_entries(own).ok()
+    }
+
+    fn catch_up_reply(
+        &self,
+        own: &EndpointId,
+        wanted: &[crate::catch_up::Wanted],
+    ) -> Option<crate::catch_up::Reply> {
+        self.lock().ok()?.catch_up_reply(own, wanted).ok()
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

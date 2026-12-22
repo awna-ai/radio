@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 14);
+    assert_eq!(LINK_MINOR, 15);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 14);
+    assert_eq!(LINK_MINOR, 15);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 14);
+    assert_eq!(LINK_MINOR, 15);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 14);
+    assert_eq!(LINK_MINOR, 15);
 }
 
 #[test]
@@ -443,7 +443,74 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 14);
+    assert_eq!(LINK_MINOR, 15);
+}
+
+#[test]
+fn catch_up_requests_and_answers_round_trip_and_refuse_unknown_fields() {
+    let key = "a".repeat(64);
+    let bucket = json!({"count": 1, "hash": "b".repeat(64)});
+    let requests = [
+        json!({"type": "catch_up", "digest": {"buckets": vec![bucket.clone(); 16]}}),
+        json!({"type": "catch_up_entries", "buckets": [0, 15]}),
+        json!({"type": "catch_up_entries", "buckets": [0], "after": key}),
+        json!({"type": "catch_up_records", "wanted": [
+            {"key": key}, {"key": key, "introduction": true, "removal": true, "record": true}]}),
+    ];
+    let answers = [
+        json!({"type": "catch_up", "differing": [{"bucket": 3, "count": 2}]}),
+        json!({"type": "catch_up_entries", "entries": [
+            {"key": key, "version": 0,
+             "membership": {"type": "introduced", "signer": key, "counter": 1}},
+            {"key": key, "version": 0,
+             "membership": {"type": "removed", "signer": key, "counter": 1}},
+            {"key": key, "version": 2, "sections": true}]}),
+        json!({"type": "catch_up_records", "reply": {"membership": [], "computers": []}}),
+    ];
+    let nested = ["/digest", "/digest/buckets/0", "/wanted/0", "/differing/0"]
+        .into_iter()
+        .chain(["/entries/0", "/entries/0/membership", "/reply", ""]);
+    let extras = |value: &serde_json::Value| -> Vec<_> {
+        nested
+            .clone()
+            .filter_map(|at| {
+                let mut extra = value.clone();
+                extra.pointer_mut(at)?["extra"] = json!(true);
+                Some(extra)
+            })
+            .collect()
+    };
+    for value in requests {
+        let request = serde_json::from_value::<Request>(value.clone());
+        assert!(request.is_ok(), "{request:?}");
+        assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
+        for extra in extras(&value) {
+            assert!(
+                serde_json::from_value::<Request>(extra.clone()).is_err(),
+                "{extra}"
+            );
+        }
+    }
+    for value in answers {
+        let answer = serde_json::from_value::<Answer>(value.clone());
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(serde_json::to_value(answer.unwrap()).unwrap(), value);
+        for extra in extras(&value) {
+            assert!(
+                serde_json::from_value::<Answer>(extra.clone()).is_err(),
+                "{extra}"
+            );
+        }
+    }
+    for (buckets, hash) in [
+        (15, "b".repeat(64)),
+        (16, "b".repeat(63)),
+        (16, "B".repeat(64)),
+    ] {
+        let digest = json!({"type": "catch_up", "digest": {
+            "buckets": vec![json!({"count": 1, "hash": hash}); buckets]}});
+        assert!(serde_json::from_value::<Request>(digest).is_err());
+    }
 }
 
 #[test]

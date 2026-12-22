@@ -3,7 +3,7 @@ use crate::{
     admit::{Admission, Gate, Limits, Standing},
     computer_record::ComputerRecord,
     endpoint::{self, NetworkRelays, Reach},
-    frame::{self, CONTROL_CAP},
+    frame::{self, CONTROL_CAP, RECORD_CAP},
     handler::{Envelope, Handlers, Messages, Ran, Reply, valid_reply},
     membership::SignedRecord,
     peers::{Connector, KeptPeer, Peers, Use},
@@ -70,10 +70,12 @@ impl Together {
     }
 }
 
-/// When this computer last answered each member's network version ask.
+/// When this computer last answered each member's network version ask, and the personal
+/// network's catch-up turns.
 #[derive(Default)]
 pub(crate) struct CatchUpWindow {
     answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
+    turns: crate::catch_up_link::Turns,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
 }
 
@@ -580,6 +582,10 @@ impl Link {
     #[doc(hidden)]
     pub fn topic_dials(&self) -> u64 {
         self.gate.topic_dials.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn catch_up_round_done(&self) {
+        self.catch_up.rounds.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The comparisons with a topic neighbour that ran to their end.
@@ -1179,6 +1185,27 @@ async fn serve_stream(
                     }
                 };
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::CatchUp { .. }
+            | Request::CatchUpEntries { .. }
+            | Request::CatchUpRecords { .. } => {
+                if !matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                let answer = crate::catch_up_link::answer(
+                    gate.admission.as_ref(),
+                    &catch_up.turns,
+                    &id,
+                    &from,
+                    crate::catch_up_link::window(gate.limits.topic_catch_up),
+                    request,
+                )
+                .ok_or(UNANSWERED)?;
+                frame::write(&mut send, &answer, RECORD_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::WorkTogether { record } => {
@@ -1785,6 +1812,71 @@ impl Peer {
         }
     }
 
+    /// The buckets where the other computer holds something else than `digest` says.
+    pub async fn ask_catch_up(
+        &self,
+        digest: &crate::catch_up::Digest,
+    ) -> Result<Vec<crate::catch_up::Differing>, &'static str> {
+        match self
+            .exchange(
+                &Request::CatchUp {
+                    digest: digest.clone(),
+                },
+                RECORD_CAP,
+            )
+            .await?
+        {
+            Answer::CatchUp { differing } if crate::catch_up::valid_differing(&differing) => {
+                Ok(differing)
+            }
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// The other computer's entries in `buckets` after the key `after`, a page at a time.
+    pub async fn catch_up_entries(
+        &self,
+        buckets: &[u8],
+        after: Option<String>,
+    ) -> Result<Vec<crate::catch_up::Entry>, &'static str> {
+        match self
+            .exchange(
+                &Request::CatchUpEntries {
+                    buckets: buckets.to_vec(),
+                    after: after.clone(),
+                },
+                RECORD_CAP,
+            )
+            .await?
+        {
+            Answer::CatchUpEntries { entries }
+                if crate::catch_up::valid_page(&entries, buckets, after.as_deref()) =>
+            {
+                Ok(entries)
+            }
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// The signed records asked for, and no others. They are not checked yet.
+    pub async fn catch_up_records(
+        &self,
+        wanted: &[crate::catch_up::Wanted],
+    ) -> Result<crate::catch_up::Reply, &'static str> {
+        match self
+            .exchange(
+                &Request::CatchUpRecords {
+                    wanted: wanted.to_vec(),
+                },
+                RECORD_CAP,
+            )
+            .await?
+        {
+            Answer::CatchUpRecords { reply } => Ok(reply.only(wanted)),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
     pub async fn send_work_together(
         &self,
         record: &crate::work_together::WorkTogetherRecord,
@@ -1818,13 +1910,18 @@ impl Peer {
     }
 
     async fn request(&self, request: &Request) -> Result<Answer, &'static str> {
+        self.exchange(request, CONTROL_CAP).await
+    }
+
+    /// Sends one request and reads its answer, of at most `cap` bytes.
+    async fn exchange(&self, request: &Request, cap: usize) -> Result<Answer, &'static str> {
         let wait = request_wait(request, &self.gate.limits);
         timeout(wait, async {
             let (mut send, mut recv) = self.connection.open_bi().await.map_err(|_| UNANSWERED)?;
             let result = async {
                 frame::write(&mut send, request, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
-                frame::read(&mut recv, CONTROL_CAP).await
+                frame::read(&mut recv, cap).await
             }
             .await;
             if result.is_err() {
@@ -1843,10 +1940,20 @@ impl Peer {
 fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
     match request {
         Request::App { .. } => limits.frame + limits.handler + limits.frame,
-        Request::Room { .. } | Request::RoomStatus { .. } | Request::RoomPush { .. } => {
-            limits.frame * 3
-        }
+        Request::Room { .. }
+        | Request::RoomStatus { .. }
+        | Request::RoomPush { .. }
+        | Request::CatchUp { .. }
+        | Request::CatchUpEntries { .. }
+        | Request::CatchUpRecords { .. } => limits.frame * 3,
         _ => limits.frame,
+    }
+}
+
+fn catch_up_refusal(answer: Answer) -> &'static str {
+    match answer {
+        Answer::Refused { reason } if reason == wire::BUSY => wire::BUSY,
+        _ => UNANSWERED,
     }
 }
 

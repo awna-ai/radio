@@ -57,6 +57,11 @@ pub fn frame(data: &[u8]) -> u32 {
                 // The link resets ids other than 64 lowercase hex digits.
                 // wire::hex64 is crate-private, so count any decoded network id.
                 Request::NetworkVersion { .. } => true,
+                Request::CatchUp { .. } => true,
+                Request::CatchUpEntries { buckets, .. } => {
+                    radio_link::catch_up::valid_buckets(&buckets)
+                }
+                Request::CatchUpRecords { wanted } => radio_link::catch_up::valid_wanted(&wanted),
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::RoomPush { push } => {
                     radio_link::wire::valid_room_push(&push)
@@ -67,10 +72,23 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,
             });
         }
-        if let Some(answer) = decode!(Answer, framing::CONTROL_CAP) {
+        // A catch-up answer is read up to the larger cap.
+        if let Some(answer) = decode!(Answer, framing::RECORD_CAP) {
             checked += u32::from(match answer {
                 Answer::Computer { record } => record.verify().is_ok(),
                 Answer::Network { record } => record.verify().is_ok(),
+                Answer::CatchUp { differing } => radio_link::catch_up::valid_differing(&differing),
+                Answer::CatchUpEntries { entries } => {
+                    let all: Vec<u8> = (0..radio_link::catch_up::BUCKETS as u8).collect();
+                    radio_link::catch_up::valid_page(&entries, &all, None)
+                }
+                Answer::CatchUpRecords { reply } => {
+                    reply
+                        .membership
+                        .iter()
+                        .all(|record| record.verify().is_ok())
+                        && reply.computers.iter().all(|record| record.verify().is_ok())
+                }
                 Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
@@ -159,7 +177,7 @@ pub fn network_code(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
     use radio_link::{
-        SecretKey,
+        SecretKey, catch_up,
         code::{Hints, JoinCode},
         computer_record::{self, ComputerBody},
         fleet,
@@ -186,6 +204,18 @@ mod tests {
             },
             &node,
         )
+    }
+    fn listed() -> catch_up::Entry {
+        let key = node().public().to_string();
+        catch_up::Entry {
+            membership: Some(catch_up::Membership::Removed {
+                signer: key.clone(),
+                counter: 1,
+            }),
+            key,
+            version: 0,
+            sections: false,
+        }
     }
     fn work_together() -> radio_link::work_together::WorkTogetherRecord {
         work_together::sign(
@@ -258,6 +288,42 @@ mod tests {
                     expires: None,
                     sent: 0,
                     at: 0,
+                },
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::CatchUp {
+                digest: catch_up::Digest::of(&[listed()]),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::CatchUpEntries {
+                buckets: vec![0, 15],
+                after: Some(listed().key),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::CatchUpRecords {
+                wanted: vec![catch_up::Wanted {
+                    key: listed().key,
+                    introduction: true,
+                    removal: false,
+                    record: true,
+                }],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::CatchUp {
+                differing: vec![catch_up::Differing {
+                    bucket: 15,
+                    count: 1,
+                }],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::CatchUpEntries {
+                entries: vec![listed()],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::CatchUpRecords {
+                reply: catch_up::Reply {
+                    membership: vec![],
+                    computers: vec![computer()],
                 },
             })
             .unwrap(),

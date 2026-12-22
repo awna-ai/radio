@@ -872,6 +872,8 @@ async fn drive(
                 };
             }
         });
+        let (asker_link, asker_db) = (link.clone(), db.clone());
+        joins.spawn(async move { crate::catch_up_link::run(&asker_link, &asker_db).await });
         let (publisher_link, publisher_key) = (link.clone(), key.clone());
         joins.spawn(async move {
             let mut announcer = crate::topic::Announcer::new();

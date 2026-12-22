@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const LINK_MAJOR: u32 = 1;
 /// Minor 7 speaks gossip. Minor 6 still links, but hears membership changes only after
-/// upgrading or through the catch-up a later step adds.
+/// upgrading.
 /// Minor 8 adds work together records on network links; an older member drops them,
 /// so its `delivered` count is lower and the flag stays false there.
 /// Minor 8 also covers a network link's `not_together` refusal and its withheld sectioned
@@ -29,7 +29,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 14 adds `Request::NetworkVersion` on network links: a member asks the founder, then each
 /// admitter, for a newer network record; an older computer resets the stream, which the member
 /// reads as no answer and asks the next one.
-pub const LINK_MINOR: u32 = 14;
+/// Minor 15 adds `Request::CatchUp`, `CatchUpEntries` and `CatchUpRecords` on the personal link:
+/// a computer compares what it holds with a topic neighbour and pulls the signed records it lacks.
+/// An older computer resets the stream, which the asker reads as a skipped round.
+pub const LINK_MINOR: u32 = 15;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -125,6 +128,18 @@ pub enum Request {
         network: String,
         version: u64,
     },
+    CatchUp {
+        digest: crate::catch_up::Digest,
+    },
+    CatchUpEntries {
+        buckets: Vec<u8>,
+        /// The last key of the page before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    CatchUpRecords {
+        wanted: Vec<crate::catch_up::Wanted>,
+    },
     WorkTogether {
         record: crate::work_together::WorkTogetherRecord,
     },
@@ -163,6 +178,15 @@ pub enum Answer {
     Network {
         record: crate::fleet::FleetRecord,
     },
+    CatchUp {
+        differing: Vec<crate::catch_up::Differing>,
+    },
+    CatchUpEntries {
+        entries: Vec<crate::catch_up::Entry>,
+    },
+    CatchUpRecords {
+        reply: crate::catch_up::Reply,
+    },
     Ok,
 }
 
@@ -193,6 +217,15 @@ enum AnswerFields {
     Network {
         record: crate::fleet::FleetRecord,
     },
+    CatchUp {
+        differing: Vec<crate::catch_up::Differing>,
+    },
+    CatchUpEntries {
+        entries: Vec<crate::catch_up::Entry>,
+    },
+    CatchUpRecords {
+        reply: crate::catch_up::Reply,
+    },
     Ok {},
 }
 
@@ -212,6 +245,9 @@ impl From<AnswerFields> for Answer {
             AnswerFields::Refused { reason } => Self::Refused { reason },
             AnswerFields::Hello { hello } => Self::Hello { hello },
             AnswerFields::Network { record } => Self::Network { record },
+            AnswerFields::CatchUp { differing } => Self::CatchUp { differing },
+            AnswerFields::CatchUpEntries { entries } => Self::CatchUpEntries { entries },
+            AnswerFields::CatchUpRecords { reply } => Self::CatchUpRecords { reply },
             AnswerFields::Ok {} => Self::Ok,
         }
     }

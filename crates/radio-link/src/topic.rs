@@ -47,7 +47,7 @@ pub const ANNOUNCEMENT_SEND_WINDOW: f64 = 600.0;
 /// checking a forgery.
 /// An announcement dropped inside the window is not kept or retried here. The version
 /// it named arrives with the computer's next announcement after the window, or with
-/// the catch-up a later step adds.
+/// the next catch-up.
 #[derive(Debug, Default)]
 pub struct ReceiveBar {
     kept: HashMap<String, f64>,
