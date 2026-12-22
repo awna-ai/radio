@@ -1901,6 +1901,76 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
 }
 
 #[test]
+fn a_choice_signed_while_the_node_was_stopped_reaches_the_member_when_it_starts() {
+    use std::time::Duration;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let relay_server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&relay_server);
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let (network, _) = found_with_member(&founder_store, &member_store, &founder, &member);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    member_store
+        .db
+        .lock()
+        .unwrap()
+        .set_work_together(&member, true, now)
+        .unwrap();
+    founder_store
+        .db
+        .lock()
+        .unwrap()
+        .set_work_together(&founder, true, now)
+        .unwrap();
+    let start = |key: &SecretKey, store: &Store, name: &str| {
+        Node::start_network(
+            key.clone(),
+            radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
+            None,
+            store.db.clone(),
+            name.into(),
+            SHA.into(),
+            Limits::default(),
+            Arc::new(radio_link::link::Together::new(network.clone(), true)),
+            Arc::new(radio_link::handler::NoHandlers),
+            None,
+            None,
+            Arc::default(),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let founder_node = start(&founder, &founder_store, "garden");
+    runtime.block_on(bounded(founder_node.link().endpoint().online()));
+    assert!(!founder_store.db.lock().unwrap().works_together().unwrap());
+    let member_node = start(&member, &member_store, "orchard");
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !(founder_store.db.lock().unwrap().works_together().unwrap()
+                && founder_node.together_allowed())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the member's stored choice never reached the founder");
+    });
+    drop(member_node);
+    drop(founder_node);
+    runtime.block_on(bounded(relay_server.shutdown())).unwrap();
+}
+
+#[test]
 fn personal_links_reset_a_network_version_ask() {
     use radio_link::admit::Standing;
     let runtime = tokio::runtime::Builder::new_current_thread()

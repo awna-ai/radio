@@ -902,6 +902,8 @@ async fn drive(
             }
         });
     } else {
+        let (teller_link, teller_db) = (link.clone(), db.clone());
+        joins.spawn(async move { tell_work_together(&teller_link, &teller_db).await });
         let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
         joins.spawn(async move {
             catch_up_loop(
@@ -994,6 +996,25 @@ fn store_network_record(
     }
     link.refresh_together(&db);
     true
+}
+
+/// Sends this computer's stored working-together choice to each other member once, as the link
+/// starts: the choice may have been signed while Radio was stopped. A member that holds it
+/// already ignores it, and one that is off now hears it at the next start.
+async fn tell_work_together(link: &Link, db: &Mutex<FleetDb>) {
+    let Some((record, peers)) = db.lock().ok().and_then(|db| {
+        let record = db.own_work_together().ok().flatten()?;
+        Some((record, db.network_peers(&link.id()).ok()?))
+    }) else {
+        return;
+    };
+    for (key, addrs) in peers {
+        // As in a catch-up round, a pooled connection would keep the member's inbound slot.
+        if let Ok(peer) = link.dial(key, &addrs).await {
+            let _ = peer.send_work_together(&record).await;
+            peer.connection().close(crate::link::IDLE.into(), &[]);
+        }
+    }
 }
 
 /// The members to ask for a newer network record: the founder, then each admitter, once each,
