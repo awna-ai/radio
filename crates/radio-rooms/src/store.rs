@@ -653,6 +653,13 @@ impl RoomStore {
         )
     }
 
+    /// Whether `key` is stored as a participant of `room`.
+    pub fn is_participant(&self, room: &str, key: &str) -> Result<bool, String> {
+        Ok(participants(&self.conn, room)?
+            .iter()
+            .any(|stored| stored == key))
+    }
+
     /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
     /// participant when it has none. Answers every participant, first to last. While a write into the
     /// room waits for the person's approval, nobody joins who would then receive it.

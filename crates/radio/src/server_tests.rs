@@ -28,6 +28,8 @@ fn build_hash_is_read_once_and_matches_the_binary() {
     );
 }
 
+#[path = "server/human_post_tests.rs"]
+mod human_post_tests;
 #[path = "server/marks_tests.rs"]
 mod marks_tests;
 
@@ -563,7 +565,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":43},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":44},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5710,6 +5712,7 @@ fn room_network_ops_require_opt_in() {
                 );
             }
         }
+        server.confirm = Some(answering(Answer::Confirmed).0);
         request["networks"] = serde_json::json!(true);
         if request["op"] == "deliberation_result" {
             assert_eq!(
@@ -5722,6 +5725,10 @@ fn room_network_ops_require_opt_in() {
             assert_eq!(answer["room_scope"], "internal", "{}", request["op"]);
             assert!(answer.get("network").is_none());
             assert!(answer.get("scope").is_none());
+            if request["op"] == "post" {
+                assert_eq!(answer["confirming"], true);
+                assert!(server.settle_confirmations()[0].is_ok());
+            }
         }
     }
     let result = serde_json::to_value(
@@ -6458,7 +6465,10 @@ fn left_network_expired_time_box_reads_return_stored_record_without_writes() {
 #[test]
 fn scoped_forget_removes_rooms_messages_index_and_all_network_files() {
     let (fixture, mut server, network) = scoped_leave_fixture();
-    server.dispatch(serde_json::json!({"v":1,"op":"post","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"body":"retained"})).unwrap();
+    human_posted(
+        &mut server,
+        serde_json::json!({"v":1,"op":"post","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"body":"retained"}),
+    );
     server
         .store
         .create_room("other", "test-host", "Other", 1.0, "local")
@@ -13281,7 +13291,12 @@ fn a_bound_member_writes_only_in_its_own_networks_rooms() {
             );
             assert_eq!(room_contents(&server), before, "{op} wrote in {room}");
             server.dispatch(bound_write(op, room, &wren)).unwrap();
-            server.dispatch(bound_write(op, room, &human)).unwrap();
+            // The person's own post into a network's room waits for their confirmation.
+            if op == "post" && room == "birch" {
+                human_posted(&mut server, bound_write(op, room, &human));
+            } else {
+                server.dispatch(bound_write(op, room, &human)).unwrap();
+            }
         }
         // A hidden room still answers as a missing one.
         let mut hidden = bound_write(op, "birch", &juniper);
@@ -13676,7 +13691,12 @@ fn bound_members_the_person_and_internal_rooms_are_not_held() {
     let sam = serde_json::json!({"kind":"human","name":"sam"});
     for op in ["post", "status_set"] {
         for (room, author) in [("cedar", &juniper), ("cedar", &sam), ("birch", &wren)] {
-            let answer = server.dispatch(held_write(op, room, author)).unwrap();
+            let write = held_write(op, room, author);
+            let answer = if op == "post" && *author == sam {
+                human_posted(&mut server, write)
+            } else {
+                server.dispatch(write).unwrap()
+            };
             assert_eq!(answer.held, None, "{op} {room} {author}");
             assert!(answer.seq.is_some());
         }
@@ -13746,11 +13766,9 @@ fn a_write_drafted_in_a_higher_network_is_held() {
         ["local", "personal", "internal", "external", "unknown"].map(scope_rank),
         [3, 3, 2, 1, 1]
     );
-    // The person's own posts are never held.
+    // The person's own posts are never held; one into another network waits for their word.
     assert!(
-        server
-            .dispatch(drafted("local", &sam))
-            .unwrap()
+        human_posted(&mut server, drafted("local", &sam))
             .seq
             .is_some()
     );
@@ -15213,11 +15231,12 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
     }
     let who = serde_json::json!({"kind":"human","name":"wren"});
     let say = |server: &mut Server, room: &str, body: &str| {
-        server
-            .dispatch(serde_json::json!({
+        human_posted(
+            server,
+            serde_json::json!({
                 "v":1,"op":"post","room":room,"networks":true,"author":who,"body":body
-            }))
-            .unwrap();
+            }),
+        );
     };
     say(&mut fixture.founder, "garden", "before the invitation");
     say(&mut fixture.founder, "unshared", "for nobody else");
@@ -15478,6 +15497,12 @@ pub(super) fn marked(server: &mut Server, request: serde_json::Value) -> Result<
         server.confirm = Some(answering(Answer::Confirmed).0);
     }
     confirmed(server, request)
+}
+
+/// Asks for a post by the person into another network's room, and applies it as they confirmed it.
+fn human_posted(server: &mut Server, request: serde_json::Value) -> Response {
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    confirmed(server, request).unwrap()
 }
 
 fn approve_request(id: &str) -> serde_json::Value {

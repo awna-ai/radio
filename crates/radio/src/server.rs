@@ -6,7 +6,7 @@ mod room_cache;
 mod room_home;
 mod room_outbox;
 mod room_push;
-use crate::confirm::{self, Ask, Step, StepKind};
+use crate::confirm::{self, Ask, HumanPost, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 pub use marks::{Stopped, changes_mark};
@@ -74,6 +74,7 @@ const ROOM_AS_COMPUTER: &str = "a held room is opened by this computer";
 const NOT_A_NAME: &str = "not a name";
 const NO_CONFIRM: &str = "this computer cannot show Radio's confirmation";
 const ALREADY_ASKED: &str = "that held post already waits for confirmation";
+const POST_ASKED: &str = "that post already waits for confirmation";
 const TOO_MANY_ASKS: &str = "too many steps wait for confirmation";
 /// The most steps that wait for the person's confirmation behind the one on screen.
 const WAITING_MAX: usize = 16;
@@ -1515,28 +1516,14 @@ impl Server {
                 let author = self.member(author)?;
                 let held = held_write(HeldKind::Post, drafted_from.as_deref(), leak_check)?;
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
-                if networks && self.store.is_cached(&room)? {
-                    let post_id = self.queued_write(&room, &author)?;
-                    self.require_bound_here(&room, &author)?;
-                    if self.must_hold(&room, &author, &held)? {
-                        self.hold(&room, &author, &body, held, now, &mut response)?;
-                    } else {
-                        self.store
-                            .queue_post(&room, &self.host, &author, &body, &post_id, now)?;
-                        response.post_id = Some(post_id);
-                        response.queued = Some(true);
-                    }
+                let post_id = self.require_postable(&room, &author, networks)?;
+                if self.must_hold(&room, &author, &held)? {
+                    self.hold(&room, &author, &body, held, now, &mut response)?;
+                } else if self.must_confirm(&room, &author)? {
+                    self.ask_human_post(room, author, &body)?;
+                    response.confirming = Some(true);
                 } else {
-                    self.require_writable_room(&room, networks)?;
-                    self.require_bound_here(&room, &author)?;
-                    if self.must_hold(&room, &author, &held)? {
-                        self.hold(&room, &author, &body, held, now, &mut response)?;
-                    } else {
-                        response.seq = Some(
-                            self.store
-                                .post_visible(&room, &self.host, &author, &body, now, networks)?,
-                        );
-                    }
+                    self.write_post(&room, &author, &body, post_id, now, networks, &mut response)?;
                 }
             }
             Request::StatusSet {
@@ -3042,6 +3029,14 @@ impl Server {
         if computer != opener && db.standing(&key)? != radio_link::admit::Standing::Accepted {
             return Err(NOT_NETWORK_MEMBER.into());
         }
+        // The person confirms their post for those in the room when they were asked; the store
+        // refuses the same way while a held write waits.
+        if computer != opener
+            && confirm::lock(&self.confirmations).posts_into(room)
+            && !self.store.is_participant(room, computer)?
+        {
+            return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
+        }
         self.store
             .add_participant(room, &network, &self.host, &opener, computer)
     }
@@ -3124,6 +3119,114 @@ impl Server {
             },
         };
         Ok(from_rank > scope_rank(&scope))
+    }
+
+    /// Whether a post into `room` waits for the person's confirmation (SECURITY N15): their own
+    /// post into any network but the personal one, one with no index row included.
+    fn must_confirm(&mut self, room: &str, author: &Author) -> Result<bool, String> {
+        if !author.is_human() {
+            return Ok(false);
+        }
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        Ok(!matches!(
+            self.room_scope(&network)?.as_str(),
+            "local" | "personal"
+        ))
+    }
+
+    /// Asks the person to confirm their own post, as the room keeps it; nothing is written now.
+    fn ask_human_post(&mut self, room: String, author: Author, body: &str) -> Result<(), String> {
+        let network = self.store.room(&room)?.ok_or("no such room")?.network;
+        let author = member(author);
+        let body = radio_rooms::clean_body(body);
+        let mut lines = vec![self.network_line(&network), format!("Room: {room}")];
+        // Whoever that computer lets in later is sent this too.
+        if self.store.is_cached(&room)? {
+            lines
+                .push("Kept by: another computer, which chooses who gets it, now and later".into());
+        }
+        lines.extend([
+            "Kind: post".into(),
+            format!("Sent as: {}", one_line_member(&author)),
+        ]);
+        push_text(&mut lines, &body);
+        self.ask_confirmation(
+            Step {
+                // Neither a room id nor a shown author holds a line break, so no two posts share this.
+                about: format!("post\n{room}\n{}\n{body}", one_line_member(&author)),
+                ask: Ask {
+                    confirm_label: "Post".into(),
+                    header: "Post this as you?".into(),
+                    message: lines.join("\n"),
+                },
+                kind: StepKind::Post(HumanPost {
+                    network,
+                    room,
+                    author,
+                    body,
+                }),
+            },
+            POST_ASKED,
+        )
+    }
+
+    /// Writes the person's confirmed post, checked again now: into the same room of the same
+    /// network as they were asked about.
+    fn confirmed_post(&mut self, post: HumanPost, response: &mut Response) -> Result<(), String> {
+        let now = now()?;
+        let author = self.member(post.author)?;
+        self.store
+            .room(&post.room)?
+            .filter(|row| row.network == post.network)
+            .ok_or("no such room")?;
+        let post_id = self.require_postable(&post.room, &author, true)?;
+        self.write_post(
+            &post.room, &author, &post.body, post_id, now, true, response,
+        )
+    }
+
+    /// The checks a post into `room` passes before it is held, asked for or written; answers a
+    /// fresh retry id when the room is a cached one, whose home the post is queued for.
+    fn require_postable(
+        &mut self,
+        room: &str,
+        author: &Author,
+        networks: bool,
+    ) -> Result<Option<String>, String> {
+        let post_id = if networks && self.store.is_cached(room)? {
+            Some(self.queued_write(room, author)?)
+        } else {
+            self.require_writable_room(room, networks)?;
+            None
+        };
+        self.require_bound_here(room, author)?;
+        Ok(post_id)
+    }
+
+    /// Writes a post that [`Self::require_postable`] took, or queues it for a cached room's home.
+    #[allow(clippy::too_many_arguments)]
+    fn write_post(
+        &mut self,
+        room: &str,
+        author: &Author,
+        body: &str,
+        post_id: Option<String>,
+        now: f64,
+        networks: bool,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        if let Some(post_id) = post_id {
+            self.store
+                .queue_post(room, &self.host, author, body, &post_id, now)?;
+            response.post_id = Some(post_id);
+            response.queued = Some(true);
+        } else {
+            response.seq = Some(
+                self.store
+                    .post_visible(room, &self.host, author, body, now, networks)?,
+            );
+        }
+        Ok(())
     }
 
     /// Holds one write for the person and answers `held` and its id.
@@ -3271,13 +3374,7 @@ impl Server {
             HeldKind::Status => radio_rooms::clean_status_line(text),
             HeldKind::Post | HeldKind::Turn => radio_rooms::clean_body(text),
         };
-        lines.push(format!(
-            "Text: {}, {}",
-            counted(text.lines().count(), "line"),
-            counted(text.len(), "byte")
-        ));
-        lines.push(String::new());
-        lines.push(collapse_blank_runs(&text));
+        push_text(&mut lines, &text);
         Ask {
             confirm_label: confirm_label.into(),
             header: format!("{confirm_label} a held post?"),
@@ -3372,6 +3469,10 @@ impl Server {
                 if !relay {
                     self.sync_network_links();
                 }
+            }
+            StepKind::Post(post) => {
+                self.confirmed_post(post, &mut response)?;
+                self.wake_rooms();
             }
         }
         Ok(response)
@@ -3925,6 +4026,17 @@ fn one_line_member(member: &Member) -> String {
 /// `n` and the word, plural unless `n` is one.
 fn counted(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Ends an alert with the text's size and the exact text itself.
+fn push_text(lines: &mut Vec<String>, text: &str) {
+    lines.push(format!(
+        "Text: {}, {}",
+        counted(text.lines().count(), "line"),
+        counted(text.len(), "byte")
+    ));
+    lines.push(String::new());
+    lines.push(collapse_blank_runs(text));
 }
 
 /// The alert's text: each run of three or more blank lines shown as one counted line, so a

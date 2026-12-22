@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 43
+Protocol minor: 44
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -109,7 +109,8 @@ room's home (`read`'s `outbox`, § *Rooms*). **Held** ones wait for the person: 
 sends them to no peer and numbers none of them until the person approves one with `outbox_approve`
 or drops it with `outbox_decline`.
 
-- **What is held.** A `post`, `status_set` or `deliberation_turn` by a member (never `human`) is held,
+- **What is held.** A `post`, `status_set` or `deliberation_turn` by a member (never `human`, whose posts
+  into another network take *The person's own posts* below) is held,
   after the op's member, binding, room and ownership checks (a turn's round too), when either:
   - the room's network is one this computer marks `external` and the member has no `register`
     binding (a member bound to that network writes there as usual; one bound elsewhere is refused as
@@ -175,6 +176,20 @@ or drops it with `outbox_decline`.
     and never hold it while they ask (a Radio started in the instant they hold it is refused the same way). With no `yes` they say `nothing was changed`; when the mark
     changed while they asked, `the mark changed while you were asked; ask again`.
     Radio sends a working-together choice made this way to the other members once, as that network's link starts.
+- **The person's own posts take the same confirmation** (minor 44, SECURITY N15). A `post` by a
+  `human` author into a room of any network but the personal one writes nothing when asked. It is
+  checked as any post is, answers `confirming: true` with no `seq`, `queued` or `post_id`, and Radio
+  shows the same alert, headed *Post this as you?*, with the network, the room, who it is sent as,
+  the text's size and the exact text. Only Post there writes it, or queues it for a cached room's
+  home, checked again at that moment and only into the same room of the same network. Cancel, the
+  timeout, a failed alert, a refusal then or Radio stopping leaves nothing behind: such a post is not
+  a held write and `outbox_list` never shows it, so an app keeps the person's text until it reads the
+  post in the room. The refusals are the ones above, with `that post already waits for confirmation`
+  for the same text by the same author into the same room; a computer that cannot show an alert
+  refuses every such post. While one waits, `room_invite` adds nobody new to its room (`the room has
+  writes waiting for approval`). A `human` post into a local or personal room is written when asked,
+  as before, and so are a `human` `status_set` and `deliberation_turn` everywhere. An
+  `outbox_approve` sent as `human` is confirmed once, by its own alert.
 - **Listing.** `outbox_list` shows held writes in every network's rooms without `networks: true`:
   only an app showing them to the person should call it.
 - **Not held yet:** seat requests and display names (no op takes them yet), and a `create_room` that
@@ -406,7 +421,7 @@ Other phrases and refusal markings stay the same.
 | `hello` | none | `radio`, `protocol`, `majors`, `ops` | Names the daemon's version, protocol and ops (above) |
 | `register` | `app`, `app_version`, `members: [member]`, each member with optional `network` (minor 33) | none | An app says who its local members are (at most 256). A member's `network` binds it to that network (§ *Members*). On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
 | `create_room` | `room`, `title`, optional `network`, optional `author: member`, optional `drafted_from`, optional `leak_check` | none, or `held: true` and `held_id` | Opens a room homed on this computer, with the network validation and refusals above. From minor 35, a named `author` must be a member (`not a member`) and not bound to another network, and a member's room may be held for the person (§ *Posts held for review*); no `author` is the person. An existing id in any network, even a hidden room, answers `the room already exists`. On a shared computer, answers `a shared computer holds no rooms of its own` before room or network checks. |
-| `post` | `room`, `author: member`, `body`, optional `networks`, optional `drafted_from`, optional `leak_check` (minor 34) | `seq`, or `queued: true` and `post_id` for a cached room, or `held: true` and `held_id` | Adds a message (at most 4 KiB) to a room, or holds it for the person (§ *Posts held for review*). `drafted_from` is a network id or `local` (`not a network` otherwise); `leak_check` is `passed` or `flagged` (`not a leak check result` otherwise) |
+| `post` | `room`, `author: member`, `body`, optional `networks`, optional `drafted_from`, optional `leak_check` (minor 34) | `seq`, or `queued: true` and `post_id` for a cached room, or `held: true` and `held_id`, or `confirming: true` (minor 44) | Adds a message (at most 4 KiB) to a room, or holds it for the person, or, for the person's own post into another network, waits for their confirmation (§ *Posts held for review*). `drafted_from` is a network id or `local` (`not a network` otherwise); `leak_check` is `passed` or `flagged` (`not a leak check result` otherwise) |
 | `status_set` | `room`, `key`, `line`, `author: member`, optional `expires_at`, optional `networks`, optional `drafted_from`, optional `leak_check` (minor 34) | `seq`, or `queued: true` and `post_id` for a cached room, or `held: true` and `held_id` | Sets one status line in a room and logs it, or waits in the cached room's outbox, or is held for the person after the ownership check |
 | `status_clear` | `room`, `key`, `author: member`, optional `networks` | `removed`, `seq` when removed, or `queued: true` and `post_id` for a cached room | Clears it and logs that, or waits in the cached room's outbox |
 | `list_rooms` | optional `after`, optional `limit` (1 to 500), optional `networks` | `rooms: [{id, home, title, created, last_seq, network?, scope?}]` | The visible rooms by id, those after `after` when given, at most `limit` (500 by default); page with the last id |
@@ -647,3 +662,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 41 makes `outbox_approve` and `outbox_decline` wait for the person's own confirmation: each answers `confirming: true` and changes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert leave the write held (*Posts held for review*). New refusals: `this computer cannot show Radio's confirmation`, `that held post already waits for confirmation` and `too many steps wait for confirmation`. In `radio-client`, `Response` gains `confirming: Option<bool>`.
 - Minor 42 adds optional `after` and `limit` to `computer_records`, so an app reads a network of any size in pages. A request with neither answers as before, and `too many records for one answer; ask for them in pages` once the records are past 8 MiB, which was an answer the client could not read. In `radio-client`, `Request::ComputerRecords` gains `after` and `limit`, so a Rust app that builds it adds `None` for each.
 - Minor 43 makes `network_scope_set`, `network_work_together_set`, `network_direct_set`, and `network_relay_known` with a `url` wait for the person's own confirmation: each answers `confirming: true`, with no `network`, `delivered` or `known_relays`, and changes nothing until the person confirms in Radio's own alert (*Changing a mark*). An app that read the changed network from the answer reads `network_list` instead. A shared computer, and one that cannot show the alert, changes them with the `radio` command while Radio is stopped. New refusals: `that change already waits for confirmation` and `a shared computer's marks change only at its own command line`. No request or answer field is new.
+- Minor 44 makes a `post` by a `human` author into a room of any network but the personal one wait for the person's own confirmation: it answers `confirming: true` and writes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert drop it (*Posts held for review*). New refusal: `that post already waits for confirmation`. `room_invite` refuses a new participant while such a post waits. No shape changes in `radio-client`.

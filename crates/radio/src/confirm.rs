@@ -60,7 +60,7 @@ pub(crate) fn system() -> Option<Arc<Confirm>> {
 
 /// A step the person asked for over the socket, waiting for their confirmation.
 pub(crate) struct Step {
-    /// What the step changes, a held post's id or a mark: one step for it waits at a time.
+    /// What the step acts on, a held post's id, a mark or a post: one step for it waits at a time.
     pub(crate) about: String,
     pub(crate) kind: StepKind,
     pub(crate) ask: Ask,
@@ -80,6 +80,16 @@ pub(crate) enum StepKind {
         request: Request,
         members: Option<Vec<String>>,
     },
+    /// The person's own post into a network other than personal.
+    Post(HumanPost),
+}
+
+/// A post by the person, with the network its room was in when they were asked.
+pub(crate) struct HumanPost {
+    pub(crate) network: String,
+    pub(crate) room: String,
+    pub(crate) author: Member,
+    pub(crate) body: String,
 }
 
 impl StepKind {
@@ -94,6 +104,15 @@ impl StepKind {
                 Request::NetworkDirectSet { .. } => "network_direct_set",
                 _ => "network_relay_known",
             },
+            Self::Post(_) => "post",
+        }
+    }
+
+    /// The room a post of the person's goes into.
+    fn posts_into(&self) -> Option<&str> {
+        match self {
+            Self::Post(post) => Some(&post.room),
+            Self::Approve { .. } | Self::Decline | Self::Mark { .. } => None,
         }
     }
 }
@@ -103,17 +122,39 @@ impl StepKind {
 pub(crate) struct Queue {
     /// True while a dialog thread runs.
     pub(crate) showing: bool,
-    /// What the step on screen changes.
-    pub(crate) on_screen: Option<String>,
+    /// What the step on screen acts on.
+    pub(crate) on_screen: Option<OnScreen>,
     pub(crate) waiting: VecDeque<Step>,
     pub(crate) confirmed: VecDeque<Step>,
+}
+
+/// What the queue keeps of the step on screen, which the dialog thread holds.
+pub(crate) struct OnScreen {
+    about: String,
+    posts_into: Option<String>,
 }
 
 impl Queue {
     /// True when a step for `about` waits or is on screen.
     pub(crate) fn asked(&self, about: &str) -> bool {
-        self.on_screen.as_deref() == Some(about)
+        self.on_screen
+            .as_ref()
+            .is_some_and(|step| step.about == about)
             || self.waiting.iter().any(|step| step.about == about)
+    }
+
+    /// True while a post of the person's into `room` waits, is on screen, or is confirmed and
+    /// not applied yet.
+    pub(crate) fn posts_into(&self, room: &str) -> bool {
+        self.on_screen
+            .as_ref()
+            .and_then(|step| step.posts_into.as_deref())
+            == Some(room)
+            || self
+                .waiting
+                .iter()
+                .chain(&self.confirmed)
+                .any(|step| step.kind.posts_into() == Some(room))
     }
 }
 
@@ -145,7 +186,10 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
                 queue.on_screen = None;
                 return;
             };
-            queue.on_screen = Some(step.about.clone());
+            queue.on_screen = Some(OnScreen {
+                about: step.about.clone(),
+                posts_into: step.kind.posts_into().map(str::to_owned),
+            });
             step
         };
         let answer = confirm(&step.ask);

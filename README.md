@@ -960,6 +960,10 @@ if answer.get("held"):
     radio({"v": 1, "op": "outbox_approve", "id": answer["held_id"]})
 ```
 
+The person's own post (a `human` author) into a room of any network but the personal one waits for
+the same alert (minor 44): the answer is `confirming: true`, and only Post there sends it. Nothing
+is kept if they cancel, so keep their text until you `read` it back in the room.
+
 A room or a deliberation a member opens in such a network is held the same way (minor 35): pass
 the member as `create_room`'s `author`, or convene as usual, and nothing is opened until the person
 approves it. `CONTRACT.md` § *Posts held for review* has the rules.

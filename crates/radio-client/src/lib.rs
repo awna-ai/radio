@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 43;
+pub const PROTOCOL_MINOR: u32 = 44;
 
-/// The ops major 1, minor 43 serves, in this order.
+/// The ops major 1, minor 44 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -142,7 +142,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         leak_check: Option<String>,
     },
-    /// Posts a message as a member.
+    /// Posts a message as a member. The person's own post into a room of any network but the
+    /// personal one waits for their confirmation and answers `confirming` (minor 44).
     Post {
         /// Opts in to rooms belonging to networks (protocol minor 17).
         #[serde(default, skip_serializing_if = "is_false")]
@@ -684,7 +685,8 @@ pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<bool>,
     /// True when the step waits for the person's confirmation in Radio's own alert, and nothing has
-    /// changed yet: outbox_approve and outbox_decline (minor 41), and a changed mark (minor 43).
+    /// changed yet: outbox_approve and outbox_decline (minor 41), a changed mark (minor 43), and
+    /// the person's own post into another network (minor 44).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirming: Option<bool>,
     /// This Radio's state and installation; answered by about.
@@ -1202,12 +1204,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1240,7 +1242,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1249,13 +1251,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(&OPS[67..], &["room_invite"]);
     }
 
@@ -1351,7 +1353,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1388,7 +1390,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1416,7 +1418,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 43);
+        assert_eq!(PROTOCOL_MINOR, 44);
         assert_eq!(
             &OPS[20..23],
             &[
