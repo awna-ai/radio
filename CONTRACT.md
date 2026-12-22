@@ -121,6 +121,9 @@ or drops it with `outbox_decline`.
   computer, only when the person approves it. A `create_room` with no `author` is the person's, as
   before minor 35, and is never held. A convene is checked in full first (its author, seats, kind,
   `n` and time box); its seats are checked again at approval, and its time box counts from then.
+- **A clear is never held, but may be left out.** In a cached room where the member's `status_set` would be
+  held for its network, a `status_clear` is queued only while the room shows a live line under that key.
+  Otherwise it answers `removed: false` and nothing leaves, since the key is the member's own text.
 - **The answer** to a held write is `held: true` and `held_id` (32 lowercase hex characters), with no
   `seq`, `queued` or `post_id`. A held turn is checked against its round first, and the round is
   taken again at approval.
@@ -227,7 +230,9 @@ or drops it with `outbox_decline`.
   following sequence number in order. A missing batch changes neither messages nor status;
   the member answers how far it holds so the home can resume there.
 - Room ids are shared across networks, so opening an id another network's room holds is refused
-  even when that room is not shown.
+  even when that room is not shown. The first room to arrive under an id keeps it, whoever sent it, and a
+  write that names the id goes to that room's home. An app that writes on its own should check
+  `room_network` in a `read` of the room first.
 - A room of an internal or external network (neither `local` nor this computer's personal
   network) has **participants** (minor 40): each is one computer's id in that network, the key it
   joined that network with. The computer that opened the room is its first participant, and
@@ -258,8 +263,8 @@ or drops it with `outbox_decline`.
   sent to the room's home over that room's network's link only. The person here is sent as `person`,
   never `human`, and under the name `person` when the name given is this computer's. The
   cache can't tell two computers' members of the same kind and name apart, so it may queue a status
-  edit that the home then refuses; the entry becomes `unreachable: true`. One home that is off, slow
-  or failing holds back only its own writes. A home whose Radio is older than this answers no status
+  edit that the home then refuses; the entry becomes `unreachable: true`. A home that is off or failing holds
+  back only its own writes; one that answers slowly can make the others wait up to about 25 seconds each time. A home whose Radio is older than this answers no status
   edit from a participant, so an edit, and what was queued after it for that home, waits until that
   Radio is updated or 24 hours pass. On a computer with no personal link, the thirty days
   are checked once an hour, as requests come in.

@@ -80,7 +80,7 @@ impl NetworkCache {
         own: (String, String),
     ) -> Self {
         Self {
-            store: Mutex::new(super::room_home::LinkStore::new(path)),
+            store: Mutex::new(super::room_home::LinkStore::new(path, None)),
             index,
             members,
             network,

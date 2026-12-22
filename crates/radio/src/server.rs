@@ -1762,10 +1762,19 @@ impl Server {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
-                    self.store
-                        .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
-                    response.post_id = Some(post_id);
-                    response.queued = Some(true);
+                    // The key is the member's own text: where its writes are held, a clear leaves
+                    // only for a line the room already shows.
+                    let undrafted = held_write(HeldKind::Status, None, None)?;
+                    if self.must_hold(&room, &author, &undrafted)?
+                        && !self.store.has_live_status(&room, &key, now)?
+                    {
+                        response.removed = Some(false);
+                    } else {
+                        self.store
+                            .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
+                        response.post_id = Some(post_id);
+                        response.queued = Some(true);
+                    }
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;

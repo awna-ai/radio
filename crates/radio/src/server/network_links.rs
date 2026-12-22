@@ -219,12 +219,10 @@ impl NetworkSync {
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
         // A room store that will not open leaves the link up; each part tries it again when used.
         let path = self.rooms.as_ref();
-        if let Some(path) = path {
-            self.rooms_on(id, radio_rooms::RoomStore::open(path));
-        }
         let home = path.map(|path| {
+            let store = self.rooms_on(id, radio_rooms::RoomStore::open(path));
             Arc::new(super::room_home::NetworkHome::open(
-                path,
+                super::room_home::LinkStore::new(path, store),
                 self.host.clone(),
                 id.to_owned(),
                 own.to_string(),

@@ -29,17 +29,20 @@ impl RoomStore {
         now: f64,
     ) -> Result<(), String> {
         let by = clean_author(by)?;
-        let now = finite(now)?;
-        let live: bool = self
-            .conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_status WHERE room = ?1 AND key = ?2 AND (expires_at IS NULL OR expires_at > ?3))")
-            .and_then(|mut stmt| stmt.query_row(params![room, key, now], |row| row.get(0)))
-            .map_err(|_| UNREADABLE)?;
-        if live {
+        if self.has_live_status(room, key, now)? {
             require_owner(&self.conn, room, key, &by, None)
         } else {
             Ok(())
         }
+    }
+
+    /// Whether the room shows a line under `key` that has not expired.
+    pub fn has_live_status(&self, room: &str, key: &str, now: f64) -> Result<bool, String> {
+        let now = finite(now)?;
+        self.conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM room_status WHERE room = ?1 AND key = ?2 AND (expires_at IS NULL OR expires_at > ?3))")
+            .and_then(|mut stmt| stmt.query_row(params![room, key, now], |row| row.get(0)))
+            .map_err(|_| UNREADABLE.into())
     }
 
     /// Applies a member's status change at its home and remembers retries.

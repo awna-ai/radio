@@ -9,6 +9,7 @@ use radio_rooms::{
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc::SyncSender},
+    time::{Duration, Instant},
 };
 
 pub(super) struct Home {
@@ -127,23 +128,42 @@ fn change(edit: &RoomStatusEdit) -> StatusEdit {
 }
 
 /// The room store as a network link uses it. One that would not open is opened again at its next use,
-/// so the link needs no restart; until then every room answers a fault that is worth a retry.
+/// so the link needs no restart; until then every room answers a fault that is worth a retry. It is
+/// tried at most once every few seconds, since opening it takes its write lock for whoever asks.
 pub(super) struct LinkStore {
     path: PathBuf,
     store: Option<RoomStore>,
+    failed: Option<Instant>,
 }
 
+const REOPEN: Duration = Duration::from_secs(5);
+
 impl LinkStore {
-    pub(super) fn new(path: &Path) -> Self {
+    /// The store at `path`: `store` when it is open, else opened at its first use.
+    pub(super) fn new(path: &Path, store: Option<RoomStore>) -> Self {
         Self {
             path: path.to_owned(),
-            store: RoomStore::open(path).ok(),
+            store,
+            failed: None,
         }
     }
 
     pub(super) fn get(&mut self) -> Result<&mut RoomStore, &'static str> {
+        self.get_at(Instant::now())
+    }
+
+    fn get_at(&mut self, now: Instant) -> Result<&mut RoomStore, &'static str> {
         if self.store.is_none() {
-            self.store = Some(RoomStore::open(&self.path).map_err(|_| ROOM_STORE)?);
+            if self
+                .failed
+                .is_some_and(|at| now.saturating_duration_since(at) < REOPEN)
+            {
+                return Err(ROOM_STORE);
+            }
+            match RoomStore::open(&self.path) {
+                Ok(store) => self.store = Some(store),
+                Err(_) => self.failed = Some(now),
+            }
         }
         self.store.as_mut().ok_or(ROOM_STORE)
     }
@@ -163,14 +183,14 @@ pub(super) struct NetworkHome {
 
 impl NetworkHome {
     pub(super) fn open(
-        path: &Path,
+        store: LinkStore,
         host: String,
         network: String,
         opener: String,
         wake: SyncSender<()>,
     ) -> Self {
         Self {
-            store: Mutex::new(LinkStore::new(path)),
+            store: Mutex::new(store),
             host,
             network,
             opener,
@@ -270,6 +290,26 @@ fn refusal(error: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_that_did_not_open_is_tried_again_after_a_few_seconds() {
+        let folder = std::env::temp_dir().join(format!(
+            "radio-link-store-{}",
+            radio_link::SecretKey::generate().public()
+        ));
+        let path = folder.join("rooms.db");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut store = LinkStore::new(&path, None);
+        let start = Instant::now();
+        assert_eq!(store.get_at(start).err(), Some(ROOM_STORE));
+        std::fs::remove_dir(&path).unwrap();
+        let early = start + REOPEN - Duration::from_millis(1);
+        assert_eq!(store.get_at(early).err(), Some(ROOM_STORE));
+        assert!(!path.exists(), "asking again soon does not touch the store");
+        assert!(store.get_at(start + REOPEN).is_ok());
+        assert!(store.get_at(start).is_ok(), "an open store stays open");
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn only_a_store_fault_is_retried() {

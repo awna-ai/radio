@@ -14764,7 +14764,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         .unwrap();
     let (wake, woken) = std::sync::mpsc::sync_channel(1);
     let home = room_home::NetworkHome::open(
-        &fixture.db(),
+        room_home::LinkStore::new(&fixture.db(), None),
         "test-host".into(),
         network.clone(),
         opener,
@@ -14846,7 +14846,7 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
         .unwrap();
     let (wake, woken) = std::sync::mpsc::sync_channel(1);
     let home = room_home::NetworkHome::open(
-        &fixture.db(),
+        room_home::LinkStore::new(&fixture.db(), None),
         "test-host".into(),
         network.clone(),
         opener,
@@ -14928,10 +14928,10 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
 }
 
 #[test]
-fn a_network_links_rooms_come_back_once_the_store_opens() {
+fn a_network_home_whose_store_does_not_open_asks_for_a_retry() {
     use radio_link::{
         room::{Incoming, RoomHome},
-        wire::{NO_ROOM, ROOM_STORE},
+        wire::ROOM_STORE,
     };
     let fixture = Fixture::new();
     let path = fixture.0.join("late.db");
@@ -14940,7 +14940,7 @@ fn a_network_links_rooms_come_back_once_the_store_opens() {
     let network = "ab".repeat(32);
     let own = radio_link::SecretKey::generate().public();
     let home = room_home::NetworkHome::open(
-        &path,
+        room_home::LinkStore::new(&path, None),
         "test-host".into(),
         network.clone(),
         own.to_string(),
@@ -14959,22 +14959,12 @@ fn a_network_links_rooms_come_back_once_the_store_opens() {
         Err(ROOM_STORE),
         "a fault the sender tries again, never a refusal that ends its post"
     );
-    fs::remove_dir(&path).unwrap();
-    assert_eq!(
-        home.post(&incoming),
-        Err(NO_ROOM),
-        "the store is open again"
-    );
 }
 
-#[test]
-fn the_alert_says_when_a_network_rooms_home_is_another_computer() {
-    let (fixture, server, outside, inside) = held_fixture();
-    let (confirm, asked) = answering(Answer::Cancelled);
-    let mut server = server.with_confirm(Some(confirm));
+/// `hearth`, a room of `network` that another computer keeps and this one caches, showing `status`.
+fn cache_hearth(fixture: &Fixture, network: &str, status: Vec<radio_rooms::StatusLine>) {
     let own = radio_link::SecretKey::generate().public().to_string();
     let home = radio_link::SecretKey::generate().public().to_string();
-    let mut store = radio_rooms::RoomStore::open(&fixture.db()).unwrap();
     let time = now().unwrap();
     let push = radio_rooms::ParticipantPush {
         batch: radio_rooms::CachedPush {
@@ -14984,15 +14974,23 @@ fn the_alert_says_when_a_network_rooms_home_is_another_computer() {
             after: 0,
             from_start: true,
             messages: Vec::new(),
-            status: Vec::new(),
+            status,
         },
         after: 0,
         keys: vec![home.clone(), own.clone()],
     };
-    store
-        .cache_participant_push(&outside, &own, "maple", &home, &push, |_| None, time)
+    radio_rooms::RoomStore::open(&fixture.db())
+        .unwrap()
+        .cache_participant_push(network, &own, "maple", &home, &push, |_| None, time)
         .unwrap();
-    let _ = inside;
+}
+
+#[test]
+fn the_alert_says_when_a_network_rooms_home_is_another_computer() {
+    let (fixture, server, outside, _) = held_fixture();
+    let (confirm, asked) = answering(Answer::Cancelled);
+    let mut server = server.with_confirm(Some(confirm));
+    cache_hearth(&fixture, &outside, Vec::new());
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
     for room in ["hearth", "cedar"] {
         let id = held_id(server.dispatch(held_write("post", room, &wren)).unwrap());
@@ -15007,6 +15005,41 @@ fn the_alert_says_when_a_network_rooms_home_is_another_computer() {
         "{}",
         asked[1].message
     );
+}
+
+#[test]
+fn an_unbound_members_clear_leaves_only_for_a_line_the_room_shows() {
+    let (fixture, mut server, outside, _) = held_fixture();
+    let line = radio_rooms::StatusLine {
+        key: "work".into(),
+        line: "Digging".into(),
+        set_by: radio_rooms::Author::member("helper", "wren"),
+        set_at: now().unwrap(),
+        expires_at: None,
+    };
+    cache_hearth(&fixture, &outside, vec![line]);
+    let mut clear = |name: &str, key: &str| {
+        server
+            .dispatch(
+                serde_json::json!({"v":1,"op":"status_clear","room":"hearth","key":key,
+                "author":{"kind":"helper","name":name},"networks":true}),
+            )
+            .unwrap()
+    };
+    // The key is the member's own words, which nobody approved.
+    let secret = clear("wren", "the-launch-is-friday");
+    assert_eq!((secret.removed, secret.queued), (Some(false), None));
+    assert_eq!(clear("wren", "work").queued, Some(true));
+    // A member bound to the network writes there with no hold, as its posts do.
+    assert_eq!(clear("juniper", "watering").queued, Some(true));
+    let keys: Vec<_> = server
+        .store
+        .outbox("hearth")
+        .unwrap()
+        .into_iter()
+        .map(|row| row.status_key.unwrap())
+        .collect();
+    assert_eq!(keys, ["work", "watering"]);
 }
 
 /// A push of `garden` as its home, `home`, sends it to a participant, `member`.
