@@ -224,13 +224,13 @@ with the release's.
   that the source is safe.
 - **What stays the same:** each archive holds the same entries in the same order, all with the time of
   the tag's commit, so packing the same files again with the same `tar` and `gzip` gives the same archive.
-- **What to match on your Mac:** the Rust version the tag pins, and the macOS and Xcode versions the
-  release was made with (they bring the compiler, linker, SDK, `tar` and `gzip`). A release doesn't
-  record its macOS or Xcode, so different checksums don't prove that a release was changed.
+- **What to match on your Mac:** the *Built with* line in the release's notes on GitHub. It names the
+  macOS, Xcode, linker, SDK and Rust versions the release was built with. (macOS also brings `tar` and
+  `gzip`.) With other versions, expect other checksums; they don't prove that a release was changed.
 - **What has been checked:** two builds of one tag on one Apple silicon Mac gave the same Apple silicon
   binary. The Intel binary, another account and a second Mac have not been checked.
-- **What can't be checked this way:** `v0.3.0` and earlier. Those tags pin no Rust version, and their
-  archives hold the time they were packed.
+- **What can't be checked this way:** `v0.3.0` and earlier. Those tags pin no Rust version, their
+  archives hold the time they were packed, and their notes have no *Built with* line.
 
 > [!NOTE]
 > **Signing.** The released binaries are signed ad hoc and not notarised: they are made to ship

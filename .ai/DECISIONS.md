@@ -362,6 +362,8 @@ characters, the same cut as the private terms: a shorter one turns up inside ord
 not checked at all (`.ai/SECURITY.md` names the gap). Since 2026-12-22 the archives' own metadata is
 fixed (entry order, owners, the tag commit's time, an empty gzip header), so the same binaries
 pack to the same `SHA256SUMS` with the same `tar` and `gzip`; the README says what a rebuild needs to match a release.
+The release notes name the macOS, Xcode, linker, SDK and Rust versions behind the binaries, so a rebuild
+can use the same ones. They are versions only, and the release still holds exactly three files.
 
 The binaries are signed ad hoc and not notarised. Radio is meant to ship inside an app, and
 notarisation needs every executable in it signed with a Developer ID, the hardened runtime and a
