@@ -24,6 +24,8 @@ pub struct Entry {
     pub membership: Option<Membership>,
     /// The version of the computer's own record; 0 when none is held.
     pub version: u64,
+    /// Whether that record carries app sections, which a shared computer never takes.
+    pub sections: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -166,6 +166,7 @@ impl FleetDb {
                     Membership::Removed { signer, counter }
                 }),
                 version: 0,
+                sections: false,
             });
         }
         let shared = shared_mark(&self.conn)?;
@@ -192,6 +193,7 @@ impl FleetDb {
                     key,
                     membership: None,
                     version: 0,
+                    sections: false,
                 })
                 .version = version;
         }
@@ -295,12 +297,22 @@ impl FleetDb {
         own: &iroh::EndpointId,
         wanted: &[Wanted],
     ) -> Result<Reply, &'static str> {
+        self.catch_up_reply_within(own, wanted, RECORDS_MAX, BYTES_MAX)
+    }
+
+    pub(super) fn catch_up_reply_within(
+        &self,
+        own: &iroh::EndpointId,
+        wanted: &[Wanted],
+        records: usize,
+        bytes: usize,
+    ) -> Result<Reply, &'static str> {
         personal(&self.conn)?;
         let by_key: HashMap<&str, &Wanted> = wanted
             .iter()
             .map(|wanted| (wanted.key.as_str(), wanted))
             .collect();
-        let mut remaining = BYTES_MAX;
+        let mut remaining = bytes;
         let mut reply = Reply::default();
         let mut sent = HashSet::new();
         for row in kept_rows(&self.conn)? {
@@ -322,7 +334,7 @@ impl FleetDb {
                     |row| row.get(0),
                 )
                 .map_err(|_| READ)?;
-            if text.len() > remaining || reply.membership.len() == RECORDS_MAX {
+            if text.len() > remaining || reply.membership.len() == records {
                 return Ok(reply);
             }
             remaining -= text.len();
@@ -346,7 +358,7 @@ impl FleetDb {
                 continue;
             };
             let size = serde_json::to_vec(&record).map_err(|_| READ)?.len();
-            if size > remaining || reply.membership.len() + reply.computers.len() == RECORDS_MAX {
+            if size > remaining || reply.membership.len() + reply.computers.len() == records {
                 break;
             }
             remaining -= size;

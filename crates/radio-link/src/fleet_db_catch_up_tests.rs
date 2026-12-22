@@ -62,12 +62,17 @@ fn founder() -> Member {
         name: "lantern",
     }
 }
-/// A computer that joined through `inviter`, and trusts it.
-fn joined(inviter: &mut Member, name: &'static str, now: f64) -> (Member, SignedRecord) {
-    let node = iroh::SecretKey::generate();
+/// Joins `db` to the fleet through `inviter`, and trusts it.
+fn join(
+    db: &mut FleetDb,
+    node: &iroh::SecretKey,
+    inviter: &mut Member,
+    name: &str,
+    now: f64,
+) -> Option<SignedRecord> {
     let (code, _) = mint(&mut inviter.db, &inviter.node, now);
     let consent = membership::consent(
-        &node,
+        node,
         &code.fleet,
         &inviter.key().to_string(),
         name,
@@ -87,10 +92,15 @@ fn joined(inviter: &mut Member, name: &'static str, now: f64) -> (Member, Signed
             now,
         )
         .unwrap();
-    let temp = Temp::new();
-    let mut db = temp.open();
     db.joined(&node.public(), &code, &answer, now).unwrap();
     db.trust(inviter.name).unwrap();
+    introduction
+}
+fn joined(inviter: &mut Member, name: &'static str, now: f64) -> (Member, SignedRecord) {
+    let node = iroh::SecretKey::generate();
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let introduction = join(&mut db, &node, inviter, name, now).unwrap();
     (
         Member {
             _temp: temp,
@@ -98,8 +108,16 @@ fn joined(inviter: &mut Member, name: &'static str, now: f64) -> (Member, Signed
             node,
             name,
         },
-        introduction.unwrap(),
+        introduction,
     )
+}
+fn from_peer(key: &iroh::EndpointId, membership: Option<Membership>, version: u64) -> Entry {
+    Entry {
+        key: key.to_string(),
+        membership,
+        version,
+        sections: false,
+    }
 }
 /// A key whose bucket is not in `taken`; the bucket is added to it.
 fn key_outside(taken: &mut Vec<usize>) -> iroh::SecretKey {
@@ -193,6 +211,7 @@ fn members_and_removals_without_a_signed_record_stay_out_of_the_digest() {
             key: old.public().to_string(),
             membership: None,
             version: 4,
+            sections: false,
         }]
     );
 }
@@ -350,6 +369,7 @@ fn a_caught_up_record_needs_no_announcement_but_an_accepted_computer() {
             key: peer.public().to_string(),
             membership: None,
             version: 3,
+            sections: false,
         };
         assert_eq!(
             a.db.catch_up_wanted(&a.key(), &[entry], 10.0).unwrap().len(),
@@ -393,6 +413,11 @@ fn a_known_change_keeps_only_a_signature_that_had_the_right() {
         );
         tombstone(&member.db, &gone.public(), &a_key.public());
         member
+            .db
+            .conn
+            .execute("UPDATE tombstones SET name = 'cedar'", [])
+            .unwrap();
+        member
     };
     for (right, signer) in [(true, &a_key), (false, &other)] {
         let mut member = start();
@@ -408,11 +433,13 @@ fn a_known_change_keeps_only_a_signature_that_had_the_right() {
                 key: peer.public().to_string(),
                 membership: introduced(&signer.public(), 1),
                 version: 0,
+                sections: false,
             },
             Entry {
                 key: gone.public().to_string(),
                 membership: removed(&signer.public(), 2),
                 version: 0,
+                sections: false,
             },
         ];
         let wanted = member
@@ -515,6 +542,7 @@ fn what_would_be_refused_is_not_asked_for() {
         key: iroh::SecretKey::generate().public().to_string(),
         membership: introduced(&signer.public(), counter),
         version: 1,
+        sections: false,
     };
     // One of three introductions a day is used, so two of these are asked for.
     let mut theirs: Vec<_> = (2..7).map(|counter| from(&trusted, counter)).collect();
@@ -533,6 +561,7 @@ fn what_would_be_refused_is_not_asked_for() {
             key: "nope".into(),
             membership: None,
             version: 1,
+            sections: false,
         },
         Entry {
             membership: removed(&trusted.public(), u64::MAX),
@@ -543,11 +572,13 @@ fn what_would_be_refused_is_not_asked_for() {
             key: own.to_string(),
             membership: None,
             version: 9,
+            sections: false,
         },
         Entry {
             key: trusted.public().to_string(),
             membership: None,
             version: 0,
+            sections: false,
         },
     ];
     assert_eq!(a.db.catch_up_wanted(&own, &theirs, 11.0), Ok(vec![]));
@@ -562,6 +593,7 @@ fn a_request_and_a_reply_are_bounded() {
             key: iroh::SecretKey::generate().public().to_string(),
             membership: removed(&own, counter as u64 + 1),
             version: 0,
+            sections: false,
         })
         .collect();
     let mut b = joined(&mut a, "orchard", 10.0).0;
@@ -674,4 +706,269 @@ fn catch_up_is_only_for_the_personal_network() {
     db.found(&node, "garden", &temp.link()).unwrap();
     db.conn.execute("DELETE FROM networks", []).unwrap();
     check(&mut db, "not a personal fleet");
+}
+
+#[test]
+fn a_computer_that_joins_again_can_still_sign() {
+    let mut a = founder();
+    let (mut b, _) = joined(&mut a, "orchard", 10.0);
+    a.db.trust("orchard").unwrap();
+    let peer = iroh::SecretKey::generate();
+    let introduction = admit_new(&mut b.db, &b.node, &peer, "meadow", 11.0)
+        .1
+        .unwrap();
+    a.apply(&introduction, 11.0).unwrap();
+    let (mut c, _) = joined(&mut a, "harbor", 12.0);
+    assert_eq!(c.pull(&a, 12.0).kept, 3);
+
+    // b forgets the fleet, so its counter starts again at 1, and joins with the same key.
+    b.db.forget().unwrap();
+    assert_eq!(join(&mut b.db, &b.node, &mut a, "orchard", 13.0), None);
+    let mut early = founder();
+    std::mem::swap(&mut early, &mut b);
+    // Its old introduction is kept, and what it signs next takes a later counter.
+    assert_eq!(early.pull(&a, 14.0).kept, 3);
+    let (removal, _) = early.db.remove(&early.node, "meadow", 15.0).unwrap();
+    assert_eq!(removal.counter(), 2);
+    assert_eq!(
+        a.apply(&removal, 16.0),
+        Ok(Applied::Removed(peer.public()))
+    );
+
+    // A removal signed before that, under a counter used twice, still removes the computer.
+    let twice = super::removal(&c.db, &early.node, &peer.public(), 1);
+    assert_eq!(c.apply(&twice, 17.0), Ok(Applied::Removed(peer.public())));
+    assert_eq!(
+        entry(&c.entries(), &peer.public()).unwrap().membership,
+        removed(&early.key(), 1)
+    );
+}
+
+#[test]
+fn a_shared_computer_asks_for_no_app_sections() {
+    let a = founder();
+    let peer = iroh::SecretKey::generate();
+    computer(&a.db, &peer.public(), "orchard", State::Accepted, None, &[]);
+    let mut body = a.record(&peer, "orchard", 1).body;
+    body.apps.insert("planner".into(), "x".into());
+    store_computer_record(&a.db.conn, &computer_record::sign(body, &peer)).unwrap();
+    assert!(a.entries()[0].sections);
+    let mut b = founder();
+    computer(&b.db, &peer.public(), "orchard", State::Accepted, None, &[]);
+    let plain = from_peer(&peer.public(), None, 1);
+    for (shared, theirs, asked) in [
+        (false, a.entries(), 1),
+        (true, a.entries(), 0),
+        (true, vec![plain], 1),
+    ] {
+        b.db.set_shared_computer(shared).unwrap();
+        let wanted = b.db.catch_up_wanted(&b.key(), &theirs, 10.0).unwrap();
+        assert_eq!(wanted.len(), asked, "{shared}");
+    }
+}
+
+#[test]
+fn a_removal_or_introduction_its_signer_may_not_make_is_not_asked_for() {
+    let a = founder();
+    let [inviter, other, pending, peer, unknown] = [(); 5].map(|()| iroh::SecretKey::generate());
+    computer(&a.db, &inviter.public(), "orchard", State::Accepted, None, &[]);
+    computer(&a.db, &other.public(), "meadow", State::Accepted, None, &[]);
+    computer(&a.db, &pending.public(), "harbor", State::Pending, None, &[]);
+    computer(
+        &a.db,
+        &peer.public(),
+        "juniper",
+        State::Accepted,
+        Some(&inviter.public()),
+        &[],
+    );
+    let asks = |theirs: &[Entry]| a.db.catch_up_wanted(&a.key(), theirs, 10.0).unwrap();
+    for (signer, asked) in [
+        (&inviter, true),
+        (&peer, true),
+        (&other, false),
+        (&pending, false),
+        (&unknown, false),
+    ] {
+        let theirs = [from_peer(&peer.public(), removed(&signer.public(), 1), 0)];
+        assert_eq!(asks(&theirs).len(), usize::from(asked));
+    }
+    // An inviter not known here is asked about only when the same list says it is a member.
+    let newcomer = from_peer(
+        &iroh::SecretKey::generate().public(),
+        introduced(&unknown.public(), 1),
+        0,
+    );
+    let bare = from_peer(&unknown.public(), None, 3);
+    assert!(asks(&[newcomer.clone(), bare]).is_empty());
+    let known = from_peer(&unknown.public(), introduced(&inviter.public(), 1), 3);
+    assert_eq!(asks(&[newcomer, known]).len(), 2);
+    // A record no newer than the one held.
+    store_computer_record(&a.db.conn, &a.record(&peer, "juniper", 4)).unwrap();
+    for (version, asked) in [(3, 0), (4, 0), (5, 1)] {
+        let theirs = [from_peer(&peer.public(), None, version)];
+        assert_eq!(asks(&theirs).len(), asked, "{version}");
+    }
+}
+
+#[test]
+fn a_held_removal_asks_for_the_introduction_it_waits_for() {
+    let mut a = founder();
+    let inviter = iroh::SecretKey::generate();
+    let peer = iroh::SecretKey::generate();
+    computer(&a.db, &inviter.public(), "orchard", State::Accepted, None, &[]);
+    let leave = removal(&a.db, &peer, &peer.public(), 1);
+    assert_eq!(a.apply(&leave, 10.0), Ok(Applied::Held));
+    let theirs = [from_peer(&peer.public(), removed(&peer.public(), 1), 0)];
+    let wanted = a.db.catch_up_wanted(&a.key(), &theirs, 11.0).unwrap();
+    assert_eq!(
+        wanted,
+        [Wanted {
+            key: peer.public().to_string(),
+            introduction: true,
+            removal: false,
+            record: false,
+        }]
+    );
+    let reply = Reply {
+        membership: vec![intro(&a.db, &inviter, &peer, "meadow", 1)],
+        computers: vec![],
+    };
+    assert_eq!(a.take(&reply, 11.0).applied, [Applied::Removed(peer.public())]);
+    assert_eq!(
+        entry(&a.entries(), &peer.public()).unwrap().membership,
+        removed(&peer.public(), 1)
+    );
+}
+
+#[test]
+fn a_removal_is_kept_only_from_a_signer_known_to_have_made_it() {
+    let mut a = founder();
+    let gone = iroh::SecretKey::generate();
+    // A join answer names no signer, so the store writes down the computer that sent it.
+    admit_new(&mut a.db, &a.node, &gone, "meadow", 9.0);
+    a.db.remove(&a.node, "meadow", 9.5).unwrap();
+    let (mut b, _) = joined(&mut a, "orchard", 10.0);
+    let (mut c, _) = joined(&mut b, "harbor", 11.0);
+    let by_inviter = removal(&c.db, &b.node, &gone.public(), 9);
+    let by_founder = removal(&c.db, &a.node, &gone.public(), 9);
+    let take = |c: &mut Member, record: &SignedRecord| {
+        let reply = Reply {
+            membership: vec![record.clone()],
+            computers: vec![],
+        };
+        c.take(&reply, 12.0).kept
+    };
+    assert_eq!(take(&mut c, &by_inviter), 0);
+    c.db.conn
+        .execute("UPDATE computers SET state = 'blocked' WHERE key = ?1", [a.key().to_string()])
+        .unwrap();
+    assert_eq!(take(&mut c, &by_founder), 0);
+    c.db.conn
+        .execute("UPDATE computers SET state = 'accepted'", [])
+        .unwrap();
+    assert_eq!(take(&mut c, &by_founder), 1);
+
+    // The inviter whose introduction is kept.
+    let peer = iroh::SecretKey::generate();
+    let introduction = intro(&c.db, &b.node, &peer, "juniper", 20);
+    c.apply(&introduction, 13.0).unwrap();
+    c.db.conn
+        .execute(
+            "DELETE FROM computers WHERE key = ?1",
+            [peer.public().to_string()],
+        )
+        .unwrap();
+    tombstone(&c.db, &peer.public(), &a.key());
+    let by_its_inviter = removal(&c.db, &b.node, &peer.public(), 21);
+    assert_eq!(take(&mut c, &by_its_inviter), 1);
+}
+
+#[test]
+fn a_caught_up_record_must_match_an_announcement_of_its_version() {
+    let mut a = founder();
+    let own = a.key();
+    let peer = iroh::SecretKey::generate();
+    computer(&a.db, &peer.public(), "orchard", State::Accepted, None, &[]);
+    let announced = a.record(&peer, "orchard", 5);
+    a.db.apply_announcement(&own, &topic::announce(&announced, &peer))
+        .unwrap();
+    let mut body = announced.body.clone();
+    body.roles = vec!["builder".into()];
+    let other = computer_record::sign(body, &peer);
+    let older = a.record(&peer, "orchard", 4);
+    for (record, error) in [
+        (older, None),
+        (other, Some("the record is not the one announced")),
+        (announced, None),
+    ] {
+        let reply = Reply {
+            membership: vec![],
+            computers: vec![record],
+        };
+        assert_eq!(a.take(&reply, 10.0).dropped.first().copied(), error);
+    }
+}
+
+#[test]
+fn a_computer_invited_by_one_since_removed_is_still_learned() {
+    let mut a = founder();
+    let (mut b, _) = joined(&mut a, "orchard", 10.0);
+    let inviter = iroh::SecretKey::generate();
+    let peer = iroh::SecretKey::generate();
+    admit_new(&mut a.db, &a.node, &inviter, "harbor", 11.0);
+    let introduction = intro(&a.db, &inviter, &peer, "meadow", 1);
+    a.apply(&introduction, 12.0).unwrap();
+    a.db.remove(&a.node, "harbor", 13.0).unwrap();
+    assert_eq!(
+        b.pull(&a, 14.0).applied,
+        [
+            Applied::Added { pending: false },
+            Applied::Added { pending: true },
+            Applied::Removed(inviter.public())
+        ]
+    );
+    assert!(a.differing(&b).is_empty());
+}
+
+#[test]
+fn a_reply_never_splits_an_introduction_from_the_removal_asked_with_it() {
+    let mut a = founder();
+    let [stays, leaves] = [(); 2].map(|()| iroh::SecretKey::generate());
+    admit_new(&mut a.db, &a.node, &stays, "harbor", 10.0);
+    admit_new(&mut a.db, &a.node, &leaves, "meadow", 11.0);
+    a.db.remove(&a.node, "meadow", 12.0).unwrap();
+    let wanted: Vec<_> = [(&stays, false), (&leaves, true)]
+        .map(|(key, removal)| Wanted {
+            key: key.public().to_string(),
+            introduction: true,
+            removal,
+            record: false,
+        })
+        .to_vec();
+    for (limit, sent) in [(3, 3), (2, 1), (1, 1)] {
+        let reply = a
+            .db
+            .catch_up_reply_within(&a.key(), &wanted, limit, catch_up::BYTES_MAX)
+            .unwrap();
+        assert_eq!(reply.membership.len(), sent, "{limit}");
+    }
+}
+
+#[test]
+fn removals_come_first_in_a_full_request() {
+    let a = founder();
+    let mut theirs = vec![];
+    a.db.conn.execute_batch("BEGIN").unwrap();
+    for n in 0..RECORDS_MAX {
+        let key = iroh::SecretKey::generate().public();
+        computer(&a.db, &key, &format!("computer-{n}"), State::Accepted, None, &[]);
+        theirs.push(from_peer(&key, None, 1));
+    }
+    a.db.conn.execute_batch("COMMIT").unwrap();
+    let gone = iroh::SecretKey::generate().public();
+    theirs.push(from_peer(&gone, removed(&gone, 1), 0));
+    let wanted = a.db.catch_up_wanted(&a.key(), &theirs, 10.0).unwrap();
+    assert_eq!(wanted.len(), RECORDS_MAX);
+    assert!(wanted[0].removal && wanted[0].key == gone.to_string());
 }

@@ -13,6 +13,7 @@ fn introduced(key: String, signer: char, counter: u64, version: u64) -> Entry {
             counter,
         }),
         version,
+        sections: false,
     }
 }
 
@@ -79,6 +80,7 @@ fn a_removed_key_reads_the_same_whoever_removed_it() {
             counter,
         }),
         version: 0,
+        sections: false,
     };
     let digest = Digest::of(&[removed('5', 1)]);
     assert_eq!(digest.buckets[3].count, 1);
