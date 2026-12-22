@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "computer_records", "app": "lantern", "after": "garden", "limit": 0},
+  "response": {"ok": false, "error": "not a limit"},
+  "exact": true
+}

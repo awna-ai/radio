@@ -2079,6 +2079,224 @@ fn listed_records_in_process_follow_local_acceptance() {
     assert_eq!(list(&db), expected);
 }
 
+/// A server whose personal network holds `count` other computers, each with a signed record;
+/// `state` and `body` choose each one's local state and what its record says.
+fn records_server(
+    fixture: &Fixture,
+    count: usize,
+    state: impl Fn(usize) -> &'static str,
+    body: impl Fn(usize, &mut radio_link::computer_record::ComputerBody),
+) -> Server {
+    let fleet_path = fixture.0.join("fleet.db");
+    let mut server = fixture
+        .bind()
+        .with_link_dir(fixture.0.join("link"))
+        .with_fleet_db(fleet_path.clone())
+        .with_answer_deadline(Duration::from_secs(60));
+    for value in [
+        serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1","members":[]}),
+        serde_json::json!({"v":1,"op":"fleet_init","name":"garden"}),
+        serde_json::json!({"v":1,"op":"resign","app":"lantern","section":"own section"}),
+    ] {
+        assert!(server.dispatch(value).unwrap().ok);
+    }
+    let fleet = server.fleet_db().unwrap().fleet().unwrap().unwrap().body.id;
+    let mut conn = rusqlite::Connection::open(fleet_path).unwrap();
+    let tx = conn.transaction().unwrap();
+    for n in 0..count {
+        let secret = radio_link::SecretKey::generate();
+        let mut signed = radio_link::computer_record::ComputerBody {
+            fleet: fleet.clone(),
+            key: secret.public().to_string(),
+            version: 1,
+            name: format!("computer-{n}"),
+            roles: vec![],
+            addrs: vec!["127.0.0.1:7000".parse().unwrap()],
+            apps: Default::default(),
+        };
+        body(n, &mut signed);
+        tx.execute(
+            "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+             VALUES (?1, ?2, ?3, NULL, 0, '[]', 10.0)",
+            [&signed.key, &signed.name, state(n)],
+        )
+        .unwrap();
+        let record = radio_link::computer_record::sign(signed, &secret);
+        tx.execute(
+            "INSERT INTO computer_records (key, version, record) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                record.body.key,
+                record.body.version as i64,
+                serde_json::to_string(&record).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    server
+}
+
+/// Sends one request as a client does and holds the answer to the client's cap. Debug signature
+/// checks of a whole page can exceed the client's 5 s wait, so this waits longer.
+fn capped_value(socket: &Path, value: &serde_json::Value) -> serde_json::Value {
+    let mut stream = UnixStream::connect(socket).unwrap();
+    read_timeout(&stream, Duration::from_secs(60));
+    serde_json::to_writer(&mut stream, value).unwrap();
+    stream.write_all(b"\n").unwrap();
+    half_close(&stream);
+    let mut line = Vec::new();
+    BufReader::new((&stream).take((radio_client::RESPONSE_MAX_BYTES + 1) as u64))
+        .read_until(b'\n', &mut line)
+        .unwrap();
+    assert!(
+        line.len() <= radio_client::RESPONSE_MAX_BYTES && line.ends_with(b"\n"),
+        "{value}: the answer is past the client's cap"
+    );
+    serde_json::from_slice(&line).unwrap()
+}
+
+#[test]
+fn a_fleet_past_one_answer_reads_every_record_in_pages() {
+    let fixture = Fixture::new();
+    let mut server = records_server(
+        &fixture,
+        3000,
+        |_| "accepted",
+        |n, body| {
+            body.apps.insert(
+                "lantern".into(),
+                format!("{n} ").repeat(4096)[..4096].into(),
+            );
+        },
+    );
+    let mut expected: Vec<_> = server
+        .fleet_db()
+        .unwrap()
+        .computers()
+        .unwrap()
+        .into_iter()
+        .map(|computer| computer.key)
+        .collect();
+    let own = radio_link::key::load_or_create(&fixture.0.join("link")).unwrap();
+    expected.push(own.public().to_string());
+    assert_eq!(expected.len(), 3001);
+    expected.sort();
+    // One request in one answer, then 12 pages: 11 full ones of 256 and the last of 185.
+    let worker = start(server, 13);
+    assert_eq!(
+        capped_value(
+            &fixture.socket(),
+            &serde_json::json!({"v":1,"op":"computer_records","app":"lantern"})
+        ),
+        serde_json::json!({
+            "ok":false,"error":"too many records for one answer; ask for them in pages"
+        })
+    );
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let mut ask = serde_json::json!({
+            "v":1,"op":"computer_records","app":"lantern","limit":256
+        });
+        if let Some(last) = seen.last() {
+            ask["after"] = last.as_str().into();
+        }
+        let answer = capped_value(&fixture.socket(), &ask);
+        assert_eq!(answer["ok"], true, "{}", answer["error"]);
+        let page = answer["records"].as_array().unwrap();
+        for record in page {
+            assert!(!record["section"].as_str().unwrap().is_empty());
+            seen.push(record["id"].as_str().unwrap().into());
+        }
+        if page.len() < 256 {
+            break;
+        }
+    }
+    worker.join().unwrap();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn the_largest_page_of_records_fits_the_client_cap() {
+    let fixture = Fixture::new();
+    let server = records_server(
+        &fixture,
+        256,
+        |_| "accepted",
+        |n, body| {
+            body.name = format!("c{n:0>31}");
+            body.version = i64::MAX as u64;
+            body.roles = (0..8).map(|role| format!("r{role:0>31}")).collect();
+            // A control character takes six bytes in JSON, the most any byte can take.
+            body.apps.insert("lantern".into(), "\u{1}".repeat(4096));
+        },
+    );
+    let worker = start(server, 2);
+    let ask = |limit: Option<u32>| {
+        let mut ask = serde_json::json!({"v":1,"op":"computer_records","app":"lantern"});
+        if let Some(limit) = limit {
+            ask["limit"] = limit.into();
+        }
+        capped_value(&fixture.socket(), &ask)
+    };
+    let page = ask(Some(256));
+    assert_eq!(page["records"].as_array().unwrap().len(), 256);
+    // A request with no page still reads a network that fits in one answer.
+    let whole = ask(None);
+    assert_eq!(whole["records"].as_array().unwrap().len(), 257);
+    worker.join().unwrap();
+}
+
+#[test]
+fn record_pages_hold_only_listed_computers_in_id_order() {
+    let fixture = Fixture::new();
+    // Hidden computers must not shorten a page, or a client stops early.
+    let mut server = records_server(
+        &fixture,
+        12,
+        |n| ["accepted", "pending", "blocked"][n % 3],
+        |_, _| {},
+    );
+    let mut page = |fields: serde_json::Value| {
+        let mut ask = serde_json::json!({"v":1,"op":"computer_records","app":"lantern"});
+        for (name, value) in fields.as_object().unwrap() {
+            ask[name] = value.clone();
+        }
+        server.dispatch(ask).map(|answer| {
+            answer
+                .records
+                .unwrap()
+                .into_iter()
+                .map(|record| record.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let all = page(serde_json::json!({})).unwrap();
+    assert_eq!(all.len(), 5);
+    assert!(all.is_sorted());
+    assert_eq!(page(serde_json::json!({"limit":2})).unwrap(), all[..2]);
+    assert_eq!(
+        page(serde_json::json!({"after":all[1],"limit":2})).unwrap(),
+        all[2..4]
+    );
+    assert_eq!(
+        page(serde_json::json!({"after":all[3],"limit":2})).unwrap(),
+        all[4..]
+    );
+    assert_eq!(page(serde_json::json!({"after":all[0]})).unwrap(), all[1..]);
+    assert!(
+        page(serde_json::json!({"after":all[4]}))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(page(serde_json::json!({"limit":256})).unwrap(), all);
+    for limit in [0, 257] {
+        assert_eq!(
+            page(serde_json::json!({"limit":limit})).unwrap_err(),
+            "not a limit"
+        );
+    }
+}
+
 #[test]
 fn link_addresses_work_without_a_fleet_and_codes_carry_them() {
     let fixture = Fixture::new();

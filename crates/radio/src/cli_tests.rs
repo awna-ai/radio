@@ -947,6 +947,12 @@ fn record_commands_match_contract_requests() {
             "30-computer_records",
             vec!["computer", "records", "--app", "lantern"],
         ),
+        (
+            "104-computer_records_limit_refused",
+            vec![
+                "computer", "records", "--app", "lantern", "--after", "garden", "--limit", "0",
+            ],
+        ),
     ] {
         let parsed = parse(&args(&words)).unwrap().resolve(io::empty()).unwrap();
         let mut request = serde_json::to_value(parsed).unwrap();
