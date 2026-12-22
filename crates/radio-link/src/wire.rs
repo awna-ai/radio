@@ -22,7 +22,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// the first answer says how many follow and the newcomer asks for each on the join connection.
 /// An older newcomer cannot read such an answer and reports that the computer did not answer,
 /// as the inviter refused that join before; an answer within those bounds is unchanged.
-pub const LINK_MINOR: u32 = 13;
+/// Minor 14 adds `Request::NetworkVersion` on network links: a member asks the founder, then each
+/// admitter, for a newer network record; an older computer resets the stream, which the member
+/// reads as no answer and asks the next one.
+pub const LINK_MINOR: u32 = 14;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -114,6 +117,10 @@ pub enum Request {
     Network {
         record: crate::fleet::FleetRecord,
     },
+    NetworkVersion {
+        network: String,
+        version: u64,
+    },
     WorkTogether {
         record: crate::work_together::WorkTogetherRecord,
     },
@@ -146,6 +153,9 @@ pub enum Answer {
     Hello {
         hello: Hello,
     },
+    Network {
+        record: crate::fleet::FleetRecord,
+    },
     Ok,
 }
 
@@ -171,6 +181,9 @@ enum AnswerFields {
     Hello {
         hello: Hello,
     },
+    Network {
+        record: crate::fleet::FleetRecord,
+    },
     Ok {},
 }
 
@@ -183,6 +196,7 @@ impl From<AnswerFields> for Answer {
             AnswerFields::Reply { reply, exit } => Self::Reply { reply, exit },
             AnswerFields::Refused { reason } => Self::Refused { reason },
             AnswerFields::Hello { hello } => Self::Hello { hello },
+            AnswerFields::Network { record } => Self::Network { record },
             AnswerFields::Ok {} => Self::Ok,
         }
     }

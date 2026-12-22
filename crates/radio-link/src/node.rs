@@ -210,6 +210,7 @@ impl Node {
         let (driver_ended, driver_published) = (ended.clone(), published.clone());
         let (driver_runtime, driver_link, driver_key, driver_db) =
             (runtime.clone(), link.clone(), key.clone(), db.clone());
+        let driver_catch_up = limits.catch_up;
         let driver = std::thread::spawn(move || {
             driver_runtime.block_on(drive(
                 driver_link,
@@ -220,6 +221,7 @@ impl Node {
                 driver_ended.clone(),
                 driver_published,
                 on_record,
+                driver_catch_up,
             ));
             driver_ended.store(true, Ordering::Release);
         });
@@ -831,6 +833,7 @@ async fn drive(
     ended: Arc<AtomicBool>,
     published: Arc<AtomicU64>,
     on_record: Option<Arc<dyn Fn() + Send + Sync>>,
+    catch_up: Duration,
 ) {
     let (sender, mut events) = mpsc::channel(64);
     let server = link.serve(sender);
@@ -882,6 +885,14 @@ async fn drive(
                 }
             }
         });
+    } else {
+        let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
+        joins.spawn(async move {
+            loop {
+                catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()).await;
+                tokio::time::sleep(catch_up).await;
+            }
+        });
     }
     let stopped = loop {
         tokio::select! {
@@ -907,17 +918,7 @@ async fn drive(
                     link.refresh_together_from(&db);
                 }
                 Some(Event::Network { record, .. }) => {
-                    let stored = if let Ok(mut db) = db.lock() {
-                        if db.store_record(&record).is_ok() {
-                            link.refresh_together(&db);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if stored && let Some(hook) = &on_record {
+                    if store_network_record(&link, &db, &record) && let Some(hook) = &on_record {
                         hook();
                     }
                 }
@@ -960,6 +961,83 @@ async fn drive(
     server.abort();
     joins.abort_all();
     let _ = tokio::time::timeout(Duration::from_secs(1), link.close()).await;
+}
+
+/// Stores a network record another member sent, when `fleet::accept` takes it.
+fn store_network_record(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    record: &crate::fleet::FleetRecord,
+) -> bool {
+    let Ok(mut db) = db.lock() else {
+        return false;
+    };
+    if db.store_record(record).is_err() {
+        return false;
+    }
+    link.refresh_together(&db);
+    true
+}
+
+/// The members to ask for a newer network record: the founder, then each admitter, once each,
+/// leaving out this computer and any key that is not an accepted computer here.
+fn catch_up_order(
+    body: &crate::fleet::FleetBody,
+    own: &EndpointId,
+    peers: &[crate::fleet_db::Recipient],
+) -> Vec<crate::fleet_db::Recipient> {
+    let mut order: Vec<crate::fleet_db::Recipient> = Vec::new();
+    for key in std::iter::once(&body.founder).chain(&body.admitters) {
+        let Some(key) = crate::fleet::public_key(key) else {
+            continue;
+        };
+        if key == *own || order.iter().any(|(asked, _)| *asked == key) {
+            continue;
+        }
+        if let Some(peer) = peers.iter().find(|(peer, _)| *peer == key) {
+            order.push(peer.clone());
+        }
+    }
+    order
+}
+
+/// Asks the founder, then each admitter, for a network record newer than the stored one, and
+/// stores the first newer answer. Any failure moves on to the next one.
+async fn catch_up_round(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    on_record: Option<&Arc<dyn Fn() + Send + Sync>>,
+) {
+    let own = link.id();
+    let Some((record, order)) = db.lock().ok().and_then(|db| {
+        let record = db.fleet().ok().flatten()?;
+        let peers = db.network_peers(&own).ok()?;
+        let order = catch_up_order(&record.body, &own, &peers);
+        Some((record, order))
+    }) else {
+        return;
+    };
+    for (key, addrs) in order {
+        let answer = async {
+            link.peer(key, &addrs)
+                .await?
+                .ask_network_version(&record.body.id, record.body.version)
+                .await
+        }
+        .await;
+        match answer {
+            Ok(Some(newer)) => {
+                if store_network_record(link, db, &newer)
+                    && let Some(hook) = on_record
+                {
+                    hook();
+                }
+                return;
+            }
+            Ok(None) => return,
+            Err(_) => {}
+        }
+    }
 }
 
 pub(crate) fn now() -> f64 {
@@ -1147,5 +1225,90 @@ mod tests {
         let (sender, receiver) = sync_channel::<()>(1);
         drop(sender);
         assert_eq!(wait(receiver, WAIT, STILL_TELLING), Err("the link stopped"));
+    }
+
+    #[test]
+    fn the_catch_up_asks_the_founder_then_each_admitter_it_can_reach() {
+        let [own, founder, first, second, stranger] =
+            std::array::from_fn(|_| SecretKey::generate().public());
+        let (mut record, _) = crate::fleet::found(&SecretKey::generate(), "garden").unwrap();
+        record.body.founder = founder.to_string();
+        record.body.admitters = [second, own, first, founder, stranger, second]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let near: Vec<SocketAddr> = vec!["127.0.0.1:7000".parse().unwrap()];
+        let peers = vec![
+            (first, near.clone()),
+            (own, vec![]),
+            (second, vec![]),
+            (founder, near.clone()),
+        ];
+        assert_eq!(
+            catch_up_order(&record.body, &own, &peers),
+            vec![(founder, near.clone()), (second, vec![]), (first, near)]
+        );
+        assert!(catch_up_order(&record.body, &own, &[]).is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_catch_up_stores_only_a_newer_record_of_the_same_network() {
+        let dir = std::env::temp_dir().join(format!(
+            "radio-node-catch-up-{}-{}",
+            std::process::id(),
+            SecretKey::generate().public()
+        ));
+        let founder = SecretKey::generate();
+        let network = crate::fleet::new_network_id().unwrap();
+        let db = Arc::new(Mutex::new(FleetDb::open(&dir.join("fleet.db")).unwrap()));
+        let (original, newer) = {
+            let mut db = db.lock().unwrap();
+            db.found_network(&founder, &network, "garden", &dir.join("recovery.key"))
+                .unwrap();
+            let original = db
+                .relay_record(&founder, vec!["https://relay.example/".into()], vec![])
+                .unwrap();
+            db.store_record(&original).unwrap();
+            let newer = db
+                .relay_record(&founder, original.body.relays.clone(), vec![7])
+                .unwrap();
+            (original, newer)
+        };
+        let link = Link::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            db.clone() as Arc<dyn Admission>,
+            Limits::default(),
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: "garden".into(),
+                sha: "b".repeat(64),
+                clients: None,
+            },
+            Arc::new(crate::handler::NoHandlers),
+        )
+        .await
+        .unwrap();
+        let (foreign, _) = crate::fleet::found(&founder, "orchard").unwrap();
+        let mut forged = newer.clone();
+        forged.body.version += 1;
+        let stranger = crate::fleet::sign(
+            newer.body.clone(),
+            crate::fleet::Signer::Founder,
+            &SecretKey::generate(),
+        );
+        for refused in [&foreign, &forged, &stranger, &original] {
+            assert!(!store_network_record(&link, &db, refused));
+            assert_eq!(db.lock().unwrap().fleet().unwrap(), Some(original.clone()));
+        }
+        assert!(store_network_record(&link, &db, &newer));
+        assert_eq!(db.lock().unwrap().fleet().unwrap(), Some(newer.clone()));
+        assert!(!store_network_record(&link, &db, &newer));
+        link.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

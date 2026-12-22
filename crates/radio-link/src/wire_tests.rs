@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 13);
+    assert_eq!(LINK_MINOR, 14);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 13);
+    assert_eq!(LINK_MINOR, 14);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 13);
+    assert_eq!(LINK_MINOR, 14);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 13);
+    assert_eq!(LINK_MINOR, 14);
 }
 
 #[test]
@@ -418,6 +418,32 @@ fn network_record_round_trips_and_refuses_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Request>(extra).is_err());
     }
+}
+
+#[test]
+fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
+    let (record, _) = crate::fleet::found(&crate::SecretKey::generate(), "garden").unwrap();
+    let ask = json!({"type": "network_version", "network": "a".repeat(64), "version": 7});
+    let request = serde_json::from_value::<Request>(ask.clone());
+    assert!(request.is_ok(), "{request:?}");
+    assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), ask);
+    let mut extra = ask;
+    extra["extra"] = json!(true);
+    assert!(serde_json::from_value::<Request>(extra).is_err());
+    let answer = json!({"type": "network", "record": record});
+    let parsed = serde_json::from_value::<Answer>(answer.clone());
+    assert!(parsed.is_ok(), "{parsed:?}");
+    assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), answer);
+    for location in [vec![], vec!["record"], vec!["record", "body"]] {
+        let mut extra = answer.clone();
+        let mut object = &mut extra;
+        for part in location {
+            object = &mut object[part];
+        }
+        object["extra"] = json!(true);
+        assert!(serde_json::from_value::<Answer>(extra).is_err());
+    }
+    assert_eq!(LINK_MINOR, 14);
 }
 
 #[test]

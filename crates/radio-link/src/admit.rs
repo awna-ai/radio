@@ -60,6 +60,10 @@ pub trait Admission: Send + Sync + 'static {
     fn status_file(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// The network record this computer stores, for a member's catch-up.
+    fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
+        None
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -78,6 +82,10 @@ impl Admission for Mutex<FleetDb> {
         self.lock()
             .ok()
             .and_then(|db| db.served_record(own, key).ok().flatten())
+    }
+
+    fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
+        self.lock().ok().and_then(|db| db.fleet().ok().flatten())
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {
@@ -164,6 +172,9 @@ pub struct Limits {
     pub frame: Duration,
     pub dial: Duration,
     pub handshake: Duration,
+    /// How often a member asks for a newer network record, and how often each answerer
+    /// answers one member.
+    pub catch_up: Duration,
 }
 
 impl Default for Limits {
@@ -187,6 +198,7 @@ impl Default for Limits {
             frame: Duration::from_secs(5),
             dial: Duration::from_secs(5),
             handshake: Duration::from_secs(5),
+            catch_up: Duration::from_secs_f64(crate::topic::ANNOUNCEMENT_SEND_WINDOW),
         }
     }
 }

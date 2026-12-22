@@ -70,6 +70,27 @@ impl Together {
     }
 }
 
+/// When this computer last answered each member's network version ask.
+#[derive(Default)]
+pub(crate) struct CatchUpWindow {
+    answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
+}
+
+impl CatchUpWindow {
+    /// Forgets answers older than `window`, then takes `key`'s answer unless it had one within it.
+    pub(crate) fn take(&self, key: EndpointId, now: Instant, window: std::time::Duration) -> bool {
+        let Ok(mut answered) = self.answered.lock() else {
+            return false;
+        };
+        answered.retain(|_, at| now.saturating_duration_since(*at) < window);
+        if answered.contains_key(&key) {
+            return false;
+        }
+        answered.insert(key, now);
+        true
+    }
+}
+
 fn sections_allowed(
     rooms_only: bool,
     together: Option<&Together>,
@@ -144,6 +165,7 @@ pub struct Link {
     local: Local,
     messages: Arc<Messages>,
     peers: Arc<Peers<LinkConnector>>,
+    catch_up: Arc<CatchUpWindow>,
 }
 
 impl Link {
@@ -266,6 +288,7 @@ impl Link {
             gate,
             local,
             messages,
+            catch_up: Arc::default(),
         })
     }
 
@@ -403,6 +426,7 @@ impl Link {
         let gossip = self.topic.as_ref().map(|topic| topic.gossip.clone());
         let reach = self.reach.clone();
         let together = self.together.clone();
+        let catch_up = self.catch_up.clone();
         tokio::spawn(async move {
             let permits = Arc::new(Semaphore::new(gate.limits.handshakes));
             let mut connections = JoinSet::new();
@@ -421,6 +445,7 @@ impl Link {
                         let gossip = gossip.clone();
                         let reach = reach.clone();
                         let together = together.clone();
+                        let catch_up = catch_up.clone();
                         let id = endpoint.id();
                         connections.spawn(async move {
                             let Ok(accepting) = incoming.accept() else { return };
@@ -466,7 +491,7 @@ impl Link {
                                     connection.close(IDLE.into(), &[]);
                                 }
                             } else {
-                                serve_connection(connection, gate, local, id, events, messages, (reach, together)).await;
+                                serve_connection(connection, gate, local, id, events, messages, (reach, together, catch_up)).await;
                             }
                         });
                     }
@@ -701,9 +726,9 @@ async fn serve_connection(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     messages: Arc<Messages>,
-    context: (Reach, Option<Arc<Together>>),
+    context: (Reach, Option<Arc<Together>>, Arc<CatchUpWindow>),
 ) {
-    let (reach, together) = context;
+    let (reach, together, catch_up) = context;
     let permits = Arc::new(Semaphore::new(endpoint::STREAMS as usize));
     let mut streams = JoinSet::new();
     let mut idle_at = Instant::now() + gate.limits.idle;
@@ -735,9 +760,10 @@ async fn serve_connection(
                 let events = events.clone();
                 let reach = reach.clone();
                 let together = together.clone();
+                let catch_up = catch_up.clone();
                 streams.spawn(async move {
                     let _permit = permit;
-                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages, reach, together)).await;
+                    serve_stream(connection, gate, local, id, events, (send, recv), (started, messages, reach, together, catch_up)).await;
                 });
             }
             _ = streams.join_next(), if !streams.is_empty() => {
@@ -760,9 +786,15 @@ async fn serve_stream(
     id: EndpointId,
     events: mpsc::Sender<Event>,
     stream: (SendStream, RecvStream),
-    context: (Instant, Arc<Messages>, Reach, Option<Arc<Together>>),
+    context: (
+        Instant,
+        Arc<Messages>,
+        Reach,
+        Option<Arc<Together>>,
+        Arc<CatchUpWindow>,
+    ),
 ) {
-    let (started, messages, reach, together) = context;
+    let (started, messages, reach, together, catch_up) = context;
     let (mut send, mut recv) = stream;
     let head = timeout_at(
         started + gate.limits.frame.min(gate.limits.file),
@@ -1103,6 +1135,31 @@ async fn serve_stream(
                 }
                 permit.send(Event::Network { from, record });
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::NetworkVersion { network, version } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                // One answer per member key per window, an up-to-date one included.
+                let answer = if !catch_up.take(from, Instant::now(), gate.limits.catch_up) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else {
+                    match gate.admission.network_record() {
+                        Some(record)
+                            if record.body.id == network && record.body.version > version =>
+                        {
+                            Answer::Network { record }
+                        }
+                        _ => Answer::Ok,
+                    }
+                };
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::WorkTogether { record } => {
@@ -1682,6 +1739,26 @@ impl Peer {
             .await?
         {
             Answer::Ok => Ok(()),
+            _ => Err(UNANSWERED),
+        }
+    }
+
+    /// Asks for the network record when it is newer than `version`: `None` when this one is current.
+    pub async fn ask_network_version(
+        &self,
+        network: &str,
+        version: u64,
+    ) -> Result<Option<crate::fleet::FleetRecord>, &'static str> {
+        match self
+            .request(&Request::NetworkVersion {
+                network: network.into(),
+                version,
+            })
+            .await?
+        {
+            Answer::Network { record } => Ok(Some(record)),
+            Answer::Ok => Ok(None),
+            Answer::Refused { reason } if reason == wire::BUSY => Err(wire::BUSY),
             _ => Err(UNANSWERED),
         }
     }
@@ -2290,6 +2367,43 @@ mod together_tests {
         assert!(together.allowed());
         together.on.store(false, Ordering::Release);
         assert!(!together.allowed());
+    }
+}
+
+#[cfg(test)]
+mod catch_up_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_member_is_answered_once_per_window() {
+        let window = CatchUpWindow::default();
+        let (first, second) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let start = Instant::now();
+        let period = Duration::from_secs(600);
+        assert!(window.take(first, start, period));
+        assert!(!window.take(first, start + Duration::from_secs(599), period));
+        assert!(window.take(second, start + Duration::from_secs(1), period));
+        assert!(window.take(first, start + period, period));
+        assert!(!window.take(first, start + period, period));
+    }
+
+    #[test]
+    fn answers_older_than_the_window_are_pruned() {
+        let window = CatchUpWindow::default();
+        let period = Duration::from_secs(600);
+        let start = Instant::now();
+        for _ in 0..3 {
+            assert!(window.take(SecretKey::generate().public(), start, period));
+        }
+        assert_eq!(window.answered.lock().unwrap().len(), 3);
+        let later = SecretKey::generate().public();
+        assert!(window.take(later, start + period, period));
+        assert_eq!(window.answered.lock().unwrap().len(), 1);
+        assert!(window.answered.lock().unwrap().contains_key(&later));
     }
 }
 
