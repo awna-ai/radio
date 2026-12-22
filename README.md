@@ -213,18 +213,22 @@ tar -xzf radio-<tag>-macos-arm64.tar.gz
 For a universal app, join the two with `lipo -create -output radio <arm64>/radio <x86_64>/radio`.
 
 **To check a release against the source,** build its tag again on a Mac and compare the checksums.
-In a clone of this repo, check out the tag and run `bash scripts/release.sh <tag>`. It names anything
-it still needs, such as a Rust target. It also needs a term list: set `RADIO_TERMS_FILE` to a file
-with at least one word that the binary must not hold. Then compare
-`target/release-dist/<tag>/SHA256SUMS` with the release's.
+First check your download against the release's `SHA256SUMS`, as above. Then, in a clone of this repo,
+check out the tag and run `bash scripts/release.sh <tag>`. It runs the tag's script and its
+dependencies' build code as you, so read them first if you doubt them. It names anything it still
+needs, such as a Rust target. It also needs a term list: set `RADIO_TERMS_FILE` to a file with at
+least one word that the binary must not hold. Then compare `target/release-dist/<tag>/SHA256SUMS`
+with the release's.
 
+- **What a match shows:** the release came from this source, built with these tools. It doesn't show
+  that the source is safe.
 - **What stays the same:** each archive holds the same entries in the same order, all with the time of
-  the tag's commit, so packing the same files again gives the same archive.
-- **What must match on your Mac:** the Rust version the tag pins, and the Xcode linker, macOS SDK and
-  `gzip` the release was made with. A release doesn't record the last three, so different checksums
-  don't prove that a release was changed.
+  the tag's commit, so packing the same files again with the same `tar` and `gzip` gives the same archive.
+- **What to match on your Mac:** the Rust version the tag pins, and the macOS and Xcode versions the
+  release was made with (they bring the compiler, linker, SDK, `tar` and `gzip`). A release doesn't
+  record its macOS or Xcode, so different checksums don't prove that a release was changed.
 - **What has been checked:** two builds of one tag on one Apple silicon Mac gave the same Apple silicon
-  binary. The Intel binary and builds on two different Macs have not been checked.
+  binary. The Intel binary, another account and a second Mac have not been checked.
 - **What can't be checked this way:** `v0.3.0` and earlier. Those tags pin no Rust version, and their
   archives hold the time they were packed.
 

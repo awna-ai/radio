@@ -360,8 +360,8 @@ binary that still holds a folder or account name of the Mac that built it, or a 
 maintainer runs it. Since 2026-12-01 the account name is checked only when it has five or more
 characters, the same cut as the private terms: a shorter one turns up inside ordinary words, so it is
 not checked at all (`.ai/SECURITY.md` names the gap). Since 2026-12-22 the archives' own metadata is
-fixed (entry order, owners, the tag commit's time, an empty gzip header), so the same binaries always
-pack to the same `SHA256SUMS`; the README says what a rebuild needs to match a release.
+fixed (entry order, owners, the tag commit's time, an empty gzip header), so the same binaries
+pack to the same `SHA256SUMS` with the same `tar` and `gzip`; the README says what a rebuild needs to match a release.
 
 The binaries are signed ad hoc and not notarised. Radio is meant to ship inside an app, and
 notarisation needs every executable in it signed with a Developer ID, the hardened runtime and a
