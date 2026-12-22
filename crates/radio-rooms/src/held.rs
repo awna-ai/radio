@@ -389,6 +389,7 @@ impl RoomStore {
             &status.line,
             &author_host,
             &status.set_by,
+            None,
             status.expires_at,
             status.set_at,
         )?;

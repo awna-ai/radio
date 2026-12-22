@@ -283,21 +283,31 @@ async fn a_revoked_member_never_reaches_the_room_home() {
 }
 
 #[tokio::test]
-async fn a_network_link_takes_room_posts_but_no_status_edits() {
+async fn a_network_link_takes_room_posts_and_status_edits() {
     let fake = Arc::new(Fake::default());
     let (target, sender, connection, _, _) =
         fixture_home(Some(fake.clone()), true, true, Limits::default()).await;
     assert_reset(&connection, &push()).await;
-    assert_reset(&connection, &status_edit(Some("busy"))).await;
     assert_eq!(
         request(&connection, &post()).await,
         Ok(serde_json::json!({"type":"posted", "seq":17}))
+    );
+    let mut malformed = status_edit(Some("busy"));
+    malformed["edit"]["key"] = "".into();
+    assert_reset(&connection, &malformed).await;
+    assert_eq!(
+        request(&connection, &status_edit(Some("busy"))).await,
+        Ok(serde_json::json!({"type":"posted", "seq":18}))
     );
     {
         let calls = fake.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, sender.id());
         assert_eq!(calls[0].2, common::FLEET);
+        let edits = fake.status_calls.lock().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].0, sender.id());
+        assert_eq!(edits[0].2, common::FLEET);
     }
     bounded(target.close()).await;
     bounded(sender.close()).await;
@@ -1121,46 +1131,42 @@ async fn an_accepted_room_status_edit_uses_admission_and_answers_its_event() {
 }
 
 #[tokio::test]
-async fn malformed_or_misplaced_room_status_edits_never_reach_the_home() {
-    let fake = Arc::new(Fake::default());
-    let (target, sender, connection, _, _) =
-        fixture_home(Some(fake.clone()), true, false, Limits::default()).await;
-    for (field, value) in [
-        ("key", serde_json::json!("")),
-        ("key", serde_json::json!("k".repeat(161))),
-        ("line", serde_json::json!("")),
-        ("line", serde_json::json!("x".repeat(801))),
-        ("id", serde_json::json!("a".repeat(31))),
-        ("author", serde_json::json!("x".repeat(65))),
-        ("extra", serde_json::json!(true)),
-    ] {
-        let mut invalid = status_edit(Some("Ready"));
-        invalid["edit"][field] = value;
-        assert_reset(&connection, &invalid).await;
+async fn malformed_room_status_edits_never_reach_the_home_on_either_link() {
+    for network in [false, true] {
+        let fake = Arc::new(Fake::default());
+        let (target, sender, connection, _, _) =
+            fixture_home(Some(fake.clone()), true, network, Limits::default()).await;
+        for (field, value) in [
+            ("key", serde_json::json!("")),
+            ("key", serde_json::json!("k".repeat(161))),
+            ("line", serde_json::json!("")),
+            ("line", serde_json::json!("x".repeat(801))),
+            ("id", serde_json::json!("a".repeat(31))),
+            ("author", serde_json::json!("x".repeat(65))),
+            ("extra", serde_json::json!(true)),
+        ] {
+            let mut invalid = status_edit(Some("Ready"));
+            invalid["edit"][field] = value;
+            assert_reset(&connection, &invalid).await;
+        }
+        let mut expiring_clear = status_edit(None);
+        expiring_clear["edit"]["expires"] = (now() + 60_000).into();
+        assert_reset(&connection, &expiring_clear).await;
+        for (field, value, reason) in [
+            ("at", now() - 121_000, "clock"),
+            ("sent", now() - 25 * 60 * 60 * 1000 - 1000, "too_old"),
+        ] {
+            let mut late = status_edit(Some("Ready"));
+            late["edit"][field] = value.into();
+            assert_eq!(
+                request(&connection, &late).await,
+                Ok(serde_json::json!({"type":"refused", "reason":reason}))
+            );
+        }
+        assert!(fake.status_calls.lock().unwrap().is_empty());
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
     }
-    let mut expiring_clear = status_edit(None);
-    expiring_clear["edit"]["expires"] = (now() + 60_000).into();
-    assert_reset(&connection, &expiring_clear).await;
-    for (field, value, reason) in [
-        ("at", now() - 121_000, "clock"),
-        ("sent", now() - 25 * 60 * 60 * 1000 - 1000, "too_old"),
-    ] {
-        let mut late = status_edit(Some("Ready"));
-        late["edit"][field] = value.into();
-        assert_eq!(
-            request(&connection, &late).await,
-            Ok(serde_json::json!({"type":"refused", "reason":reason}))
-        );
-    }
-    assert!(fake.status_calls.lock().unwrap().is_empty());
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
-    let (target, sender, connection, _, _) =
-        fixture_home(Some(fake.clone()), true, true, Limits::default()).await;
-    assert_reset(&connection, &status_edit(Some("Ready"))).await;
-    assert!(fake.status_calls.lock().unwrap().is_empty());
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
 }
 
 #[tokio::test]

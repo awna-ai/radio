@@ -1,13 +1,13 @@
 use radio_link::{
     fleet_db::FleetDb,
     room::{Incoming, IncomingStatus, RoomHome},
-    wire::{BAD_POST, NO_ROOM, ROOM_STORE},
+    wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
 };
 use radio_rooms::{
     Author, HOMED_ELSEWHERE, HUMAN, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit,
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc::SyncSender},
 };
 
@@ -91,16 +91,6 @@ impl RoomHome for Home {
         let network = self.network(incoming.network)?;
         let edit = incoming.edit;
         let author = Author::member(&edit.author_kind, &edit.author);
-        let change = match &edit.line {
-            Some(line) => StatusEdit::Set {
-                key: edit.key.clone(),
-                line: line.clone(),
-                expires_at: edit.expires.map(|at| at as f64 / 1000.0),
-            },
-            None => StatusEdit::Clear {
-                key: edit.key.clone(),
-            },
-        };
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let result = self
             .store
@@ -114,7 +104,7 @@ impl RoomHome for Home {
                 &edit.id,
                 incoming.from_name,
                 &author,
-                change,
+                change(edit),
                 now,
             )
             .map_err(|error| refusal(&error));
@@ -122,10 +112,47 @@ impl RoomHome for Home {
     }
 }
 
-/// The room home a network link serves: rooms of that one network, homed here, take posts from
-/// their participants only. Every other post answers `no_room`, so nobody else learns a room exists.
+/// What a status edit asks of the store.
+fn change(edit: &RoomStatusEdit) -> StatusEdit {
+    match &edit.line {
+        Some(line) => StatusEdit::Set {
+            key: edit.key.clone(),
+            line: line.clone(),
+            expires_at: edit.expires.map(|at| at as f64 / 1000.0),
+        },
+        None => StatusEdit::Clear {
+            key: edit.key.clone(),
+        },
+    }
+}
+
+/// The room store as a network link uses it. One that would not open is opened again at its next use,
+/// so the link needs no restart; until then every room answers a fault that is worth a retry.
+pub(super) struct LinkStore {
+    path: PathBuf,
+    store: Option<RoomStore>,
+}
+
+impl LinkStore {
+    pub(super) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            store: RoomStore::open(path).ok(),
+        }
+    }
+
+    pub(super) fn get(&mut self) -> Result<&mut RoomStore, &'static str> {
+        if self.store.is_none() {
+            self.store = Some(RoomStore::open(&self.path).map_err(|_| ROOM_STORE)?);
+        }
+        self.store.as_mut().ok_or(ROOM_STORE)
+    }
+}
+
+/// The room home a network link serves: rooms of that one network, homed here, take posts and status
+/// edits from their participants only. Any other answers `no_room`, so nobody else learns a room exists.
 pub(super) struct NetworkHome {
-    store: Mutex<RoomStore>,
+    store: Mutex<LinkStore>,
     host: String,
     network: String,
     /// This computer's key in the network: a room's first participant.
@@ -141,33 +168,39 @@ impl NetworkHome {
         network: String,
         opener: String,
         wake: SyncSender<()>,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            store: Mutex::new(RoomStore::open(path)?),
+    ) -> Self {
+        Self {
+            store: Mutex::new(LinkStore::new(path)),
             host,
             network,
             opener,
             wake,
-        })
+        }
+    }
+
+    /// Refuses a write from another network, or one that claims to be the person at this computer.
+    fn admit(&self, arrived_on: &str, author_kind: &str) -> Result<(), &'static str> {
+        if arrived_on != self.network {
+            return Err(NO_ROOM);
+        }
+        if author_kind == HUMAN {
+            return Err(BAD_POST);
+        }
+        Ok(())
     }
 }
 
 impl RoomHome for NetworkHome {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
-        if incoming.network != self.network {
-            return Err(NO_ROOM);
-        }
         let post = incoming.post;
-        // Another network's author is never the person at this computer.
-        if post.author_kind == HUMAN {
-            return Err(BAD_POST);
-        }
+        self.admit(incoming.network, &post.author_kind)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let seq = self
             .store
             .lock()
             .map_err(|_| ROOM_STORE)?
+            .get()?
             .post_from_participant(
                 &post.room,
                 &self.network,
@@ -186,9 +219,31 @@ impl RoomHome for NetworkHome {
         Ok(seq)
     }
 
-    /// Status edits on a network room are not taken yet.
-    fn status(&self, _incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
-        Err(NO_ROOM)
+    fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
+        let edit = incoming.edit;
+        self.admit(incoming.network, &edit.author_kind)?;
+        let author = Author::member(&edit.author_kind, &edit.author);
+        let now = super::now().map_err(|_| ROOM_STORE)?;
+        let seq = self
+            .store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .get()?
+            .status_from_participant(
+                &edit.room,
+                &self.network,
+                &self.host,
+                &incoming.from.to_string(),
+                &edit.id,
+                incoming.from_name,
+                &author,
+                change(edit),
+                now,
+                &self.opener,
+            )
+            .map_err(|error| refusal(&error))?;
+        let _ = self.wake.try_send(());
+        Ok(seq)
     }
 }
 

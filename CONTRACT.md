@@ -131,7 +131,8 @@ or drops it with `outbox_decline`.
   a network's held writes with its rooms.
 - **Approving and declining take the person's own confirmation** (minor 41, SECURITY N15).
   `outbox_approve` and `outbox_decline` change nothing when asked. They answer `confirming: true`,
-  and Radio shows its own alert on this computer, outside the socket, naming the network, room,
+  and Radio shows its own alert on this computer, outside the socket, naming the network, room
+  (and, for a room of an internal or external network kept on another computer, that its home chooses who gets it, now and later),
   kind, author, for an approval who it is sent as, the text's size, and the exact text (each run of
   three or more blank lines shown as one counted line). Cancel takes the alert's default button, so
   Return never approves. Only Approve or Decline takes the step, checked again as the op describes
@@ -231,12 +232,16 @@ or drops it with `outbox_decline`.
   network) has **participants** (minor 40): each is one computer's id in that network, the key it
   joined that network with. The computer that opened the room is its first participant, and
   `room_invite` adds an accepted computer of the room's network after it, at most 1,000 to a room.
-  Only a participant may post to the room over that network's link; the home numbers the post as
-  it numbers a personal member's, and drops a retry by its id. A post from any other computer, into
+  Only a participant may post to the room or edit its status lines over that network's link; the home numbers the post as
+  it numbers a personal member's, and drops a retry by its id. A post or a status edit from any other computer, into
   a room of another network, into a `local` room, or into a room that does not exist, answers
-  `no_room` alike, so a computer that is not in a room cannot learn that it exists. A post whose author kind is
+  `no_room` alike, so a computer that is not in a room cannot learn that it exists. One whose author kind is
   `human` answers `bad_post`: another network's author is never the person here. Participants are
   not removed yet.
+- In such a room a status line belongs to the computer that set it as well as to its author. A
+  member changes only its own line, from the same computer; the person at a participant's computer
+  (`person`) changes any line that computer set; the person at the room's home changes any line. Any
+  other edit is refused. The room's status caps are shared by every participant.
 - The home sends such a room, with its participants, messages and live status lines, over that
   network's link to its participants and to no other computer. A participant's Radio caches it as it
   caches a personal room, with the home's numbers and the same thirty days, so an invitation brings
@@ -249,9 +254,15 @@ or drops it with `outbox_decline`.
   when it is back. One that lost a room, or let it go after thirty quiet days, gets it back with the
   room's next message or participant.
 - A `post`, `status_set` or `status_clear` into a cached room of an internal or external network
-  waits in the outbox like any other, but is not sent over that network's link yet, so it becomes
-  unreachable after 24 hours. On a computer with no personal link, that and the thirty days are
-  checked once an hour, as requests come in.
+  waits in the outbox as one into a personal room does (above: queue order, 24 hours, 1,000 for each home) and is
+  sent to the room's home over that room's network's link only. The person here is sent as `person`,
+  never `human`, and under the name `person` when the name given is this computer's. The
+  cache can't tell two computers' members of the same kind and name apart, so it may queue a status
+  edit that the home then refuses; the entry becomes `unreachable: true`. One home that is off, slow
+  or failing holds back only its own writes. A home whose Radio is older than this answers no status
+  edit from a participant, so an edit, and what was queued after it for that home, waits until that
+  Radio is updated or 24 hours pass. On a computer with no personal link, the thirty days
+  are checked once an hour, as requests come in.
 
 ## Ops in major 1
 

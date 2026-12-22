@@ -272,3 +272,182 @@ fn the_owner_check_ignores_an_expired_line() {
         Ok(())
     );
 }
+
+/// Applies an edit sent by the participant `from`, whose computer is called `birch`.
+fn from_participant(
+    store: &mut RoomStore,
+    from: char,
+    n: usize,
+    by: &Author,
+    edit: StatusEdit,
+) -> Result<Option<u64>, String> {
+    store.status_from_participant(
+        "room",
+        &network(),
+        "home",
+        &from.to_string().repeat(64),
+        &id(n),
+        "birch",
+        by,
+        edit,
+        NOW,
+        &"f".repeat(64),
+    )
+}
+
+#[test]
+fn a_participants_line_belongs_to_its_computer_as_well_as_its_member() {
+    let fixture = Store::new("participant-status");
+    let mut store = fixture.open();
+    room(&mut store);
+    for key in ['b', 'c'] {
+        store
+            .add_participant(
+                "room",
+                &network(),
+                "home",
+                &"f".repeat(64),
+                &key.to_string().repeat(64),
+            )
+            .unwrap();
+    }
+    let person = Author::member(PERSON, "wren");
+    assert_eq!(
+        from_participant(&mut store, 'b', 1, &member(), set("work", "Digging")),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 1, &member(), set("work", "Digging")),
+        Ok(Some(1)),
+        "a retry answers the first answer"
+    );
+    // Another computer's member of the same kind and name, its person, and a member here.
+    for (from, by) in [('c', &member()), ('c', &person)] {
+        for edit in [set("work", "Mine now"), clear("work")] {
+            assert_eq!(
+                from_participant(&mut store, from, 2, by, edit),
+                Err(OWNED.into()),
+                "{by:?}"
+            );
+        }
+    }
+    let local = |store: &mut RoomStore, by: &Author, line: &str| {
+        store.set_status_visible("room", "work", line, "home", by, None, NOW, true)
+    };
+    assert_eq!(
+        local(&mut store, &member(), "Mine now"),
+        Err(OWNED.into()),
+        "a member here is not the participant's of the same name"
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 3, &person, set("work", "Resting")),
+        Ok(Some(2)),
+        "the person there changes any line their computer set"
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 4, &member(), clear("work")),
+        Err(OWNED.into()),
+        "which is then the person's"
+    );
+    assert_eq!(
+        local(&mut store, &Author::human("ada"), "Done"),
+        Ok(3),
+        "the person here changes any line"
+    );
+    assert_eq!(
+        from_participant(&mut store, 'b', 5, &person, clear("work")),
+        Err(OWNED.into()),
+        "a line set here is nobody else's"
+    );
+    let authors: Vec<Option<String>> = store
+        .conn
+        .prepare("SELECT author_key FROM messages WHERE room = 'room' ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        authors,
+        [Some("b".repeat(64)), Some("b".repeat(64)), None],
+        "each event names the computer it came from"
+    );
+}
+
+#[test]
+fn only_a_participant_edits_a_network_rooms_status() {
+    let fixture = Store::new("participant-status-who");
+    let mut store = fixture.open();
+    room(&mut store);
+    let refused = Err("no such room".to_owned());
+    assert_eq!(
+        from_participant(&mut store, 'b', 1, &member(), set("work", "Digging")),
+        refused,
+        "nobody was invited yet"
+    );
+    store
+        .add_participant("room", &network(), "home", &"f".repeat(64), &"b".repeat(64))
+        .unwrap();
+    assert_eq!(
+        from_participant(&mut store, 'c', 1, &member(), set("work", "Digging")),
+        refused
+    );
+    assert_eq!(
+        from_participant(&mut store, 'c', 2, &member(), clear("work")),
+        refused
+    );
+    let writer = rusqlite::Connection::open(fixture.path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let asked = std::time::Instant::now();
+    assert_eq!(
+        from_participant(&mut store, 'c', 3, &member(), clear("work")),
+        refused,
+        "a stranger never waits for the write lock"
+    );
+    assert!(asked.elapsed() < std::time::Duration::from_secs(1));
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(store.tail("room", 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_store_from_before_line_keys_keeps_its_lines_as_its_own() {
+    let fixture = Store::new("status-key-pre");
+    let mut store = fixture.open();
+    room(&mut store);
+    store
+        .set_status_visible(
+            "room",
+            "work",
+            "Digging",
+            "home",
+            &member(),
+            None,
+            NOW,
+            true,
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "ALTER TABLE room_status DROP COLUMN set_by_key;
+             DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(&store.conn), Ok(MIGRATIONS.len()));
+    assert_eq!(store.status("room", NOW).unwrap()[0].line, "Digging");
+    store
+        .set_status_visible(
+            "room",
+            "work",
+            "Resting",
+            "home",
+            &member(),
+            None,
+            NOW,
+            true,
+        )
+        .unwrap();
+}

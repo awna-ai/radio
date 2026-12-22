@@ -36,7 +36,7 @@ impl RoomStore {
             .and_then(|mut stmt| stmt.query_row(params![room, key, now], |row| row.get(0)))
             .map_err(|_| UNREADABLE)?;
         if live {
-            require_owner(&self.conn, room, key, &by)
+            require_owner(&self.conn, room, key, &by, None)
         } else {
             Ok(())
         }
@@ -59,11 +59,79 @@ impl RoomStore {
         edit: StatusEdit,
         now: f64,
     ) -> Result<Option<u64>, String> {
+        self.status_from_remote(
+            room,
+            network,
+            home,
+            sender,
+            id,
+            author_host,
+            by,
+            edit,
+            now,
+            None,
+        )
+    }
+
+    /// [`Self::status_from_member`] for a room with participants: the sender must be one of them,
+    /// or, while none is stored, the room's opener. Anything else answers `no such room`. A line
+    /// belongs to the computer that set it as well as to the member, so another computer's member
+    /// of the same kind and name changes nothing of it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn status_from_participant(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        sender: &str,
+        id: &str,
+        author_host: &str,
+        by: &Author,
+        edit: StatusEdit,
+        now: f64,
+        opener: &str,
+    ) -> Result<Option<u64>, String> {
+        self.status_from_remote(
+            room,
+            network,
+            home,
+            sender,
+            id,
+            author_host,
+            by,
+            edit,
+            now,
+            Some(opener),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn status_from_remote(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        sender: &str,
+        id: &str,
+        author_host: &str,
+        by: &Author,
+        edit: StatusEdit,
+        now: f64,
+        opener: Option<&str>,
+    ) -> Result<Option<u64>, String> {
+        if let Some(opener) = opener {
+            // A plain read first, so a sender who may not write never waits for the write lock.
+            require_participant(&self.conn, room, network, home, sender, opener)?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_member_room(&tx, room, network, home)?;
+        if let Some(opener) = opener {
+            require_participant(&tx, room, network, home, sender, opener)?;
+        }
+        let from = opener.map(|_| sender);
         let previous: Option<(String, Option<i64>)> = tx
             .prepare_cached("SELECT room, seq FROM remote_edits WHERE sender = ?1 AND id = ?2")
             .and_then(|mut stmt| {
@@ -95,13 +163,14 @@ impl RoomStore {
                     &status.line,
                     &author_host,
                     &status.set_by,
+                    from,
                     status.expires_at,
                     status.set_at,
                 )?)
             }
             StatusEdit::Clear { key } => {
                 let (author_host, by, now) = prepare_status_clear(&key, author_host, by, now)?;
-                apply_status_clear(&tx, room, &key, &author_host, &by, now)?
+                apply_status_clear(&tx, room, &key, &author_host, &by, from, now)?
             }
         };
         let now = finite(now)?;

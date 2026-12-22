@@ -3209,6 +3209,16 @@ impl Server {
                 None => format!("Network: {}", held.network),
             },
             format!("Room: {}", held.room),
+        ];
+        // A network room kept elsewhere: whoever its home lets in later is sent this too.
+        if held.network != "local"
+            && self.store.is_cached(&held.room).unwrap_or(true)
+            && self.room_scope(&held.network).ok().as_deref() != Some("personal")
+        {
+            lines
+                .push("Kept by: another computer, which chooses who gets it, now and later".into());
+        }
+        lines.extend([
             format!(
                 "Kind: {}",
                 match held.kind {
@@ -3220,7 +3230,7 @@ impl Server {
                 }
             ),
             format!("From: {} {}", held.author.kind, held.author.name),
-        ];
+        ]);
         match held.kind {
             HeldKind::Status => {
                 if let Some(key) = &held.key {

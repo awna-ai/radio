@@ -61,7 +61,7 @@ impl RoomCache for Cache {
 
 /// The room cache a network link serves: rooms of that one network, each filled by its home alone.
 pub(super) struct NetworkCache {
-    store: Mutex<RoomStore>,
+    store: Mutex<super::room_home::LinkStore>,
     /// The index of this computer's networks.
     index: Arc<Mutex<FleetDb>>,
     /// The network's own store, for the names its members go by.
@@ -78,14 +78,14 @@ impl NetworkCache {
         members: Arc<Mutex<FleetDb>>,
         network: String,
         own: (String, String),
-    ) -> Result<Self, String> {
-        Ok(Self {
-            store: Mutex::new(RoomStore::open(path)?),
+    ) -> Self {
+        Self {
+            store: Mutex::new(super::room_home::LinkStore::new(path)),
             index,
             members,
             network,
             own,
-        })
+        }
     }
 
     /// The names this computer knows the authors by; the home never says a computer's name.
@@ -125,6 +125,7 @@ impl RoomCache for NetworkCache {
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
+            .get()?
             .cache_participant_push(
                 &self.network,
                 &self.own.0,

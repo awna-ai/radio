@@ -217,37 +217,29 @@ impl NetworkSync {
         let db = Arc::new(Mutex::new(db));
         let own = key.public();
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
-        // A room store that will not open leaves the link up, with no rooms.
-        let rooms = self.rooms.as_ref().and_then(|path| {
-            self.rooms_on(
-                id,
-                (|| {
-                    let home = super::room_home::NetworkHome::open(
-                        path,
-                        self.host.clone(),
-                        id.to_owned(),
-                        own.to_string(),
-                        wake.clone(),
-                    )?;
-                    let cache = super::room_cache::NetworkCache::open(
-                        path,
-                        self.deliveries.clone(),
-                        db.clone(),
-                        id.to_owned(),
-                        (own.to_string(), self.host.clone()),
-                    )?;
-                    Ok((
-                        path,
-                        Arc::new(home) as Arc<dyn radio_link::room::RoomHome>,
-                        Arc::new(cache) as Arc<dyn radio_link::room::RoomCache>,
-                    ))
-                })(),
-            )
+        // A room store that will not open leaves the link up; each part tries it again when used.
+        let path = self.rooms.as_ref();
+        if let Some(path) = path {
+            self.rooms_on(id, radio_rooms::RoomStore::open(path));
+        }
+        let home = path.map(|path| {
+            Arc::new(super::room_home::NetworkHome::open(
+                path,
+                self.host.clone(),
+                id.to_owned(),
+                own.to_string(),
+                wake.clone(),
+            )) as Arc<dyn radio_link::room::RoomHome>
         });
-        let (path, home, cache) = match rooms {
-            Some((path, home, cache)) => (Some(path), Some(home), Some(cache)),
-            None => (None, None, None),
-        };
+        let cache = path.map(|path| {
+            Arc::new(super::room_cache::NetworkCache::open(
+                path,
+                self.deliveries.clone(),
+                db.clone(),
+                id.to_owned(),
+                (own.to_string(), self.host.clone()),
+            )) as Arc<dyn radio_link::room::RoomCache>
+        });
         let node = Node::start_network(
             key,
             relays,

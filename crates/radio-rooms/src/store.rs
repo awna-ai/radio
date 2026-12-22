@@ -255,6 +255,11 @@ const MIGRATIONS: &[&str] = &[
         WHERE remote_posts.room = messages.room AND remote_posts.seq = messages.seq
             AND EXISTS(SELECT 1 FROM room_participants WHERE room = messages.room);
 ",
+    // Whose computer set the line, as `messages.author_key` says it; none means this home.
+    "
+    ALTER TABLE room_status ADD COLUMN set_by_key TEXT
+        CHECK (length(set_by_key) = 64 AND set_by_key NOT GLOB '*[^0-9a-f]*');
+",
 ];
 
 /// The most participants one room keeps.
@@ -393,7 +398,7 @@ mod push;
 
 #[path = "participants.rs"]
 mod participants;
-pub use participants::{PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions};
+pub use participants::{PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, as_person};
 
 #[path = "outbox.rs"]
 mod outbox;
@@ -748,11 +753,7 @@ impl RoomStore {
             sent_at,
             Some(now),
         )?;
-        if opener.is_some() {
-            tx.prepare_cached("UPDATE messages SET author_key = ?3 WHERE room = ?1 AND seq = ?2")
-                .and_then(|mut stmt| stmt.execute(params![room, seq as i64, sender]))
-                .map_err(|_| UNWRITABLE)?;
-        }
+        keep_author_key(&tx, room, seq, opener.map(|_| sender))?;
         tx.prepare_cached("INSERT INTO remote_posts (sender, id, room, seq, received_at) VALUES (?1, ?2, ?3, ?4, ?5)")
             .and_then(|mut stmt| stmt.execute(params![sender, id, room, seq as i64, now]))
             .map_err(|_| UNWRITABLE)?;
@@ -901,7 +902,17 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_room(&tx, room, networks)?;
-        let seq = apply_status_set(&tx, room, key, &line, &author_host, &by, expires_at, now)?;
+        let seq = apply_status_set(
+            &tx,
+            room,
+            key,
+            &line,
+            &author_host,
+            &by,
+            None,
+            expires_at,
+            now,
+        )?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
@@ -935,7 +946,7 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_room(&tx, room, networks)?;
-        let seq = apply_status_clear(&tx, room, key, &author_host, &by, now)?;
+        let seq = apply_status_clear(&tx, room, key, &author_host, &by, None, now)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
@@ -1343,6 +1354,7 @@ fn append(
 }
 
 /// Sets a cleaned status line inside the caller's transaction, after the caller's room check.
+/// `from` is the membership key of the participant whose computer sent it, none for this home's own.
 #[allow(clippy::too_many_arguments)]
 fn apply_status_set(
     conn: &Connection,
@@ -1351,11 +1363,12 @@ fn apply_status_set(
     line: &str,
     author_host: &str,
     by: &Author,
+    from: Option<&str>,
     expires_at: Option<f64>,
     now: f64,
 ) -> Result<u64, String> {
     drop_expired(conn, room, now)?;
-    require_owner(conn, room, key, by)?;
+    require_owner(conn, room, key, by, from)?;
     let (keys, bytes): (i64, i64) = conn.prepare_cached("SELECT COUNT(*), COALESCE(SUM(length(CAST(line AS BLOB))), 0) FROM room_status WHERE room = ?1 AND key != ?2")
         .and_then(|mut stmt| stmt.query_row(params![room, key], |row| Ok((row.get(0)?, row.get(1)?))))
         .map_err(|_| UNREADABLE)?;
@@ -1363,11 +1376,11 @@ fn apply_status_set(
         return Err("the room has too much status".into());
     }
     let (by_kind, by_name) = by.parts();
-    conn.prepare_cached("INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (room, key) DO UPDATE SET line = excluded.line, set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = excluded.set_at, expires_at = excluded.expires_at")
-        .and_then(|mut stmt| stmt.execute(params![room, key, line, by_name, by_kind, now, expires_at]))
+    conn.prepare_cached("INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, expires_at, set_by_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (room, key) DO UPDATE SET line = excluded.line, set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = excluded.set_at, expires_at = excluded.expires_at, set_by_key = excluded.set_by_key")
+        .and_then(|mut stmt| stmt.execute(params![room, key, line, by_name, by_kind, now, expires_at, from]))
         .map_err(|_| UNWRITABLE)?;
     let event = format!("{key}: {line}");
-    append(
+    let seq = append(
         conn,
         room,
         author_host,
@@ -1376,7 +1389,9 @@ fn apply_status_set(
         &event,
         now,
         None,
-    )
+    )?;
+    keep_author_key(conn, room, seq, from)?;
+    Ok(seq)
 }
 
 /// Clears a status line inside the caller's transaction, answering its event or none when no line was there.
@@ -1386,10 +1401,11 @@ fn apply_status_clear(
     key: &str,
     author_host: &str,
     by: &Author,
+    from: Option<&str>,
     now: f64,
 ) -> Result<Option<u64>, String> {
     drop_expired(conn, room, now)?;
-    require_owner(conn, room, key, by)?;
+    require_owner(conn, room, key, by, from)?;
     let removed = conn
         .prepare_cached("DELETE FROM room_status WHERE room = ?1 AND key = ?2")
         .and_then(|mut stmt| stmt.execute(params![room, key]))
@@ -1397,7 +1413,7 @@ fn apply_status_clear(
     if removed == 0 {
         return Ok(None);
     }
-    append(
+    let seq = append(
         conn,
         room,
         author_host,
@@ -1406,8 +1422,24 @@ fn apply_status_clear(
         key,
         now,
         None,
-    )
-    .map(Some)
+    )?;
+    keep_author_key(conn, room, seq, from)?;
+    Ok(Some(seq))
+}
+
+/// Notes which participant's computer wrote a message; one this home wrote keeps no key.
+fn keep_author_key(
+    conn: &Connection,
+    room: &str,
+    seq: u64,
+    from: Option<&str>,
+) -> Result<(), String> {
+    if from.is_some() {
+        conn.prepare_cached("UPDATE messages SET author_key = ?3 WHERE room = ?1 AND seq = ?2")
+            .and_then(|mut stmt| stmt.execute(params![room, seq as i64, from]))
+            .map_err(|_| UNWRITABLE)?;
+    }
+    Ok(())
 }
 
 /// The room's participants, first to last.
@@ -1489,21 +1521,37 @@ fn drop_expired(conn: &Connection, room: &str, now: f64) -> Result<(), String> {
         .map_err(|_| UNWRITABLE.to_owned())
 }
 
-fn require_owner(conn: &Connection, room: &str, key: &str, by: &Author) -> Result<(), String> {
+/// Refuses a change to a line someone else set. The person here changes any line; one at a
+/// participant's computer (`from`) only those that computer set, and a member only its own, from there.
+fn require_owner(
+    conn: &Connection,
+    room: &str,
+    key: &str,
+    by: &Author,
+    from: Option<&str>,
+) -> Result<(), String> {
     if by.is_human() {
         return Ok(());
     };
-    let owner: Option<(String, String)> = conn
-        .prepare_cached("SELECT set_by_kind, set_by FROM room_status WHERE room = ?1 AND key = ?2")
+    let owner: Option<(String, String, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT set_by_kind, set_by, set_by_key FROM room_status WHERE room = ?1 AND key = ?2",
+        )
         .and_then(|mut stmt| {
-            let mut rows =
-                stmt.query_map(params![room, key], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut rows = stmt.query_map(params![room, key], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
             rows.next().transpose()
         })
         .map_err(|_| UNREADABLE)?;
-    match owner {
-        Some((kind, name)) if kind != by.kind || name != by.name => Err(OWNED.into()),
-        _ => Ok(()),
+    let Some((kind, name, set_from)) = owner else {
+        return Ok(());
+    };
+    let person_there = from.is_some() && by.kind == PERSON;
+    if set_from.as_deref() == from && (person_there || (kind == by.kind && name == by.name)) {
+        Ok(())
+    } else {
+        Err(OWNED.into())
     }
 }
 

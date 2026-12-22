@@ -85,23 +85,38 @@ impl Worker {
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let turn = matches!(audience, Audience::Participants(_)).then_some(TURN);
-        let pusher = Pusher {
-            store: RoomStore::open(path)?,
-            audience,
-            host,
-            own,
-            link: Box::new(link),
-            stop: stop.clone(),
-            receiver,
-            failures: HashMap::new(),
-            outbox: super::room_outbox::Outbox::default(),
-            refused: HashMap::new(),
-            went_back: HashMap::new(),
-            pruned: Instant::now(),
-            turn,
+        // A network's link stays up when the room store will not open, so its worker waits for it.
+        let store = match (RoomStore::open(path), turn) {
+            (Err(error), None) => return Err(error),
+            (opened, _) => opened.ok(),
+        };
+        let path = path.to_owned();
+        let stopped = stop.clone();
+        let work = move || {
+            let Some(store) = opened(store, &path, &receiver, || {
+                stopped.load(Ordering::Acquire) || !link.running()
+            }) else {
+                return;
+            };
+            let pusher = Pusher {
+                store,
+                audience,
+                host,
+                own,
+                link: Box::new(link),
+                stop: stopped,
+                receiver,
+                failures: HashMap::new(),
+                outbox: super::room_outbox::Outbox::default(),
+                refused: HashMap::new(),
+                went_back: HashMap::new(),
+                pruned: Instant::now(),
+                turn,
+            };
+            pusher.run();
         };
         let thread = std::thread::Builder::new()
-            .spawn(move || pusher.run())
+            .spawn(work)
             .map_err(|_| START_FAILED.to_owned())?;
         Ok(Self {
             stop,
@@ -127,6 +142,20 @@ impl Drop for Worker {
             let _ = thread.join();
         }
     }
+}
+
+/// `store`, or the one at `path` as soon as it opens; none once `stopped`.
+fn opened(
+    mut store: Option<RoomStore>,
+    path: &Path,
+    receiver: &Receiver<()>,
+    stopped: impl Fn() -> bool,
+) -> Option<RoomStore> {
+    while store.is_none() && !stopped() {
+        let _ = receiver.recv_timeout(TICK);
+        store = RoomStore::open(path).ok();
+    }
+    store
 }
 
 struct Pusher {
@@ -170,12 +199,14 @@ impl Pusher {
         let fleet = match &self.audience {
             Audience::Participants(network) => {
                 let network = network.clone();
-                return self.participant_cycle(&network);
+                let more = self.participant_cycle(&network);
+                return self.running() && (self.outbox_step(&network) || more);
             }
             Audience::Personal(fleet) => fleet.clone(),
         };
-        self.push_cycle(&fleet);
-        self.outbox_step();
+        if let Some(network) = self.push_cycle(&fleet) {
+            self.outbox_step(&network);
+        }
         false
     }
 
@@ -221,11 +252,17 @@ impl Pusher {
         false
     }
 
-    fn outbox_step(&mut self) {
-        let Ok(now) = super::now() else { return };
+    /// Sends what waits for the homes of `network`'s rooms, answering whether another step must
+    /// follow at once.
+    fn outbox_step(&mut self, network: &str) -> bool {
+        let Ok(now) = super::now() else { return false };
         let link = &self.link;
-        let _ = self.outbox.step(
+        let step = self.outbox.step(
             &mut self.store,
+            &super::room_outbox::Homes {
+                network,
+                turn: self.turn,
+            },
             now,
             Instant::now,
             |key, outgoing| match outgoing {
@@ -234,24 +271,22 @@ impl Pusher {
             },
             |key| link.connected(key),
         );
+        step.unwrap_or(false)
     }
 
-    fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) {
-        let Ok(now) = super::now() else { return };
+    /// Sends this computer's rooms to the person's others, answering the personal network's id.
+    fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) -> Option<String> {
+        let now = super::now().ok()?;
         if self.pruned.elapsed() >= PRUNE && self.store.prune_cache(now).is_ok() {
             self.pruned = Instant::now();
         }
         let peers = {
-            let Ok(fleet) = fleet.lock() else { return };
-            let Ok(Some(network)) = fleet.personal_network() else {
-                return;
-            };
+            let fleet = fleet.lock().ok()?;
+            let network = fleet.personal_network().ok()??;
             if network.state != "member" {
-                return;
+                return None;
             }
-            let Ok(computers) = fleet.computers() else {
-                return;
-            };
+            let computers = fleet.computers().ok()?;
             (network.id, computers)
         };
         for computer in peers.1 {
@@ -282,6 +317,7 @@ impl Pusher {
                 self.failures.remove(&key);
             }
         }
+        Some(peers.0)
     }
 
     fn send_batches(&mut self, key: EndpointId, network: &str) -> Result<(), String> {
@@ -456,15 +492,16 @@ fn millis(at: f64) -> u64 {
     (at * 1000.0) as u64
 }
 
-struct Failure {
-    delay: Duration,
-    next: Instant,
-    /// Whether a connected member was already tried since, so it waits for `next` like any other.
-    tried_connected: bool,
+/// A computer that did not take what it was sent, and when it is tried again.
+pub(super) struct Failure {
+    pub(super) delay: Duration,
+    pub(super) next: Instant,
+    /// Whether it was already tried while connected since, so it waits for `next` like any other.
+    pub(super) tried_connected: bool,
 }
 
 impl Failure {
-    fn advance(previous: Option<&Self>, now: Instant) -> Self {
+    pub(super) fn advance(previous: Option<&Self>, now: Instant) -> Self {
         let delay = previous.map_or(FIRST_BACKOFF, |failure| {
             (failure.delay * 2).min(MAX_BACKOFF)
         });
@@ -545,6 +582,8 @@ mod tests {
     struct FakeLine {
         connected: Arc<Mutex<Vec<EndpointId>>>,
         sent: Arc<Mutex<Vec<EndpointId>>>,
+        /// The writes sent to a room's home, by what they say.
+        written: Arc<Mutex<Vec<(EndpointId, String)>>>,
         answers: Arc<Mutex<Box<Answers>>>,
     }
 
@@ -559,11 +598,19 @@ mod tests {
             self.sent.lock().unwrap().push(key);
             self.answers.lock().unwrap()(key, push)
         }
-        fn post(&self, _: EndpointId, _: &RoomPost) -> Result<u64, &'static str> {
-            panic!("a network's worker sends no posts")
+        fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str> {
+            let mut written = self.written.lock().unwrap();
+            written.push((key, post.body.clone()));
+            Ok(10 + written.len() as u64)
         }
-        fn status(&self, _: EndpointId, _: &RoomStatusEdit) -> Result<Option<u64>, &'static str> {
-            panic!("a network's worker sends no status edits")
+        fn status(
+            &self,
+            key: EndpointId,
+            edit: &RoomStatusEdit,
+        ) -> Result<Option<u64>, &'static str> {
+            let line = edit.line.clone().unwrap_or_default();
+            self.written.lock().unwrap().push((key, line));
+            Ok(Some(20))
         }
     }
 
@@ -605,6 +652,7 @@ mod tests {
         let line = FakeLine {
             connected: Arc::default(),
             sent: Arc::default(),
+            written: Arc::default(),
             answers: Arc::new(Mutex::new(Box::new(answers))),
         };
         let pusher = Pusher {
@@ -660,6 +708,87 @@ mod tests {
         worker.cycle();
         assert_eq!(line.sent.lock().unwrap()[2..], [off]);
         assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_networks_worker_sends_what_waits_for_the_homes_of_its_rooms() {
+        let (folder, mut worker, line, [home, _]) =
+            network_worker("outbox", |_, push| Ok(all(push)));
+        let Audience::Participants(network) = &worker.audience else {
+            unreachable!()
+        };
+        let (network, own) = (network.clone(), worker.own.to_string());
+        let now = crate::server::now().unwrap();
+        for (room, network) in [("meadow", network), ("porch", "cd".repeat(32))] {
+            let store = &mut worker.store;
+            let push = radio_rooms::ParticipantPush {
+                batch: Batch {
+                    room: room.into(),
+                    title: "Room".into(),
+                    created: now,
+                    after: 0,
+                    from_start: true,
+                    messages: Vec::new(),
+                    status: Vec::new(),
+                },
+                after: 0,
+                keys: vec![home.to_string(), own.clone()],
+            };
+            store
+                .cache_participant_push(
+                    &network,
+                    &own,
+                    "birch",
+                    &home.to_string(),
+                    &push,
+                    |_| None,
+                    now,
+                )
+                .unwrap();
+            let wren = Author::human("wren");
+            let id = |n: usize| format!("{:032x}", room.len() * 10 + n);
+            store
+                .queue_post(room, "maple", &wren, room, &id(1), now)
+                .unwrap();
+            store
+                .queue_status_set(room, "maple", &wren, "work", "Digging", None, &id(2), now)
+                .unwrap();
+        }
+        worker.cycle();
+        assert_eq!(
+            *line.written.lock().unwrap(),
+            [(home, "meadow".to_owned()), (home, "Digging".to_owned())],
+            "its own network's room only, in the order written"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_worker_waits_for_a_room_store_that_does_not_open_yet() {
+        let folder = std::env::temp_dir().join(format!(
+            "radio-room-worker-closed-{}",
+            radio_link::SecretKey::generate().public()
+        ));
+        let path = folder.join("rooms.db");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(RoomStore::open(&path).is_err());
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        let tries = std::cell::Cell::new(0);
+        let stopped = || {
+            tries.set(tries.get() + 1);
+            if tries.get() == 2 {
+                std::fs::remove_dir(&path).unwrap();
+            }
+            wake.try_send(()).unwrap();
+            false
+        };
+        assert!(opened(None, &path, &receiver, stopped).is_some());
+        assert_eq!(tries.get(), 2);
+        assert!(
+            opened(None, &path, &receiver, || true).is_none(),
+            "a stopped link's worker ends"
+        );
         let _ = std::fs::remove_dir_all(folder);
     }
 

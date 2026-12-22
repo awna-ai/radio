@@ -269,10 +269,11 @@ impl RoomStore {
         self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
             .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
-    /// Lists waiting posts in queue order, at most `per_home` for each home key.
-    pub fn waiting(&self, per_home: usize) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room WHERE o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
-            .and_then(|mut stmt| stmt.query_map([per_home.min(i64::MAX as usize) as i64], queued)?.collect()).map_err(|_| UNREADABLE.into())
+    /// Lists the writes waiting for rooms of `network`, in queue order, at most `per_home` for each
+    /// home key.
+    pub fn waiting(&self, network: &str, per_home: usize) -> Result<Vec<Queued>, String> {
+        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
+            .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, network], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Expires old waiting posts and removes abandoned outbox rows.
     pub fn expire_outbox(&mut self, now: f64) -> Result<usize, String> {

@@ -5,7 +5,7 @@ pub struct Incoming<'a> {
     pub from: EndpointId,
     /// The sender's member name from admission, never from the frame.
     pub from_name: &'a str,
-    /// The personal link's network id.
+    /// The id of the network the link serves, from admission.
     pub network: &'a str,
     pub post: &'a RoomPost,
 }
@@ -14,7 +14,7 @@ pub struct IncomingStatus<'a> {
     pub from: EndpointId,
     /// The sender's member name from admission, never from the frame.
     pub from_name: &'a str,
-    /// The personal link's network id.
+    /// The id of the network the link serves, from admission.
     pub network: &'a str,
     pub edit: &'a crate::wire::RoomStatusEdit,
 }

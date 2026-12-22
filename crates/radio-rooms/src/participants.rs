@@ -270,8 +270,8 @@ impl RoomStore {
 }
 
 /// The person at this computer is `human` only here; everywhere else they are a [`PERSON`]. One who
-/// gave no name of their own is stored under this computer's, which never leaves.
-fn as_person(author: &mut Author, home: &str) {
+/// gave no name of their own is stored under this computer's, `home`, which never leaves.
+pub fn as_person(author: &mut Author, home: &str) {
     if author.is_human() {
         author.kind = PERSON.into();
         if author.name == home {

@@ -10866,7 +10866,9 @@ struct RecordPushFixture {
     founder: Server,
     member: Server,
     network: String,
+    founder_key: radio_link::SecretKey,
     member_key: radio_link::SecretKey,
+    transports: Vec<String>,
     weight_url: String,
     _founder_dir: Fixture,
     _member_dir: Fixture,
@@ -10994,36 +10996,15 @@ impl RecordPushFixture {
             .map(|address| RecordTestRelay::start(&relay_folder, address))
             .collect();
         drop(db);
-        for (server, key) in [
-            (&mut founder, founder_key),
-            (&mut member, member_key.clone()),
-        ] {
-            let sync = server.network_sync().unwrap();
-            let path = network_store_path(&sync.index_path, &network).unwrap();
-            let together = Arc::new(radio_link::link::Together::new(network.clone(), true));
-            let link = sync
-                .start(
-                    &network,
-                    key,
-                    radio_link::endpoint::NetworkRelays::new(&transports, &[]).unwrap(),
-                    None,
-                    FleetDb::open_existing(&path).unwrap(),
-                    together.clone(),
-                )
-                .unwrap();
-            server.network_links.lock().unwrap().insert_for_test(
-                network.clone(),
-                link,
-                relays.clone(),
-                vec![],
-                together,
-            );
-        }
+        start_test_link(&mut founder, &network, founder_key.clone(), &transports);
+        start_test_link(&mut member, &network, member_key.clone(), &transports);
         Self {
             founder,
             member,
             network,
+            founder_key,
             member_key,
+            transports,
             weight_url,
             _founder_dir: founder_dir,
             _member_dir: member_dir,
@@ -11031,9 +11012,59 @@ impl RecordPushFixture {
         }
     }
 
+    #[track_caller]
     fn wait_for(&self, check: impl Fn() -> bool) {
         wait_for_record_push(check);
     }
+
+    fn stop_founder_link(&mut self) {
+        self.founder
+            .network_links
+            .lock()
+            .unwrap()
+            .stop_one(&self.network, &self.founder.log);
+    }
+
+    fn start_founder_link(&mut self) {
+        start_test_link(
+            &mut self.founder,
+            &self.network,
+            self.founder_key.clone(),
+            &self.transports,
+        );
+    }
+}
+
+/// Starts `server`'s link in `network` through the test relays at `transports`.
+fn start_test_link(
+    server: &mut Server,
+    network: &str,
+    key: radio_link::SecretKey,
+    transports: &[String],
+) {
+    use radio_link::fleet_db::{FleetDb, network_store_path};
+    let sync = server.network_sync().unwrap();
+    let path = network_store_path(&sync.index_path, network).unwrap();
+    let together = Arc::new(radio_link::link::Together::new(network.into(), true));
+    let store = FleetDb::open_existing(&path).unwrap();
+    let relays = store.fleet().unwrap().unwrap().body.relays;
+    let link = sync
+        .start(
+            network,
+            key,
+            radio_link::endpoint::NetworkRelays::new(transports, &[]).unwrap(),
+            None,
+            store,
+            together.clone(),
+        )
+        .unwrap();
+    server.network_links.lock().unwrap().insert_for_test(
+        network.into(),
+        link,
+        relays,
+        vec![],
+        together,
+    );
 }
 
 impl Drop for RecordPushFixture {
@@ -11476,6 +11507,7 @@ fn the_network_record_hook_waits_and_coalesces() {
     );
 }
 
+#[track_caller]
 fn wait_for_record_push(check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
@@ -14737,8 +14769,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         network.clone(),
         opener,
         wake,
-    )
-    .unwrap();
+    );
     let mut post = member_room_post();
     post.author_kind = "helper".into();
     let stranger = radio_link::SecretKey::generate().public();
@@ -14802,6 +14833,182 @@ fn a_network_room_takes_posts_from_its_participants_only() {
     assert_eq!(messages[0].body, post.body);
 }
 
+#[test]
+fn a_network_room_takes_status_edits_from_its_participants_only() {
+    use radio_link::{
+        room::{IncomingStatus, RoomHome},
+        wire::{BAD_POST, NO_ROOM},
+    };
+    let (fixture, mut server, network, opener, cedar) = invite_fixture();
+    room_invite(&mut server, "garden", &cedar.public().to_string(), true).unwrap();
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
+        .unwrap();
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    let home = room_home::NetworkHome::open(
+        &fixture.db(),
+        "test-host".into(),
+        network.clone(),
+        opener,
+        wake,
+    );
+    let stranger = radio_link::SecretKey::generate().public();
+    let time = (now().unwrap() * 1000.0) as u64;
+    let edit = radio_link::wire::RoomStatusEdit {
+        room: "garden".into(),
+        id: "ab".repeat(16),
+        author_kind: "helper".into(),
+        author: "wren".into(),
+        key: "work".into(),
+        line: Some("Digging".into()),
+        expires: None,
+        sent: time,
+        at: time,
+    };
+    let send = |edit: &radio_link::wire::RoomStatusEdit, from, arrived_on: &str| {
+        home.status(&IncomingStatus {
+            from,
+            from_name: "cedar",
+            network: arrived_on,
+            edit,
+        })
+    };
+    let changed = |change: fn(&mut radio_link::wire::RoomStatusEdit)| {
+        let mut other = edit.clone();
+        change(&mut other);
+        other
+    };
+    assert_eq!(send(&edit, stranger, &network), Err(NO_ROOM));
+    assert_eq!(send(&edit, cedar.public(), &"cd".repeat(32)), Err(NO_ROOM));
+    for room in ["porch", "missing"] {
+        let mut elsewhere = edit.clone();
+        elsewhere.room = room.into();
+        assert_eq!(send(&elsewhere, cedar.public(), &network), Err(NO_ROOM));
+    }
+    let human = changed(|edit| edit.author_kind = "human".into());
+    assert_eq!(
+        send(&human, cedar.public(), &network),
+        Err(BAD_POST),
+        "another network's author is never the person here"
+    );
+    assert!(woken.try_recv().is_err(), "a refused edit wakes nothing");
+    assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+    assert_eq!(send(&edit, cedar.public(), &network), Ok(Some(1)));
+    assert!(woken.try_recv().is_ok(), "an edit is pushed on at once");
+    assert_eq!(
+        send(&edit, cedar.public(), &network),
+        Ok(Some(1)),
+        "a retry"
+    );
+    let absent = changed(|edit| {
+        edit.id = "cd".repeat(16);
+        edit.key = "absent".into();
+        edit.line = None;
+    });
+    assert_eq!(send(&absent, cedar.public(), &network), Ok(None));
+    // A member here of the same kind and name is somebody else.
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(
+        server.dispatch(serde_json::json!({
+            "v":1,"op":"status_clear","room":"garden","networks":true,"key":"work",
+            "author":{"kind":"helper","name":"wren"}
+        })),
+        Err(radio_rooms::OWNED.into())
+    );
+    assert_eq!(
+        server.store.status("garden", now().unwrap()).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_network_links_rooms_come_back_once_the_store_opens() {
+    use radio_link::{
+        room::{Incoming, RoomHome},
+        wire::{NO_ROOM, ROOM_STORE},
+    };
+    let fixture = Fixture::new();
+    let path = fixture.0.join("late.db");
+    fs::create_dir_all(&path).unwrap();
+    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let network = "ab".repeat(32);
+    let own = radio_link::SecretKey::generate().public();
+    let home = room_home::NetworkHome::open(
+        &path,
+        "test-host".into(),
+        network.clone(),
+        own.to_string(),
+        wake,
+    );
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    let incoming = Incoming {
+        from: own,
+        from_name: "cedar",
+        network: &network,
+        post: &post,
+    };
+    assert_eq!(
+        home.post(&incoming),
+        Err(ROOM_STORE),
+        "a fault the sender tries again, never a refusal that ends its post"
+    );
+    fs::remove_dir(&path).unwrap();
+    assert_eq!(
+        home.post(&incoming),
+        Err(NO_ROOM),
+        "the store is open again"
+    );
+}
+
+#[test]
+fn the_alert_says_when_a_network_rooms_home_is_another_computer() {
+    let (fixture, server, outside, inside) = held_fixture();
+    let (confirm, asked) = answering(Answer::Cancelled);
+    let mut server = server.with_confirm(Some(confirm));
+    let own = radio_link::SecretKey::generate().public().to_string();
+    let home = radio_link::SecretKey::generate().public().to_string();
+    let mut store = radio_rooms::RoomStore::open(&fixture.db()).unwrap();
+    let time = now().unwrap();
+    let push = radio_rooms::ParticipantPush {
+        batch: radio_rooms::CachedPush {
+            room: "hearth".into(),
+            title: "Hearth".into(),
+            created: time,
+            after: 0,
+            from_start: true,
+            messages: Vec::new(),
+            status: Vec::new(),
+        },
+        after: 0,
+        keys: vec![home.clone(), own.clone()],
+    };
+    store
+        .cache_participant_push(&outside, &own, "maple", &home, &push, |_| None, time)
+        .unwrap();
+    let _ = inside;
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    for room in ["hearth", "cedar"] {
+        let id = held_id(server.dispatch(held_write("post", room, &wren)).unwrap());
+        server.dispatch(approve_request(&id)).unwrap();
+        server.settle_confirmations();
+    }
+    let asked = asked.lock().unwrap();
+    let kept = "Kept by: another computer, which chooses who gets it, now and later";
+    assert!(asked[0].message.contains(kept), "{}", asked[0].message);
+    assert!(
+        !asked[1].message.contains("Kept by"),
+        "{}",
+        asked[1].message
+    );
+}
+
 /// A push of `garden` as its home, `home`, sends it to a participant, `member`.
 fn participant_push(home: &str, member: &str) -> radio_link::wire::RoomPush {
     let mut push = pushed_room();
@@ -14837,8 +15044,7 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         Arc::new(Mutex::new(members)),
         network.clone(),
         (own.clone(), "test-host".into()),
-    )
-    .unwrap();
+    );
     let mut push = participant_push(&cedar_id, &own);
     push.room = "meadow".into();
     push.messages.push(radio_link::wire::PushedMessage {
@@ -14976,6 +15182,102 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
         fixture.member.store.room("unshared").unwrap().is_none(),
         "a room nobody was invited to never leaves its home"
     );
+}
+
+/// Says `op` with `rest` at `server`, into a room it holds a copy of, and answers the write's id.
+fn queued(server: &mut Server, op: &str, rest: serde_json::Value) -> String {
+    let mut request = serde_json::json!({"v":1,"op":op,"room":"garden","networks":true});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(rest.as_object().unwrap().clone());
+    let answer = server.dispatch(request).unwrap();
+    assert_eq!(answer.queued, Some(true), "{op}");
+    answer.post_id.unwrap()
+}
+
+#[test]
+fn a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let member_id = fixture.member_key.public().to_string();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    room_invite(&mut fixture.founder, "garden", &member_id, true).unwrap();
+    fixture.wait_for(|| fixture.member.store.is_cached("garden") == Ok(true));
+
+    // The home goes away: what is written meanwhile waits, in the order it was written.
+    fixture.stop_founder_link();
+    let wren = serde_json::json!({"kind":"human","name":"wren"});
+    queued(
+        &mut fixture.member,
+        "post",
+        serde_json::json!({"author":wren,"body":"while you were away"}),
+    );
+    queued(
+        &mut fixture.member,
+        "status_set",
+        serde_json::json!({"author":wren,"key":"work","line":"Digging"}),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let waiting = fixture.member.store.outbox("garden").unwrap();
+    assert_eq!(waiting.len(), 2);
+    assert!(
+        waiting
+            .iter()
+            .all(|row| row.seq.is_none() && row.failed_at.is_none()),
+        "a home that is off is not a refusal: {waiting:?}"
+    );
+    fixture.start_founder_link();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .since("garden", 0, 10)
+            .is_ok_and(|messages| messages.len() == 2)
+            && fixture.member.store.outbox("garden").unwrap().is_empty()
+    });
+    let at_home = fixture.founder.store.since("garden", 0, 10).unwrap();
+    let shown: Vec<_> = at_home
+        .iter()
+        .map(|message| {
+            (
+                message.author_host.as_str(),
+                message.author.kind.as_str(),
+                message.author.name.as_str(),
+                message.body.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("orchard", "person", "wren", "while you were away"),
+            ("orchard", "person", "wren", "work: Digging"),
+        ],
+        "the person at a participant's computer is a person here, never this computer's human"
+    );
+    let line = &fixture
+        .member
+        .store
+        .status("garden", now().unwrap())
+        .unwrap()[0];
+    assert_eq!((line.key.as_str(), line.line.as_str()), ("work", "Digging"));
+
+    queued(
+        &mut fixture.member,
+        "status_clear",
+        serde_json::json!({"author":wren,"key":"work"}),
+    );
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .is_ok_and(|lines| lines.is_empty())
+    });
 }
 
 #[test]

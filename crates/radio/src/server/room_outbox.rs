@@ -1,3 +1,4 @@
+use super::room_push::Failure;
 use radio_link::{
     EndpointId,
     wire::{BAD_POST, NO_ROOM, RoomPost, RoomStatusEdit, valid_room_post, valid_room_status_edit},
@@ -8,8 +9,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FIRST_BACKOFF: Duration = Duration::from_secs(30);
-const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// The most posts one home is sent in a cycle; each home is read on its own, so a full queue to
 /// one home never hides another home's posts.
 const PER_HOME: usize = 100;
@@ -24,46 +23,65 @@ pub(super) enum Outgoing<'a> {
 pub(super) struct Outbox {
     failures: HashMap<EndpointId, Failure>,
 }
-struct Failure {
-    delay: Duration,
-    next: Instant,
+
+/// The homes one worker sends to: those of the rooms of one network.
+pub(super) struct Homes<'a> {
+    pub(super) network: &'a str,
+    /// How long one home may keep the worker, when the homes are other people's computers; the
+    /// person's own have no such limit.
+    pub(super) turn: Option<Duration>,
 }
+
 impl Outbox {
+    /// Sends each home what waits for it, answering whether another step must follow at once. Other
+    /// people's homes are taken connected first, and the step ends at the first one that cannot be
+    /// reached, so a computer that is off never holds back a write to another.
     pub(super) fn step(
         &mut self,
         store: &mut RoomStore,
+        homes: &Homes<'_>,
         now: f64,
         mut clock: impl FnMut() -> Instant,
         mut send: impl FnMut(EndpointId, Outgoing<'_>) -> Result<Option<u64>, &'static str>,
         mut connected: impl FnMut(&EndpointId) -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let started = clock();
         store.expire_outbox(now)?;
-        let mut homes: Vec<(String, Vec<radio_rooms::Queued>)> = Vec::new();
+        let strangers = homes.turn.is_some();
+        let mut queues: Vec<(EndpointId, Vec<radio_rooms::Queued>)> = Vec::new();
         let mut indices = HashMap::new();
-        for row in store.waiting(PER_HOME)? {
-            let index = *indices.entry(row.home_key.clone()).or_insert_with(|| {
-                homes.push((row.home_key.clone(), Vec::new()));
-                homes.len() - 1
-            });
-            homes[index].1.push(row);
-        }
-        for (home, rows) in homes {
-            let Ok(key) = home.parse::<EndpointId>() else {
-                for row in rows {
-                    store.refuse_queued(&row.post_id, now)?;
-                }
+        for row in store.waiting(homes.network, PER_HOME)? {
+            let Ok(key) = row.home_key.parse::<EndpointId>() else {
+                store.refuse_queued(&row.post_id, now)?;
                 continue;
             };
-            if self
-                .failures
-                .get(&key)
-                .is_some_and(|failure| clock() < failure.next)
-                && !connected(&key)
-            {
+            let index = *indices.entry(key).or_insert_with(|| {
+                queues.push((key, Vec::new()));
+                queues.len() - 1
+            });
+            queues[index].1.push(row);
+        }
+        if strangers {
+            queues.sort_by_cached_key(|(key, _)| !connected(key));
+        }
+        for (key, rows) in queues {
+            let reached = connected(&key);
+            if self.failures.get(&key).is_some_and(|failure| {
+                clock() < failure.next && (!reached || (strangers && failure.tried_connected))
+            }) {
                 continue;
             }
-            for row in rows {
+            let turn_started = clock();
+            for mut row in rows {
+                if homes
+                    .turn
+                    .is_some_and(|turn| clock().saturating_duration_since(turn_started) >= turn)
+                {
+                    break;
+                }
+                if strangers {
+                    radio_rooms::as_person(&mut row.author, &row.author_host);
+                }
                 let at = now + clock().saturating_duration_since(started).as_secs_f64();
                 if at - row.queued_at > 86400.0 {
                     store.refuse_queued(&row.post_id, at)?;
@@ -129,22 +147,21 @@ impl Outbox {
                     }
                     Err(BAD_POST | NO_ROOM) => store.refuse_queued(&post_id, answered_at)?,
                     Err(_) => {
-                        let delay = self.failures.get(&key).map_or(FIRST_BACKOFF, |failure| {
-                            (failure.delay * 2).min(MAX_BACKOFF)
-                        });
-                        self.failures.insert(
-                            key,
-                            Failure {
-                                delay,
-                                next: answered + delay,
-                            },
-                        );
+                        let before = self.failures.get(&key);
+                        // Connecting again is worth one early turn, not one each time.
+                        let early = before.is_some_and(|before| answered < before.next);
+                        let mut failure = Failure::advance(before, answered);
+                        failure.tried_connected = early || connected(&key);
+                        self.failures.insert(key, failure);
+                        if strangers && !reached {
+                            return Ok(true);
+                        }
                         break;
                     }
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -157,6 +174,16 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
     const NOW: f64 = 4_000_000.0;
+    /// The person's own computers.
+    const OWN: Homes<'_> = Homes {
+        network: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        turn: None,
+    };
+    /// Other people's, on the same network.
+    const STRANGERS: Homes<'_> = Homes {
+        turn: Some(Duration::from_secs(10)),
+        ..OWN
+    };
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -238,6 +265,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 || clock.get(),
                 posts(|_, _| {
@@ -269,6 +297,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 || clock.get(),
                 posts(|_, _| {
@@ -297,6 +326,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 || clock.get(),
                 posts(|_, post| {
@@ -327,6 +357,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|to, post| {
@@ -368,6 +399,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 || clock,
                 posts(|_, post| {
@@ -385,6 +417,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW + 1.0,
                 || clock + Duration::from_secs(1),
                 posts(|_, _| panic!("backoff must hold")),
@@ -394,6 +427,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW + 2.0,
                 || clock + Duration::from_secs(2),
                 posts(|_, post| {
@@ -411,7 +445,7 @@ mod tests {
                 format!("{:032x}", 2)
             ]
         );
-        assert!(store.waiting(1000).unwrap().is_empty());
+        assert!(store.waiting(OWN.network, 1000).unwrap().is_empty());
     }
     #[test]
     fn a_refused_post_is_never_retried_and_does_not_hold_the_next() {
@@ -424,6 +458,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, post| {
@@ -448,6 +483,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW + 1.0,
                 frozen(),
                 posts(|_, _| panic!("a refused post must not be retried")),
@@ -497,6 +533,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|to, _| {
@@ -525,6 +562,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, _| Ok(answers.next().unwrap())),
@@ -556,6 +594,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, post| {
@@ -581,6 +620,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, post| {
@@ -602,7 +642,9 @@ mod tests {
             .execute("DELETE FROM room_cache", [])
             .unwrap();
         Outbox::default()
-            .step(&mut store, NOW, frozen(), posts(|_, _| Ok(3)), |_| false)
+            .step(&mut store, &OWN, NOW, frozen(), posts(|_, _| Ok(3)), |_| {
+                false
+            })
             .unwrap();
         assert!(
             store.outbox("garden").unwrap().is_empty(),
@@ -617,6 +659,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, _| Err(NO_ROOM)),
@@ -643,6 +686,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, _| panic!("an invalid key must not be dialed")),
@@ -684,6 +728,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, _| {
@@ -738,6 +783,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|key, _| {
@@ -757,7 +803,7 @@ mod tests {
             Some(&other),
             "another home must still send in first-seen order"
         );
-        assert_eq!(store.waiting(1000).unwrap().len(), 1);
+        assert_eq!(store.waiting(OWN.network, 1000).unwrap().len(), 1);
     }
     #[test]
     fn outbox_backoff_doubles_to_five_minutes_then_resets_after_success() {
@@ -771,6 +817,7 @@ mod tests {
             worker
                 .step(
                     &mut store,
+                    &OWN,
                     NOW,
                     || clock + Duration::from_secs(elapsed),
                     posts(|_, _| Err("temporary failure")),
@@ -788,6 +835,7 @@ mod tests {
         worker
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 || clock + Duration::from_secs(elapsed),
                 posts(|_, _| Ok(2)),
@@ -807,6 +855,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 posts(|_, _| panic!("expired posts must not be sent")),
@@ -850,6 +899,7 @@ mod tests {
         Outbox::default()
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 |to, outgoing| {
@@ -913,6 +963,7 @@ mod tests {
         outbox
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 |_, outgoing| match outgoing {
@@ -929,6 +980,7 @@ mod tests {
         outbox
             .step(
                 &mut store,
+                &OWN,
                 NOW,
                 frozen(),
                 |_, outgoing| match outgoing {
@@ -953,10 +1005,187 @@ mod tests {
         let mut store = files.store();
         queue_status(&mut store, 1, Some("Ready"));
         Outbox::default()
-            .step(&mut store, NOW, frozen(), |_, _| Ok(None), |_| false)
+            .step(&mut store, &OWN, NOW, frozen(), |_, _| Ok(None), |_| false)
             .unwrap();
         let rows = store.outbox("garden").unwrap();
         assert_eq!(rows.len(), 1, "a set the home did not number is kept");
         assert!(rows[0].failed_at.is_some(), "and shown as unreachable");
+    }
+
+    /// Caches the room `room` of the home `home`, whose only message is `garden`'s.
+    fn cache_from(store: &mut RoomStore, room: &str, home: EndpointId, network: &str) {
+        let push = CachedPush {
+            room: room.into(),
+            title: "Room".into(),
+            created: NOW,
+            after: 0,
+            from_start: true,
+            messages: store.tail("garden", 1).unwrap(),
+            status: vec![],
+        };
+        store
+            .cache_push(network, "other-home", &home.to_string(), &push, NOW)
+            .unwrap();
+        let author = Author::member("helper", "juniper");
+        let id = format!("{:032x}", 500 + room.len());
+        store
+            .queue_post(room, "member", &author, "A post", &id, NOW)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_step_sends_only_its_own_networks_writes() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        let other = radio_link::SecretKey::from_bytes(&[72; 32]).public();
+        cache_from(&mut store, "orchard", other, &"c".repeat(64));
+        for (network, home) in [(OWN.network, key()), (&"c".repeat(64), other)] {
+            queue(&mut store, u32::from(home == other), NOW);
+            let mut sent = vec![];
+            let homes = Homes { network, ..OWN };
+            Outbox::default()
+                .step(
+                    &mut store,
+                    &homes,
+                    NOW,
+                    frozen(),
+                    posts(|to, _| {
+                        sent.push(to);
+                        Ok(10)
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            assert_eq!(sent, [home]);
+        }
+    }
+
+    #[test]
+    fn another_persons_home_that_is_off_never_holds_back_a_connected_one() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        queue(&mut store, 1, NOW);
+        let there = radio_link::SecretKey::from_bytes(&[72; 32]).public();
+        let off = radio_link::SecretKey::from_bytes(&[73; 32]).public();
+        cache_from(&mut store, "shed", off, OWN.network);
+        cache_from(&mut store, "orchard", there, OWN.network);
+        let sent = std::cell::RefCell::new(vec![]);
+        let mut worker = Outbox::default();
+        let mut step = |worker: &mut Outbox| {
+            worker
+                .step(
+                    &mut store,
+                    &STRANGERS,
+                    NOW,
+                    frozen(),
+                    posts(|to, _| {
+                        sent.borrow_mut().push(to);
+                        if to == there {
+                            Ok(10)
+                        } else {
+                            Err("the computer did not answer")
+                        }
+                    }),
+                    |to| *to == there,
+                )
+                .unwrap()
+        };
+        assert!(step(&mut worker), "one failed dial, then the pushes again");
+        assert_eq!(*sent.borrow(), [there, key()], "connected first");
+        assert!(step(&mut worker));
+        assert_eq!(*sent.borrow(), [there, key(), off]);
+        assert!(!step(&mut worker), "both back off");
+        assert_eq!(sent.borrow().len(), 3);
+    }
+
+    #[test]
+    fn another_persons_connected_home_that_keeps_failing_backs_off() {
+        let start = Instant::now();
+        for (homes, expected) in [(&STRANGERS, 1), (&OWN, 5)] {
+            let files = Fixture::new();
+            let mut store = files.store();
+            queue(&mut store, 1, NOW);
+            let mut worker = Outbox::default();
+            let mut sent = 0;
+            for second in 0..5 {
+                let more = worker
+                    .step(
+                        &mut store,
+                        homes,
+                        NOW,
+                        || start + Duration::from_secs(second),
+                        posts(|_, _| {
+                            sent += 1;
+                            Err("temporary failure")
+                        }),
+                        |_| true,
+                    )
+                    .unwrap();
+                assert!(!more, "a connected home cost no dial");
+            }
+            assert_eq!(sent, expected);
+        }
+    }
+
+    #[test]
+    fn another_persons_slow_home_keeps_only_its_turn() {
+        for (homes, expected) in [(&STRANGERS, 2), (&OWN, 4)] {
+            let files = Fixture::new();
+            let mut store = files.store();
+            for id in 1..=4 {
+                queue(&mut store, id, NOW);
+            }
+            let start = Instant::now();
+            let clock = std::cell::Cell::new(start);
+            let mut sent = 0;
+            Outbox::default()
+                .step(
+                    &mut store,
+                    homes,
+                    NOW,
+                    || clock.get(),
+                    posts(|_, _| {
+                        sent += 1;
+                        clock.set(clock.get() + Duration::from_secs(6));
+                        Ok(10 + sent)
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            assert_eq!(sent, expected);
+        }
+    }
+
+    #[test]
+    fn the_person_here_reaches_another_persons_home_as_a_person() {
+        for (homes, expected) in [
+            (&STRANGERS, [("person", "wren"), ("person", "person")]),
+            (&OWN, [("human", "wren"), ("human", "member")]),
+        ] {
+            let files = Fixture::new();
+            let mut store = files.store();
+            for (n, name) in ["wren", "member"].into_iter().enumerate() {
+                let id = format!("{n:032x}");
+                store
+                    .queue_post("garden", "member", &Author::human(name), "Hi", &id, NOW)
+                    .unwrap();
+            }
+            let mut sent = vec![];
+            Outbox::default()
+                .step(
+                    &mut store,
+                    homes,
+                    NOW,
+                    frozen(),
+                    posts(|_, post| {
+                        sent.push((post.author_kind.clone(), post.author.clone()));
+                        Ok(10 + sent.len() as u64)
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            let sent: Vec<_> = sent.iter().map(|(k, n)| (k.as_str(), n.as_str())).collect();
+            assert_eq!(sent, expected, "a computer's own name never leaves with it");
+        }
     }
 }

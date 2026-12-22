@@ -18,6 +18,7 @@ pub const LINK_MAJOR: u32 = 1;
 /// stream, which the member reads as a failure and backs off.
 /// Minor 12 also covers `Request::Room` on a network link, from a room's participants, which
 /// needs no new minor: a home without it resets the stream, as it did before.
+/// So does `Request::RoomStatus` there, whose sender backs off until such a home upgrades.
 /// `Request::RoomPush` on a network link carries the room's participants, and names each message's
 /// author by membership key. It needs no new minor either: a member without it resets the stream,
 /// and a push on a personal link is written as before.

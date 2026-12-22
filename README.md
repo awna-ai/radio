@@ -57,7 +57,7 @@ and show a short status line ("thinking", "waiting on you") that the other apps 
 This is where Radio is headed: your apps' work follows you. The same app on your laptop and your
 desktop works on the same body of work, and other apps' agents join in, whichever computer they run
 on. Today Radio links the copies on your computers and keeps their rooms in step. A room can also go to
-invited computers of a network you share with other people; writing back from their copies is not built yet.
+invited computers of a network you share with other people, and they can write back from their copies.
 
 A computer can now start an internal or external network. A computer with no person at it can be joined as shared.
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
@@ -175,7 +175,7 @@ and `unreachable: true` as "room unreachable" (a late answer can still deliver i
 when it arrives. Posts wait at most 24 hours, with at most 1,000 waiting per home; at that bound,
 another post or status edit answers `the room is unreachable`. Each outbox entry carries `kind`;
 a status edit also has `key`, and a set may have `expires_at`. A member edits only its own status
-lines; the human may edit any. The cache checks ownership before queueing, and the home checks it
+lines; the human may edit any, except in another person's room (below). The cache checks ownership before queueing, and the home checks it
 again. A clear that removes nothing leaves no event and its waiting entry disappears. The
 `status` op shows the home's lines as last pushed. Deliberation writes into cached rooms still refuse.
 
@@ -404,8 +404,10 @@ did not exist.
 
 Each participant's Radio keeps its own copy of the room, sent by the room's home over that network's
 link, starting with its messages of the last thirty days: read it with `networks: true`. No other computer is sent anything of the room. An author at
-another computer is never `human`; the person there has the kind `person`. A post into such a copy
-waits in the outbox and is not sent to the room's home yet.
+another computer is never `human`; the person there has the kind `person`. A post or a status edit into such a copy waits in the outbox,
+as for your own computers' rooms, and goes to the room's home over that network's link when both computers are on.
+There each computer changes only the status lines it set: the person at a participant's computer
+can't change another computer's line, and the person at the room's home can change any.
 
 ### This computer and its network
 
@@ -981,6 +983,8 @@ rest as it is built:
   arrives. It is marked unreachable after 24 hours, or when the home refuses it for good, and a late
   answer from the home can still turn it delivered. Deliberation writes (turns, time boxes and steps)
   are made on the home only. CONTRACT.md's *Rooms* section has the exact rules.
+- **Rooms shared with other people go to the computers invited to them.** Their posts and status
+  edits come back to the room's home the same way, over that network's link.
 - **Radio remembers where each computer answered.** Every dial tries first the address that
   computer's last connection used, then the others it gave, so two computers find each other again
   after a restart with no new code.

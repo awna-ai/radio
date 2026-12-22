@@ -142,14 +142,18 @@ fn waiting_posts_keep_queue_order_and_bound_home_key() {
     for n in [3, 1, 2] {
         queue(&mut store, "room", n, NOW).unwrap();
     }
-    let rows = store.waiting(2).unwrap();
+    let rows = store.waiting(NETWORK, 2).unwrap();
     assert_eq!(
         rows.iter().map(|r| r.post_id.clone()).collect::<Vec<_>>(),
         [id(3), id(1)],
         "waiting must preserve insertion order and limit"
     );
     assert!(rows.iter().all(|r| r.home_key == key()));
-    assert!(store.waiting(0).unwrap().is_empty());
+    assert!(store.waiting(NETWORK, 0).unwrap().is_empty());
+    assert!(
+        store.waiting(&"c".repeat(64), 10).unwrap().is_empty(),
+        "each network's link sends the writes of its own rooms only"
+    );
 }
 
 #[test]
@@ -165,7 +169,7 @@ fn delivered_posts_remain_until_cache_reaches_their_number() {
         (Some(2), Some(NOW + 1.0)),
         "delivery must record the home's number and time"
     );
-    assert!(store.waiting(10).unwrap().is_empty());
+    assert!(store.waiting(NETWORK, 10).unwrap().is_empty());
     store.delivered(&id(1), 3, NOW + 2.0).unwrap();
     assert_eq!(store.outbox("room").unwrap()[0].seq, Some(2));
     let push = CachedPush {
@@ -217,7 +221,7 @@ fn waiting_posts_expire_after_twenty_four_hours() {
     assert_eq!(rows[1].failed_at, None);
     assert_eq!(
         store
-            .waiting(10)
+            .waiting(NETWORK, 10)
             .unwrap()
             .iter()
             .map(|r| r.post_id.clone())
@@ -240,7 +244,7 @@ fn refused_posts_are_retained_then_removed_with_abandoned_rooms() {
         "a refusal must make the row unreachable"
     );
     store.refuse_queued(&id(1), NOW + 2.0).unwrap();
-    assert!(store.waiting(10).unwrap().is_empty());
+    assert!(store.waiting(NETWORK, 10).unwrap().is_empty());
     assert_eq!(
         store.expire_outbox(NOW + 1.0 + super::super::cache::CACHE_AGE),
         Ok(0)
@@ -337,7 +341,7 @@ fn a_rebound_room_never_sends_an_old_outbox_to_the_new_home() {
             "rebinding after {removal} must discard the old home's queue"
         );
         assert!(
-            store.waiting(10).unwrap().is_empty(),
+            store.waiting(NETWORK, 10).unwrap().is_empty(),
             "an old queued post must never acquire the new home's key"
         );
     }
