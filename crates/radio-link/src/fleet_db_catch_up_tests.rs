@@ -742,6 +742,17 @@ fn a_computer_that_joins_again_can_still_sign() {
         entry(&c.entries(), &peer.public()).unwrap().membership,
         removed(&early.key(), 1)
     );
+
+    // A record under a counter already kept for another change can't be kept, so it isn't asked
+    // for each round.
+    let member = iroh::SecretKey::generate().public();
+    let by = early.key();
+    computer(&c.db, &member, "quarry", State::Accepted, Some(&by), &[]);
+    for (counter, asked) in [(1, 0), (9, 1)] {
+        let theirs = [from_peer(&member, introduced(&early.key(), counter), 0)];
+        let wanted = c.db.catch_up_wanted(&c.key(), &theirs, 18.0).unwrap();
+        assert_eq!(wanted.len(), asked, "{counter}");
+    }
 }
 
 #[test]

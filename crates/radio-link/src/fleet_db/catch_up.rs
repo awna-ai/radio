@@ -151,6 +151,20 @@ fn seen_before(conn: &Connection, signer: &str, counter: u64) -> Result<bool, &'
     .map_err(|_| READ)
 }
 
+/// Whether another record of `signer`'s with this counter is kept here. A signer that left and
+/// joined again can use one counter twice, and only one of the two is kept.
+fn counter_kept(conn: &Connection, signer: &str, counter: u64) -> Result<bool, &'static str> {
+    let Ok(counter) = i64::try_from(counter) else {
+        return Ok(true);
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM membership_records WHERE signer = ?1 AND counter = ?2)",
+        params![signer, counter],
+        |row| row.get(0),
+    )
+    .map_err(|_| READ)
+}
+
 /// The introductions this computer would still apply today, by inviter.
 struct Introductions<'a> {
     /// Keys the peer's list gives a membership, so an unknown inviter may arrive in one reply.
@@ -293,7 +307,9 @@ impl FleetDb {
                     if !gone && !kept.introductions.contains_key(key) =>
                 {
                     want.introduction = match &member {
-                        Some(by) => by.as_ref() == Some(signer),
+                        Some(by) => {
+                            by.as_ref() == Some(signer) && !counter_kept(conn, signer, *counter)?
+                        }
                         None => {
                             *signer != own
                                 && !seen_before(conn, signer, *counter)?
@@ -301,8 +317,9 @@ impl FleetDb {
                         }
                     };
                 }
-                Some(Membership::Removed { signer, .. }) if gone => {
+                Some(Membership::Removed { signer, counter }) if gone => {
                     want.removal = !kept.removals.contains(key)
+                        && !counter_kept(conn, signer, *counter)?
                         && removed_by_right(conn, &fleet, &kept, signer, key)?;
                 }
                 Some(Membership::Removed { signer, counter }) => {
@@ -545,20 +562,13 @@ impl FleetDb {
                     && removed_by_right(&tx, &fleet, kept, signer, subject)?
             }
         };
-        let counter = i64::try_from(record.counter()).map_err(|_| WRITE)?;
-        let used: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM membership_records WHERE signer = ?1 AND counter = ?2)",
-                params![record.signer(), counter],
-                |row| row.get(0),
-            )
-            .map_err(|_| READ)?;
-        if !known || used {
+        if !known || counter_kept(&tx, record.signer(), record.counter())? {
             return Ok(false);
         }
         keep_record(&tx, record, false)?;
         // This computer signed it before it left and joined again, which started its counter over.
         if record.signer() == node.to_string() {
+            let counter = i64::try_from(record.counter()).map_err(|_| WRITE)?;
             tx.execute(
                 "UPDATE local SET next_counter = MAX(next_counter, ?1) WHERE one = 1",
                 [counter.checked_add(1).ok_or(WRITE)?],
