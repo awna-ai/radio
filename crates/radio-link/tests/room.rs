@@ -679,12 +679,13 @@ fn a_personal_push_names_no_participants_and_a_network_push_must() {
     let read = |value: &serde_json::Value| -> wire::RoomPush {
         serde_json::from_value(value["push"].clone()).unwrap()
     };
-    let personal = read(&push());
+    let written = push();
+    let personal = read(&written);
     assert!(wire::valid_room_push(&personal));
     assert!(!wire::valid_network_push(&personal));
     assert_eq!(
         serde_json::to_value(&personal).unwrap(),
-        push()["push"],
+        written["push"],
         "a personal push is written as it was before network pushes"
     );
     let network = read(&network_push());
