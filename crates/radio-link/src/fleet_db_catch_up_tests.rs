@@ -550,15 +550,14 @@ fn what_would_be_refused_is_not_asked_for() {
         version: 1,
         sections: false,
     };
-    // One of three introductions a day is used, so two of these are asked for.
-    let mut theirs: Vec<_> = (2..7).map(|counter| from(&trusted, counter)).collect();
+    // The first was seen before, so already refused or applied. It comes before the day's limit is
+    // reached: one of three introductions is used, so two of the rest are asked for.
+    let mut theirs: Vec<_> = (1..7).map(|counter| from(&trusted, counter)).collect();
     theirs.push(from(&blocked, 1));
     theirs.push(from(&a.node, 90));
-    // Seen before, so already refused or applied.
-    theirs.push(from(&trusted, 1));
     let wanted = a.db.catch_up_wanted(&own, &theirs, 11.0).unwrap();
     let keys: Vec<_> = wanted.iter().map(|w| w.key.as_str()).collect();
-    assert_eq!(keys, [theirs[0].key.as_str(), theirs[1].key.as_str()]);
+    assert_eq!(keys, [theirs[1].key.as_str(), theirs[2].key.as_str()]);
     assert!(wanted.iter().all(|w| w.introduction && w.record && !w.removal));
     // Nothing is asked for a key that is not one, a counter no store holds, this computer's own
     // record, or a record no newer than the one held.
@@ -751,14 +750,38 @@ fn a_computer_that_joins_again_can_still_sign() {
 
     // A record under a counter already kept for another change can't be kept, so it isn't asked
     // for each round.
-    let member = iroh::SecretKey::generate().public();
+    let quarry = iroh::SecretKey::generate();
+    let member = quarry.public();
     let by = early.key();
     computer(&c.db, &member, "quarry", State::Accepted, Some(&by), &[]);
+    let gone = iroh::SecretKey::generate().public();
+    tombstone(&c.db, &gone, &by);
+    c.db.conn
+        .execute(
+            "UPDATE tombstones SET name = 'cedar' WHERE key = ?1",
+            [gone.to_string()],
+        )
+        .unwrap();
     for (counter, asked) in [(1, 0), (9, 1)] {
-        let theirs = [from_peer(&member, introduced(&early.key(), counter), 0)];
-        let wanted = c.db.catch_up_wanted(&c.key(), &theirs, 18.0).unwrap();
-        assert_eq!(wanted.len(), asked, "{counter}");
+        for theirs in [
+            from_peer(&member, introduced(&by, counter), 0),
+            from_peer(&gone, removed(&by, counter), 0),
+        ] {
+            let wanted = c.db.catch_up_wanted(&c.key(), &[theirs], 18.0).unwrap();
+            assert_eq!(wanted.len(), asked, "{counter}");
+        }
     }
+    // Sent all the same, it doesn't push out the record kept under that counter.
+    let unasked = Reply {
+        membership: vec![intro(&c.db, &early.node, &quarry, "quarry", 1)],
+        computers: vec![],
+    };
+    let caught = c.take(&unasked, 19.0);
+    assert_eq!((caught.kept, caught.dropped.len()), (0, 1));
+    assert_eq!(
+        entry(&c.entries(), &peer.public()).unwrap().membership,
+        removed(&by, 1)
+    );
 }
 
 #[test]
