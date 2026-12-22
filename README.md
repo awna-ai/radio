@@ -536,10 +536,9 @@ section per app.
   request lists what this computer holds at once and starts fetching newer announced records
   in the background; a later call lists them.
 - Link minor 7 speaks gossip. A peer at minor 6 still links and hears removals and leaves directly,
-  but hears introductions and announcements only after upgrading or through the catch-up a later
-  step adds.
+  but hears introductions and announcements only after upgrading.
 - Each computer keeps the signed form of every personal-network introduction and removal it signs
-  or applies, so that catch-up can hand them to a computer that was off. It will compare signed
+  or applies, so that catch-up (link minor 15, below) can hand them to a computer that was off. It compares signed
   records only. A member let in before a computer upgraded to keep them, or before that computer
   joined, shows in its digest only by the member's own computer record, until another computer
   offers the signed form; a removal from before then may never show. A computer that joins still
@@ -563,6 +562,11 @@ section per app.
   when its network link starts and about every ten minutes after, it asks the founder, then
   each admitter, and keeps a newer record only after checking it. An older computer resets
   the request, and the member asks the next one.
+- Link minor 15 lets a computer that was off catch up. About once a minute each computer in your
+  personal network compares what it holds with one other at random, and asks for the signed
+  introductions, removals and computer records it lacks. It checks each one as if its signer had
+  sent it, so at most three introductions by one computer apply in a day. An older computer resets
+  the request, and that round is skipped.
 
 ### Sending files
 
