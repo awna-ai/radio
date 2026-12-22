@@ -54,7 +54,8 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Record { record } => record.verify().is_ok(),
                 Request::WorkTogether { record } => record.verify().is_ok(),
                 Request::Network { record } => record.verify().is_ok(),
-                // The link's 64-hex check is crate-private, so any decoded network id counts.
+                // The link resets ids other than 64 lowercase hex digits.
+                // wire::hex64 is crate-private, so count any decoded network id.
                 Request::NetworkVersion { .. } => true,
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::RoomPush { push } => radio_link::wire::valid_room_push(&push),
