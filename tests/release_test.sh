@@ -97,7 +97,11 @@ elif [ "$1" = metadata ]; then
                 printf '%s linked licence\n' "$name" > "$dir/real-licence"
                 ln -s "../$name/real-licence" "$dir/LICENSE-MIT" ;;
             *)
-                printf '%s test licence' "$name" > "$dir/LICENSE-MIT"
+                if [ "${STUB_NOTICE_HUGE:-}" = 1 ]; then
+                    for i in {1..16}; do perl -e 'print "y" x 262144' > "$dir/LICENSE-$i"; done
+                else
+                    printf '%s test licence' "$name" > "$dir/LICENSE-MIT"
+                fi
                 if [ -n "${STUB_NOTICE_PATH:-}" ]; then
                     printf '%s' "$HOME" >> "$dir/LICENSE-MIT"
                     unset STUB_NOTICE_PATH
@@ -522,7 +526,7 @@ new_case() {
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS STUB_BINARY_TRIE STUB_OTOOL STUB_METADATA STUB_CRATES
     rm -rf "$tmp/crates"
     unset STUB_NOTICE_WALK STUB_NOTICE_LOCAL STUB_NOTICE_BADNAME STUB_NOTICE_BIG STUB_NOTICE_NUL
-    unset STUB_NOTICE_MANY STUB_NOTICE_THIRD STUB_NOTICE_TERM STUB_NOTICE_LICENSE_FILE
+    unset STUB_NOTICE_HUGE STUB_NOTICE_MANY STUB_NOTICE_THIRD STUB_NOTICE_TERM STUB_NOTICE_LICENSE_FILE
     unset STUB_NOTICE_DEV STUB_NOTICE_NOFILE STUB_NOTICE_ROOTFILE STUB_NOTICE_LINK STUB_NOTICE_INLINK STUB_NOTICE_PATH
     unset STUB_CDYLIB_CRATES STUB_CDYLIB_ONLY_CRATES STUB_BINARY_CODE STUB_REGION STUB_REGION_AFTER
     export RADIO_TERMS_FILE="$tmp/terms.txt"
@@ -827,9 +831,23 @@ new_case notices-many
 export STUB_CRATES=alpha STUB_NOTICE_MANY=alpha
 refused 1 'has more than 16 licence files' v0.1.0
 
+new_case notices-total
+export STUB_CRATES='a1 a2 a3 a4 a5' STUB_NOTICE_HUGE=1
+refused 1 'the third-party notices are over 16 MiB' v0.1.0
+
 new_case notices-term
 export STUB_CRATES=alpha STUB_NOTICE_TERM="$term_title"
 refused 1 'the third-party notices name a private term' v0.1.0
+
+new_case notices-short-term
+printf '%s\nzqv\n' "$term_title" > "$tmp/short-terms.txt"
+export RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_CRATES=alpha STUB_NOTICE_TERM=' see zqv here'
+refused 1 'the third-party notices name a private term' v0.1.0
+printf '%s\n' "$output" | grep -F -q zqv && fail 'output exposed a short private term'
+
+new_case notices-short-inword
+export RADIO_TERMS_FILE="$tmp/short-terms.txt" STUB_CRATES=alpha STUB_NOTICE_TERM=' see xzqvx here'
+expect 0 'release: built v0.1.0' v0.1.0
 
 new_case notices-license-file
 export STUB_CRATES=alpha STUB_NOTICE_LICENSE_FILE=alpha
