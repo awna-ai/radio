@@ -1963,12 +1963,7 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let key = &record.body.key;
-        if tombstoned(&tx, key)?
-            || !find_computer(&tx, key)?.is_some_and(|c| c.state == State::Accepted)
-        {
-            return Err("the computer is not accepted");
-        }
+        still_accepted(&tx, &record.body.key)?;
         let announcement =
             load_announcement(&tx, &record.body.key)?.ok_or("no announcement for that record")?;
         if !announcement.matches(record) {
@@ -2294,7 +2289,7 @@ impl FleetDb {
             )?;
             let counter = take_counter(&tx)?;
             seen(&tx, &own, counter, "introduction", now)?;
-            Some(membership::sign(
+            let introduction = membership::sign(
                 RecordBody::Introduction {
                     fleet: fleet.body.id.clone(),
                     inviter: own.clone(),
@@ -2305,7 +2300,9 @@ impl FleetDb {
                     consent: consent.into(),
                 },
                 node,
-            ))
+            );
+            keep_record(&tx, &introduction, false)?;
+            Some(introduction)
         };
         let answer = join_view(&tx, fleet, &own, own_name, own_addrs, &key)?;
         tx.commit().map_err(|_| WRITE)?;
@@ -2574,9 +2571,7 @@ impl FleetDb {
         };
         if applied != Applied::LeftFleet {
             seen(&tx, record.signer(), record.counter(), kind, now)?;
-            if network_store(&tx)? {
-                keep_record(&tx, record, applied == Applied::Held)?;
-            }
+            keep_record(&tx, record, applied == Applied::Held)?;
         }
         tx.commit().map_err(|_| WRITE)?;
         Ok(applied)
@@ -2678,9 +2673,7 @@ impl FleetDb {
             },
             node,
         );
-        if network_store(&tx)? {
-            keep_record(&tx, &record, false)?;
-        }
+        keep_record(&tx, &record, false)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, key))
     }
@@ -2712,9 +2705,7 @@ impl FleetDb {
             node,
         );
         let recipients = recipients(&tx, &own)?;
-        if network_store(&tx)? {
-            keep_record(&tx, &record, false)?;
-        }
+        keep_record(&tx, &record, false)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, recipients))
     }
@@ -3030,6 +3021,15 @@ impl FleetDb {
         tx.commit().map_err(|_| WRITE)?;
         Ok(row)
     }
+}
+
+fn still_accepted(conn: &Connection, key: &str) -> Result<(), &'static str> {
+    if tombstoned(conn, key)?
+        || !find_computer(conn, key)?.is_some_and(|c| c.state == State::Accepted)
+    {
+        return Err("the computer is not accepted");
+    }
+    Ok(())
 }
 
 fn apply_computer_record(
@@ -3384,6 +3384,7 @@ fn apply_introduction(
     }
     let held: Option<String> = tx.query_row("SELECT signer FROM held WHERE subject = ?1 AND (signer = ?2 OR signer = ?1) ORDER BY signer LIMIT 1", params![newcomer, inviter], |r| r.get(0)).optional().map_err(|_| READ)?;
     if let Some(signer) = held {
+        keep_winning_hold(tx, newcomer, &signer)?;
         delete_computer(tx, newcomer)?;
         store_tombstone(tx, newcomer, Some(name), &signer, now)?;
         return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
@@ -3527,10 +3528,7 @@ fn apply_network_verdict(
                         .map_err(|_| WRITE)?;
                     }
                 }
-                tx.execute(
-                    "UPDATE membership_records SET held = 0, under = (SELECT seq FROM fleet_records ORDER BY seq DESC LIMIT 1) WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
-                    params![newcomer, signer],
-                ).map_err(|_| WRITE)?;
+                keep_winning_hold(tx, newcomer, &signer)?;
                 delete_computer(tx, newcomer)?;
                 store_tombstone(tx, newcomer, Some(name), &signer, now)?;
                 return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
@@ -4004,11 +4002,33 @@ fn take_counter(tx: &Transaction<'_>) -> Result<u64, &'static str> {
         .map_err(|_| WRITE)?;
     u64::try_from(counter).map_err(|_| READ)
 }
+/// Marks a held removal as applied before its hold is dropped, so its signed form stays.
+fn keep_winning_hold(
+    tx: &Transaction<'_>,
+    subject: &str,
+    signer: &str,
+) -> Result<(), &'static str> {
+    tx.execute(
+        "UPDATE membership_records SET held = 0, under = (SELECT seq FROM fleet_records ORDER BY seq DESC LIMIT 1) WHERE kind = 'removal' AND subject = ?1 AND signer = ?2 AND held = 1",
+        params![subject, signer],
+    )
+    .map_err(|_| WRITE)?;
+    Ok(())
+}
 fn keep_record(
     tx: &Transaction<'_>,
     record: &SignedRecord,
     held: bool,
 ) -> Result<(), &'static str> {
+    if !network_store(tx)? {
+        // Only a network store keeps every fleet record as it changes. A personal store keeps
+        // the current one here, for the record below to name.
+        tx.execute(
+            "INSERT OR IGNORE INTO fleet_records (epoch, version, record) SELECT json_extract(record, '$.body.epoch'), json_extract(record, '$.body.version'), record FROM fleet",
+            [],
+        )
+        .map_err(|_| WRITE)?;
+    }
     let (subject, kind) = match &record.body {
         RecordBody::Introduction { newcomer, .. } => (newcomer, "introduction"),
         RecordBody::Removal { subject, .. } => (subject, "removal"),

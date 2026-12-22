@@ -65,26 +65,65 @@ pub struct CaughtUp {
     pub dropped: Vec<&'static str>,
 }
 
+/// The bucket a key falls in: its first hex digit.
 pub fn bucket(key: &str) -> Option<usize> {
-    let _ = key;
-    None
+    match *key.as_bytes().first()? {
+        digit @ b'0'..=b'9' => Some(usize::from(digit - b'0')),
+        digit @ b'a'..=b'f' => Some(usize::from(digit - b'a') + 10),
+        _ => None,
+    }
 }
 
 impl Digest {
+    /// Hashes each bucket's entries in key order, whatever order they come in.
     pub fn of(entries: &[Entry]) -> Self {
-        let _ = (entries, DOMAIN, Sha256::new());
+        let mut buckets: [Vec<&Entry>; BUCKETS] = Default::default();
+        for entry in entries {
+            if let Some(at) = bucket(&entry.key) {
+                buckets[at].push(entry);
+            }
+        }
         Self {
-            buckets: [Bucket {
-                count: 0,
-                hash: [0; 32],
-            }; BUCKETS],
+            buckets: buckets.map(|mut entries| {
+                entries.sort_by(|a, b| a.key.cmp(&b.key));
+                let mut hash = Sha256::new();
+                hash.update(DOMAIN);
+                for entry in &entries {
+                    entry.hash(&mut hash);
+                }
+                Bucket {
+                    count: entries.len() as u32,
+                    hash: hash.finalize().into(),
+                }
+            }),
         }
     }
 
     /// The buckets that differ, in order.
     pub fn differing(&self, other: &Self) -> Vec<usize> {
-        let _ = other;
-        vec![]
+        (0..BUCKETS)
+            .filter(|&at| self.buckets[at] != other.buckets[at])
+            .collect()
+    }
+}
+
+impl Entry {
+    /// Keys are 64 hex digits and every other field has a fixed length for its tag, so no two
+    /// lists of entries hash the same bytes.
+    fn hash(&self, hash: &mut Sha256) {
+        hash.update(self.key.as_bytes());
+        match &self.membership {
+            None => hash.update([0]),
+            Some(Membership::Introduced { signer, counter }) => {
+                hash.update([1]);
+                hash.update(signer.as_bytes());
+                hash.update(counter.to_be_bytes());
+            }
+            // Two computers can each sign a removal of one key. Either one removes it, so the
+            // signer is left out; with it, their buckets would differ for ever.
+            Some(Membership::Removed { .. }) => hash.update([2]),
+        }
+        hash.update(self.version.to_be_bytes());
     }
 }
 

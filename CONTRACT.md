@@ -259,6 +259,10 @@ computer records without app sections are still taken. A network's join answer c
 record with app sections, and a member serves one only while the network works together.
 Since minor 28, a shared computer's personal links neither store nor serve peers' computer records
 with app sections, including through join answers and gossip fetches; membership entries still carry addresses.
+`fleet.db` keeps the signed form of each personal-network introduction and removal this computer
+signs or applies, for a later catch-up between computers. The catch-up digest covers only those and
+the computer records this computer serves: members let in, or removed, before the upgrade that
+keeps the signed form are not in the digest, and still reach a newcomer in its join answer.
 The network also takes files, and from minor 26 the client ops
 `send`, `message` and `keep` can use it. It is always false for the personal network
 and an external one, and it never governs the personal network. A computer can start internal and external networks too, and `network_scope_set` can re-mark any

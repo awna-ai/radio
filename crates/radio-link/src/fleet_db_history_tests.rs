@@ -227,7 +227,7 @@ fn held_self_leave_without_introduction_is_left_out() {
 }
 
 #[test]
-fn personal_store_keeps_and_returns_nothing() {
+fn personal_store_keeps_its_records_and_returns_no_history() {
     let temp = Temp::new();
     let (mut db, node) = temp.found();
     let inviter = iroh::SecretKey::generate();
@@ -245,15 +245,16 @@ fn personal_store_keeps_and_returns_nothing() {
     db.apply(&node.public(), "birch", &introduction, 10.0)
         .unwrap();
     db.apply(&node.public(), "birch", &removed, 11.0).unwrap();
-    assert_eq!(kept_count(&db), 0);
+    assert_eq!(kept_count(&db), 2);
     assert!(db.relay_history().unwrap().history.is_empty());
     assert_eq!(
         db.conn
             .query_row("SELECT COUNT(*) FROM fleet_records", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
-        0
+        1
     );
+    assert_eq!(count(&db, "relay_outbox"), 0);
 }
 
 #[test]
