@@ -5529,6 +5529,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         link: None,
         room_push: None,
         room_push_wake: None,
+        rooms_tidied: None,
         network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
         shared: Arc::default(),
         link_port: radio_link::endpoint::PORT,
@@ -14767,7 +14768,7 @@ fn participant_push(home: &str, member: &str) -> radio_link::wire::RoomPush {
 fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() {
     use radio_link::{
         room::{Cached, IncomingPush, RoomCache},
-        wire::{BAD_POST, NO_ROOM, ROOM_HELD},
+        wire::{BAD_POST, NO_ROOM},
     };
     let (fixture, mut server, network, own, cedar) = invite_fixture();
     let cedar_id = cedar.public().to_string();
@@ -14808,8 +14809,8 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
     here.room = "garden".into();
     assert_eq!(
         send(&here, &network),
-        Err(ROOM_HELD),
-        "a room homed here is never filled from elsewhere"
+        Err(BAD_POST),
+        "a room homed here is never filled from elsewhere, and its sender is not told it exists"
     );
     assert_eq!(
         send(&push, &network),
@@ -14912,6 +14913,47 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
         fixture.member.store.room("unshared").unwrap().is_none(),
         "a room nobody was invited to never leaves its home"
     );
+}
+
+#[test]
+fn a_computer_with_no_personal_link_still_drops_what_its_caches_keep_no_longer() {
+    let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    let mut store = radio_rooms::RoomStore::open(&fixture.db()).unwrap();
+    let old = now().unwrap() - 31.0 * 86400.0;
+    let push = radio_rooms::ParticipantPush {
+        batch: radio_rooms::CachedPush {
+            room: "meadow".into(),
+            title: "Meadow".into(),
+            created: old,
+            after: 0,
+            from_start: true,
+            messages: Vec::new(),
+            status: Vec::new(),
+        },
+        after: 0,
+        keys: vec![cedar_id.clone(), own.clone()],
+    };
+    store
+        .cache_participant_push(&network, &own, "cedar", &cedar_id, &push, |_| None, old)
+        .unwrap();
+    assert!(server.link.is_none(), "no personal link runs here");
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    client
+        .write_all(b"{\"v\":1,\"op\":\"list_rooms\",\"networks\":true}\n")
+        .unwrap();
+    server.serve_one(stream);
+    let mut line = String::new();
+    BufReader::new(client).read_line(&mut line).unwrap();
+    let response: Response = serde_json::from_str(&line).unwrap();
+    let rooms: Vec<_> = response
+        .rooms
+        .unwrap()
+        .into_iter()
+        .map(|room| room.id)
+        .collect();
+    assert!(rooms.contains(&"garden".to_owned()), "{rooms:?}");
+    assert!(!rooms.contains(&"meadow".to_owned()), "{rooms:?}");
 }
 
 #[test]

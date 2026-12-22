@@ -204,7 +204,7 @@ impl NetworkSync {
     }
 
     /// Starts one network's link. Unless this computer is shared, the link takes posts into the
-    /// rooms homed here, caches the rooms it is a participant of, and pushes its own to theirs.
+    /// rooms homed here, caches the rooms their homes send it, and pushes its own to their participants.
     pub(super) fn start(
         &self,
         id: &str,

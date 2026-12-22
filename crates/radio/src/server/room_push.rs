@@ -5,7 +5,7 @@ use radio_link::{
     room::Cached,
     wire::{
         BAD_POST, BAD_REPLY, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD, Request,
-        RoomPush, valid_network_push, valid_room_push,
+        RoomPost, RoomPush, RoomStatusEdit, valid_network_push, valid_room_push,
     },
 };
 use radio_rooms::{Batch, Positions, RoomStore};
@@ -27,6 +27,8 @@ const PRUNE: Duration = Duration::from_secs(3600);
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const FRAME_MAX: usize = 48 * 1024;
+/// How long one participant's turn may last before the next has theirs.
+const TURN: Duration = Duration::from_secs(10);
 const FRAME_FAILED: &str = "the room push could not be framed";
 const START_FAILED: &str = "the room push worker could not start";
 
@@ -36,6 +38,33 @@ pub(super) enum Audience {
     Personal(Arc<Mutex<FleetDb>>),
     /// The participants of each room on this one network, and nobody else.
     Participants(String),
+}
+
+/// What a worker asks of its link.
+trait Line: Send {
+    fn running(&self) -> bool;
+    fn connected(&self, key: &EndpointId) -> bool;
+    fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str>;
+    fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str>;
+    fn status(&self, key: EndpointId, edit: &RoomStatusEdit) -> Result<Option<u64>, &'static str>;
+}
+
+impl Line for RoomPusher {
+    fn running(&self) -> bool {
+        self.running()
+    }
+    fn connected(&self, key: &EndpointId) -> bool {
+        self.connected(key)
+    }
+    fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
+        self.push(key, push)
+    }
+    fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str> {
+        self.post(key, post)
+    }
+    fn status(&self, key: EndpointId, edit: &RoomStatusEdit) -> Result<Option<u64>, &'static str> {
+        self.status(key, edit)
+    }
 }
 
 pub(super) struct Worker {
@@ -55,18 +84,20 @@ impl Worker {
         receiver: Receiver<()>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let turn = matches!(audience, Audience::Participants(_)).then_some(TURN);
         let pusher = Pusher {
             store: RoomStore::open(path)?,
             audience,
             host,
             own,
-            link,
+            link: Box::new(link),
             stop: stop.clone(),
             receiver,
             failures: HashMap::new(),
             outbox: super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
             pruned: Instant::now(),
+            turn,
         };
         let thread = std::thread::Builder::new()
             .spawn(move || pusher.run())
@@ -102,7 +133,7 @@ struct Pusher {
     audience: Audience,
     host: String,
     own: EndpointId,
-    link: RoomPusher,
+    link: Box<dyn Line>,
     stop: Arc<AtomicBool>,
     receiver: Receiver<()>,
     failures: HashMap<EndpointId, Failure>,
@@ -110,6 +141,8 @@ struct Pusher {
     /// Rooms a member refused, each backing off on its own.
     refused: HashMap<(EndpointId, String), Failure>,
     pruned: Instant,
+    /// How long one participant's turn may last; the person's own computers have no such limit.
+    turn: Option<Duration>,
 }
 
 impl Pusher {
@@ -158,7 +191,7 @@ impl Pusher {
             .map(|key| (self.link.connected(&key), key))
             .filter(|(connected, key)| {
                 self.failures.get(key).is_none_or(|failure| {
-                    Instant::now() >= failure.next || (*connected && !failure.connected)
+                    Instant::now() >= failure.next || (*connected && !failure.tried_connected)
                 })
             })
             .collect();
@@ -171,8 +204,12 @@ impl Pusher {
                 self.failures.remove(&key);
                 continue;
             }
-            let mut failure = Failure::advance(self.failures.get(&key), Instant::now());
-            failure.connected = self.link.connected(&key);
+            let now = Instant::now();
+            let before = self.failures.get(&key);
+            let mut failure = Failure::advance(before, now);
+            // Connecting again is worth one early turn, not one each time.
+            let early = before.is_some_and(|before| now < before.next);
+            failure.tried_connected = early || self.link.connected(&key);
             self.failures.insert(key, failure);
             if !connected {
                 return true;
@@ -249,7 +286,11 @@ impl Pusher {
         // Rooms are taken in id order; a room the member refuses is passed over, so it never holds back the rest.
         let mut after_room = String::new();
         let mut sent = 0;
-        while sent < BATCHES && self.running() {
+        let started = Instant::now();
+        while sent < BATCHES
+            && self.running()
+            && (sent == 0 || self.turn.is_none_or(|turn| started.elapsed() < turn))
+        {
             let Some(push) = self.next_push(&member, network, &after_room)? else {
                 break;
             };
@@ -329,11 +370,16 @@ impl Pusher {
             through: if push.from_start { 0 } else { push.after },
             participants: people.after,
         };
-        // A member that says it holds what the push followed, yet took none of it, backs off.
-        if held == before {
+        self.store.participant_pushed(member, &push.room, held)?;
+        // A member that took nothing, or holds less than it said, ends its turn and backs off: only
+        // a member whose answers go forward is sent more at once.
+        if held == before
+            || held.through < before.through
+            || held.participants < before.participants
+        {
             return Err(BAD_REPLY.into());
         }
-        self.store.participant_pushed(member, &push.room, held)
+        Ok(())
     }
 }
 
@@ -402,8 +448,8 @@ fn millis(at: f64) -> u64 {
 struct Failure {
     delay: Duration,
     next: Instant,
-    /// Whether the member was connected when it failed, so connecting again is news.
-    connected: bool,
+    /// Whether a connected member was already tried since, so it waits for `next` like any other.
+    tried_connected: bool,
 }
 
 impl Failure {
@@ -414,7 +460,7 @@ impl Failure {
         Self {
             delay,
             next: now + delay,
-            connected: false,
+            tried_connected: false,
         }
     }
 }
@@ -480,6 +526,241 @@ mod tests {
         assert_eq!(push.created, 1_000);
         assert_eq!(push.messages[0].sent_at, 1_000);
         assert_eq!(push.messages[0].delivered_at, Some(2_000));
+    }
+
+    type Answers = dyn FnMut(EndpointId, &RoomPush) -> Result<Cached, &'static str> + Send;
+    /// A link that records every push and answers as told.
+    #[derive(Clone)]
+    struct FakeLine {
+        connected: Arc<Mutex<Vec<EndpointId>>>,
+        sent: Arc<Mutex<Vec<EndpointId>>>,
+        answers: Arc<Mutex<Box<Answers>>>,
+    }
+
+    impl Line for FakeLine {
+        fn running(&self) -> bool {
+            true
+        }
+        fn connected(&self, key: &EndpointId) -> bool {
+            self.connected.lock().unwrap().contains(key)
+        }
+        fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
+            self.sent.lock().unwrap().push(key);
+            self.answers.lock().unwrap()(key, push)
+        }
+        fn post(&self, _: EndpointId, _: &RoomPost) -> Result<u64, &'static str> {
+            panic!("a network's worker sends no posts")
+        }
+        fn status(&self, _: EndpointId, _: &RoomStatusEdit) -> Result<Option<u64>, &'static str> {
+            panic!("a network's worker sends no status edits")
+        }
+    }
+
+    /// A worker for one network whose room `garden` has two participants besides this computer,
+    /// answered by `answers`.
+    fn network_worker(
+        name: &str,
+        answers: impl FnMut(EndpointId, &RoomPush) -> Result<Cached, &'static str> + Send + 'static,
+    ) -> (std::path::PathBuf, Pusher, FakeLine, [EndpointId; 2]) {
+        let folder = std::env::temp_dir().join(format!(
+            "radio-room-worker-{name}-{}",
+            radio_link::SecretKey::generate().public()
+        ));
+        let network = "ab".repeat(32);
+        let mut keys: Vec<EndpointId> = (0..3)
+            .map(|_| radio_link::SecretKey::generate().public())
+            .collect();
+        keys.sort_by_key(ToString::to_string);
+        let [first, second, own] = keys.try_into().unwrap();
+        let mut store = RoomStore::open(&folder.join("rooms.db")).unwrap();
+        let now = crate::server::now().unwrap();
+        store
+            .create_room("garden", "maple", "Garden", now, &network)
+            .unwrap();
+        for key in [first, second] {
+            store
+                .add_participant(
+                    "garden",
+                    &network,
+                    "maple",
+                    &own.to_string(),
+                    &key.to_string(),
+                )
+                .unwrap();
+        }
+        store
+            .post("garden", "maple", &Author::human("wren"), "hello", now)
+            .unwrap();
+        let line = FakeLine {
+            connected: Arc::default(),
+            sent: Arc::default(),
+            answers: Arc::new(Mutex::new(Box::new(answers))),
+        };
+        let pusher = Pusher {
+            store,
+            audience: Audience::Participants(network),
+            host: "maple".into(),
+            own,
+            link: Box::new(line.clone()),
+            stop: Arc::default(),
+            receiver: std::sync::mpsc::sync_channel(1).1,
+            failures: HashMap::new(),
+            outbox: super::super::room_outbox::Outbox::default(),
+            refused: HashMap::new(),
+            pruned: Instant::now(),
+            turn: Some(TURN),
+        };
+        (folder, pusher, line, [first, second])
+    }
+
+    fn all(push: &RoomPush) -> Cached {
+        let people = push.participants.as_ref().unwrap();
+        Cached {
+            through: push.after + push.messages.len() as u64,
+            participants: Some(people.after + people.keys.len() as u64),
+        }
+    }
+
+    #[test]
+    fn a_participant_that_is_off_never_holds_back_a_connected_one() {
+        let on = Arc::new(Mutex::new(None));
+        let reached = on.clone();
+        let (folder, mut worker, line, [off, there]) = network_worker("off", move |key, push| {
+            if *reached.lock().unwrap() == Some(key) {
+                Ok(all(push))
+            } else {
+                Err(radio_link::wire::ROOM_STORE)
+            }
+        });
+        *on.lock().unwrap() = Some(there);
+        line.connected.lock().unwrap().push(there);
+        assert!(worker.cycle(), "a failed dial starts over at once");
+        assert_eq!(*line.sent.lock().unwrap(), [there, off], "connected first");
+        assert!(!worker.cycle(), "nothing is due");
+        assert_eq!(
+            line.sent.lock().unwrap().len(),
+            2,
+            "the one that is off backs off"
+        );
+        // It comes back before its time: one early turn.
+        *on.lock().unwrap() = Some(off);
+        line.connected.lock().unwrap().push(off);
+        worker.cycle();
+        assert_eq!(line.sent.lock().unwrap()[2..], [off]);
+        assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn two_unreachable_participants_take_a_cycle_each() {
+        let (folder, mut worker, line, both) =
+            network_worker("two-off", |_, _| Err(radio_link::wire::ROOM_STORE));
+        assert!(worker.cycle());
+        assert_eq!(*line.sent.lock().unwrap(), both[..1]);
+        assert!(worker.cycle());
+        assert_eq!(*line.sent.lock().unwrap(), both);
+        assert!(!worker.cycle());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_participant_that_takes_nothing_or_goes_back_is_sent_little() {
+        let nothing = |push: &RoomPush| Cached {
+            through: if push.from_start { 0 } else { push.after },
+            participants: push.participants.as_ref().map(|people| people.after),
+        };
+        let forward_then_back = |push: &RoomPush| {
+            let people = push.participants.as_ref().unwrap();
+            Cached {
+                through: 0,
+                participants: Some(u64::from(people.after == 0)),
+            }
+        };
+        let silent = |_: &RoomPush| Cached {
+            through: 1,
+            participants: None,
+        };
+        type Answer = fn(&RoomPush) -> Cached;
+        for (name, answer, expected) in [
+            ("nothing", nothing as Answer, 1),
+            ("back", forward_then_back, 2),
+            ("no-people", silent, 1),
+        ] {
+            let bad = Arc::new(Mutex::new(None));
+            let who = bad.clone();
+            let (folder, mut worker, line, [first, other]) =
+                network_worker(name, move |key, push| {
+                    if *who.lock().unwrap() == Some(key) {
+                        Ok(answer(push))
+                    } else {
+                        Ok(all(push))
+                    }
+                });
+            *bad.lock().unwrap() = Some(first);
+            line.connected.lock().unwrap().extend([first, other]);
+            for _ in 0..5 {
+                worker.cycle();
+            }
+            let sent = line.sent.lock().unwrap().clone();
+            assert_eq!(
+                sent.iter().filter(|key| **key == first).count(),
+                expected,
+                "{name}: it backs off though it stays connected"
+            );
+            assert_eq!(
+                sent.iter().filter(|key| **key == other).count(),
+                1,
+                "{name}"
+            );
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn a_slow_participant_keeps_only_its_turn() {
+        let (folder, mut worker, line, [first, other]) =
+            network_worker("slow", |_, push| Ok(all(push)));
+        let Audience::Participants(network) = &worker.audience else {
+            unreachable!()
+        };
+        let (network, own) = (network.clone(), worker.own.to_string());
+        // More people than one push carries, so each member is owed several.
+        for _ in 0..200 {
+            let key = radio_link::SecretKey::generate().public().to_string();
+            worker
+                .store
+                .add_participant("garden", &network, "maple", &own, &key)
+                .unwrap();
+        }
+        worker.turn = Some(Duration::ZERO);
+        line.connected.lock().unwrap().extend([first, other]);
+        worker.cycle();
+        let sent = line.sent.lock().unwrap().clone();
+        for key in [first, other] {
+            assert_eq!(sent.iter().filter(|sent| **sent == key).count(), 1);
+        }
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn connecting_again_and_again_earns_one_early_turn() {
+        let (folder, mut worker, line, [first, _]) =
+            network_worker("flap", |_, _| Err(radio_link::wire::ROOM_STORE));
+        worker.cycle();
+        worker.cycle();
+        line.sent.lock().unwrap().clear();
+        for _ in 0..5 {
+            line.connected.lock().unwrap().push(first);
+            let connected = line.connected.clone();
+            // It drops the connection instead of answering.
+            *line.answers.lock().unwrap() = Box::new(move |_, _| {
+                connected.lock().unwrap().clear();
+                Err(radio_link::wire::ROOM_STORE)
+            });
+            worker.cycle();
+        }
+        assert_eq!(*line.sent.lock().unwrap(), [first]);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

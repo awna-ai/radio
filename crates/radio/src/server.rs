@@ -39,6 +39,8 @@ use std::{
 pub const SUPPORTED_MAJORS: &[u32] = &[1];
 const TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// How often requests have the room store tidied.
+const TIDY: Duration = Duration::from_secs(3600);
 const NOT_REQUEST: &str = "not a request";
 const TOO_LONG: &str = "the request is too long";
 const TOOK_TOO_LONG: &str = "the request took too long";
@@ -153,6 +155,7 @@ pub struct Server {
     link: Option<radio_link::node::Node>,
     room_push: Option<room_push::Worker>,
     room_push_wake: Option<std::sync::mpsc::SyncSender<()>>,
+    rooms_tidied: Option<Instant>,
     network_links: Arc<Mutex<network_links::NetworkLinks>>,
     shared: Arc<radio_link::admit::Shared>,
     link_port: u16,
@@ -329,6 +332,7 @@ impl Server {
             link: None,
             room_push: None,
             room_push_wake: None,
+            rooms_tidied: None,
             network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
             shared: Arc::default(),
             link_port: radio_link::endpoint::PORT,
@@ -619,6 +623,19 @@ impl Server {
         drop(worker);
     }
 
+    /// Once an hour, before a request, drops what caches keep no longer and gives up on posts that
+    /// waited too long. The personal link's worker does so too, but a computer may have no such link.
+    fn tidy_rooms(&mut self) {
+        if self.rooms_tidied.is_some_and(|at| at.elapsed() < TIDY) {
+            return;
+        }
+        self.rooms_tidied = Some(Instant::now());
+        if let Ok(now) = now() {
+            let _ = self.store.prune_cache(now);
+            let _ = self.store.expire_outbox(now);
+        }
+    }
+
     fn wake_rooms(&self) {
         if let Some(wake) = &self.room_push_wake {
             let _ = wake.try_send(());
@@ -635,6 +652,7 @@ impl Server {
     }
 
     fn serve_one(&mut self, mut stream: UnixStream) {
+        self.tidy_rooms();
         let accepted = Instant::now();
         if timeouts(&stream).is_err() {
             return;

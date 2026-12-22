@@ -76,7 +76,15 @@ fn names(member: &str) -> Option<String> {
     (member == key('b')).then(|| "birch".into())
 }
 fn apply(store: &mut RoomStore, push: &ParticipantPush) -> Result<Positions, String> {
-    store.cache_participant_push(&network(), "maple", &home_key(), push, names, NOW)
+    store.cache_participant_push(
+        &network(),
+        &key('b'),
+        "maple",
+        &home_key(),
+        push,
+        names,
+        NOW,
+    )
 }
 /// Sends everything owed to `member` into `cache`, answering the number of pushes.
 fn deliver(store: &mut RoomStore, cache: &mut RoomStore, member: &str) -> usize {
@@ -375,16 +383,25 @@ fn only_the_same_home_on_the_same_network_fills_a_cached_room() {
     apply(&mut cache, &push).unwrap();
     let mut other = push.clone();
     other.keys[0] = key('c');
+    other.batch.messages[0].author_host = key('c');
     assert_eq!(
-        cache.cache_participant_push(&network(), "oak", &key('c'), &other, names, NOW),
+        cache.cache_participant_push(&network(), &key('b'), "oak", &key('c'), &other, names, NOW),
         Err(ROOM_HELD.into())
     );
     assert_eq!(
-        cache.cache_participant_push(&key('f'), "maple", &home_key(), &push, names, NOW),
+        cache.cache_participant_push(
+            &key('f'),
+            &key('b'),
+            "maple",
+            &home_key(),
+            &push,
+            names,
+            NOW
+        ),
         Err(ROOM_HELD.into())
     );
     assert_eq!(
-        store.cache_participant_push(&network(), "oak", &key('c'), &other, names, NOW),
+        store.cache_participant_push(&network(), &key('b'), "oak", &key('c'), &other, names, NOW),
         Err(ROOM_HELD.into()),
         "a room homed here is never replaced"
     );
@@ -454,4 +471,82 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
         .map(|m| m.author_host.clone())
         .collect();
     assert_eq!(authors, [home_key(), key('b')]);
+}
+
+#[test]
+fn a_person_stored_under_the_homes_name_leaves_without_it() {
+    let fixture = Store::new("participants-host-name");
+    let mut store = home(&fixture);
+    let unnamed = Author::human("maple");
+    store
+        .post("garden", "maple", &unnamed, "hello", NOW)
+        .unwrap();
+    store
+        .set_status("garden", "work", "Ready", "maple", &unnamed, None, NOW)
+        .unwrap();
+    let push = batch(&store, &key('b')).unwrap();
+    assert!(!format!("{push:?}").contains("maple"), "{push:?}");
+    assert_eq!(push.batch.status[0].set_by, Author::member(PERSON, PERSON));
+}
+
+#[test]
+fn a_member_cannot_tell_a_room_held_here_from_one_that_is_not() {
+    let (home_dir, member_dir) = (Store::new("probe-home"), Store::new("probe-member"));
+    let mut store = home(&home_dir);
+    say(&mut store, "hello", NOW);
+    let good = batch(&store, &key('b')).unwrap();
+    let mut here = member_dir.open();
+    here.create_room("secret", "birch", "Secret", NOW, "local")
+        .unwrap();
+    let mut wrong_place = good.clone();
+    wrong_place.after = 1;
+    let mut past_start = good.clone();
+    past_start.batch.after = 4;
+    past_start.batch.from_start = false;
+    let mut not_its_home = good.clone();
+    not_its_home.keys.reverse();
+    for push in [wrong_place, past_start, not_its_home] {
+        let answers = ["secret", "absent"].map(|room| {
+            let mut push = push.clone();
+            push.batch.room = room.into();
+            apply(&mut here, &push)
+        });
+        assert_eq!(answers[0], answers[1], "{push:?}");
+        assert_eq!(here.room("absent"), Ok(None));
+    }
+}
+
+#[test]
+fn a_refused_push_never_waits_for_the_write_lock() {
+    let (home_dir, member_dir) = (Store::new("lock-home"), Store::new("lock-member"));
+    let mut store = home(&home_dir);
+    say(&mut store, "hello", NOW);
+    let mut push = batch(&store, &key('b')).unwrap();
+    push.keys.reverse();
+    let mut cache = member_dir.open();
+    let writer = member_dir.open();
+    writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(apply(&mut cache, &push), Err(MESSAGE_INVALID.into()));
+}
+
+#[test]
+fn messages_come_only_to_a_participant() {
+    let (home_dir, member_dir) = (Store::new("own-home"), Store::new("own-member"));
+    let mut store = home(&home_dir);
+    say(&mut store, "hello", NOW);
+    let push = batch(&store, &key('b')).unwrap();
+    let mut cache = member_dir.open();
+    assert_eq!(
+        cache.cache_participant_push(
+            &network(),
+            &key('c'),
+            "maple",
+            &home_key(),
+            &push,
+            names,
+            NOW
+        ),
+        Err(MESSAGE_INVALID.into())
+    );
+    assert_eq!(cache.room("garden"), Ok(None));
 }

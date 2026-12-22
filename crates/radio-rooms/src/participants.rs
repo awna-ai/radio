@@ -30,6 +30,8 @@ pub struct Positions {
 pub(super) struct Incoming<'a> {
     pub(super) after: u64,
     pub(super) keys: &'a [String],
+    /// This computer's own key: messages come only to a participant.
+    pub(super) own: &'a str,
     pub(super) name_of: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -52,6 +54,7 @@ impl Incoming<'_> {
         let sound = members.len() == known.len()
             && known.first().is_some_and(|first| first == home_key)
             && self.keys.iter().all(|key| is_network_id(key))
+            && (push.messages.is_empty() || members.contains(self.own))
             && push.messages.iter().all(|message| {
                 members.contains(message.author_host.as_str()) && !message.author.is_human()
             })
@@ -65,19 +68,21 @@ impl Incoming<'_> {
 }
 
 /// Every participant of the rooms homed at `?2` on network `?1`, with what each already holds. `start` is
-/// the first message young enough to cache, looked for only while the participant holds none.
+/// the first message young enough to cache, where a participant that holds none begins.
 const HOLDINGS: &str = "
-    WITH holdings AS (
-        SELECT r.id, r.home, r.title, r.created, r.network, p.key AS member,
+    WITH shared AS MATERIALIZED (
+        SELECT r.id, r.home, r.title, r.created, r.network,
             COALESCE((SELECT MAX(seq) FROM messages WHERE room = r.id), 0) AS last_seq,
             (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id) AS people,
-            COALESCE(s.through, 0) AS through, COALESCE(s.participants, 0) AS held,
-            CASE WHEN COALESCE(s.through, 0) = 0
-                THEN (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) END AS start
-        FROM rooms r JOIN room_participants p ON p.room = r.id
-            LEFT JOIN room_pushes s ON s.member = p.key AND s.room = r.id
-        WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+            (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) AS start
+        FROM rooms r WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+            AND EXISTS(SELECT 1 FROM room_participants WHERE room = r.id)
             AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
+    ), holdings AS (
+        SELECT shared.*, p.key AS member,
+            COALESCE(s.through, 0) AS through, COALESCE(s.participants, 0) AS held
+        FROM shared JOIN room_participants p ON p.room = shared.id
+            LEFT JOIN room_pushes s ON s.member = p.key AND s.room = shared.id
     ), owed AS (
         SELECT * FROM holdings
         WHERE people > held OR (last_seq > through AND (through > 0 OR start IS NOT NULL))
@@ -117,6 +122,8 @@ impl RoomStore {
         after_room: &str,
     ) -> Result<Option<ParticipantPush>, String> {
         let now = finite(now)?;
+        // One view of the room throughout, so no message comes without its author.
+        let _view = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
         let row = self
             .conn
             .prepare_cached(&format!(
@@ -182,11 +189,11 @@ impl RoomStore {
             .map_err(|_| UNREADABLE)?;
         for (message, author) in messages.iter_mut().zip(authors) {
             message.author_host = author.unwrap_or_else(|| own.clone());
-            as_person(&mut message.author);
+            as_person(&mut message.author, &room.home);
         }
         let mut status = self.status(&room.id, now)?;
         for line in &mut status {
-            as_person(&mut line.set_by);
+            as_person(&mut line.set_by, &room.home);
         }
         Ok(Some(ParticipantPush {
             batch: Batch {
@@ -239,10 +246,13 @@ impl RoomStore {
     }
 
     /// Applies a home's push to this participant's cache, or answers the positions already held.
-    /// `name_of` gives the name a member goes by on this computer; a key without one stands for itself.
+    /// `own` is this computer's key in the network, and `name_of` gives the name a member goes by on this
+    /// computer; a key without one stands for itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn cache_participant_push(
         &mut self,
         network: &str,
+        own: &str,
         home_name: &str,
         home_key: &str,
         push: &ParticipantPush,
@@ -252,16 +262,21 @@ impl RoomStore {
         let people = Incoming {
             after: push.after,
             keys: &push.keys,
+            own,
             name_of: &name_of,
         };
         self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
     }
 }
 
-/// The person at this computer is `human` only here; everywhere else they are a [`PERSON`].
-fn as_person(author: &mut Author) {
+/// The person at this computer is `human` only here; everywhere else they are a [`PERSON`]. One who
+/// gave no name of their own is stored under this computer's, which never leaves.
+fn as_person(author: &mut Author, home: &str) {
     if author.is_human() {
         author.kind = PERSON.into();
+        if author.name == home {
+            author.name = PERSON.into();
+        }
     }
 }
 

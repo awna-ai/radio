@@ -942,6 +942,7 @@ fn network_app_traffic(internal: bool) {
         );
         // The home's worker dials the participant itself, through the relay.
         let pusher = founder_node.room_pusher();
+        let stranger = pusher.clone();
         let push = radio_link::wire::RoomPush {
             room: "garden".into(),
             title: "Garden".into(),
@@ -956,6 +957,7 @@ fn network_app_traffic(internal: bool) {
                 keys: vec![founder.public().to_string(), member.public().to_string()],
             }),
         };
+        let unsent = push.clone();
         let to = member.public();
         assert_eq!(
             bounded(tokio::task::spawn_blocking(move || pusher.push(to, &push)))
@@ -965,6 +967,16 @@ fn network_app_traffic(internal: bool) {
                 through: 0,
                 participants: Some(2),
             })
+        );
+        let nobody = SecretKey::generate().public();
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(
+                move || stranger.push(nobody, &unsent)
+            ))
+            .await
+            .unwrap(),
+            Err("no such computer"),
+            "a key the network does not hold as accepted is never dialed"
         );
         assert_eq!(
             cache.0.lock().unwrap().take(),

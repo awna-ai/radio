@@ -243,13 +243,14 @@ or drops it with `outbox_decline`.
   the room and its messages of the last thirty days into the new participant's cache, or the room
   alone while it has none. It takes the room only from the room's home, on the link of the room's
   own network, and takes no message whose author is not one of the room's participants. No computer's
-  name is sent: `home` and each `author_host` in the cache are the names this computer's own list of
+  name is sent, and a person who gave no name but the computer's goes as `person`: `home` and each `author_host` in the cache are the names this computer's own list of
   that network gives those computers, or the computer's id where it has none. The person at another
   computer has the kind `person` there, never `human`. A computer that is off gets what it is owed
   when it is back.
 - A `post`, `status_set` or `status_clear` into a cached room of an internal or external network
   waits in the outbox like any other, but is not sent over that network's link yet, so it becomes
-  unreachable after 24 hours.
+  unreachable after 24 hours. On a computer with no personal link, that and the thirty days are
+  checked once an hour, as requests come in.
 
 ## Ops in major 1
 

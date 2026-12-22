@@ -127,6 +127,7 @@ impl RoomCache for NetworkCache {
             .map_err(|_| ROOM_STORE)?
             .cache_participant_push(
                 &self.network,
+                &self.own.0,
                 incoming.from_name,
                 &incoming.from.to_string(),
                 &push,
@@ -137,7 +138,11 @@ impl RoomCache for NetworkCache {
                 through: held.through,
                 participants: Some(held.participants),
             })
-            .map_err(|error| refusal(&error))
+            // Another network's member never learns that a room it may not fill is held here.
+            .map_err(|error| match refusal(&error) {
+                ROOM_HELD => BAD_POST,
+                other => other,
+            })
     }
 }
 

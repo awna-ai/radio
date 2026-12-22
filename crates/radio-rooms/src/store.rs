@@ -245,7 +245,8 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (room, position)
     ) STRICT;
 ",
-    // A message's author key is its writer's membership key in the room's network; none means this home wrote it.
+    // A message's author key is its writer's membership key in the room's network; none means this home wrote
+    // it. A post from before this column, past the two days its record is kept, has none either.
     "
     ALTER TABLE messages ADD COLUMN author_key TEXT
         CHECK (length(author_key) = 64 AND author_key NOT GLOB '*[^0-9a-f]*');

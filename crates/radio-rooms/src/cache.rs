@@ -75,44 +75,35 @@ impl RoomStore {
         now: f64,
     ) -> Result<Positions, String> {
         let now = finite(now)?;
+        // A plain read first, so a member of another network whose push is refused never waits for
+        // the write lock, nor holds it.
+        if people.is_some()
+            && let Standing::Elsewhere(held) =
+                standing(&self.conn, network, home_key, push, people.as_ref())?
+        {
+            return Ok(held);
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        let room: Option<(String, Option<String>, Option<i64>)> = tx.prepare_cached("SELECT rooms.network, room_cache.home_key, room_cache.through FROM rooms LEFT JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
-            .and_then(|mut stmt| stmt.query_map([&push.room], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
-        let held = match room {
-            Some((stored_network, Some(stored_key), Some(through)))
-                if stored_network == network && stored_key == home_key =>
-            {
-                u64::try_from(through).map_err(|_| UNREADABLE)?
-            }
-            Some(_) => return Err(ROOM_HELD.into()),
-            None => {
-                tx.prepare_cached("DELETE FROM outbox WHERE room = ?1")
-                    .and_then(|mut stmt| stmt.execute([&push.room]))
-                    .map_err(|_| UNWRITABLE)?;
-                0
-            }
-        };
-        let mut known = match &people {
-            Some(_) => participants(&tx, &push.room)?,
-            None => Vec::new(),
-        };
-        let participants_held = known.len() as u64;
-        if push.after != held && !(held == 0 && push.from_start)
-            || people
-                .as_ref()
-                .is_some_and(|people| people.after != participants_held)
-        {
-            return Ok(Positions {
-                through: held,
-                participants: participants_held,
-            });
-        }
-        if let Some(people) = &people {
-            people.join(&mut known, home_key, push)?;
-        }
+        let (held, participants_held, known) =
+            match standing(&tx, network, home_key, push, people.as_ref())? {
+                Standing::Elsewhere(held) => return Ok(held),
+                Standing::Next {
+                    new,
+                    through,
+                    participants,
+                    known,
+                } => {
+                    if new {
+                        tx.prepare_cached("DELETE FROM outbox WHERE room = ?1")
+                            .and_then(|mut stmt| stmt.execute([&push.room]))
+                            .map_err(|_| UNWRITABLE)?;
+                    }
+                    (through, participants, known)
+                }
+            };
         let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
         not_ahead(created, now)?;
         let people_only = people
@@ -178,7 +169,7 @@ impl RoomStore {
         }
         tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
             .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network])).map_err(|_| UNWRITABLE)?;
-        for (position, key) in known.iter().enumerate().skip(participants_held as usize) {
+        for (position, key) in known.iter().enumerate().skip(participants_held) {
             insert_participant(&tx, &push.room, key, position as i64)?;
         }
         let through = messages.last().map_or(held, |message| message.seq);
@@ -209,6 +200,72 @@ impl RoomStore {
 #[cfg(test)]
 #[path = "cache_tests.rs"]
 mod tests;
+
+/// Where a push stands against what is held of its room.
+enum Standing {
+    /// It does not follow what is held, which is this; nothing is stored.
+    Elsewhere(Positions),
+    /// It comes next.
+    Next {
+        new: bool,
+        through: u64,
+        participants: usize,
+        /// The room's participants, with the ones this push brings.
+        known: Vec<String>,
+    },
+}
+
+/// Finds where a push stands. The sender of a push with people may be a stranger to every other room
+/// here, so a room it may not fill is refused only where the same push for a new room would be stored.
+fn standing(
+    conn: &Connection,
+    network: &str,
+    home_key: &str,
+    push: &CachedPush,
+    people: Option<&super::participants::Incoming<'_>>,
+) -> Result<Standing, String> {
+    let room: Option<(String, Option<String>, Option<i64>)> = conn.prepare_cached("SELECT rooms.network, room_cache.home_key, room_cache.through FROM rooms LEFT JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
+        .and_then(|mut stmt| stmt.query_map([&push.room], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
+    let new = room.is_none();
+    let (foreign, through) = match room {
+        Some((stored_network, Some(stored_key), Some(through)))
+            if stored_network == network && stored_key == home_key =>
+        {
+            (false, u64::try_from(through).map_err(|_| UNREADABLE)?)
+        }
+        Some(_) => (true, 0),
+        None => (false, 0),
+    };
+    if foreign && people.is_none() {
+        return Err(ROOM_HELD.into());
+    }
+    let mut known = if people.is_some() && !foreign {
+        participants(conn, &push.room)?
+    } else {
+        Vec::new()
+    };
+    let held = known.len();
+    if push.after != through && !(through == 0 && push.from_start)
+        || people.is_some_and(|people| people.after != held as u64)
+    {
+        return Ok(Standing::Elsewhere(Positions {
+            through,
+            participants: held as u64,
+        }));
+    }
+    if let Some(people) = people {
+        people.join(&mut known, home_key, push)?;
+    }
+    if foreign {
+        return Err(ROOM_HELD.into());
+    }
+    Ok(Standing::Next {
+        new,
+        through,
+        participants: held,
+        known,
+    })
+}
 
 fn cached(conn: &Connection, room: &str) -> Result<bool, String> {
     conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM room_cache WHERE room = ?1)")
