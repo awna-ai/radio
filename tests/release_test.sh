@@ -261,7 +261,7 @@ else
     chmod 755 "$dest/$target/release/radio"
     while IFS= read -r variable; do
         case "$variable" in
-            RUSTC|CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*)
+            SDKROOT|RUSTC|CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*)
                 printf '%s\n' "$variable" >> "$STUB_ROOT/calls/cargo-overrides" ;;
         esac
     done < <(compgen -e)
@@ -278,6 +278,53 @@ if [ "${STUB_UNAME:-}" = Linux ]; then
     targets='x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu'
 fi
 printf '%s\n' "${STUB_TARGETS-$targets}" | tr ' ' '\n'
+STUB
+# The tools whose versions the release notes name. STUB_TOOL picks one by name, or all, and STUB_TOOL_MODE breaks it;
+# in every mode but empty its output still holds the right version, and in most of them private text beside it.
+cat > "$tmp/bin/tool-version" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+name=$1 line=$2
+shift 2
+mode=''
+case "${STUB_TOOL:-}" in "$name"|all) mode=$STUB_TOOL_MODE ;; esac
+private="$HOME/src quillwright hollow-mini.local"
+case "$mode" in
+    empty) exit 0 ;;
+    before) line="$private $line" ;;
+    after) line="$line $private" ;;
+    lines) printf 'warning: %s\n' "$private" ;;
+esac
+printf '%s\n' "$line" "$@"
+case "$mode" in
+    lines) printf 'note: %s\n' "$private" ;;
+    fail) exit 1 ;;
+esac
+STUB
+cat > "$tmp/bin/sw_vers" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = -productVersion ] || exit 1
+exec tool-version sw_vers 27.1.4
+STUB
+cat > "$tmp/bin/xcodebuild" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = -version ] || exit 1
+exec tool-version xcodebuild 'Xcode 27.2' 'Build version 27B55'
+STUB
+# ld prints its version on stderr. The SDK is the one rustc links with, which xcrun names only when asked for macosx.
+cat > "$tmp/bin/xcrun" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    '--sdk macosx --show-sdk-version') exec tool-version sdk 27.3 ;;
+    '--sdk macosx ld -v') exec tool-version ld '@(#)PROGRAM:ld PROJECT:ld-27106.1' 'BUILD 20:06:39 Nov 10 2026' >&2 ;;
+esac
+exit 1
+STUB
+cat > "$tmp/bin/rustc" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = -V ] || exit 1
+git rev-parse HEAD >> "$STUB_ROOT/calls/rustc-head"
+exec tool-version rustc 'rustc 1.99.0 (0123456ab 2026-09-28)'
 STUB
 cat > "$tmp/bin/lipo" <<'STUB'
 #!/usr/bin/env bash
@@ -556,7 +603,7 @@ command_not_found_handle() {
 new_case() {
     case_number=$1
     cases=$((cases + 1))
-    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT STUB_PACK
+    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT STUB_PACK STUB_TOOL STUB_TOOL_MODE SDKROOT
     repo="$tmp/case-$case_number"
     mkdir -p "$repo/scripts"
     rm -rf "$tmp/calls" "$tmp/server"
@@ -742,6 +789,17 @@ EOF
     cmp -s "$tmp/wanted" "$tmp/notices" || fail 'notices differ'
 }
 
+# The release notes hold the tools' line once, whole, and none of the private text the stand-ins print.
+check_tools_line() {
+    local line='Built with macOS 27.1.4, Xcode 27.2, linker ld-27106.1, macOS SDK 27.3 and rustc 1.99.0 (0123456ab 2026-09-28).'
+    local private
+    [ "$(grep -F -x -c -- "$line" "$tmp/notes.md")" -eq 1 ] || fail 'tools line differs'
+    [ "$(grep -c 'Built with' "$tmp/notes.md")" -eq 1 ] || fail 'tools line count differs'
+    for private in "$HOME" quillwright hollow-mini; do
+        if grep -F -q -- "$private" "$tmp/notes.md"; then fail 'notes hold private text'; fi
+    done
+}
+
 macos_cases() {
 new_case 1
 refused 2 usage:
@@ -772,7 +830,7 @@ refused 1 'release: no term list' v0.1.0
 new_case 6
 export RUSTFLAGS=--bogus
 export CARGO_HOME="$tmp/cargo-home" RUSTUP_HOME="$tmp/rustup-home"
-export RUSTC=bogus CARGO_BUILD_JOBS=1 CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=bogus CARGO_PROFILE_RELEASE_LTO=true
+export SDKROOT=/bogus RUSTC=bogus CARGO_BUILD_JOBS=1 CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=bogus CARGO_PROFILE_RELEASE_LTO=true
 expect 0 'release: to publish it, run: bash scripts/release.sh v0.1.0 --publish' v0.1.0
 printf '%s\n' radio-v0.1.0-macos-arm64.tar.gz radio-v0.1.0-macos-x86_64.tar.gz SHA256SUMS | sort > "$tmp/expected"
 if [ -d "$out" ]; then
@@ -1024,6 +1082,36 @@ if [ -f "$tmp/calls/gh" ]; then
 else
     fail 'publish calls absent'
 fi
+
+check_tools_line
+if [ -f "$tmp/calls/rustc-head" ]; then
+    [ "$(cat "$tmp/calls/rustc-head")" = "$(git -C "$repo" rev-parse 'v0.1.0^{commit}')" ] || fail 'rustc version is not from tag'
+else
+    fail 'rustc version not read'
+fi
+
+new_case tools-lines
+origin tag
+export STUB_TOOL=all STUB_TOOL_MODE=lines
+expect 0 'release: published v0.1.0' v0.1.0 --publish
+check_tools_line
+
+for tool in sw_vers:macOS xcodebuild:Xcode ld:linker sdk:SDK rustc:Rust; do
+    for mode in fail empty before after; do
+        new_case "tools-${tool%%:*}-$mode"
+        origin tag
+        export STUB_TOOL=${tool%%:*} STUB_TOOL_MODE=$mode
+        refused 1 "release: could not read the ${tool#*:} version" v0.1.0 --publish
+        if printf '%s\n' "$output" | grep -F -q -e quillwright -e hollow-mini; then fail 'output holds private text'; fi
+        no_build
+        no_create
+    done
+done
+
+# Only the notes need the versions, so a build that isn't published asks for none.
+new_case tools-local
+export STUB_TOOL=all STUB_TOOL_MODE=fail
+expect 0 'release: built v0.1.0' v0.1.0
 
 new_case 14
 origin tag
