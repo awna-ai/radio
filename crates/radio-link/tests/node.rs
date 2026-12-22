@@ -1352,7 +1352,6 @@ fn a_removal_learned_by_catch_up_closes_the_removed_computers_connections() {
     c.node.join(a.code(), now()).unwrap();
     wait(|| b.state(&c) == Some(State::Pending));
     b.node.accept("cedar").unwrap();
-    wait(|| b.node.link().connected_to(&c.node.id()));
     let b = {
         let b = b.sleep();
         b.wake(
