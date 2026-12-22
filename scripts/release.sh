@@ -18,6 +18,7 @@ if [ "$#" -eq 2 ]; then
 fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 unset GIT_ALTERNATE_OBJECT_DIRECTORIES GH_REPO GH_HOST RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+unset GZIP TAR_OPTIONS TAR_WRITER_OPTIONS
 while IFS= read -r variable; do
     case "$variable" in CARGO_PROFILE_*|CARGO_BUILD_*|CARGO_TARGET_*) unset "$variable" ;; esac
 done < <(compgen -e)
@@ -31,20 +32,23 @@ case "$os" in
     Darwin)
         targets=(aarch64-apple-darwin x86_64-apple-darwin)
         arches=(arm64 x86_64)
-        tools=(cargo rustup lipo strip codesign shasum tar otool perl)
+        tools=(cargo rustup lipo strip codesign shasum tar gzip otool perl)
         prefix=macos
         ;;
     Linux)
         [ "$publish" -eq 0 ] || fail '--publish runs on macOS; on Linux, build without it and keep the archives'
         targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu)
         arches=(x86_64 arm64)
-        tools=(cargo rustup x86_64-linux-gnu-strip aarch64-linux-gnu-strip shasum tar perl)
+        tools=(cargo rustup x86_64-linux-gnu-strip aarch64-linux-gnu-strip shasum tar gzip perl)
         prefix=linux
         ;;
     *) fail 'releases are built on macOS or Linux' ;;
 esac
 commit=$(git -C "$root" rev-parse --verify -q "refs/tags/$tag^{commit}") || fail "no tag $tag"
 bash "$root/scripts/release-check.sh" --remote origin "$commit" || exit 1
+# Every archive entry carries this time, so one build packs to the same bytes whenever it is packed.
+packed_at=$(git -C "$root" show -s --no-show-signature --format=%ct "$commit" 2> /dev/null) || fail "could not read the time of $tag"
+[[ "$packed_at" =~ ^[0-9]+$ ]] || fail "could not read the time of $tag"
 terms=${RADIO_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/radio-dev/terms.txt}
 [ -f "$terms" ] && [ -r "$terms" ] || fail "no term list at $terms"
 
@@ -627,12 +631,17 @@ for i in 0 1; do
     chmod 644 "$work/stage/$folder/LICENSE"
     cp "$work/THIRD-PARTY-NOTICES" "$work/stage/$folder/THIRD-PARTY-NOTICES"
     chmod 644 "$work/stage/$folder/THIRD-PARTY-NOTICES"
+    entries=("$folder" "$folder/LICENSE" "$folder/THIRD-PARTY-NOTICES" "$folder/radio")
+    (cd "$work/stage" && perl -e 'my $time = shift; utime($time, $time, @ARGV) == @ARGV or die' "$packed_at" "${entries[@]}") 2> /dev/null ||
+        fail "could not set the times of the $target files"
     if [ "$os" = Darwin ]; then
         tar_flags=(--uid 0 --gid 0 --uname root --gname wheel --no-mac-metadata --no-xattrs)
     else
         tar_flags=(--owner=0 --group=0 --numeric-owner --no-xattrs --no-acls)
     fi
-    COPYFILE_DISABLE=1 tar "${tar_flags[@]}" -czf "$work/dist/$folder.tar.gz" -C "$work/stage" "$folder" > /dev/null 2>&1 || fail "could not pack the $target binary"
+    # Named entries in a fixed order, a format with no room for other times, and a gzip header with no name or time.
+    COPYFILE_DISABLE=1 tar "${tar_flags[@]}" --format=ustar --no-recursion -cf - -C "$work/stage" "${entries[@]}" 2> /dev/null |
+        gzip -n -9 > "$work/dist/$folder.tar.gz" 2> /dev/null || fail "could not pack the $target binary"
 done
 cd "$work/dist"
 shasum -a 256 "radio-$tag-$prefix-${arches[0]}.tar.gz" "radio-$tag-$prefix-${arches[1]}.tar.gz" > SHA256SUMS 2> /dev/null || fail 'could not checksum the archives'

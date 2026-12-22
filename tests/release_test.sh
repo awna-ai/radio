@@ -639,12 +639,15 @@ check_packing() {
     [ "$(perl -e 'open my $in, "<:raw", $ARGV[0] or die; read $in, my $head, 8; print unpack "H*", $head' "$archive")" = 1f8b080000000000 ] ||
         fail 'gzip header holds a name or a time'
     gzip -dc "$archive" | perl -e '
+        use strict;
+        use warnings;
         binmode STDIN;
-        while ((read(STDIN, my $head, 512) // 0) == 512 && $head =~ /[^\0]/) {
+        my ($head, $body);
+        while ((read(STDIN, $head, 512) // 0) == 512 && $head =~ /[^\0]/) {
             my ($name, $size, $time, $type, $magic) = unpack "Z100 x24 Z12 Z12 x8 a1 x100 a8", $head;
             print join(" ", $name, oct $time =~ s/ //gr, $type, $magic eq "ustar\x{0}00" ? "ustar" : "other"), "\n";
             my $blocks = int((oct($size =~ s/ //gr) + 511) / 512);
-            read(STDIN, my $body, $blocks * 512) if $blocks;
+            read(STDIN, $body, $blocks * 512) if $blocks;
         }
     ' > "$tmp/actual"
     printf '%s\n' "$folder/ $time 5 ustar" "$folder/LICENSE $time 0 ustar" \
