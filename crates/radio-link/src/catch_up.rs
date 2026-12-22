@@ -208,7 +208,8 @@ pub fn valid_wanted(wanted: &[Wanted]) -> bool {
 
 impl Reply {
     /// Leaves out every record `wanted` did not ask for and every repeat, so a peer can't add its
-    /// own choice. At most two membership records and a computer record are left for each key.
+    /// own choice, except the removal of a computer whose introduction was asked for. At most two
+    /// membership records and a computer record are left for each key.
     pub fn only(mut self, wanted: &[Wanted]) -> Self {
         let mut introductions = HashSet::new();
         let mut removals = HashSet::new();
