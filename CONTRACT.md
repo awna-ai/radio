@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 41
+Protocol minor: 42
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -581,3 +581,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 40 adds `room_invite` and a room's participants (§ *Rooms*): a room of an internal or external network takes posts over that network's link only from its participants. The network link takes those posts with no new link minor; a home before minor 40 resets them, as before. In `radio-client`, `Request::RoomInvite` is new and `Response` gains `participants`, an `Option`, so a Rust app that builds a `Response` by hand adds `None`.
 - Link minor 14 needs no new socket minor: a member of a network asks the founder, then each admitter, for a newer network record when its network link starts and about every ten minutes after, and stores one only through the same check as a pushed record. An older computer resets the request, and the member asks the next one.
 - Minor 41 makes `outbox_approve` and `outbox_decline` wait for the person's own confirmation: each answers `confirming: true` and changes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert leave the write held (*Posts held for review*). New refusals: `this computer cannot show Radio's confirmation`, `that held post already waits for confirmation` and `too many steps wait for confirmation`. In `radio-client`, `Response` gains `confirming: Option<bool>`.
+- Minor 42 adds optional `after` and `limit` to `computer_records`, so an app reads a network of any size in pages. A request with neither answers as before, and `too many records for one answer; ask for them in pages` once the records are past 8 MiB, which was an answer the client could not read. In `radio-client`, `Request::ComputerRecords` gains `after` and `limit`, so a Rust app that builds it adds `None` for each.

@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 41;
+pub const PROTOCOL_MINOR: u32 = 42;
 
-/// The ops major 1, minor 41 serves, in this order.
+/// The ops major 1, minor 42 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -256,10 +256,10 @@ pub enum Request {
     /// many for one answer.
     ComputerRecords {
         app: String,
-        /// Returns only records whose computer ids are strictly greater.
+        /// Returns only records whose computer ids are strictly greater (protocol minor 42).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
-        /// The record count, from 1 to 256; defaults to 256 with `after`.
+        /// The record count, from 1 to 256 (protocol minor 42); defaults to 256 with `after`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
@@ -1201,12 +1201,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1239,7 +1239,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1248,13 +1248,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(&OPS[67..], &["room_invite"]);
     }
 
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1387,7 +1387,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1415,7 +1415,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 41);
+        assert_eq!(PROTOCOL_MINOR, 42);
         assert_eq!(
             &OPS[20..23],
             &[
