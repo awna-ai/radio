@@ -16,6 +16,8 @@ pub(crate) struct Ask {
 }
 
 /// How the person answered.
+// Only the macOS alert gives every answer; elsewhere Radio shows no alert (`system`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     Confirmed,
@@ -40,6 +42,8 @@ impl Answer {
 pub(crate) type Confirm = dyn Fn(&Ask) -> Answer + Send + Sync;
 
 /// The alert's timeout.
+// Only the macOS alert reads it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const ALERT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// This computer's backend, or None where Radio cannot show an alert.
