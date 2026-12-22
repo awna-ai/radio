@@ -1141,6 +1141,9 @@ async fn serve_stream(
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
                 }
+                if !wire::hex64(&network) {
+                    return Err(UNANSWERED);
+                }
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }

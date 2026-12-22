@@ -888,10 +888,11 @@ async fn drive(
     } else {
         let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
         joins.spawn(async move {
-            loop {
-                catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()).await;
-                tokio::time::sleep(catch_up).await;
-            }
+            catch_up_loop(
+                || catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()),
+                catch_up_pause(catch_up),
+            )
+            .await;
         });
     }
     let stopped = loop {
@@ -1017,26 +1018,58 @@ async fn catch_up_round(
     }) else {
         return;
     };
+    let body = &record.body;
+    ask_in_order(
+        order,
+        |key, addrs| async move {
+            // A pooled connection would occupy an answerer's inbound slot between rounds.
+            let peer = link.dial(key, &addrs).await?;
+            let answer = peer.ask_network_version(&body.id, body.version).await;
+            peer.connection().close(crate::link::IDLE.into(), &[]);
+            answer
+        },
+        |newer| {
+            let stored = store_network_record(link, db, newer);
+            if stored && let Some(hook) = on_record {
+                hook();
+            }
+            stored
+        },
+    )
+    .await;
+}
+
+async fn ask_in_order<A, F>(
+    order: Vec<crate::fleet_db::Recipient>,
+    mut ask: A,
+    mut store: impl FnMut(&crate::fleet::FleetRecord) -> bool,
+) where
+    A: FnMut(EndpointId, Vec<SocketAddr>) -> F,
+    F: Future<Output = Result<Option<crate::fleet::FleetRecord>, &'static str>>,
+{
     for (key, addrs) in order {
-        let answer = async {
-            link.peer(key, &addrs)
-                .await?
-                .ask_network_version(&record.body.id, record.body.version)
-                .await
-        }
-        .await;
-        match answer {
-            Ok(Some(newer)) => {
-                if store_network_record(link, db, &newer)
-                    && let Some(hook) = on_record
-                {
-                    hook();
+        match ask(key, addrs).await {
+            // An answer this computer cannot store is no answer: ask the next one.
+            Ok(Some(record)) => {
+                if store(&record) {
+                    return;
                 }
-                return;
             }
             Ok(None) => return,
             Err(_) => {}
         }
+    }
+}
+
+fn catch_up_pause(window: Duration) -> Duration {
+    let window = window.max(Duration::from_secs(1));
+    window + window / 20
+}
+
+async fn catch_up_loop<F: Future<Output = ()>>(mut round: impl FnMut() -> F, pause: Duration) {
+    loop {
+        round().await;
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -1225,6 +1258,96 @@ mod tests {
         let (sender, receiver) = sync_channel::<()>(1);
         drop(sender);
         assert_eq!(wait(receiver, WAIT, STILL_TELLING), Err("the link stopped"));
+    }
+
+    async fn check_round(
+        answers: impl IntoIterator<Item = Result<Option<crate::fleet::FleetRecord>, &'static str>>,
+        stores: &[bool],
+        expected: usize,
+    ) {
+        let keys: [EndpointId; 3] = std::array::from_fn(|_| SecretKey::generate().public());
+        let mut asked = Vec::new();
+        let mut answers = answers.into_iter();
+        let mut stores = stores.iter();
+        ask_in_order(
+            keys.map(|key| (key, vec![])).into(),
+            |key, _| {
+                asked.push(key);
+                std::future::ready(answers.next().unwrap_or(Err("no answer")))
+            },
+            |_| *stores.next().unwrap(),
+        )
+        .await;
+        assert_eq!(asked, &keys[..expected]);
+        assert_eq!(stores.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn catch_up_skips_an_error() {
+        check_round([Err("unreachable"), Ok(None)], &[], 2).await;
+    }
+
+    #[tokio::test]
+    async fn catch_up_stops_when_current() {
+        check_round([Ok(None)], &[], 1).await;
+    }
+
+    #[tokio::test]
+    async fn catch_up_stops_after_storing() {
+        let (record, _) = crate::fleet::found(&SecretKey::generate(), "garden").unwrap();
+        check_round([Ok(Some(record))], &[true], 1).await;
+    }
+
+    #[tokio::test]
+    async fn catch_up_skips_a_refused_record() {
+        let (record, _) = crate::fleet::found(&SecretKey::generate(), "garden").unwrap();
+        check_round(
+            [Ok(Some(record.clone())), Ok(Some(record))],
+            &[false, true],
+            2,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn catch_up_tries_every_key_on_errors() {
+        check_round([Err("unreachable"), Err("busy"), Err("reset")], &[], 3).await;
+    }
+
+    #[test]
+    fn catch_up_pause_leaves_room_after_the_window() {
+        assert_eq!(
+            catch_up_pause(Duration::from_secs(600)),
+            Duration::from_secs(630)
+        );
+        assert_eq!(
+            catch_up_pause(Duration::from_secs(2)),
+            Duration::from_millis(2100)
+        );
+        assert_eq!(catch_up_pause(Duration::ZERO), Duration::from_millis(1050));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_asks_before_sleeping() {
+        let count = Arc::new(AtomicU64::new(0));
+        let calls = count.clone();
+        let task = tokio::spawn(catch_up_loop(
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+            Duration::from_secs(600),
+        ));
+        for (seconds, expected) in [(0, 1), (599, 1), (2, 2)] {
+            if seconds > 0 {
+                tokio::time::advance(Duration::from_secs(seconds)).await;
+            }
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(count.load(Ordering::SeqCst), expected);
+        }
+        task.abort();
     }
 
     #[test]

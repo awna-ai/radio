@@ -1631,7 +1631,16 @@ fn found_with_member(
 }
 
 #[test]
+fn catch_up_resets_a_bad_id_without_spending_the_window() {
+    network_version_window(true);
+}
+
+#[test]
 fn a_network_version_ask_is_answered_once_per_window_with_a_newer_record_or_ok() {
+    network_version_window(false);
+}
+
+fn network_version_window(malformed: bool) {
     use std::time::Duration;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1700,6 +1709,12 @@ fn a_network_version_ask_is_answered_once_per_window_with_a_newer_record_or_ok()
         let peer = bounded(member_link.peer(founder.public(), &[]))
             .await
             .unwrap();
+        if malformed {
+            assert_eq!(
+                bounded(peer.ask_network_version("not-hex", 1)).await,
+                Err("the computer did not answer")
+            );
+        }
         assert_eq!(
             bounded(peer.ask_network_version(&network, original.body.version)).await,
             Ok(Some(newer.clone()))
