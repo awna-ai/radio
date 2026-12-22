@@ -29,6 +29,14 @@ pub enum Membership {
     Removed { signer: String, counter: u64 },
 }
 
+impl Membership {
+    pub fn signer(&self) -> &str {
+        match self {
+            Self::Introduced { signer, .. } | Self::Removed { signer, .. } => signer,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -187,12 +195,10 @@ pub fn valid_page(entries: &[Entry], buckets: &[u8], after: Option<&str>) -> boo
             wire::hex64(&entry.key)
                 && in_buckets(&entry.key, buckets)
                 && after.is_none_or(|after| entry.key.as_str() > after)
-                && match &entry.membership {
-                    None => true,
-                    Some(
-                        Membership::Introduced { signer, .. } | Membership::Removed { signer, .. },
-                    ) => wire::hex64(signer),
-                }
+                && entry
+                    .membership
+                    .as_ref()
+                    .is_none_or(|membership| wire::hex64(membership.signer()))
         })
 }
 
@@ -202,7 +208,7 @@ pub fn valid_wanted(wanted: &[Wanted]) -> bool {
 
 impl Reply {
     /// Leaves out every record `wanted` did not ask for and every repeat, so a peer can't add its
-    /// own choice, or more records than were asked for.
+    /// own choice. At most two membership records and a computer record are left for each key.
     pub fn only(mut self, wanted: &[Wanted]) -> Self {
         let mut introductions = HashSet::new();
         let mut removals = HashSet::new();
@@ -212,7 +218,8 @@ impl Reply {
             if one.introduction {
                 introductions.insert(key);
             }
-            if one.removal {
+            // The peer may have removed the computer since it listed the introduction.
+            if one.introduction || one.removal {
                 removals.insert(key);
             }
             if one.record {

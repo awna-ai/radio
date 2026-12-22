@@ -18,7 +18,8 @@ use std::{
 use tokio::time::Instant;
 
 /// The most pages of a peer's list, and the most keys, one round reads. A bigger difference is
-/// worked through over several rounds, each from another bucket on.
+/// worked through over several rounds, each from another bucket on; one bucket past it is read only
+/// that far.
 const PAGES: usize = 8;
 const ENTRIES_ROUND: u64 = (PAGES * ENTRIES_PAGE) as u64;
 /// The most requests for records in one round.
@@ -30,7 +31,7 @@ const ROUND_MAX: Duration = Duration::from_secs(120);
 const BUSY: &str = "the fleet store is busy";
 
 /// About how many records are applied before the link's other work gets a turn.
-const AT_ONCE: usize = 64;
+const AT_ONCE: usize = 16;
 
 /// Which computers sent a digest lately, and how many requests each may still make on it.
 #[derive(Default)]
@@ -144,17 +145,24 @@ pub(crate) fn answer(
 pub(crate) async fn run(link: &Link, db: &Mutex<FleetDb>) {
     loop {
         tokio::time::sleep(pause(link.limits().topic_catch_up, random())).await;
-        // A neighbour that is gone, busy or too old to answer only skips this round.
-        if let Ok(Ok(())) = tokio::time::timeout(ROUND_MAX, round(link, db)).await {
-            link.catch_up_round_done();
-        }
+        let Ok((id, addrs)) = neighbour(link, db, random()) else {
+            continue;
+        };
+        // A neighbour that is gone, busy or too old to answer only skips this round. Dropping the
+        // connection closes it when the time is up.
+        let _ = tokio::time::timeout(ROUND_MAX, round(link, db, id, &addrs)).await;
+        link.catch_up_round_done();
     }
 }
 
-async fn round(link: &Link, db: &Mutex<FleetDb>) -> Result<(), &'static str> {
-    let (id, addrs) = neighbour(link, db, random())?;
+async fn round(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    id: EndpointId,
+    addrs: &[SocketAddr],
+) -> Result<(), &'static str> {
     // A pooled connection would hold one of the neighbour's inbound places between rounds.
-    let peer = link.dial(id, &addrs).await?;
+    let peer = link.dial(id, addrs).await?;
     let result = exchange(link, db, &peer).await;
     peer.connection().close(IDLE.into(), &[]);
     result
@@ -231,7 +239,14 @@ async fn exchange(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &
         }
         if wanted.len() < catch_up::RECORDS_MAX {
             let keys: HashSet<&str> = wanted.iter().map(|wanted| wanted.key.as_str()).collect();
-            theirs.retain(|entry| keys.contains(entry.key.as_str()));
+            // A change signed by a computer let in just now can be asked for only after it.
+            theirs.retain(|entry| {
+                keys.contains(entry.key.as_str())
+                    || entry
+                        .membership
+                        .as_ref()
+                        .is_some_and(|membership| keys.contains(membership.signer()))
+            });
         }
         asked = wanted;
     }

@@ -1239,7 +1239,8 @@ fn a_computer_that_slept_through_a_thousand_changes_catches_up_within_two_rounds
         Arc::new(radio_link::handler::NoHandlers),
         catching_up(),
     );
-    within(Duration::from_secs(60), "never caught up", || {
+    // The records are committed one by one, so a busy disk decides how long a round takes.
+    within(Duration::from_secs(240), "never caught up", || {
         b.node.link().catch_up_rounds() >= 2
     });
     assert_eq!(digest(&a), digest(&b));
@@ -1259,6 +1260,49 @@ fn a_computer_that_slept_through_a_thousand_changes_catches_up_within_two_rounds
     for key in stay.iter().step_by(2) {
         assert_eq!(db.computer_record(key).unwrap().unwrap().body.version, 7);
     }
+}
+
+#[test]
+fn a_removal_signed_by_a_computer_let_in_meanwhile_is_learned_in_the_same_round() {
+    use radio_link::membership::{self, RecordBody};
+    let (a, b) = joined_with(catching_up());
+    let b = b.sleep();
+    let inviter = &inviters(&[&a.db, &b.db], &[&a.dir, &b.dir], 1)[0];
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap().body.id;
+    let [member, gone] = [(); 2].map(|()| SecretKey::generate());
+    let removal = membership::sign(
+        RecordBody::Removal {
+            fleet: fleet.clone(),
+            signer: member.public().to_string(),
+            counter: 2,
+            subject: gone.public().to_string(),
+        },
+        &member,
+    );
+    for record in [
+        introduction(&fleet, inviter, 1, &member, "cedar"),
+        introduction(&fleet, &member, 1, &gone, "aspen"),
+        removal,
+    ] {
+        a.db.lock()
+            .unwrap()
+            .apply(&a.node.id(), "garden", &record, now())
+            .unwrap();
+    }
+    let b = b.wake(
+        "birch",
+        Arc::new(radio_link::handler::NoHandlers),
+        catching_up(),
+    );
+    within(Duration::from_secs(30), "never caught up", || {
+        b.node.link().catch_up_rounds() >= 1
+    });
+    let db = b.db.lock().unwrap();
+    assert!(db.computer(&member.public().to_string()).is_ok());
+    assert_eq!(
+        db.computer(&gone.public().to_string()).unwrap_err(),
+        "the computer was removed"
+    );
 }
 
 #[test]

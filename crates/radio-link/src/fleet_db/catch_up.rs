@@ -377,14 +377,25 @@ impl FleetDb {
         let mut sent = HashSet::new();
         // What each key's records take together: count, then bytes.
         let mut sizes: HashMap<String, (usize, usize)> = HashMap::new();
-        for row in kept_rows(&self.conn)? {
-            let wanted = by_key.get(row.subject.as_str()).is_some_and(|wanted| {
-                if row.introduction {
-                    wanted.introduction
-                } else {
-                    wanted.removal
-                }
-            });
+        let rows = kept_rows(&self.conn)?;
+        let removals: HashSet<&str> = rows
+            .iter()
+            .filter(|row| !row.introduction)
+            .map(|row| row.subject.as_str())
+            .collect();
+        for row in &rows {
+            let Some(wanted) = by_key.get(row.subject.as_str()) else {
+                continue;
+            };
+            // The peer may have read the list before the removal was applied here, so a removed
+            // computer's introduction goes with its removal, asked for or not, or stays here.
+            let wanted = if row.introduction {
+                wanted.introduction
+                    && (removals.contains(row.subject.as_str())
+                        || !tombstoned(&self.conn, &row.subject)?)
+            } else {
+                wanted.removal || wanted.introduction
+            };
             if !wanted || !sent.insert((row.subject.clone(), row.introduction)) {
                 continue;
             }
@@ -399,17 +410,17 @@ impl FleetDb {
             let size = sizes.entry(row.subject.clone()).or_default();
             size.0 += 1;
             size.1 += text.len();
-            asked.push((row.subject, text));
+            asked.push((row.subject.as_str(), text));
         }
         let mut remaining = bytes;
         let mut reply = Reply::default();
-        // Both of a key's records go or neither does: an introduction without the removal asked
-        // for beside it would let the removed computer in until the next round.
+        // Both of a key's records go or neither does: an introduction without its removal would let
+        // the removed computer in until the next round.
         let mut taken = HashSet::new();
         let (mut count, mut full) = (0, false);
         for (key, text) in &asked {
             if !taken.contains(key) {
-                let (more, size) = sizes[key];
+                let (more, size) = sizes[*key];
                 full = full || size > remaining || count + more > records;
                 if full {
                     continue;

@@ -588,7 +588,7 @@ impl Link {
         self.catch_up.rounds.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The comparisons with a topic neighbour that ran to their end.
+    /// The rounds with a topic neighbour that are over, whether or not it answered.
     #[doc(hidden)]
     pub fn catch_up_rounds(&self) -> u64 {
         self.catch_up.rounds.load(Ordering::Relaxed)

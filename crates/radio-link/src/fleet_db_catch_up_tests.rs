@@ -996,6 +996,32 @@ fn a_reply_never_splits_an_introduction_from_the_removal_asked_with_it() {
 }
 
 #[test]
+fn a_removed_computers_introduction_goes_only_with_its_removal() {
+    let mut a = founder();
+    let (mut b, _) = joined(&mut a, "orchard", 9.0);
+    let gone = iroh::SecretKey::generate();
+    admit_new(&mut a.db, &a.node, &gone, "meadow", 10.0);
+    let mut wanted = b.wanted(&a, 11.0);
+    wanted.retain(|one| one.key == gone.public().to_string());
+    assert!(wanted[0].introduction && !wanted[0].removal);
+    // Removed between the list and the request for the records.
+    a.db.remove(&a.node, "meadow", 12.0).unwrap();
+    let reply = a.db.catch_up_reply(&a.key(), &wanted).unwrap();
+    assert_eq!(reply.membership.len(), 2);
+    b.take(&reply.only(&wanted), 13.0);
+    assert_eq!(
+        b.db.computer(&gone.public().to_string()).unwrap_err(),
+        "the computer was removed"
+    );
+    // A removal whose signed form was never kept here can't go with it.
+    a.db.conn
+        .execute("DELETE FROM membership_records WHERE kind = 'removal'", [])
+        .unwrap();
+    let reply = a.db.catch_up_reply(&a.key(), &wanted).unwrap();
+    assert!(reply.membership.is_empty());
+}
+
+#[test]
 fn a_full_reply_sends_both_records_of_a_removed_computer_or_neither() {
     let mut a = founder();
     let gone = [(); 3].map(|()| iroh::SecretKey::generate());

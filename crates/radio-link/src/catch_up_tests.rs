@@ -292,7 +292,11 @@ fn a_reply_keeps_only_what_was_asked_for() {
             record,
         )])
     };
-    assert_eq!(only([true, false, false]).membership, [introduction(&a)]);
+    // The peer may have learned of the removal after it listed the introduction.
+    assert_eq!(
+        only([true, false, false]).membership,
+        [introduction(&a), removal(&a)]
+    );
     assert_eq!(only([false, true, false]).membership, [removal(&a)]);
     assert_eq!(
         only([false, false, true]),
