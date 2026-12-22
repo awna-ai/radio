@@ -58,7 +58,10 @@ pub fn frame(data: &[u8]) -> u32 {
                 // wire::hex64 is crate-private, so count any decoded network id.
                 Request::NetworkVersion { .. } => true,
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
-                Request::RoomPush { push } => radio_link::wire::valid_room_push(&push),
+                Request::RoomPush { push } => {
+                    radio_link::wire::valid_room_push(&push)
+                        || radio_link::wire::valid_network_push(&push)
+                }
                 Request::Room { post } => radio_link::wire::valid_room_post(&post),
                 Request::RoomStatus { edit } => radio_link::wire::valid_room_status_edit(&edit),
                 Request::Hello { .. } | Request::App { .. } | Request::Heartbeat {} => true,

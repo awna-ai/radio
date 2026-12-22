@@ -59,6 +59,21 @@ impl RoomStore {
         push: &CachedPush,
         now: f64,
     ) -> Result<u64, String> {
+        self.apply_push(network, home_name, home_key, push, None, now)
+            .map(|held| held.through)
+    }
+
+    /// Applies one push whole or not at all. With `people`, the room's participants come with it, each
+    /// message's `author_host` is its author's key, and a push may carry people and no message.
+    pub(super) fn apply_push(
+        &mut self,
+        network: &str,
+        home_name: &str,
+        home_key: &str,
+        push: &CachedPush,
+        people: Option<super::participants::Incoming<'_>>,
+        now: f64,
+    ) -> Result<Positions, String> {
         let now = finite(now)?;
         let tx = self
             .conn
@@ -80,12 +95,30 @@ impl RoomStore {
                 0
             }
         };
-        if push.after != held && !(held == 0 && push.from_start) {
-            return Ok(held);
+        let mut known = match &people {
+            Some(_) => participants(&tx, &push.room)?,
+            None => Vec::new(),
+        };
+        let participants_held = known.len() as u64;
+        if push.after != held && !(held == 0 && push.from_start)
+            || people
+                .as_ref()
+                .is_some_and(|people| people.after != participants_held)
+        {
+            return Ok(Positions {
+                through: held,
+                participants: participants_held,
+            });
+        }
+        if let Some(people) = &people {
+            people.join(&mut known, home_key, push)?;
         }
         let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
         not_ahead(created, now)?;
-        if push.messages.is_empty() || push.messages.len() > 32 {
+        let people_only = people
+            .as_ref()
+            .is_some_and(|people| !people.keys.is_empty());
+        if push.messages.is_empty() && !people_only || push.messages.len() > 32 {
             return Err(MESSAGE_INVALID.into());
         }
         let mut expected = push.after;
@@ -98,12 +131,14 @@ impl RoomStore {
             if message.seq != expected {
                 return Err(MESSAGE_INVALID.into());
             }
-            let (author_host, author, body, sent_at) = clean_message(
-                &message.author_host,
-                &message.author,
-                &message.body,
-                message.sent_at,
-            )?;
+            let shown = match &people {
+                Some(_) if message.author_host == home_key => home_name.to_owned(),
+                Some(people) => (people.name_of)(&message.author_host)
+                    .unwrap_or_else(|| message.author_host.clone()),
+                None => message.author_host.clone(),
+            };
+            let (author_host, author, body, sent_at) =
+                clean_message(&shown, &message.author, &message.body, message.sent_at)?;
             not_ahead(sent_at, now)?;
             let delivered_at = message.delivered_at.map(finite).transpose()?;
             if let Some(delivered_at) = delivered_at {
@@ -143,13 +178,14 @@ impl RoomStore {
         }
         tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
             .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network])).map_err(|_| UNWRITABLE)?;
-        let through = push
-            .messages
-            .last()
-            .map_or(push.after, |message| message.seq);
-        for message in &messages {
-            tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")
-                .and_then(|mut stmt| stmt.execute(params![push.room, message.seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at])).map_err(|_| UNWRITABLE)?;
+        for (position, key) in known.iter().enumerate().skip(participants_held as usize) {
+            insert_participant(&tx, &push.room, key, position as i64)?;
+        }
+        let through = messages.last().map_or(held, |message| message.seq);
+        for (message, pushed) in messages.iter().zip(&push.messages) {
+            let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
+            tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at, author_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")
+                .and_then(|mut stmt| stmt.execute(params![push.room, message.seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at, author_key])).map_err(|_| UNWRITABLE)?;
         }
         tx.prepare_cached("DELETE FROM room_status WHERE room = ?1")
             .and_then(|mut stmt| stmt.execute([&push.room]))
@@ -163,7 +199,10 @@ impl RoomStore {
         super::outbox::remove_cached(&tx)?;
         prune(&tx, now)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
-        Ok(through)
+        Ok(Positions {
+            through,
+            participants: known.len() as u64,
+        })
     }
 }
 

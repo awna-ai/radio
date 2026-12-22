@@ -130,6 +130,8 @@ pub(super) struct NetworkHome {
     network: String,
     /// This computer's key in the network: a room's first participant.
     opener: String,
+    /// Wakes the worker that pushes this network's rooms to their participants.
+    wake: SyncSender<()>,
 }
 
 impl NetworkHome {
@@ -138,14 +140,14 @@ impl NetworkHome {
         host: String,
         network: String,
         opener: String,
-    ) -> Result<Self, &'static str> {
+        wake: SyncSender<()>,
+    ) -> Result<Self, String> {
         Ok(Self {
-            store: Mutex::new(
-                RoomStore::open(path).map_err(|_| "the room store could not be opened")?,
-            ),
+            store: Mutex::new(RoomStore::open(path)?),
             host,
             network,
             opener,
+            wake,
         })
     }
 }
@@ -162,7 +164,8 @@ impl RoomHome for NetworkHome {
         }
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
-        self.store
+        let seq = self
+            .store
             .lock()
             .map_err(|_| ROOM_STORE)?
             .post_from_participant(
@@ -178,7 +181,9 @@ impl RoomHome for NetworkHome {
                 now,
                 &self.opener,
             )
-            .map_err(|error| refusal(&error))
+            .map_err(|error| refusal(&error))?;
+        let _ = self.wake.try_send(());
+        Ok(seq)
     }
 
     /// Status edits on a network room are not taken yet.

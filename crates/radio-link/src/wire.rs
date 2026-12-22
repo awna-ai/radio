@@ -18,6 +18,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// stream, which the member reads as a failure and backs off.
 /// Minor 12 also covers `Request::Room` on a network link, from a room's participants, which
 /// needs no new minor: a home without it resets the stream, as it did before.
+/// `Request::RoomPush` on a network link carries the room's participants, and names each message's
+/// author by membership key. It needs no new minor either: a member without it resets the stream,
+/// and a push on a personal link is written as before.
 /// Minor 13 sends a personal join answer past 1,024 computers or 4,096 removed keys in chunks:
 /// the first answer says how many follow and the newcomer asks for each on the join connection.
 /// An older newcomer cannot read such an answer and reports that the computer did not answer,
@@ -136,6 +139,9 @@ pub enum Request {
 pub enum Answer {
     Cached {
         through: u64,
+        /// How many of the room's participants the member holds; only on a network link.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        participants: Option<u64>,
     },
     Posted {
         seq: u64,
@@ -164,6 +170,8 @@ pub enum Answer {
 enum AnswerFields {
     Cached {
         through: u64,
+        #[serde(default)]
+        participants: Option<u64>,
     },
     Posted {
         seq: u64,
@@ -190,7 +198,13 @@ enum AnswerFields {
 impl From<AnswerFields> for Answer {
     fn from(fields: AnswerFields) -> Self {
         match fields {
-            AnswerFields::Cached { through } => Self::Cached { through },
+            AnswerFields::Cached {
+                through,
+                participants,
+            } => Self::Cached {
+                through,
+                participants,
+            },
             AnswerFields::Posted { seq } => Self::Posted { seq },
             AnswerFields::Computer { record } => Self::Computer { record },
             AnswerFields::Reply { reply, exit } => Self::Reply { reply, exit },
@@ -382,6 +396,24 @@ pub struct RoomPush {
     pub messages: Vec<PushedMessage>,
     pub status: Vec<PushedStatus>,
     pub at: u64,
+    /// Always present on a network link and never on a personal one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participants: Option<PushedParticipants>,
+}
+
+/// The most participants one push carries.
+pub const PUSHED_PARTICIPANTS: usize = 128;
+/// The most participants a room has.
+pub const ROOM_PARTICIPANTS: u64 = 1_000;
+
+/// A run of a room's participants, in the order they joined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushedParticipants {
+    /// How many participants come before the first key.
+    pub after: u64,
+    /// Membership keys in the room's network.
+    pub keys: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,7 +468,37 @@ impl std::fmt::Debug for PushedStatus {
     }
 }
 
+/// Whether a personal link's push is well formed: 1 to 32 messages, and no participants.
 pub fn valid_room_push(push: &RoomPush) -> bool {
+    push.participants.is_none() && !push.messages.is_empty() && sound_push(push)
+}
+
+/// Whether a network link's push is well formed: it brings participants, messages or both, and
+/// every author is a membership key.
+pub fn valid_network_push(push: &RoomPush) -> bool {
+    push.participants.as_ref().is_some_and(|people| {
+        !(people.keys.is_empty() && push.messages.is_empty())
+            && people.keys.len() <= PUSHED_PARTICIPANTS
+            && people
+                .after
+                .checked_add(people.keys.len() as u64)
+                .is_some_and(|end| end <= ROOM_PARTICIPANTS)
+            && people.keys.iter().all(|key| member_key(key))
+    }) && push
+        .messages
+        .iter()
+        .all(|message| member_key(&message.author_host))
+        && sound_push(push)
+}
+
+fn member_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn sound_push(push: &RoomPush) -> bool {
     // A cleaned title holds 120 characters and may end with an ellipsis.
     const TITLE_BYTES: usize = 120 * 4 + 3;
     // The home's store caps a member name at 64 characters, not bytes.
@@ -451,7 +513,7 @@ pub fn valid_room_push(push: &RoomPush) -> bool {
     key(&push.room, 64)
         && !push.title.is_empty()
         && push.title.len() <= TITLE_BYTES
-        && (1..=32).contains(&push.messages.len())
+        && push.messages.len() <= 32
         && push.messages.iter().enumerate().all(|(index, message)| {
             push.after.checked_add(index as u64 + 1) == Some(message.seq)
                 && matches!(

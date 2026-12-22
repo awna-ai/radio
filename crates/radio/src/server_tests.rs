@@ -11000,26 +11000,19 @@ impl RecordPushFixture {
             let sync = server.network_sync().unwrap();
             let path = network_store_path(&sync.index_path, &network).unwrap();
             let together = Arc::new(radio_link::link::Together::new(network.clone(), true));
-            let node = radio_link::node::Node::start_network(
-                key,
-                radio_link::endpoint::NetworkRelays::new(&transports, &[]).unwrap(),
-                None,
-                Arc::new(Mutex::new(FleetDb::open_existing(&path).unwrap())),
-                sync.host.clone(),
-                sync.sha.clone(),
-                radio_link::admit::Limits::default(),
-                together.clone(),
-                sync.handlers.clone(),
-                Some(sync.deliveries.clone()),
-                sync.clients.clone(),
-                sync.shared.clone(),
-                Some(sync.record_hook()),
-                None,
-            )
-            .unwrap();
+            let link = sync
+                .start(
+                    &network,
+                    key,
+                    radio_link::endpoint::NetworkRelays::new(&transports, &[]).unwrap(),
+                    None,
+                    FleetDb::open_existing(&path).unwrap(),
+                    together.clone(),
+                )
+                .unwrap();
             server.network_links.lock().unwrap().insert_for_test(
                 network.clone(),
-                node,
+                link,
                 relays.clone(),
                 vec![],
                 together,
@@ -12264,6 +12257,7 @@ pub(super) fn pushed_room() -> radio_link::wire::RoomPush {
             delivered_at: None,
         }],
         status: vec![],
+        participants: None,
     }
 }
 
@@ -12295,7 +12289,10 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
             network: &network,
             push: &push,
         }),
-        Ok(1),
+        Ok(radio_link::room::Cached {
+            through: 1,
+            participants: None,
+        }),
         "a shared computer accepts its personal room cache"
     );
     let read = server
@@ -14682,9 +14679,15 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         .store
         .create_room("elsewhere", "test-host", "Room", 1.0, &"ef".repeat(32))
         .unwrap();
-    let home =
-        room_home::NetworkHome::open(&fixture.db(), "test-host".into(), network.clone(), opener)
-            .unwrap();
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    let home = room_home::NetworkHome::open(
+        &fixture.db(),
+        "test-host".into(),
+        network.clone(),
+        opener,
+        wake,
+    )
+    .unwrap();
     let mut post = member_room_post();
     post.author_kind = "helper".into();
     let stranger = radio_link::SecretKey::generate().public();
@@ -14725,6 +14728,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         "another network's author is never the person here"
     );
     assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
+    assert!(woken.try_recv().is_err(), "a refused post wakes nothing");
     post.author_kind = "helper".into();
     let incoming = Incoming {
         from: cedar.public(),
@@ -14733,6 +14737,10 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         post: &post,
     };
     assert_eq!(home.post(&incoming), Ok(1));
+    assert!(
+        woken.try_recv().is_ok(),
+        "a post wakes the worker that pushes it on"
+    );
     assert_eq!(home.post(&incoming), Ok(1), "a retried post keeps its seq");
     let read = server
         .dispatch(serde_json::json!({"v":1,"op":"read","room":"garden","networks":true}))
@@ -14741,6 +14749,169 @@ fn a_network_room_takes_posts_from_its_participants_only() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].author_host, "cedar");
     assert_eq!(messages[0].body, post.body);
+}
+
+/// A push of `garden` as its home, `home`, sends it to a participant, `member`.
+fn participant_push(home: &str, member: &str) -> radio_link::wire::RoomPush {
+    let mut push = pushed_room();
+    push.messages[0].author_host = home.into();
+    push.messages[0].author_kind = "helper".into();
+    push.participants = Some(radio_link::wire::PushedParticipants {
+        after: 0,
+        keys: vec![home.into(), member.into()],
+    });
+    push
+}
+
+#[test]
+fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() {
+    use radio_link::{
+        room::{Cached, IncomingPush, RoomCache},
+        wire::{BAD_POST, NO_ROOM, ROOM_HELD},
+    };
+    let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    let (members, _) = server.network_store_and_key(&network).unwrap();
+    let index = server.network_sync().unwrap().deliveries;
+    let cache = room_cache::NetworkCache::open(
+        &fixture.db(),
+        index,
+        Arc::new(Mutex::new(members)),
+        network.clone(),
+        (own.clone(), "test-host".into()),
+    )
+    .unwrap();
+    let mut push = participant_push(&cedar_id, &own);
+    push.room = "meadow".into();
+    push.messages.push(radio_link::wire::PushedMessage {
+        seq: 2,
+        author_host: own.clone(),
+        ..push.messages[0].clone()
+    });
+    let send = |push: &radio_link::wire::RoomPush, arrived_on: &str| {
+        cache.push(&IncomingPush {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: arrived_on,
+            push,
+        })
+    };
+    assert_eq!(send(&push, &"cd".repeat(32)), Err(NO_ROOM));
+    let mut stranger = push.clone();
+    stranger.messages[1].author_host = "ab".repeat(32);
+    assert_eq!(send(&stranger, &network), Err(BAD_POST));
+    let mut human = push.clone();
+    human.messages[0].author_kind = "human".into();
+    assert_eq!(send(&human, &network), Err(BAD_POST));
+    assert!(server.store.room("meadow").unwrap().is_none());
+    let mut here = push.clone();
+    here.room = "garden".into();
+    assert_eq!(
+        send(&here, &network),
+        Err(ROOM_HELD),
+        "a room homed here is never filled from elsewhere"
+    );
+    assert_eq!(
+        send(&push, &network),
+        Ok(Cached {
+            through: 2,
+            participants: Some(2),
+        })
+    );
+    let shown: Vec<_> = server
+        .store
+        .since("meadow", 0, 10)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.author_host)
+        .collect();
+    assert_eq!(shown, ["cedar", "test-host"]);
+    rusqlite::Connection::open(server.fleet_db_path.as_ref().unwrap())
+        .unwrap()
+        .execute(
+            "UPDATE networks SET state = 'left' WHERE id = ?1",
+            [&network],
+        )
+        .unwrap();
+    assert_eq!(send(&push, &network), Err(NO_ROOM), "a left network");
+}
+
+#[test]
+fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let member_id = fixture.member_key.public().to_string();
+    for room in ["garden", "unshared"] {
+        fixture
+            .founder
+            .dispatch(room_network_open("create_room", room, &network))
+            .unwrap();
+    }
+    let who = serde_json::json!({"kind":"human","name":"wren"});
+    let say = |server: &mut Server, room: &str, body: &str| {
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"post","room":room,"networks":true,"author":who,"body":body
+            }))
+            .unwrap();
+    };
+    say(&mut fixture.founder, "garden", "before the invitation");
+    say(&mut fixture.founder, "unshared", "for nobody else");
+    room_invite(&mut fixture.founder, "garden", &member_id, true).unwrap();
+    let cached = |fixture: &RecordPushFixture, count: usize| {
+        fixture.wait_for(|| {
+            fixture
+                .member
+                .store
+                .since("garden", 0, 10)
+                .is_ok_and(|messages| messages.len() == count)
+        });
+    };
+    cached(&fixture, 1);
+    say(&mut fixture.founder, "garden", "after it");
+    cached(&fixture, 2);
+
+    // The participant's own post is numbered at the home and comes back like any other.
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    let home = fixture
+        .founder
+        .network_store_and_key(&network)
+        .unwrap()
+        .1
+        .public();
+    let pusher = fixture
+        .member
+        .network_links_for_test()
+        .node_for_test(&network)
+        .unwrap()
+        .room_pusher();
+    assert_eq!(pusher.post(home, &post), Ok(3));
+    cached(&fixture, 3);
+
+    let room = fixture.member.store.room("garden").unwrap().unwrap();
+    assert_eq!((room.home.as_str(), &room.network), ("garden", &network));
+    let shown: Vec<_> = fixture
+        .member
+        .store
+        .since("garden", 0, 10)
+        .unwrap()
+        .into_iter()
+        .map(|message| (message.author_host, message.author.kind))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("garden".to_owned(), "person".to_owned()),
+            ("garden".to_owned(), "person".to_owned()),
+            ("test-host".to_owned(), "helper".to_owned()),
+        ],
+        "the home by the name this network knows it by, its person as a person"
+    );
+    assert!(
+        fixture.member.store.room("unshared").unwrap().is_none(),
+        "a room nobody was invited to never leaves its home"
+    );
 }
 
 #[test]

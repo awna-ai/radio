@@ -1,12 +1,14 @@
 use radio_link::{
     fleet_db::FleetDb,
-    room::{IncomingPush, RoomCache},
-    wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE},
+    room::{Cached, IncomingPush, RoomCache},
+    wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE, RoomPush},
 };
 use radio_rooms::{
-    Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, RoomStore, StatusLine,
+    Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
+    StatusLine,
 };
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -26,7 +28,7 @@ impl Cache {
 }
 
 impl RoomCache for Cache {
-    fn push(&self, incoming: &IncomingPush<'_>) -> Result<u64, &'static str> {
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
         let network = {
             let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
             let row = fleet
@@ -38,47 +40,7 @@ impl RoomCache for Cache {
             }
             row.id
         };
-        let push = incoming.push;
-        let messages = push
-            .messages
-            .iter()
-            .map(|message| {
-                let kind = match message.kind.as_str() {
-                    "post" => MessageKind::Post,
-                    "status_set" => MessageKind::StatusSet,
-                    "status_clear" => MessageKind::StatusClear,
-                    _ => return Err(BAD_POST),
-                };
-                Ok(Message {
-                    seq: message.seq,
-                    kind,
-                    author_host: message.author_host.clone(),
-                    author: Author::member(&message.author_kind, &message.author),
-                    body: message.body.clone(),
-                    sent_at: seconds(message.sent_at),
-                    delivered_at: message.delivered_at.map(seconds),
-                })
-            })
-            .collect::<Result<Vec<_>, &'static str>>()?;
-        let push = CachedPush {
-            room: push.room.clone(),
-            title: push.title.clone(),
-            created: seconds(push.created),
-            after: push.after,
-            from_start: push.from_start,
-            messages,
-            status: push
-                .status
-                .iter()
-                .map(|line| StatusLine {
-                    key: line.key.clone(),
-                    line: line.line.clone(),
-                    set_by: Author::member(&line.set_by_kind, &line.set_by),
-                    set_at: seconds(line.set_at),
-                    expires_at: line.expires_at.map(seconds),
-                })
-                .collect(),
-        };
+        let push = batch(incoming.push)?;
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
@@ -89,20 +51,155 @@ impl RoomCache for Cache {
                 &push,
                 super::now().map_err(|_| ROOM_STORE)?,
             )
-            .map_err(|error| match error.as_str() {
-                radio_rooms::ROOM_HELD | "no such room" => ROOM_HELD,
-                MESSAGE_INVALID
-                | "not a name"
-                | "not a member kind"
-                | "not a time"
-                | "not a status key"
-                | "the status line is empty or too long"
-                | "the room has too much status"
-                | "not a room id"
-                | "the room needs a title"
-                | "the expiry is not in the future" => BAD_POST,
-                _ => ROOM_STORE,
+            .map(|through| Cached {
+                through,
+                participants: None,
             })
+            .map_err(|error| refusal(&error))
+    }
+}
+
+/// The room cache a network link serves: rooms of that one network, each filled by its home alone.
+pub(super) struct NetworkCache {
+    store: Mutex<RoomStore>,
+    /// The index of this computer's networks.
+    index: Arc<Mutex<FleetDb>>,
+    /// The network's own store, for the names its members go by.
+    members: Arc<Mutex<FleetDb>>,
+    network: String,
+    /// This computer's key in the network, and its name.
+    own: (String, String),
+}
+
+impl NetworkCache {
+    pub(super) fn open(
+        path: &Path,
+        index: Arc<Mutex<FleetDb>>,
+        members: Arc<Mutex<FleetDb>>,
+        network: String,
+        own: (String, String),
+    ) -> Result<Self, String> {
+        Ok(Self {
+            store: Mutex::new(RoomStore::open(path)?),
+            index,
+            members,
+            network,
+            own,
+        })
+    }
+
+    /// The names this computer knows the authors by; the home never says a computer's name.
+    fn names(&self, push: &RoomPush) -> Result<HashMap<String, String>, &'static str> {
+        let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+        let mut names = HashMap::from([self.own.clone()]);
+        for message in &push.messages {
+            let key = &message.author_host;
+            if !names.contains_key(key)
+                && let Some(name) = members.computer(key).ok().and_then(|it| it.name)
+            {
+                names.insert(key.clone(), name);
+            }
+        }
+        Ok(names)
+    }
+}
+
+impl RoomCache for NetworkCache {
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
+        let member = self
+            .index
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .network(&self.network)
+            .is_ok_and(|row| row.state == "member");
+        if !member || incoming.network != self.network {
+            return Err(NO_ROOM);
+        }
+        let people = incoming.push.participants.as_ref().ok_or(BAD_POST)?;
+        let push = ParticipantPush {
+            batch: batch(incoming.push)?,
+            after: people.after,
+            keys: people.keys.clone(),
+        };
+        let names = self.names(incoming.push)?;
+        self.store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .cache_participant_push(
+                &self.network,
+                incoming.from_name,
+                &incoming.from.to_string(),
+                &push,
+                |key| names.get(key).cloned(),
+                super::now().map_err(|_| ROOM_STORE)?,
+            )
+            .map(|held| Cached {
+                through: held.through,
+                participants: Some(held.participants),
+            })
+            .map_err(|error| refusal(&error))
+    }
+}
+
+/// A push's room, messages and status as the store takes them.
+fn batch(push: &RoomPush) -> Result<CachedPush, &'static str> {
+    let messages = push
+        .messages
+        .iter()
+        .map(|message| {
+            let kind = match message.kind.as_str() {
+                "post" => MessageKind::Post,
+                "status_set" => MessageKind::StatusSet,
+                "status_clear" => MessageKind::StatusClear,
+                _ => return Err(BAD_POST),
+            };
+            Ok(Message {
+                seq: message.seq,
+                kind,
+                author_host: message.author_host.clone(),
+                author: Author::member(&message.author_kind, &message.author),
+                body: message.body.clone(),
+                sent_at: seconds(message.sent_at),
+                delivered_at: message.delivered_at.map(seconds),
+            })
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    Ok(CachedPush {
+        room: push.room.clone(),
+        title: push.title.clone(),
+        created: seconds(push.created),
+        after: push.after,
+        from_start: push.from_start,
+        messages,
+        status: push
+            .status
+            .iter()
+            .map(|line| StatusLine {
+                key: line.key.clone(),
+                line: line.line.clone(),
+                set_by: Author::member(&line.set_by_kind, &line.set_by),
+                set_at: seconds(line.set_at),
+                expires_at: line.expires_at.map(seconds),
+            })
+            .collect(),
+    })
+}
+
+/// The wire refusal for a store error on a push.
+fn refusal(error: &str) -> &'static str {
+    match error {
+        radio_rooms::ROOM_HELD | "no such room" => ROOM_HELD,
+        MESSAGE_INVALID
+        | "not a name"
+        | "not a member kind"
+        | "not a time"
+        | "not a status key"
+        | "the status line is empty or too long"
+        | "the room has too much status"
+        | "not a room id"
+        | "the room needs a title"
+        | "the expiry is not in the future" => BAD_POST,
+        _ => ROOM_STORE,
     }
 }
 
@@ -117,6 +214,11 @@ mod tests {
     use std::{
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
+    };
+
+    const ONE: Cached = Cached {
+        through: 1,
+        participants: None,
     };
 
     struct Fixture(PathBuf);
@@ -181,7 +283,7 @@ mod tests {
         incoming.network = &network;
         assert_eq!(
             cache.push(&incoming),
-            Ok(1),
+            Ok(ONE),
             "an admitted home populates the member cache"
         );
         let store = RoomStore::open(&fixture.rooms()).unwrap();
@@ -269,7 +371,7 @@ mod tests {
                 network: &network,
                 push: &push
             }),
-            Ok(1),
+            Ok(ONE),
             "a shared computer accepts its personal room cache"
         );
     }

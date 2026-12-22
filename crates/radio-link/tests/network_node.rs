@@ -141,6 +141,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         Arc::default(),
         None,
         None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -237,6 +238,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
     )
@@ -383,6 +385,7 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         Arc::default(),
         None,
         None,
+        None,
     )
     .unwrap();
     let newcomer = SecretKey::generate();
@@ -469,6 +472,7 @@ fn a_node_accept_refuses_before_sending() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
     )
@@ -594,6 +598,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         Arc::default(),
         None,
         None,
+        None,
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -609,6 +614,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
     )
@@ -720,6 +726,26 @@ impl radio_link::room::RoomHome for RoomRecorder {
         _: &radio_link::room::IncomingStatus<'_>,
     ) -> Result<Option<u64>, &'static str> {
         panic!("network rooms do not take status edits")
+    }
+}
+
+#[derive(Default)]
+struct PushRecorder(Mutex<Option<(radio_link::EndpointId, String, String)>>);
+
+impl radio_link::room::RoomCache for PushRecorder {
+    fn push(
+        &self,
+        incoming: &radio_link::room::IncomingPush<'_>,
+    ) -> Result<radio_link::room::Cached, &'static str> {
+        *self.0.lock().unwrap() = Some((
+            incoming.from,
+            incoming.from_name.into(),
+            incoming.network.into(),
+        ));
+        Ok(radio_link::room::Cached {
+            through: 0,
+            participants: Some(2),
+        })
     }
 }
 
@@ -838,8 +864,10 @@ fn network_app_traffic(internal: bool) {
         Arc::default(),
         None,
         Some(home.clone()),
+        None,
     )
     .unwrap();
+    let cache = Arc::new(PushRecorder::default());
     let member_together = Arc::new(radio_link::link::Together::new(network.clone(), true));
     let member_node = Arc::new(
         Node::start_network(
@@ -857,6 +885,7 @@ fn network_app_traffic(internal: bool) {
             Arc::default(),
             None,
             None,
+            Some(cache.clone()),
         )
         .unwrap(),
     );
@@ -910,6 +939,36 @@ fn network_app_traffic(internal: bool) {
         assert_eq!(
             home.0.lock().unwrap().take(),
             Some((member.public(), network.clone()))
+        );
+        // The home's worker dials the participant itself, through the relay.
+        let pusher = founder_node.room_pusher();
+        let push = radio_link::wire::RoomPush {
+            room: "garden".into(),
+            title: "Garden".into(),
+            created: at,
+            after: 0,
+            from_start: true,
+            messages: Vec::new(),
+            status: Vec::new(),
+            at,
+            participants: Some(radio_link::wire::PushedParticipants {
+                after: 0,
+                keys: vec![founder.public().to_string(), member.public().to_string()],
+            }),
+        };
+        let to = member.public();
+        assert_eq!(
+            bounded(tokio::task::spawn_blocking(move || pusher.push(to, &push)))
+                .await
+                .unwrap(),
+            Ok(radio_link::room::Cached {
+                through: 0,
+                participants: Some(2),
+            })
+        );
+        assert_eq!(
+            cache.0.lock().unwrap().take(),
+            Some((founder.public(), "garden".into(), network.clone()))
         );
         assert_eq!(
             app_answer(&peer).await,
@@ -1411,6 +1470,7 @@ fn a_direct_network_node_reports_its_fixed_address() {
         Arc::default(),
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(node.addrs(), vec![addr]);
@@ -1458,6 +1518,7 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
             hook_calls.fetch_add(1, Ordering::SeqCst);
         })),
         None,
+        None,
     )
     .unwrap();
     let founder_node = Node::start_network(
@@ -1473,6 +1534,7 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
     )

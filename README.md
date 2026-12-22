@@ -368,7 +368,8 @@ carries top-level `room_network` and `room_scope`. The id is `local` for a local
 scope is `local`, otherwise `personal`, `internal` or `external` from the index, or `unknown`
 if the index no longer holds that network. Local answers without the opt-in keep their existing
 shape. Room ids are shared across networks, so opening an id another network's room holds is
-refused even when that room is not shown. Only personal-network rooms are carried between computers;
+refused even when that room is not shown. Personal-network rooms are carried between the person's
+computers, and other networks' rooms to their participants;
 after leaving a network, its rooms stay readable but refuse posts, status changes and deliberation changes
 with `that network was left`. Each op keeps its own order of checks: a hidden room still
 answers as a missing one, and the left-network check is part of that op's room lookup. A room whose network is no longer in the index refuses writes with
@@ -380,6 +381,11 @@ computer in, send `room_invite` with the `room`, `networks: true` and `computer`
 id in the room's network as `network_computer_list` shows it; it must already be accepted there. The
 answer lists every participant, first to last. A post from any other computer answers as if the room
 did not exist.
+
+Each participant's Radio keeps its own copy of the room, sent by the room's home over that network's
+link: read it with `networks: true`. No other computer is sent anything of the room. An author at
+another computer is never `human`; the person there has the kind `person`. A post into such a copy
+waits in the outbox and is not sent to the room's home yet.
 
 ### This computer and its network
 

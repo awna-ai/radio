@@ -27,16 +27,26 @@ pub trait RoomHome: Send + Sync + 'static {
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str>;
 }
 
+/// What a member's cache holds of a pushed room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cached {
+    /// The last message held.
+    pub through: u64,
+    /// The number of participants held; none on a personal link.
+    pub participants: Option<u64>,
+}
+
 pub struct IncomingPush<'a> {
     pub from: EndpointId,
     /// The home's name from admission, never from the frame.
     pub from_name: &'a str,
+    /// The id of the network the link serves, from admission.
     pub network: &'a str,
     pub push: &'a crate::wire::RoomPush,
 }
 
 pub trait RoomCache: Send + Sync + 'static {
-    fn push(&self, incoming: &IncomingPush<'_>) -> Result<u64, &'static str>;
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str>;
 }
 
 pub(crate) async fn deliver<T: Send + 'static>(
@@ -105,8 +115,11 @@ mod tests {
     }
 
     impl RoomCache for BlockedHome {
-        fn push(&self, _incoming: &IncomingPush<'_>) -> Result<u64, &'static str> {
-            self.wait()
+        fn push(&self, _incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
+            self.wait().map(|through| Cached {
+                through,
+                participants: None,
+            })
         }
     }
 
@@ -170,8 +183,10 @@ mod tests {
                             }],
                             status: vec![],
                             at: 1,
+                            participants: None,
                         },
                     })
+                    .map(|held| held.through)
                 } else {
                     home.post(&Incoming {
                         from,

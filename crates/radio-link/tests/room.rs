@@ -283,7 +283,7 @@ async fn a_revoked_member_never_reaches_the_room_home() {
 }
 
 #[tokio::test]
-async fn a_network_link_accepts_only_room_posts() {
+async fn a_network_link_takes_room_posts_but_no_status_edits() {
     let fake = Arc::new(Fake::default());
     let (target, sender, connection, _, _) =
         fixture_home(Some(fake.clone()), true, true, Limits::default()).await;
@@ -614,7 +614,10 @@ struct FakeCache {
     pause: std::sync::atomic::AtomicBool,
 }
 impl radio_link::room::RoomCache for FakeCache {
-    fn push(&self, incoming: &radio_link::room::IncomingPush<'_>) -> Result<u64, &'static str> {
+    fn push(
+        &self,
+        incoming: &radio_link::room::IncomingPush<'_>,
+    ) -> Result<radio_link::room::Cached, &'static str> {
         self.calls.lock().unwrap().push((
             incoming.from,
             incoming.from_name.into(),
@@ -624,7 +627,116 @@ impl radio_link::room::RoomCache for FakeCache {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        self.refusal.lock().unwrap().map_or(Ok(17), Err)
+        let held = radio_link::room::Cached {
+            through: 17,
+            participants: incoming.push.participants.as_ref().map(|_| 2),
+        };
+        self.refusal.lock().unwrap().map_or(Ok(held), Err)
+    }
+}
+
+/// A push as a home sends it to a room's participant: keys, never a computer's name.
+fn network_push() -> serde_json::Value {
+    let mut value = push();
+    value["push"]["messages"][0]["author_host"] = "a".repeat(64).into();
+    value["push"]["participants"] =
+        serde_json::json!({"after": 0, "keys": ["a".repeat(64), "b".repeat(64)]});
+    value
+}
+
+#[tokio::test]
+async fn a_network_link_takes_a_push_that_names_the_rooms_participants() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_cache(Some(fake.clone()), true, true).await;
+    assert_eq!(
+        request(&connection, &network_push()).await,
+        Ok(serde_json::json!({"type":"cached", "through":17, "participants":2}))
+    );
+    {
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].1, "orchard");
+        assert_eq!(calls[0].2, common::FLEET);
+    }
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+
+    let (target, sender, connection, _, _) = fixture_cache(None, true, true).await;
+    assert_eq!(
+        request(&connection, &network_push()).await,
+        Ok(serde_json::json!({"type":"refused", "reason":"no_room"})),
+        "a computer that caches no network's rooms says so"
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[test]
+fn a_personal_push_names_no_participants_and_a_network_push_must() {
+    let read = |value: &serde_json::Value| -> wire::RoomPush {
+        serde_json::from_value(value["push"].clone()).unwrap()
+    };
+    let personal = read(&push());
+    assert!(wire::valid_room_push(&personal));
+    assert!(!wire::valid_network_push(&personal));
+    assert_eq!(
+        serde_json::to_value(&personal).unwrap(),
+        push()["push"],
+        "a personal push is written as it was before network pushes"
+    );
+    let network = read(&network_push());
+    assert!(wire::valid_network_push(&network));
+    assert!(!wire::valid_room_push(&network));
+
+    let changed = |change: &dyn Fn(&mut wire::RoomPush, &mut wire::PushedParticipants)| {
+        let mut push = network.clone();
+        let mut people = push.participants.take().unwrap();
+        change(&mut push, &mut people);
+        push.participants = Some(people);
+        wire::valid_network_push(&push)
+    };
+    let key = |i: usize| format!("{i:064x}");
+    assert!(changed(&|push, _| push.messages.clear()), "people alone");
+    assert!(changed(&|_, people| people.keys.clear()), "messages alone");
+    assert!(changed(
+        &|_, people| people.keys = (0..128).map(key).collect()
+    ));
+    assert!(
+        changed(&|_, people| people.after = 998),
+        "up to the room's cap"
+    );
+    for (what, taken) in [
+        (
+            "nothing",
+            changed(&|push, people| {
+                push.messages.clear();
+                people.keys.clear();
+            }),
+        ),
+        (
+            "129 people",
+            changed(&|_, people| people.keys = (0..129).map(key).collect()),
+        ),
+        ("past the cap", changed(&|_, people| people.after = 999)),
+        ("an overflow", changed(&|_, people| people.after = u64::MAX)),
+        (
+            "a name for a key",
+            changed(&|_, people| people.keys[0] = "garden".into()),
+        ),
+        (
+            "an uppercase key",
+            changed(&|_, people| people.keys[0] = "A".repeat(64)),
+        ),
+        (
+            "a computer's name as author",
+            changed(&|push, _| push.messages[0].author_host = "garden".into()),
+        ),
+        ("a gap", changed(&|push, _| push.messages[0].seq = 2)),
+    ] {
+        assert!(!taken, "{what}");
     }
 }
 
@@ -661,7 +773,10 @@ async fn room_push_client_maps_cached_and_refusal_phrases() {
     let value: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
     assert_eq!(
         bounded(peer.send_room_push(&value)).await,
-        Ok(17),
+        Ok(radio_link::room::Cached {
+            through: 17,
+            participants: None,
+        }),
         "the push client returns the member's cached position"
     );
     for reason in [
@@ -822,18 +937,20 @@ fn malformed_room_push_shapes_are_rejected() {
 }
 
 #[tokio::test]
-async fn revoked_and_network_members_never_reach_the_room_cache() {
+async fn revoked_members_and_pushes_for_the_other_kind_of_link_never_reach_the_room_cache() {
     for network in [false, true] {
         let fake = Arc::new(FakeCache::default());
         let (target, sender, connection, book, _) =
             fixture_cache(Some(fake.clone()), true, network).await;
-        if network {
-            assert_reset(&connection, &push()).await;
+        let (own, other) = if network {
+            (network_push(), push())
         } else {
-            book.set(sender.id(), Standing::Refused);
-            assert!(request(&connection, &push()).await.is_err());
-            common::closed(&connection, radio_link::link::REFUSED).await;
-        }
+            (push(), network_push())
+        };
+        assert_reset(&connection, &other).await;
+        book.set(sender.id(), Standing::Refused);
+        assert!(request(&connection, &own).await.is_err());
+        common::closed(&connection, radio_link::link::REFUSED).await;
         assert!(fake.calls.lock().unwrap().is_empty());
         bounded(target.close()).await;
         bounded(sender.close()).await;

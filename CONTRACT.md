@@ -184,7 +184,8 @@ or drops it with `outbox_decline`.
   `internal` or `external`, or `unknown` if its network has no index row. Without the opt-in,
   local answers keep their existing byte shape.
 - The home of a personal-network room sends its messages and live status lines to every accepted
-  computer of that personal network. Local rooms and rooms of other networks are not sent. A
+  computer of that personal network. Local rooms are never sent, and a room of another network goes
+  only to its participants (below). A
   member's cached room keeps the home's computer name as `home` and belongs to the member's own
   personal network. The link supplies that name and network, and the first push binds the room
   to the sending computer's key; another sender or an id held by a room opened here is refused.
@@ -235,7 +236,20 @@ or drops it with `outbox_decline`.
   a room of another network, into a `local` room, or into a room that does not exist, answers
   `no_room` alike, so a computer that is not in a room cannot learn that it exists. A post whose author kind is
   `human` answers `bad_post`: another network's author is never the person here. Participants are
-  not removed yet. Status edits and the home's push are not sent over a network's link yet.
+  not removed yet.
+- The home sends such a room, with its participants, messages and live status lines, over that
+  network's link to its participants and to no other computer. A participant's Radio caches it as it
+  caches a personal room, with the home's numbers and the same thirty days, so an invitation brings
+  the room and its messages of the last thirty days into the new participant's cache, or the room
+  alone while it has none. It takes the room only from the room's home, on the link of the room's
+  own network, and takes no message whose author is not one of the room's participants. No computer's
+  name is sent: `home` and each `author_host` in the cache are the names this computer's own list of
+  that network gives those computers, or the computer's id where it has none. The person at another
+  computer has the kind `person` there, never `human`. A computer that is off gets what it is owed
+  when it is back.
+- A `post`, `status_set` or `status_clear` into a cached room of an internal or external network
+  waits in the outbox like any other, but is not sent over that network's link yet, so it becomes
+  unreachable after 24 hours.
 
 ## Ops in major 1
 

@@ -6,7 +6,10 @@ use std::net::SocketAddr;
 const REBIND_GRACE: Duration = Duration::from_secs(2);
 
 struct RunningLink {
+    // Dropped before `pushes`, which ends a push still waiting for its answer.
     node: Node,
+    /// Pushes this computer's rooms to their participants; none on a shared computer.
+    pushes: Option<super::room_push::Worker>,
     relays: Vec<String>,
     weights: Vec<u16>,
     direct: Option<Vec<SocketAddr>>,
@@ -52,7 +55,7 @@ impl NetworkLinks {
     pub(super) fn insert_for_test(
         &mut self,
         id: String,
-        node: Node,
+        (node, pushes): (Node, Option<super::room_push::Worker>),
         relays: Vec<String>,
         weights: Vec<u16>,
         together: Arc<radio_link::link::Together>,
@@ -61,6 +64,7 @@ impl NetworkLinks {
             id,
             RunningLink {
                 node,
+                pushes,
                 relays,
                 weights,
                 direct: None,
@@ -101,6 +105,15 @@ impl NetworkLinks {
             .map(|link| link.together.as_ref())
     }
 
+    /// Has every network's worker look for rooms it owes.
+    pub(super) fn wake_rooms(&self) {
+        for link in self.links.values() {
+            if let Some(pushes) = &link.pushes {
+                pushes.wake();
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn node_for_test(&self, id: &str) -> Option<&Node> {
         self.node(id)
@@ -120,7 +133,7 @@ pub(super) struct NetworkSync {
     pub(super) deliveries: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
     pub(super) clients: Option<PathBuf>,
     pub(super) shared: Arc<radio_link::admit::Shared>,
-    /// The room store a network link's room home writes to; none on a shared computer.
+    /// The room store a network link's rooms are kept in; none on a shared computer.
     pub(super) rooms: Option<PathBuf>,
 }
 
@@ -188,6 +201,97 @@ impl NetworkSync {
                 scheduled.store(false, Ordering::Release);
             }
         })
+    }
+
+    /// Starts one network's link. Unless this computer is shared, the link takes posts into the
+    /// rooms homed here, caches the rooms it is a participant of, and pushes its own to theirs.
+    pub(super) fn start(
+        &self,
+        id: &str,
+        key: radio_link::SecretKey,
+        relays: radio_link::endpoint::NetworkRelays,
+        direct: Option<Vec<SocketAddr>>,
+        db: radio_link::fleet_db::FleetDb,
+        together: Arc<radio_link::link::Together>,
+    ) -> Result<(Node, Option<super::room_push::Worker>), &'static str> {
+        let db = Arc::new(Mutex::new(db));
+        let own = key.public();
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        // A room store that will not open leaves the link up, with no rooms.
+        let rooms = self.rooms.as_ref().and_then(|path| {
+            self.rooms_on(
+                id,
+                (|| {
+                    let home = super::room_home::NetworkHome::open(
+                        path,
+                        self.host.clone(),
+                        id.to_owned(),
+                        own.to_string(),
+                        wake.clone(),
+                    )?;
+                    let cache = super::room_cache::NetworkCache::open(
+                        path,
+                        self.deliveries.clone(),
+                        db.clone(),
+                        id.to_owned(),
+                        (own.to_string(), self.host.clone()),
+                    )?;
+                    Ok((
+                        path,
+                        Arc::new(home) as Arc<dyn radio_link::room::RoomHome>,
+                        Arc::new(cache) as Arc<dyn radio_link::room::RoomCache>,
+                    ))
+                })(),
+            )
+        });
+        let (path, home, cache) = match rooms {
+            Some((path, home, cache)) => (Some(path), Some(home), Some(cache)),
+            None => (None, None, None),
+        };
+        let node = Node::start_network(
+            key,
+            relays,
+            direct,
+            db,
+            self.host.clone(),
+            self.sha.clone(),
+            radio_link::admit::Limits::default(),
+            together,
+            self.handlers.clone(),
+            Some(self.deliveries.clone()),
+            self.clients.clone(),
+            self.shared.clone(),
+            Some(self.record_hook()),
+            home,
+            cache,
+        )?;
+        let pushes = path.and_then(|path| {
+            self.rooms_on(
+                id,
+                super::room_push::Worker::start(
+                    path,
+                    super::room_push::Audience::Participants(id.to_owned()),
+                    self.host.clone(),
+                    own,
+                    node.room_pusher(),
+                    wake,
+                    receiver,
+                ),
+            )
+        });
+        Ok((node, pushes))
+    }
+
+    /// Passes on a part of a network's rooms, or logs why it is off.
+    fn rooms_on<T>(&self, id: &str, part: Result<T, String>) -> Option<T> {
+        part.map_err(|error| {
+            self.log.event(
+                "network",
+                "rooms_off",
+                &[("network", Field::Text(id)), ("error", Field::Text(&error))],
+            );
+        })
+        .ok()
     }
 
     pub(super) fn run(&self) -> Result<(), &'static str> {
@@ -434,45 +538,10 @@ impl NetworkLinks {
                 row.scope == Scope::Internal && row.state == "member",
             ));
             let started = radio_link::key::load_network_key(&config.link_dir, id).and_then(|key| {
-                // A room store that will not open leaves the link up, with no rooms.
-                let rooms =
-                    config.rooms.as_ref().and_then(
-                        |path| match super::room_home::NetworkHome::open(
-                            path,
-                            config.host.clone(),
-                            id.clone(),
-                            key.public().to_string(),
-                        ) {
-                            Ok(home) => Some(Arc::new(home) as Arc<dyn radio_link::room::RoomHome>),
-                            Err(error) => {
-                                config.log.event(
-                                    "network",
-                                    "rooms_off",
-                                    &[("network", Field::Text(id)), ("error", Field::Text(error))],
-                                );
-                                None
-                            }
-                        },
-                    );
-                Node::start_network(
-                    key,
-                    parsed,
-                    direct.clone(),
-                    Arc::new(Mutex::new(db)),
-                    config.host.clone(),
-                    config.sha.clone(),
-                    radio_link::admit::Limits::default(),
-                    together.clone(),
-                    config.handlers.clone(),
-                    Some(config.deliveries.clone()),
-                    config.clients.clone(),
-                    config.shared.clone(),
-                    Some(config.record_hook()),
-                    rooms,
-                )
+                config.start(id, key, parsed, direct.clone(), db, together.clone())
             });
             match started {
-                Ok(node) => {
+                Ok((node, pushes)) => {
                     config.log.event(
                         "network",
                         "link_start",
@@ -502,6 +571,7 @@ impl NetworkLinks {
                         id.clone(),
                         RunningLink {
                             node,
+                            pushes,
                             relays,
                             weights,
                             direct,

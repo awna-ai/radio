@@ -566,7 +566,7 @@ impl Server {
             )?;
             let worker = room_push::Worker::start(
                 &self.rooms_db_path,
-                db,
+                room_push::Audience::Personal(db),
                 self.host.clone(),
                 node.id(),
                 node.room_pusher(),
@@ -622,6 +622,10 @@ impl Server {
     fn wake_rooms(&self) {
         if let Some(wake) = &self.room_push_wake {
             let _ = wake.try_send(());
+        }
+        // A sync holding the links is not waited for: the workers look again within seconds.
+        if let Ok(links) = self.network_links.try_lock() {
+            links.wake_rooms();
         }
     }
 
@@ -794,7 +798,9 @@ impl Server {
         let room_write = existing_room_write.is_some()
             || matches!(
                 &request,
-                Request::CreateRoom { .. } | Request::DeliberationConvene { .. }
+                Request::CreateRoom { .. }
+                    | Request::DeliberationConvene { .. }
+                    | Request::RoomInvite { .. }
             );
         if let Some((room, true)) = existing_room_write
             && !matches!(

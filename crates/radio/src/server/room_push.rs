@@ -2,9 +2,13 @@ use radio_link::{
     EndpointId,
     fleet_db::{FleetDb, State},
     node::RoomPusher,
-    wire::{BAD_POST, PushedMessage, PushedStatus, ROOM_HELD, Request, RoomPush, valid_room_push},
+    room::Cached,
+    wire::{
+        BAD_POST, BAD_REPLY, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD, Request,
+        RoomPush, valid_network_push, valid_room_push,
+    },
 };
-use radio_rooms::{Batch, RoomStore};
+use radio_rooms::{Batch, Positions, RoomStore};
 use std::{
     collections::HashMap,
     path::Path,
@@ -26,6 +30,14 @@ const FRAME_MAX: usize = 48 * 1024;
 const FRAME_FAILED: &str = "the room push could not be framed";
 const START_FAILED: &str = "the room push worker could not start";
 
+/// Who a worker sends this computer's rooms to.
+pub(super) enum Audience {
+    /// Every accepted computer of the personal network.
+    Personal(Arc<Mutex<FleetDb>>),
+    /// The participants of each room on this one network, and nobody else.
+    Participants(String),
+}
+
 pub(super) struct Worker {
     stop: Arc<AtomicBool>,
     wake: SyncSender<()>,
@@ -35,7 +47,7 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn start(
         path: &Path,
-        fleet: Arc<Mutex<FleetDb>>,
+        audience: Audience,
         host: String,
         own: EndpointId,
         link: RoomPusher,
@@ -45,7 +57,7 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let pusher = Pusher {
             store: RoomStore::open(path)?,
-            fleet,
+            audience,
             host,
             own,
             link,
@@ -66,6 +78,10 @@ impl Worker {
         })
     }
 
+    pub(super) fn wake(&self) {
+        let _ = self.wake.try_send(());
+    }
+
     pub(super) fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.wake.try_send(());
@@ -83,7 +99,7 @@ impl Drop for Worker {
 
 struct Pusher {
     store: RoomStore,
-    fleet: Arc<Mutex<FleetDb>>,
+    audience: Audience,
     host: String,
     own: EndpointId,
     link: RoomPusher,
@@ -103,16 +119,69 @@ impl Pusher {
 
     fn run(mut self) {
         while self.running() {
-            self.cycle();
+            let more = self.cycle();
             if !self.running() {
                 break;
             }
-            let _ = self.receiver.recv_timeout(TICK);
+            if !more {
+                let _ = self.receiver.recv_timeout(TICK);
+            }
         }
     }
 
-    fn cycle(&mut self) {
-        self.push_cycle();
+    /// Sends what is owed, answering whether another cycle must follow at once.
+    fn cycle(&mut self) -> bool {
+        let fleet = match &self.audience {
+            Audience::Participants(network) => {
+                let network = network.clone();
+                return self.participant_cycle(&network);
+            }
+            Audience::Personal(fleet) => fleet.clone(),
+        };
+        self.push_cycle(&fleet);
+        self.outbox_step();
+        false
+    }
+
+    /// Sends one network's rooms to the participants owed them, those already connected first. It
+    /// ends at the first one that cannot be reached, so a computer that is off never keeps a new
+    /// message from the others.
+    fn participant_cycle(&mut self, network: &str) -> bool {
+        let Ok(now) = super::now() else { return false };
+        let own = self.own.to_string();
+        let Ok(owed) = self.store.owed_participants(network, &self.host, &own, now) else {
+            return false;
+        };
+        let mut owed: Vec<(bool, EndpointId)> = owed
+            .iter()
+            .filter_map(|key| key.parse().ok())
+            .map(|key| (self.link.connected(&key), key))
+            .filter(|(connected, key)| {
+                self.failures.get(key).is_none_or(|failure| {
+                    Instant::now() >= failure.next || (*connected && !failure.connected)
+                })
+            })
+            .collect();
+        owed.sort_by_key(|(connected, _)| !connected);
+        for (connected, key) in owed {
+            if !self.running() {
+                return false;
+            }
+            if self.send_batches(key, network).is_ok() {
+                self.failures.remove(&key);
+                continue;
+            }
+            let mut failure = Failure::advance(self.failures.get(&key), Instant::now());
+            failure.connected = self.link.connected(&key);
+            self.failures.insert(key, failure);
+            if !connected {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn outbox_step(&mut self) {
         let Ok(now) = super::now() else { return };
         let link = &self.link;
         let _ = self.outbox.step(
@@ -127,13 +196,13 @@ impl Pusher {
         );
     }
 
-    fn push_cycle(&mut self) {
+    fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) {
         let Ok(now) = super::now() else { return };
         if self.pruned.elapsed() >= PRUNE && self.store.prune_cache(now).is_ok() {
             self.pruned = Instant::now();
         }
         let peers = {
-            let Ok(fleet) = self.fleet.lock() else { return };
+            let Ok(fleet) = fleet.lock() else { return };
             let Ok(Some(network)) = fleet.personal_network() else {
                 return;
             };
@@ -181,34 +250,33 @@ impl Pusher {
         let mut after_room = String::new();
         let mut sent = 0;
         while sent < BATCHES && self.running() {
-            let now = super::now()?;
-            let Some(batch) =
-                self.store
-                    .push_batch(&member, network, &self.host, now, 32, &after_room)?
-            else {
+            let Some(push) = self.next_push(&member, network, &after_room)? else {
                 break;
             };
-            let room = (key, batch.room.clone());
+            let room = (key, push.room.clone());
             if self
                 .refused
                 .get(&room)
                 .is_some_and(|failure| Instant::now() < failure.next)
             {
-                after_room = batch.room;
+                after_room = push.room;
                 continue;
             }
-            let push = frame(batch, millis(now))?;
             sent += 1;
             // A frame its members would reset is refused here, so it backs off that room alone.
-            let answer = if valid_room_push(&push) {
+            let valid = match self.audience {
+                Audience::Personal(_) => valid_room_push(&push),
+                Audience::Participants(_) => valid_network_push(&push),
+            };
+            let answer = if valid {
                 self.link.push(key, &push)
             } else {
                 Err(BAD_POST)
             };
             match answer {
-                Ok(through) => {
+                Ok(held) => {
                     self.refused.remove(&room);
-                    self.store.pushed(&member, &push.room, through)?;
+                    self.record(&member, &push, held)?;
                 }
                 Err(reason) if refuses_room(reason) => {
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());
@@ -220,6 +288,53 @@ impl Pusher {
         }
         Ok(())
     }
+
+    /// The next push owed to `member`, from the first room after `after_room`.
+    fn next_push(
+        &self,
+        member: &str,
+        network: &str,
+        after_room: &str,
+    ) -> Result<Option<RoomPush>, String> {
+        let now = super::now()?;
+        match self.audience {
+            Audience::Personal(_) => self
+                .store
+                .push_batch(member, network, &self.host, now, 32, after_room)?
+                .map(|batch| frame(batch, None, millis(now))),
+            Audience::Participants(_) => self
+                .store
+                .participant_batch(member, network, &self.host, now, 32, after_room)?
+                .map(|push| {
+                    let people = PushedParticipants {
+                        after: push.after,
+                        keys: push.keys,
+                    };
+                    frame(push.batch, Some(people), millis(now))
+                }),
+        }
+        .transpose()
+    }
+
+    /// Keeps what a member says it holds after `push`.
+    fn record(&mut self, member: &str, push: &RoomPush, held: Cached) -> Result<(), String> {
+        let Some(people) = &push.participants else {
+            return self.store.pushed(member, &push.room, held.through);
+        };
+        let held = Positions {
+            through: held.through,
+            participants: held.participants.ok_or(BAD_REPLY)?,
+        };
+        let before = Positions {
+            through: if push.from_start { 0 } else { push.after },
+            participants: people.after,
+        };
+        // A member that says it holds what the push followed, yet took none of it, backs off.
+        if held == before {
+            return Err(BAD_REPLY.into());
+        }
+        self.store.participant_pushed(member, &push.room, held)
+    }
 }
 
 /// A refusal about one room's content or id, which says nothing about the member's other rooms.
@@ -227,7 +342,11 @@ fn refuses_room(reason: &str) -> bool {
     matches!(reason, ROOM_HELD | BAD_POST)
 }
 
-fn frame(batch: Batch, at: u64) -> Result<RoomPush, String> {
+fn frame(
+    batch: Batch,
+    participants: Option<PushedParticipants>,
+    at: u64,
+) -> Result<RoomPush, String> {
     let mut push = RoomPush {
         room: batch.room,
         title: batch.title,
@@ -235,6 +354,7 @@ fn frame(batch: Batch, at: u64) -> Result<RoomPush, String> {
         after: batch.after,
         from_start: batch.from_start,
         at,
+        participants,
         messages: batch
             .messages
             .into_iter()
@@ -282,6 +402,8 @@ fn millis(at: f64) -> u64 {
 struct Failure {
     delay: Duration,
     next: Instant,
+    /// Whether the member was connected when it failed, so connecting again is news.
+    connected: bool,
 }
 
 impl Failure {
@@ -292,6 +414,7 @@ impl Failure {
         Self {
             delay,
             next: now + delay,
+            connected: false,
         }
     }
 }
@@ -329,7 +452,7 @@ mod tests {
                 expires_at: None,
             }],
         };
-        let result = frame(batch, 3_000);
+        let result = frame(batch, None, 3_000);
         assert!(
             result.is_ok(),
             "a valid batch must become a bounded room push"

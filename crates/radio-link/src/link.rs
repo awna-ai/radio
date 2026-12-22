@@ -861,13 +861,14 @@ async fn serve_stream(
         match request {
             Request::File { .. } => unreachable!(),
             Request::RoomPush { push } => {
-                if !matches!(reach, Reach::Personal(_)) {
-                    return Err(UNANSWERED);
-                }
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }
-                if !wire::valid_room_push(&push) {
+                let valid = match reach {
+                    Reach::Personal(_) => wire::valid_room_push(&push),
+                    Reach::Network { .. } => wire::valid_network_push(&push),
+                };
+                if !valid {
                     return Err(UNANSWERED);
                 }
                 let now = std::time::SystemTime::now()
@@ -894,7 +895,10 @@ async fn serve_stream(
                     })
                     .await
                     {
-                        Ok(through) => Answer::Cached { through },
+                        Ok(held) => Answer::Cached {
+                            through: held.through,
+                            participants: held.participants,
+                        },
                         Err(reason) => Answer::Refused {
                             reason: reason.into(),
                         },
@@ -1670,7 +1674,10 @@ impl Peer {
         result
     }
 
-    pub async fn send_room_push(&self, push: &wire::RoomPush) -> Result<u64, &'static str> {
+    pub async fn send_room_push(
+        &self,
+        push: &wire::RoomPush,
+    ) -> Result<crate::room::Cached, &'static str> {
         room_push_answer(
             self.request(&Request::RoomPush { push: push.clone() })
                 .await?,
@@ -1848,7 +1855,7 @@ fn room_status_answer(answer: Answer) -> Result<Option<u64>, &'static str> {
     match answer {
         Answer::Posted { seq } => Ok(Some(seq)),
         Answer::Ok => Ok(None),
-        other => room_refusal(other).map(Some),
+        other => room_refusal(other),
     }
 }
 
@@ -1870,14 +1877,20 @@ fn room_clock(sent: u64, at: u64) -> Option<&'static str> {
     }
 }
 
-fn room_push_answer(answer: Answer) -> Result<u64, &'static str> {
+fn room_push_answer(answer: Answer) -> Result<crate::room::Cached, &'static str> {
     match answer {
-        Answer::Cached { through } => Ok(through),
+        Answer::Cached {
+            through,
+            participants,
+        } => Ok(crate::room::Cached {
+            through,
+            participants,
+        }),
         other => room_refusal(other),
     }
 }
 
-fn room_refusal(answer: Answer) -> Result<u64, &'static str> {
+fn room_refusal<T>(answer: Answer) -> Result<T, &'static str> {
     match answer {
         Answer::Refused { reason } => Err(match reason.as_str() {
             wire::NO_ROOM => wire::NO_ROOM,
@@ -2448,6 +2461,7 @@ mod room_tests {
                 }],
                 status: vec![],
                 at: 0,
+                participants: None,
             },
         };
         assert_eq!(request_wait(&push, &limits), limits.frame * 3);
@@ -2468,8 +2482,14 @@ mod room_tests {
     #[test]
     fn room_push_answers_keep_the_position_and_fixed_refusals() {
         assert_eq!(
-            room_push_answer(Answer::Cached { through: 17 }),
-            Ok(17),
+            room_push_answer(Answer::Cached {
+                through: 17,
+                participants: Some(2),
+            }),
+            Ok(crate::room::Cached {
+                through: 17,
+                participants: Some(2),
+            }),
             "the cached answer preserves the member's position"
         );
         for reason in [

@@ -135,6 +135,7 @@ impl Node {
         shared: Arc<crate::admit::Shared>,
         on_record: Option<Arc<dyn Fn() + Send + Sync>>,
         rooms: Option<Arc<dyn crate::room::RoomHome>>,
+        room_cache: Option<Arc<dyn crate::room::RoomCache>>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -150,7 +151,7 @@ impl Node {
             limits.clone(),
             Local {
                 rooms,
-                room_cache: None,
+                room_cache,
                 rooms_only: false,
                 shared,
                 deliveries,
@@ -597,7 +598,11 @@ pub struct RoomPusher {
 }
 
 impl RoomPusher {
-    pub fn push(&self, key: EndpointId, push: &crate::wire::RoomPush) -> Result<u64, &'static str> {
+    pub fn push(
+        &self,
+        key: EndpointId,
+        push: &crate::wire::RoomPush,
+    ) -> Result<crate::room::Cached, &'static str> {
         let push = push.clone();
         self.request(
             key,

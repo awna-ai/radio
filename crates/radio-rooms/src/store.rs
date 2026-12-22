@@ -245,6 +245,15 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (room, position)
     ) STRICT;
 ",
+    // A message's author key is its writer's membership key in the room's network; none means this home wrote it.
+    "
+    ALTER TABLE messages ADD COLUMN author_key TEXT
+        CHECK (length(author_key) = 64 AND author_key NOT GLOB '*[^0-9a-f]*');
+    ALTER TABLE room_pushes ADD COLUMN participants INTEGER NOT NULL DEFAULT 0;
+    UPDATE messages SET author_key = remote_posts.sender FROM remote_posts
+        WHERE remote_posts.room = messages.room AND remote_posts.seq = messages.seq
+            AND EXISTS(SELECT 1 FROM room_participants WHERE room = messages.room);
+",
 ];
 
 /// The most participants one room keeps.
@@ -378,6 +387,10 @@ pub struct StatusLine {
 
 #[path = "push.rs"]
 mod push;
+
+#[path = "participants.rs"]
+mod participants;
+pub use participants::{PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions};
 
 #[path = "outbox.rs"]
 mod outbox;
@@ -724,6 +737,11 @@ impl RoomStore {
             sent_at,
             Some(now),
         )?;
+        if opener.is_some() {
+            tx.prepare_cached("UPDATE messages SET author_key = ?3 WHERE room = ?1 AND seq = ?2")
+                .and_then(|mut stmt| stmt.execute(params![room, seq as i64, sender]))
+                .map_err(|_| UNWRITABLE)?;
+        }
         tx.prepare_cached("INSERT INTO remote_posts (sender, id, room, seq, received_at) VALUES (?1, ?2, ?3, ?4, ?5)")
             .and_then(|mut stmt| stmt.execute(params![sender, id, room, seq as i64, now]))
             .map_err(|_| UNWRITABLE)?;
@@ -1381,7 +1399,7 @@ fn apply_status_clear(
     .map(Some)
 }
 
-/// Requires a networked room homed here, by this name, on the sender's network.
+/// The room's participants, first to last.
 fn participants(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
     conn.prepare_cached("SELECT key FROM room_participants WHERE room = ?1 ORDER BY position")
         .and_then(|mut stmt| {
@@ -1429,6 +1447,7 @@ fn insert_participant(
         .map_err(|_| UNWRITABLE.into())
 }
 
+/// Requires a networked room homed here, by this name, on the sender's network.
 fn require_member_room(
     conn: &Connection,
     room: &str,

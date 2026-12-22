@@ -1,0 +1,270 @@
+use super::{cache::CACHE_AGE, *};
+use std::collections::HashSet;
+
+/// The most participants one push carries.
+pub const PARTICIPANTS_BATCH: usize = 128;
+/// The kind a person carries on another computer's copy of a room: `human` is only ever the person at this one.
+pub const PERSON: &str = "person";
+
+/// A home's push to one participant of a room: participants first, then messages once none is owed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticipantPush {
+    /// The room and its messages. Each message's `author_host` is its author's membership key.
+    pub batch: Batch,
+    /// How many participants the member already holds.
+    pub after: u64,
+    /// The next participants' membership keys, in the order they joined; the home is always the first.
+    pub keys: Vec<String>,
+}
+
+/// How much of a room a participant's cache holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Positions {
+    /// The last message held.
+    pub through: u64,
+    /// The number of participants held.
+    pub participants: u64,
+}
+
+/// The people part of an incoming push, applied with its messages.
+pub(super) struct Incoming<'a> {
+    pub(super) after: u64,
+    pub(super) keys: &'a [String],
+    pub(super) name_of: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Incoming<'_> {
+    /// Adds this push's participants to `known`, refusing one that is malformed, repeated or past the
+    /// cap, a room whose first participant is not its home, and anything written by a non-participant.
+    pub(super) fn join(
+        &self,
+        known: &mut Vec<String>,
+        home_key: &str,
+        push: &CachedPush,
+    ) -> Result<(), String> {
+        if self.keys.len() > PARTICIPANTS_BATCH
+            || known.len() + self.keys.len() > PARTICIPANTS_MAX as usize
+        {
+            return Err(MESSAGE_INVALID.into());
+        }
+        known.extend_from_slice(self.keys);
+        let members: HashSet<&str> = known.iter().map(String::as_str).collect();
+        let sound = members.len() == known.len()
+            && known.first().is_some_and(|first| first == home_key)
+            && self.keys.iter().all(|key| is_network_id(key))
+            && push.messages.iter().all(|message| {
+                members.contains(message.author_host.as_str()) && !message.author.is_human()
+            })
+            && push.status.iter().all(|line| !line.set_by.is_human());
+        if sound {
+            Ok(())
+        } else {
+            Err(MESSAGE_INVALID.into())
+        }
+    }
+}
+
+/// Every participant of the rooms homed at `?2` on network `?1`, with what each already holds. `start` is
+/// the first message young enough to cache, looked for only while the participant holds none.
+const HOLDINGS: &str = "
+    WITH holdings AS (
+        SELECT r.id, r.home, r.title, r.created, r.network, p.key AS member,
+            COALESCE((SELECT MAX(seq) FROM messages WHERE room = r.id), 0) AS last_seq,
+            (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id) AS people,
+            COALESCE(s.through, 0) AS through, COALESCE(s.participants, 0) AS held,
+            CASE WHEN COALESCE(s.through, 0) = 0
+                THEN (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) END AS start
+        FROM rooms r JOIN room_participants p ON p.room = r.id
+            LEFT JOIN room_pushes s ON s.member = p.key AND s.room = r.id
+        WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+            AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
+    ), owed AS (
+        SELECT * FROM holdings
+        WHERE people > held OR (last_seq > through AND (through > 0 OR start IS NOT NULL))
+    )";
+
+impl RoomStore {
+    /// Lists, in key order, the participants owed something of the rooms homed here on `network`, except `own`.
+    pub fn owed_participants(
+        &self,
+        network: &str,
+        home: &str,
+        own: &str,
+        now: f64,
+    ) -> Result<Vec<String>, String> {
+        let now = finite(now)?;
+        self.conn
+            .prepare_cached(&format!(
+                "{HOLDINGS} SELECT DISTINCT member FROM owed WHERE member <> ?4 ORDER BY member"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map(params![network, home, now - CACHE_AGE, own], |row| {
+                    row.get(0)
+                })?
+                .collect()
+            })
+            .map_err(|_| UNREADABLE.into())
+    }
+
+    /// Returns the first room after `after_room` (by id) with something still owed to this participant.
+    pub fn participant_batch(
+        &self,
+        member: &str,
+        network: &str,
+        home: &str,
+        now: f64,
+        max_messages: usize,
+        after_room: &str,
+    ) -> Result<Option<ParticipantPush>, String> {
+        let now = finite(now)?;
+        let row = self
+            .conn
+            .prepare_cached(&format!(
+                "{HOLDINGS} SELECT id, home, title, created, last_seq, network, people, through, held, start
+                FROM owed WHERE member = ?4 AND id > ?5 ORDER BY id LIMIT 1"
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_map(
+                    params![network, home, now - CACHE_AGE, member, after_room],
+                    |row| {
+                        let count = |column| {
+                            u64::try_from(row.get::<_, i64>(column)?)
+                                .map_err(|_| rusqlite::Error::InvalidQuery)
+                        };
+                        Ok((
+                            room_row(row)?,
+                            count(6)?,
+                            count(7)?,
+                            count(8)?,
+                            row.get::<_, Option<i64>>(9)?,
+                        ))
+                    },
+                )?
+                .next()
+                .transpose()
+            })
+            .map_err(|_| UNREADABLE)?;
+        let Some((room, people, through, held, start)) = row else {
+            return Ok(None);
+        };
+        let everyone = participants(&self.conn, &room.id)?;
+        let own = everyone.first().ok_or(UNREADABLE)?;
+        let keys: Vec<String> = everyone
+            .iter()
+            .skip(held as usize)
+            .take(PARTICIPANTS_BATCH)
+            .cloned()
+            .collect();
+        let from_start = through == 0;
+        let first = match start {
+            Some(start) if from_start => u64::try_from(start).map_err(|_| UNREADABLE)? - 1,
+            _ => through,
+        };
+        // A message is sent only to a member who already holds its author.
+        let ready = held + keys.len() as u64 >= people && (!from_start || start.is_some());
+        let (after, mut messages) = if ready {
+            (first, self.since(&room.id, first, max_messages.min(32))?)
+        } else {
+            (through, Vec::new())
+        };
+        let authors: Vec<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT author_key FROM messages WHERE room = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(
+                    params![room.id, after as i64, messages.len() as i64],
+                    |row| row.get(0),
+                )?
+                .collect()
+            })
+            .map_err(|_| UNREADABLE)?;
+        for (message, author) in messages.iter_mut().zip(authors) {
+            message.author_host = author.unwrap_or_else(|| own.clone());
+            as_person(&mut message.author);
+        }
+        let mut status = self.status(&room.id, now)?;
+        for line in &mut status {
+            as_person(&mut line.set_by);
+        }
+        Ok(Some(ParticipantPush {
+            batch: Batch {
+                room: room.id,
+                title: room.title,
+                created: room.created,
+                after,
+                from_start,
+                messages,
+                status,
+            },
+            after: held,
+            keys,
+        }))
+    }
+
+    /// Records what a participant holds, clamped to what this home has.
+    pub fn participant_pushed(
+        &mut self,
+        member: &str,
+        room: &str,
+        held: Positions,
+    ) -> Result<(), String> {
+        let bound = |position: u64| i64::try_from(position).unwrap_or(i64::MAX);
+        let updated = self
+            .conn
+            .prepare_cached(
+                "INSERT INTO room_pushes (member, room, through, participants)
+                SELECT ?1, id,
+                    MIN(?3, COALESCE((SELECT MAX(seq) FROM messages WHERE room = rooms.id), 0)),
+                    MIN(?4, (SELECT COUNT(*) FROM room_participants WHERE room = rooms.id))
+                FROM rooms WHERE id = ?2
+                ON CONFLICT (member, room) DO UPDATE
+                    SET through = excluded.through, participants = excluded.participants",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    member,
+                    room,
+                    bound(held.through),
+                    bound(held.participants)
+                ])
+            })
+            .map_err(|_| UNWRITABLE)?;
+        if updated == 1 {
+            Ok(())
+        } else {
+            Err("no such room".into())
+        }
+    }
+
+    /// Applies a home's push to this participant's cache, or answers the positions already held.
+    /// `name_of` gives the name a member goes by on this computer; a key without one stands for itself.
+    pub fn cache_participant_push(
+        &mut self,
+        network: &str,
+        home_name: &str,
+        home_key: &str,
+        push: &ParticipantPush,
+        name_of: impl Fn(&str) -> Option<String>,
+        now: f64,
+    ) -> Result<Positions, String> {
+        let people = Incoming {
+            after: push.after,
+            keys: &push.keys,
+            name_of: &name_of,
+        };
+        self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
+    }
+}
+
+/// The person at this computer is `human` only here; everywhere else they are a [`PERSON`].
+fn as_person(author: &mut Author) {
+    if author.is_human() {
+        author.kind = PERSON.into();
+    }
+}
+
+#[cfg(test)]
+#[path = "participants_tests.rs"]
+mod tests;
