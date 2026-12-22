@@ -31,6 +31,8 @@ use std::{
     time::Duration,
 };
 
+mod catch_up;
+
 pub const DB_FILE: &str = "fleet.db";
 pub const SCHEMA_VERSION: i64 = 21;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
@@ -4219,6 +4221,10 @@ mod tests {
 
     mod history_tests {
         include!("fleet_db_history_tests.rs");
+    }
+
+    mod catch_up_tests {
+        include!("fleet_db_catch_up_tests.rs");
     }
 }
 
