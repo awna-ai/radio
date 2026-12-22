@@ -212,7 +212,19 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Self {
-        let home = Home::new();
+        Self::start_on(Home::new())
+    }
+
+    /// Stops Radio and keeps its files, so another may start on them.
+    fn stop(self) -> Home {
+        let mut daemon = std::mem::ManuallyDrop::new(self);
+        daemon.child.kill().unwrap();
+        daemon.child.wait().unwrap();
+        // SAFETY: `daemon` is never dropped or used again, so its home is moved out once.
+        unsafe { std::ptr::read(&daemon.home) }
+    }
+
+    fn start_on(home: Home) -> Self {
         let child = home
             .command(&["serve", "--name", "test-host"])
             .stdout(Stdio::null())
@@ -1146,4 +1158,107 @@ fn stepping_a_deliberation_sends_the_request_and_requires_an_author() {
     );
     assert_usage(server.home.run(&words[..3]));
     server.assert_no_connection();
+}
+
+/// Radio's marks as `radio network list` and `radio network relay known` show them, read by a
+/// Radio started on `home` for the reading alone.
+fn stored_marks(home: Home) -> (Home, Value, Value) {
+    let daemon = Daemon::start_on(home);
+    let read = |args: &[&str]| -> Value {
+        let output = daemon.home.run(args);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let networks = read(&["network", "list"])["networks"].clone();
+    let relays = read(&["network", "relay", "known"])["known_relays"].clone();
+    (daemon.stop(), networks, relays)
+}
+
+#[test]
+fn a_mark_changes_at_the_command_line_only_while_radio_is_stopped() {
+    let daemon = Daemon::start();
+    let output = daemon
+        .home
+        .run(&["network", "init", "orchard", "--scope", "internal"]);
+    assert!(output.status.success(), "{output:?}");
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let network = answer["network"]["id"].as_str().unwrap().to_owned();
+    let home = daemon.stop();
+    let scope = ["network", "scope", &network, "external"];
+    let relay = ["network", "relay", "known", "https://relay.example"];
+
+    // Anything but yes changes nothing.
+    for typed in ["no\n", ""] {
+        let output = home.input(&scope, typed.as_bytes());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            said.contains(&format!(
+                "Change a network's scope?\n\nNetwork: {network} (orchard)\nMark: scope\nNow: internal\nNew: external\n"
+            )),
+            "{said}"
+        );
+        assert!(said.ends_with("radio: nothing was changed\n"), "{said}");
+    }
+
+    // Radio's own lock held, as while it starts or stops: refused, with no question asked.
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(
+            radio_client::socket_path(&home.0)
+                .parent()
+                .unwrap()
+                .join("radio.sock.lock"),
+        )
+        .unwrap();
+    lock.try_lock().unwrap();
+    for args in [&scope, &relay] {
+        let output = home.input(args, b"yes\n");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stderr, b"radio: another Radio serves radio.sock\n");
+    }
+    drop(lock);
+    let (home, networks, relays) = stored_marks(home);
+    assert_eq!(networks[0]["scope"], "internal");
+    assert_eq!(relays, serde_json::json!([]));
+
+    let output = home.input(&scope, b"yes\n");
+    assert!(output.status.success(), "{output:?}");
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["network"]["scope"], "external");
+    let output = home.input(&relay, b"yes\n");
+    assert!(output.status.success(), "{output:?}");
+    let (home, networks, relays) = stored_marks(home);
+    assert_eq!(networks[0]["scope"], "external");
+    assert_eq!(relays, serde_json::json!(["https://relay.example/"]));
+
+    // Other ops still need Radio, and what Radio refuses is refused here with no question.
+    for (args, error) in [
+        (
+            vec!["network", "list"],
+            radio_client::NOT_RUNNING.to_owned(),
+        ),
+        (
+            vec!["network", "work-together", &network, "on"],
+            "an external network never works together".to_owned(),
+        ),
+    ] {
+        let output = home.input(&args, b"yes\n");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stderr, format!("radio: {error}\n").as_bytes());
+    }
+}
+
+#[test]
+fn a_mark_on_a_computer_radio_never_ran_on_makes_no_store() {
+    let home = Home::new();
+    let output = home.input(
+        &["network", "relay", "known", "https://relay.example"],
+        b"yes\n",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, b"radio: Radio is not running\n");
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
 }

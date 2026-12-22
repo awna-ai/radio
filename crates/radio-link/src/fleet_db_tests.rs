@@ -7051,6 +7051,27 @@ fn set_work_together_signs_over_todays_members_and_resends_unchanged() {
 }
 
 #[test]
+fn an_agreement_is_signed_only_over_the_members_asked_about() {
+    let temp = Temp::new();
+    let (mut db, own) = network_store(&temp);
+    let asked = db.network_members().unwrap();
+    pending_network(&mut db, &own);
+    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    let members = db.network_members().unwrap();
+    assert_eq!(members.len(), 2);
+    for wrong in [&asked[..], &[], &[members[1].clone(), members[0].clone()]] {
+        assert_eq!(
+            db.set_work_together_with(&own, true, 20.0, Some(wrong)),
+            Err("the network's members changed since this was asked")
+        );
+        assert_eq!(db.own_work_together(), Ok(None));
+    }
+    let (record, changed) = db.set_work_together_with(&own, true, 20.0, Some(&members)).unwrap();
+    assert!(changed && record.body.on);
+    assert_eq!(record.body.members, crate::work_together::members_hash(&members));
+}
+
+#[test]
 fn schema_sixteen_migrates_work_together_from_fifteen() {
     let temp = Temp::new();
     let db = temp.open();
@@ -7295,6 +7316,7 @@ fn network_direct_refusals_are_ordered_and_fixed() {
         (internal.clone(), Some(1023), "a network's link port is 1024 to 65535"),
         (internal.clone(), Some(0), "a network's link port is 1024 to 65535"),
     ] {
+        assert_eq!(db.check_network_direct(&id, port), Err(phrase), "{id}: {port:?}");
         assert_eq!(db.set_network_direct(&id, port), Err(phrase), "{id}: {port:?}");
         assert_eq!(db.network(&internal).unwrap().direct_port, None);
     }
@@ -7307,6 +7329,9 @@ fn network_direct_set_same_value_and_off() {
     let id = "b".repeat(64);
     db.add_network(&id, "orchard", Scope::Internal).unwrap();
     for port in [Some(7400), Some(7400), None, Some(1024), Some(65535), None] {
+        let before = db.network(&id).unwrap();
+        assert_eq!(db.check_network_direct(&id, port), Ok(before.clone()));
+        assert_eq!(db.network(&id).unwrap(), before);
         assert_eq!(db.set_network_direct(&id, port).unwrap().direct_port, port);
         assert_eq!(db.network(&id).unwrap().direct_port, port);
         assert_eq!(db.networks().unwrap()[0].direct_port, port);
@@ -7324,6 +7349,7 @@ fn network_direct_ports_are_unique_and_freed_when_off() {
     db.add_network(&a, "orchard", Scope::Internal).unwrap();
     db.add_network(&b, "grove", Scope::Internal).unwrap();
     db.set_network_direct(&a, Some(7400)).unwrap();
+    assert_eq!(db.check_network_direct(&b, Some(7400)), Err("another network holds that port"));
     assert_eq!(db.set_network_direct(&b, Some(7400)), Err("another network holds that port"));
     db.set_network_direct(&a, None).unwrap();
     assert_eq!(db.set_network_direct(&b, Some(7400)).unwrap().direct_port, Some(7400));

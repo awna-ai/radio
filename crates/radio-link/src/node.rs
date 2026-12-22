@@ -350,16 +350,19 @@ impl Node {
         })
     }
 
+    /// Signs, stores and sends this computer's choice. With `asked`, only while those are
+    /// exactly the network's members.
     pub fn set_work_together(
         &self,
         on: bool,
         now: f64,
+        asked: Option<&[String]>,
     ) -> Result<PendingWorkTogether, &'static str> {
         if !self.running() {
             return Err("the link stopped");
         }
         let mut db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
-        let (record, _) = db.set_work_together(&self.key, on, now)?;
+        let (record, _) = db.set_work_together_with(&self.key, on, now, asked)?;
         self.link.refresh_together(&db);
         let to = db.network_peers(&self.link.id())?;
         Ok(PendingWorkTogether {

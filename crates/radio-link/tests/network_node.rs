@@ -1081,7 +1081,7 @@ fn network_app_traffic(internal: bool) {
             .into_iter()
             .enumerate()
         {
-            let pending = node.set_work_together(true, now).unwrap();
+            let pending = node.set_work_together(true, now, None).unwrap();
             let delivered = bounded(tokio::task::spawn_blocking(move || pending.wait()))
                 .await
                 .unwrap()
@@ -1336,7 +1336,9 @@ fn network_app_traffic(internal: bool) {
             .await
         );
         wait_record(&founder_store, &member.public(), &section).await;
-        let pending = member_node.set_work_together(false, now + 1.0).unwrap();
+        let pending = member_node
+            .set_work_together(false, now + 1.0, None)
+            .unwrap();
         assert!(!member_node.together_allowed());
         assert!(member_node.kept("notes").is_empty());
         assert!(member_node.keep("notes", &[]).unwrap().is_empty());

@@ -28,6 +28,9 @@ fn build_hash_is_read_once_and_matches_the_binary() {
     );
 }
 
+#[path = "server/marks_tests.rs"]
+mod marks_tests;
+
 pub(super) struct Fixture(PathBuf);
 
 impl Fixture {
@@ -71,7 +74,7 @@ impl Drop for Fixture {
 fn start(mut server: Server, connections: usize) -> JoinHandle<()> {
     thread::spawn(move || {
         for _ in 0..connections {
-            let (stream, _) = server.listener.accept().unwrap();
+            let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
             server.serve_one(stream);
         }
     })
@@ -560,7 +563,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":42},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":43},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -1111,10 +1114,10 @@ fn unread_answer_hits_the_deadline_and_server_keeps_accepting() {
     }
     let (finished, completion) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || {
-        let (stream, _) = server.listener.accept().unwrap();
+        let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
         server.serve_one(stream);
         finished.send(Instant::now()).unwrap();
-        let (stream, _) = server.listener.accept().unwrap();
+        let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
         server.serve_one(stream);
     });
     let mut client = UnixStream::connect(fixture.socket()).unwrap();
@@ -4327,11 +4330,11 @@ fn network_list_init_and_scope_keep_the_personal_network_fixed() {
         ("other", "not a scope"),
     ] {
         assert_eq!(
-            server
-                .dispatch(
-                    serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope})
-                )
-                .unwrap_err(),
+            marked(
+                &mut server,
+                serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope})
+            )
+            .unwrap_err(),
             phrase
         );
     }
@@ -4414,14 +4417,14 @@ fn network_twins_refuse_unknown_ids_before_acting() {
                 ),
             ] {
                 if initialized && id == "b".repeat(64) && op == "network_scope_set" {
-                    let result = server.dispatch(
+                    let result = marked(
+                        &mut server,
                         serde_json::json!({"v":1,"op":op,"network":id,"scope":extra["scope"]}),
                     );
                     match extra["scope"].as_str().unwrap() {
                         "external" => {
                             assert_eq!(result.unwrap().network.unwrap().scope, "external");
-                            let answer = server
-                                .dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":"internal"}))
+                            let answer = marked(&mut server, serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":"internal"}))
                                 .unwrap();
                             assert_eq!(answer.network.unwrap().scope, "internal");
                         }
@@ -5093,16 +5096,16 @@ fn scoped_network_can_be_remarked_and_unknown_id_is_refused() {
         .unwrap();
     let id = initial.network.unwrap().id;
     for scope in ["external", "internal"] {
-        let response = server
-            .dispatch(
-                serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope}),
-            )
-            .unwrap();
+        let response = marked(
+            &mut server,
+            serde_json::json!({"v":1,"op":"network_scope_set","network":id,"scope":scope}),
+        )
+        .unwrap();
         assert_eq!(response.network.unwrap().scope, scope);
         let rows = server.fleet_db().unwrap().networks().unwrap();
         assert_eq!(rows[0].scope.as_str(), scope);
     }
-    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":"a".repeat(64),"scope":"external"})).unwrap_err(), "no such network");
+    assert_eq!(marked(&mut server, serde_json::json!({"v":1,"op":"network_scope_set","network":"a".repeat(64),"scope":"external"})).unwrap_err(), "no such network");
 }
 
 #[test]
@@ -5501,7 +5504,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         )
         .unwrap();
     Server {
-        listener,
+        listener: Some(listener),
         _lock: fs::File::create(fixture.0.join("dispatch.lock")).unwrap(),
         store,
         rooms_db_path: fixture.db(),
@@ -8033,17 +8036,17 @@ fn known_relay_operation_lists_marks_and_unmarks_without_starting_a_link() {
         serde_json::json!([])
     );
     for known in [None, Some(true)] {
-        let marked = server
-            .dispatch(request(Some("https://relay.example"), known))
-            .unwrap();
+        let answer = marked(&mut server, request(Some("https://relay.example"), known)).unwrap();
         assert_eq!(
-            serde_json::to_value(marked).unwrap()["known_relays"],
+            serde_json::to_value(answer).unwrap()["known_relays"],
             serde_json::json!(["https://relay.example/"])
         );
     }
-    let unmarked = server
-        .dispatch(request(Some("https://relay.example/"), Some(false)))
-        .unwrap();
+    let unmarked = marked(
+        &mut server,
+        request(Some("https://relay.example/"), Some(false)),
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(unmarked).unwrap()["known_relays"],
         serde_json::json!([])
@@ -8163,11 +8166,11 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_waits() {
     assert_eq!(after, files);
     assert_eq!(asks.load(Ordering::SeqCst), 0);
     assert!(!fixture.0.join("link/joining").exists());
-    joiner
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example"}),
-        )
-        .unwrap();
+    marked(
+        &mut joiner,
+        serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example"}),
+    )
+    .unwrap();
     let marked = network_tables(&index_path);
     assert_eq!(
         joiner
@@ -8234,15 +8237,29 @@ fn known_relay_refusals_are_fixed_and_do_not_change_marks() {
             "known needs a url"
         );
         for url in ["http://relay.example", "https://127.0.0.1"] {
-            assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":url,"known":known})).unwrap_err(), "not a relay address");
+            assert_eq!(
+                marked(
+                    &mut server,
+                    serde_json::json!({"v":1,"op":"network_relay_known","url":url,"known":known})
+                )
+                .unwrap_err(),
+                "not a relay address"
+            );
         }
         assert_eq!(network_tables(&path), before);
     }
     for i in 0..64 {
-        server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":format!("https://r{i}.example")})).unwrap();
+        marked(&mut server, serde_json::json!({"v":1,"op":"network_relay_known","url":format!("https://r{i}.example")})).unwrap();
     }
     let before = network_tables(&path);
-    assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":"https://overflow.example"})).unwrap_err(), "at most 64 relays are marked");
+    assert_eq!(
+        marked(
+            &mut server,
+            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://overflow.example"})
+        )
+        .unwrap_err(),
+        "at most 64 relays are marked"
+    );
     assert_eq!(network_tables(&path), before);
     assert!(server.link.is_none());
 }
@@ -8653,7 +8670,11 @@ impl NetworkJoinFixture {
 
     fn joiner(&self, fixture: &Fixture) -> Server {
         let mut server = room_network_server(fixture);
-        server.dispatch(serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example/"})).unwrap();
+        marked(
+            &mut server,
+            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example/"}),
+        )
+        .unwrap();
         let db = self.db.clone();
         let founder = self.key.clone();
         server.with_network_ask(Arc::new(move |key, relays, code, name, _sha, _limits| {
@@ -8805,11 +8826,11 @@ fn network_join_gates_the_signed_record_and_reuses_the_waiting_key() {
         .unwrap()
         .exists()
     );
-    joiner
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_relay_known","url":"https://second.example/"}),
-        )
-        .unwrap();
+    marked(
+        &mut joiner,
+        serde_json::json!({"v":1,"op":"network_relay_known","url":"https://second.example/"}),
+    )
+    .unwrap();
     assert!(source.ask(&mut joiner).unwrap().network.is_some());
     assert_eq!(
         radio_link::key::load_network_key(&fixture.0.join("link"), &source.code.network)
@@ -9186,11 +9207,13 @@ fn network_join_index_write_failure_rolls_back_store_and_key() {
 #[test]
 fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
     let (_fixture, mut server, network) = relay_fixture();
-    let switched = server
-        .dispatch(serde_json::json!({
+    let switched = marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":true
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(switched.network.unwrap().work_together);
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
@@ -9316,11 +9339,13 @@ fn network_scope_set_external_without_a_store_still_marks() {
     let path =
         radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
     assert!(!path.exists());
-    let answer = server
-        .dispatch(serde_json::json!({
+    let answer = marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_scope_set","network":network,"scope":"external"
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(answer.ok);
     assert_eq!(answer.network.unwrap().scope, "external");
     assert_eq!(server.require_network(&network).unwrap().scope, "external");
@@ -9345,11 +9370,13 @@ fn network_scope_set_external_migrates_an_old_store() {
         conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
-    let answer = server
-        .dispatch(serde_json::json!({
+    let answer = marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_scope_set","network":network,"scope":"external"
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(answer.ok);
     assert_eq!(answer.network.unwrap().scope, "external");
     let listed = server
@@ -9380,9 +9407,12 @@ fn network_work_together_set_on_a_one_member_internal_network() {
         .unwrap();
     assert!(!info.work_together);
     let network = info.id;
-    let answer = server.dispatch(serde_json::json!({
-        "v":1,"op":"network_work_together_set","network":network,"on":true
-    }));
+    let answer = marked(
+        &mut server,
+        serde_json::json!({
+            "v":1,"op":"network_work_together_set","network":network,"on":true
+        }),
+    );
     assert!(answer.is_ok(), "the switch was refused: {answer:?}");
     let answer = answer.unwrap();
     assert_eq!(answer.delivered, Some(0));
@@ -9400,11 +9430,13 @@ fn network_work_together_set_on_a_one_member_internal_network() {
             .work_together
     );
     for (scope, expected) in [("external", false), ("internal", false)] {
-        let answer = server
-            .dispatch(serde_json::json!({
+        let answer = marked(
+            &mut server,
+            serde_json::json!({
                 "v":1,"op":"network_scope_set","network":network,"scope":scope
-            }))
-            .unwrap();
+            }),
+        )
+        .unwrap();
         assert_eq!(answer.network.unwrap().work_together, expected);
         let db = server.network_store(&network).unwrap();
         let record = db.own_work_together().unwrap().unwrap();
@@ -9412,20 +9444,24 @@ fn network_work_together_set_on_a_one_member_internal_network() {
         assert!(!db.works_together().unwrap());
     }
     assert!(
-        server
-            .dispatch(serde_json::json!({
+        marked(
+            &mut server,
+            serde_json::json!({
                 "v":1,"op":"network_work_together_set","network":network,"on":true
-            }))
-            .unwrap()
-            .network
-            .unwrap()
-            .work_together
+            })
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .work_together
     );
-    let answer = server
-        .dispatch(serde_json::json!({
+    let answer = marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":false
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert_eq!(answer.delivered, Some(0));
     assert!(!answer.network.unwrap().work_together);
 }
@@ -9446,14 +9482,16 @@ fn network_work_together_set_refusals() {
         .unwrap()
         .id;
     assert!(
-        server
-            .dispatch(serde_json::json!({
+        marked(
+            &mut server,
+            serde_json::json!({
                 "v":1,"op":"network_work_together_set","network":network,"on":true
-            }))
-            .unwrap()
-            .network
-            .unwrap()
-            .work_together
+            })
+        )
+        .unwrap()
+        .network
+        .unwrap()
+        .work_together
     );
     let left = server
         .dispatch(serde_json::json!({
@@ -9468,11 +9506,13 @@ fn network_work_together_set_refusals() {
         (network, "that network was left"),
     ] {
         assert_eq!(
-            server
-                .dispatch(serde_json::json!({
+            marked(
+                &mut server,
+                serde_json::json!({
                     "v":1,"op":"network_work_together_set","network":id,"on":true
-                }))
-                .unwrap_err(),
+                })
+            )
+            .unwrap_err(),
             error
         );
     }
@@ -9496,11 +9536,13 @@ fn network_work_together_set_refusals() {
 #[test]
 fn network_work_together_reads_false_when_its_store_is_missing() {
     let (fixture, mut server, network) = relay_fixture();
-    let answer = server
-        .dispatch(serde_json::json!({
+    let answer = marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":true
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(answer.network.unwrap().work_together);
     let path =
         radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
@@ -9523,11 +9565,13 @@ fn network_work_together_reads_false_when_its_store_is_missing() {
 #[test]
 fn network_scope_external_keeps_the_mark_when_turning_off_fails() {
     let (_fixture, mut server, network) = relay_fixture();
-    server
-        .dispatch(serde_json::json!({
+    marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":true
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     let key = server
         .link_dir
         .as_deref()
@@ -9536,11 +9580,13 @@ fn network_scope_external_keeps_the_mark_when_turning_off_fails() {
         .join(format!("{network}.key"));
     fs::remove_file(key).unwrap();
     assert!(
-        server
-            .dispatch(serde_json::json!({
+        marked(
+            &mut server,
+            serde_json::json!({
                 "v":1,"op":"network_scope_set","network":network,"scope":"external"
-            }))
-            .is_err()
+            })
+        )
+        .is_err()
     );
     let info = server.require_network(&network).unwrap();
     assert_eq!(info.scope, "internal");
@@ -9560,22 +9606,26 @@ fn network_scope_external_keeps_the_mark_when_turning_off_fails() {
 #[test]
 fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
     let (_fixture, mut server, network) = running_network_fixture();
-    server
-        .dispatch(serde_json::json!({
+    marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_work_together_set","network":network,"on":true
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     let endpoint = {
         let links = server.network_links_for_test();
         let node = links.node_for_test(&network).unwrap();
         assert!(node.together_allowed());
         node.link().endpoint().clone()
     };
-    server
-        .dispatch(serde_json::json!({
+    marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_scope_set","network":network,"scope":"external"
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(
         !server
             .network_links_for_test()
@@ -9593,11 +9643,13 @@ fn scope_changes_refresh_a_running_network_link_without_restarting_it() {
     // Restore the stored agreement independently of this computer's scope mark.
     let (mut db, key) = server.network_store_and_key(&network).unwrap();
     db.set_work_together(&key, true, now().unwrap()).unwrap();
-    server
-        .dispatch(serde_json::json!({
+    marked(
+        &mut server,
+        serde_json::json!({
             "v":1,"op":"network_scope_set","network":network,"scope":"internal"
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     assert!(
         server
             .network_links_for_test()
@@ -9682,11 +9734,11 @@ fn app_network_keep_uses_only_the_running_network_link() {
             serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
         )
         .unwrap();
-    server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
-        )
-        .unwrap();
+    marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
+    )
+    .unwrap();
     let source = fixture.0.join("letter");
     fs::write(&source, b"hello").unwrap();
     assert!(source.is_absolute());
@@ -9717,11 +9769,11 @@ fn app_network_without_a_running_link_refuses_sending_but_reads_kept() {
             serde_json::json!({"v":1,"op":"register","app":"notes","app_version":"1","members":[]}),
         )
         .unwrap();
-    server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
-        )
-        .unwrap();
+    marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
+    )
+    .unwrap();
     for request in [
         serde_json::json!({"v":1,"op":"send","app":"notes","network":network,"computer":"garden","name":"letter","file":"/missing"}),
         serde_json::json!({"v":1,"op":"message","app":"notes","network":network,"computer":"garden","body":"hi"}),
@@ -9755,11 +9807,11 @@ fn network_direct_set_requires_a_link_address() {
         .unwrap()
         .id;
     assert_eq!(
-        server
-            .dispatch(
-                serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":7400})
-            )
-            .unwrap_err(),
+        marked(
+            &mut server,
+            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":7400})
+        )
+        .unwrap_err(),
         "this computer has no link address"
     );
 }
@@ -9777,11 +9829,11 @@ fn network_direct_switch_rebinds_and_clears_before_answering() {
         .dispatch(serde_json::json!({"v":1,"op":"link_address_add","address":"127.0.0.1"}))
         .unwrap();
     let port = direct_test_port();
-    let answer = server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
-        )
-        .unwrap();
+    let answer = marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+    )
+    .unwrap();
     assert_eq!(answer.network.unwrap().direct_port, Some(port));
     let addresses = Some(Some(vec![SocketAddr::new(
         "127.0.0.1".parse().unwrap(),
@@ -9804,11 +9856,11 @@ fn network_direct_switch_rebinds_and_clears_before_answering() {
             .direct_port,
         Some(port)
     );
-    let off = server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":null}),
-        )
-        .unwrap();
+    let off = marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":null}),
+    )
+    .unwrap();
     assert!(
         serde_json::to_value(off).unwrap()["network"]
             .get("direct_port")
@@ -9818,11 +9870,11 @@ fn network_direct_switch_rebinds_and_clears_before_answering() {
         server.network_links_for_test().direct_for_test(&network),
         Some(None)
     );
-    server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
-        )
-        .unwrap();
+    marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+    )
+    .unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"link_address_remove","address":"127.0.0.1"}))
         .unwrap();
@@ -9841,7 +9893,11 @@ fn network_direct_switch_rebinds_and_clears_before_answering() {
         server.network_links_for_test().direct_for_test(&network),
         addresses
     );
-    let external = server.dispatch(serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"})).unwrap();
+    let external = marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
+    )
+    .unwrap();
     assert_eq!(external.network.unwrap().direct_port, None);
     assert_eq!(
         server.network_links_for_test().direct_for_test(&network),
@@ -9913,11 +9969,11 @@ fn network_direct_bind_failure_leaves_the_link_off() {
         .unwrap();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
-    let answer = server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
-        )
-        .unwrap();
+    let answer = marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_direct_set","network":network,"port":port}),
+    )
+    .unwrap();
     assert_eq!(answer.network.unwrap().direct_port, Some(port));
     assert_eq!(
         server.network_links_for_test().direct_for_test(&network),
@@ -9955,11 +10011,11 @@ fn network_direct_scope_refusals_come_before_the_link_address() {
         .unwrap()
         .id;
     assert_eq!(
-        server
-            .dispatch(
-                serde_json::json!({"v":1,"op":"network_direct_set","network":external,"port":7400})
-            )
-            .unwrap_err(),
+        marked(
+            &mut server,
+            serde_json::json!({"v":1,"op":"network_direct_set","network":external,"port":7400})
+        )
+        .unwrap_err(),
         "an external network is never direct"
     );
 }
@@ -11978,10 +12034,15 @@ fn a_member_posts_to_the_real_home_over_a_real_link() {
 fn serve_room_test(mut server: Server) -> (Arc<AtomicBool>, JoinHandle<()>) {
     let stopping = Arc::new(AtomicBool::new(false));
     let stopped = stopping.clone();
-    server.listener.set_nonblocking(true).unwrap();
+    server
+        .listener
+        .as_ref()
+        .unwrap()
+        .set_nonblocking(true)
+        .unwrap();
     let worker = thread::spawn(move || {
         while !stopped.load(Ordering::Acquire) {
-            match server.listener.accept() {
+            match server.listener.as_ref().unwrap().accept() {
                 Ok((stream, _)) => server.serve_one(stream),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
@@ -14474,12 +14535,12 @@ fn socket_turn_views_list_only_counted_message_seqs() {
 fn socket_held_turn_counts_in_the_round_open_at_release() {
     let (fixture, mut server, outside, _) = held_fixture();
     fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
-    server.listener = UnixListener::bind(fixture.socket()).unwrap();
+    server.listener = Some(UnixListener::bind(fixture.socket()).unwrap());
     // The approval answers `confirming`; its confirmed result is applied after that request.
     let (settled_tx, settled) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || {
         for _ in 0..6 {
-            let (stream, _) = server.listener.accept().unwrap();
+            let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
             server.serve_one(stream);
             for result in server.settle_confirmations() {
                 settled_tx.send(result).unwrap();
@@ -14701,11 +14762,11 @@ fn nobody_joins_a_room_between_an_ask_and_its_approval() {
     let (_fixture, server, network, opener, cedar) = invite_fixture();
     let mut server = server.with_confirm(Some(answering(Answer::Confirmed).0));
     let cedar = cedar.public().to_string();
-    server
-        .dispatch(
-            serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
-        )
-        .unwrap();
+    marked(
+        &mut server,
+        serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
+    )
+    .unwrap();
     server
         .dispatch(
             serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
@@ -15398,15 +15459,25 @@ fn holding() -> (
     (confirm, shown, release)
 }
 
-/// Asks for an approval or decline, checks that it waits for confirmation, then applies it as
+/// Asks for one of the person's steps, checks that it waits for confirmation, then applies it as
 /// the person confirmed it and answers the applied step's result.
 fn confirmed(server: &mut Server, request: serde_json::Value) -> Result<Response, String> {
     let asked = server.dispatch(request)?;
     assert_eq!(asked.confirming, Some(true), "{asked:?}");
     assert_eq!((asked.seq, asked.declined), (None, None));
+    assert_eq!((&asked.network, &asked.known_relays), (&None, &None));
     let mut settled = server.settle_confirmations();
     assert_eq!(settled.len(), 1);
     settled.pop().unwrap()
+}
+
+/// Changes a mark as the person confirms it, and answers the applied change's result. A server
+/// with no alert of its own is given one that confirms.
+pub(super) fn marked(server: &mut Server, request: serde_json::Value) -> Result<Response, String> {
+    if server.confirm.is_none() {
+        server.confirm = Some(answering(Answer::Confirmed).0);
+    }
+    confirmed(server, request)
 }
 
 fn approve_request(id: &str) -> serde_json::Value {
@@ -15646,7 +15717,7 @@ fn the_serve_loop_applies_a_confirmed_step_without_another_request() {
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
     let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
     fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
-    server.listener = UnixListener::bind(fixture.socket()).unwrap();
+    server.listener = Some(UnixListener::bind(fixture.socket()).unwrap());
     let stopping = server.stopping();
     let serving = thread::spawn(move || server.serve());
     let asked = call(&fixture.socket(), approve_request(&id));

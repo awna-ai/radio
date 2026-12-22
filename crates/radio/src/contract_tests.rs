@@ -110,7 +110,8 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
     let mut server = Server::bind(&socket, &temp.0.join("rooms.db"), "test-host".into())
         .unwrap()
         .with_link_dir(temp.0.join(".config/radio"))
-        .with_fleet_db(temp.0.join("fleet.db"));
+        .with_fleet_db(temp.0.join("fleet.db"))
+        .with_confirm(Some(Arc::new(|_: &Ask| confirm::Answer::Cancelled)));
     if fixtures
         .first()
         .is_some_and(|(_, path)| path.file_name().unwrap() == "91-send_network_refused.json")
@@ -185,7 +186,7 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
     let connections = fixtures.len();
     let worker = thread::spawn(move || {
         for _ in 0..connections {
-            let (stream, _) = server.listener.accept().unwrap();
+            let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
             server.serve_one(stream);
         }
     });
@@ -282,7 +283,8 @@ fn network_switch_contract_fixtures_in_process() {
         ("93-network_direct_set_refused.json", "external"),
     ] {
         let fixture = super::tests::Fixture::new();
-        let mut server = super::tests::room_network_server(&fixture);
+        let mut server = super::tests::room_network_server(&fixture)
+            .with_confirm(Some(Arc::new(|_: &Ask| confirm::Answer::Cancelled)));
         let answer = server
             .dispatch(serde_json::json!({
                 "v":1,"op":"network_init","name":"orchard","scope":scope

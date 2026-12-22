@@ -1,3 +1,4 @@
+mod marks;
 mod network_links;
 mod relay_ops;
 mod relay_push;
@@ -8,6 +9,7 @@ mod room_push;
 use crate::confirm::{self, Ask, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
+pub use marks::{Stopped, changes_mark};
 use radio_client::{
     Computer, Delivery, Fleet, HeldConvene, JoinCodeInfo, Member, Message, OPS, PROTOCOL_MAJOR,
     PROTOCOL_MINOR, Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
@@ -126,7 +128,8 @@ type NetworkAsk = dyn Fn(
 
 /// A local socket server that owns the stores and answers pending sends on separate threads.
 pub struct Server {
-    listener: UnixListener,
+    /// None in a command that changes a mark while Radio is stopped: it serves nothing.
+    listener: Option<UnixListener>,
     /// Holds the exclusive socket lock until the server is dropped.
     _lock: fs::File,
     store: RoomStore,
@@ -182,6 +185,44 @@ fn build_hash() -> Result<&'static str, String> {
         .ok_or("the build's hash could not be read")?;
     let _ = BUILD_HASH.set(crate::install::hash(&bytes));
     Ok(BUILD_HASH.get().unwrap())
+}
+
+/// The lock one Radio holds for `socket` while it serves, made with its folder when missing.
+fn serve_lock(socket: &Path) -> Result<fs::File, String> {
+    let parent = socket.parent().ok_or(UNBOUND)?;
+    radio_rooms::private_dir(parent, true).map_err(|_| UNBOUND)?;
+    let mut lock_path = socket.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let lock_path = PathBuf::from(lock_path);
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW);
+    let mut attempts = 0;
+    loop {
+        let lock = options.open(&lock_path).map_err(|_| UNBOUND)?;
+        lock.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| UNBOUND)?;
+        // SAFETY: the file descriptor is live and flock has no memory preconditions.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let code = std::io::Error::last_os_error().raw_os_error();
+            if code == Some(libc::EWOULDBLOCK) || code == Some(libc::EAGAIN) {
+                return Err("another Radio serves radio.sock".into());
+            }
+            return Err(UNBOUND.into());
+        }
+        if crate::install::names_file(&lock_path, &lock).map_err(|_| UNBOUND)? {
+            return Ok(lock);
+        }
+        attempts += 1;
+        if attempts == 3 {
+            return Err(UNBOUND.into());
+        }
+    }
 }
 
 impl Server {
@@ -246,40 +287,7 @@ impl Server {
 
     /// Binds `socket` and opens the store, making the home room `<host>` when it is missing.
     pub fn bind(socket: &Path, rooms_db: &Path, host: String) -> Result<Self, String> {
-        let parent = socket.parent().ok_or(UNBOUND)?;
-        radio_rooms::private_dir(parent, true).map_err(|_| UNBOUND)?;
-        let mut lock_path = socket.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let lock_path = PathBuf::from(lock_path);
-        let mut options = fs::OpenOptions::new();
-        options
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW);
-        let mut attempts = 0;
-        let lock = loop {
-            let lock = options.open(&lock_path).map_err(|_| UNBOUND)?;
-            lock.set_permissions(fs::Permissions::from_mode(0o600))
-                .map_err(|_| UNBOUND)?;
-            // SAFETY: the file descriptor is live and flock has no memory preconditions.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                let code = std::io::Error::last_os_error().raw_os_error();
-                if code == Some(libc::EWOULDBLOCK) || code == Some(libc::EAGAIN) {
-                    return Err("another Radio serves radio.sock".into());
-                }
-                return Err(UNBOUND.into());
-            }
-            if crate::install::names_file(&lock_path, &lock).map_err(|_| UNBOUND)? {
-                break lock;
-            }
-            attempts += 1;
-            if attempts == 3 {
-                return Err(UNBOUND.into());
-            }
-        };
+        let lock = serve_lock(socket)?;
         match fs::symlink_metadata(socket) {
             Ok(meta) if meta.file_type().is_socket() => {
                 if UnixStream::connect(socket).is_ok() {
@@ -301,9 +309,19 @@ impl Server {
         {
             return Err("the computer's room is held by a network room".into());
         }
+        Ok(Self::new(Some(listener), lock, store, rooms_db, host))
+    }
+
+    fn new(
+        listener: Option<UnixListener>,
+        lock: fs::File,
+        store: RoomStore,
+        rooms_db: &Path,
+        host: String,
+    ) -> Self {
         // SAFETY: geteuid has no arguments or memory preconditions.
         let own_uid = unsafe { libc::geteuid() };
-        Ok(Self {
+        Self {
             listener,
             _lock: lock,
             store,
@@ -345,7 +363,7 @@ impl Server {
             // Tests never show a real alert: each picks its own backend with `with_confirm`.
             confirm: if cfg!(test) { None } else { confirm::system() },
             confirmations: Arc::default(),
-        })
+        }
     }
 
     /// Sets the folder holding this computer's link key.
@@ -865,6 +883,11 @@ impl Server {
         };
         let mut response = success();
         match request {
+            request if changes_mark(&request) => {
+                return self
+                    .ask_mark(request)
+                    .map_err(|error| network_phrase(&error).to_owned());
+            }
             Request::Hello {} => {
                 response.radio = Some(env!("CARGO_PKG_VERSION").into());
                 response.protocol = Some(Protocol {
@@ -925,10 +948,7 @@ impl Server {
             | Request::ComputerTrust { .. }) => {
                 return self.fleet_request(request, now, false);
             }
-            request @ (Request::NetworkDirectSet { .. }
-            | Request::NetworkWorkTogetherSet { .. }
-            | Request::NetworkList { .. }
-            | Request::NetworkScopeSet { .. }
+            request @ (Request::NetworkList { .. }
             | Request::NetworkInit { .. }
             | Request::NetworkCodeCreate { .. }
             | Request::NetworkCodeList { .. }
@@ -964,9 +984,6 @@ impl Server {
                     Request::NetworkLeave { .. }
                         | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
-                        | Request::NetworkScopeSet { .. }
-                        | Request::NetworkDirectSet { .. }
-                        | Request::NetworkWorkTogetherSet { .. }
                         | Request::NetworkInit { .. }
                         | Request::NetworkAdmitterAdd { .. }
                         | Request::NetworkAdmitterRemove { .. }
@@ -993,6 +1010,9 @@ impl Server {
                 }
                 return result;
             }
+            Request::NetworkScopeSet { .. }
+            | Request::NetworkWorkTogetherSet { .. }
+            | Request::NetworkDirectSet { .. } => unreachable!("a mark is asked for above"),
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
                 let key = radio_link::key::load_or_create(dir)?;
@@ -1729,25 +1749,31 @@ impl Server {
                     return Err(EDIT_NEEDS_CHECK.into());
                 }
                 let ask = self.confirmation_ask(&held, Some((body.as_deref(), as_member.as_ref())));
-                self.ask_confirmation(Step {
-                    held_id: id,
-                    kind: StepKind::Approve {
-                        body,
-                        leak_check,
-                        as_member,
+                self.ask_confirmation(
+                    Step {
+                        about: id,
+                        kind: StepKind::Approve {
+                            body,
+                            leak_check,
+                            as_member,
+                        },
+                        ask,
                     },
-                    ask,
-                })?;
+                    ALREADY_ASKED,
+                )?;
                 response.confirming = Some(true);
             }
             Request::OutboxDecline { id } => {
                 let held = self.store.held(&id)?.ok_or(radio_rooms::NO_SUCH_HELD)?;
                 let ask = self.confirmation_ask(&held, None);
-                self.ask_confirmation(Step {
-                    held_id: id,
-                    kind: StepKind::Decline,
-                    ask,
-                })?;
+                self.ask_confirmation(
+                    Step {
+                        about: id,
+                        kind: StepKind::Decline,
+                        ask,
+                    },
+                    ALREADY_ASKED,
+                )?;
                 response.confirming = Some(true);
             }
             Request::StatusClear {
@@ -1996,38 +2022,6 @@ impl Server {
     fn network_request(&mut self, request: Request, now: f64) -> Result<Response, String> {
         let mut shared = false;
         let (id, legacy) = match request {
-            Request::NetworkDirectSet { network, port } => {
-                let info = self.require_member_network(&network)?;
-                if info.scope == "personal" {
-                    return Err(radio_link::fleet_db::PERSONAL_DIRECT.into());
-                }
-                if info.scope == "external" {
-                    return Err(radio_link::fleet_db::EXTERNAL_DIRECT.into());
-                }
-                if port.is_some() && self.fleet_db()?.link_addresses()?.is_empty() {
-                    return Err(radio_link::endpoint::NO_OWN_ADDRESS.into());
-                }
-                let row = self.fleet_db()?.set_network_direct(&network, port)?;
-                return Ok(Response {
-                    network: Some(self.network_info(row)),
-                    ..success()
-                });
-            }
-            Request::NetworkWorkTogetherSet { network, on } => {
-                let info = self.require_member_network(&network)?;
-                if info.scope == "personal" {
-                    return Err("the personal network never works together".into());
-                }
-                if info.scope == "external" {
-                    return Err("an external network never works together".into());
-                }
-                let delivered = self.set_network_work_together(&network, on, now)?;
-                return Ok(Response {
-                    network: Some(self.require_network(&network)?),
-                    delivered: Some(delivered as u64),
-                    ..success()
-                });
-            }
             Request::NetworkList {} => {
                 self.prune_removed_later()?;
                 return Ok(Response {
@@ -2048,28 +2042,6 @@ impl Server {
                         infos.splice(at..at, additions);
                         infos
                     }),
-                    ..success()
-                });
-            }
-            Request::NetworkScopeSet { network, scope } => {
-                let info = self.require_member_network(&network)?;
-                let scope = radio_link::fleet_db::Scope::parse(&scope)?;
-                if scope == radio_link::fleet_db::Scope::Personal {
-                    return Err("a network's scope is internal or external".into());
-                }
-                if scope == radio_link::fleet_db::Scope::External
-                    && info.scope != "personal"
-                    && self.network_store_file(&network).is_ok()
-                    && self
-                        .network_store(&network)?
-                        .own_work_together()?
-                        .is_some_and(|record| record.body.on)
-                {
-                    self.set_network_work_together(&network, false, now)?;
-                }
-                let row = self.fleet_db()?.set_network_scope(&network, scope)?;
-                return Ok(Response {
-                    network: Some(self.network_info(row)),
                     ..success()
                 });
             }
@@ -2233,8 +2205,9 @@ impl Server {
             Request::NetworkRelayList { network } => {
                 return self.network_relay_list(&network);
             }
-            Request::NetworkRelayKnown { url, known } => {
-                return self.network_relay_known(url, known, now);
+            // With a `url` it changes a mark, which `apply` asks the person for.
+            Request::NetworkRelayKnown { known, .. } => {
+                return self.network_relay_known(None, known, now);
             }
             Request::NetworkLeave { network } => {
                 self.prune_removed_later()?;
@@ -2390,6 +2363,7 @@ impl Server {
         network: &str,
         on: bool,
         now: f64,
+        asked: Option<&[String]>,
     ) -> Result<usize, String> {
         let pending = {
             let links = self
@@ -2398,14 +2372,14 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             links
                 .node(network)
-                .map(|node| node.set_work_together(on, now))
+                .map(|node| node.set_work_together(on, now, asked))
                 .transpose()?
         };
         let delivered = if let Some(pending) = pending {
             pending.wait()?
         } else {
             let (mut db, key) = self.network_store_and_key(network)?;
-            db.set_work_together(&key, on, now)?;
+            db.set_work_together_with(&key, on, now, asked)?;
             0
         };
         Ok(delivered)
@@ -3199,24 +3173,28 @@ impl Server {
         Record::convene(&terms.kind, terms.n, seats)?.time_boxed(terms.time_box.as_deref(), now)
     }
 
+    /// The alert's line for a network. The name is shown only when it reads cleanly; the id
+    /// alone never fails the ask.
+    fn network_line(&mut self, network: &str) -> String {
+        self.fleet_db()
+            .ok()
+            .and_then(|db| db.network(network).ok())
+            .map(|row| row.name)
+            .filter(|name| radio_link::wire::member_name(name))
+            .map_or_else(
+                || format!("Network: {network}"),
+                |name| format!("Network: {network} ({name})"),
+            )
+    }
+
     /// The alert for approving (with the edited body and `as` asked for) or declining `held`.
     fn confirmation_ask(
         &mut self,
         held: &radio_rooms::Held,
         approve: Option<(Option<&str>, Option<&Member>)>,
     ) -> Ask {
-        // The name is shown only when it reads cleanly; the id alone never fails the ask.
-        let name = self
-            .fleet_db()
-            .ok()
-            .and_then(|db| db.network(&held.network).ok())
-            .map(|row| row.name)
-            .filter(|name| radio_link::wire::member_name(name));
         let mut lines = vec![
-            match name {
-                Some(name) => format!("Network: {} ({name})", held.network),
-                None => format!("Network: {}", held.network),
-            },
+            self.network_line(&held.network),
             format!("Room: {}", held.room),
         ];
         // A room kept elsewhere: whoever its home lets in later is sent this too. No write into a
@@ -3308,11 +3286,12 @@ impl Server {
     }
 
     /// Puts `step` behind the alert on screen, starting the dialog thread when none runs.
-    fn ask_confirmation(&self, step: Step) -> Result<(), String> {
+    /// Answers `asked` when a step for the same thing already waits.
+    fn ask_confirmation(&self, step: Step, asked: &str) -> Result<(), String> {
         let backend = self.confirm.clone().ok_or(NO_CONFIRM)?;
         let mut queue = confirm::lock(&self.confirmations);
-        if queue.asked(&step.held_id) {
-            return Err(ALREADY_ASKED.into());
+        if queue.asked(&step.about) {
+            return Err(asked.into());
         }
         if queue.waiting.len() >= WAITING_MAX {
             return Err(TOO_MANY_ASKS.into());
@@ -3360,7 +3339,7 @@ impl Server {
             .collect()
     }
 
-    /// Takes one confirmed step as its op took it before minor 41, checked again now.
+    /// Takes one confirmed step as its op took it before it waited, checked again now.
     fn apply_step(&mut self, step: Step) -> Result<Response, String> {
         let mut response = success();
         match step.kind {
@@ -3370,7 +3349,7 @@ impl Server {
                 as_member,
             } => {
                 self.approve(
-                    &step.held_id,
+                    &step.about,
                     body,
                     leak_check,
                     as_member,
@@ -3380,10 +3359,19 @@ impl Server {
                 self.wake_rooms();
             }
             StepKind::Decline => {
-                if !self.store.remove_held(&step.held_id)? {
+                if !self.store.remove_held(&step.about)? {
                     return Err(radio_rooms::NO_SUCH_HELD.into());
                 }
                 response.declined = Some(true);
+            }
+            StepKind::Mark { request, members } => {
+                let relay = matches!(request, Request::NetworkRelayKnown { .. });
+                response = self
+                    .change_mark(request, members.as_deref(), now()?)
+                    .map_err(|error| network_phrase(&error).to_owned())?;
+                if !relay {
+                    self.sync_network_links();
+                }
             }
         }
         Ok(response)
@@ -3556,10 +3544,13 @@ impl Server {
 
     /// Accepts and answers connections one at a time until the process stops.
     pub fn serve(mut self) {
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
         let pusher = self.start_relay_pusher();
         while !self.stopping.load(Ordering::SeqCst) {
-            let incoming = if readable(&self.listener, CONFIRM_POLL) {
-                self.listener.incoming().next()
+            let incoming = if readable(&listener, CONFIRM_POLL) {
+                listener.incoming().next()
             } else {
                 None
             };

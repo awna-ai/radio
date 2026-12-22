@@ -1,11 +1,11 @@
 use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response};
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::PathBuf,
 };
 
-/// Said on stderr when `radio outbox approve` or `decline` waits for the person's confirmation in
+/// Said on stderr when one of the person's own steps waits for the person's confirmation in
 /// Radio's own alert.
 pub const CONFIRMING: &str = "waiting for your confirmation on this computer";
 
@@ -670,6 +670,23 @@ impl Command {
         }
         Ok(self.request)
     }
+}
+
+/// Shows `question` on `stderr` and reads one line; only `yes` confirms.
+pub fn confirm_here(question: &str, stderr: &mut impl Write, stdin: impl BufRead) -> bool {
+    const CAP: u64 = 16;
+    let shown = writeln!(
+        stderr,
+        "Radio is stopped, so this changes its stores here.\n\n{question}\n"
+    )
+    .and_then(|()| write!(stderr, "Type yes to make this change: "))
+    .and_then(|()| stderr.flush());
+    let mut line = String::new();
+    // A line that fills the cap may go on past it, so it is no answer.
+    shown.is_ok()
+        && stdin.take(CAP).read_line(&mut line).is_ok()
+        && (line.len() as u64) < CAP
+        && line.trim() == "yes"
 }
 
 /// Prints Radio's answer line unchanged on `stdout`, and [`CONFIRMING`] on `stderr` when the

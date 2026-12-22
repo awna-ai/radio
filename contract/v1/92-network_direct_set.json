@@ -7,14 +7,7 @@
   },
   "response": {
     "ok": true,
-    "network": {
-      "id": "<string>",
-      "name": "orchard",
-      "scope": "internal",
-      "state": "member",
-      "work_together": false,
-      "direct_port": 7400
-    }
+    "confirming": true
   },
-  "exact": false
+  "exact": true
 }

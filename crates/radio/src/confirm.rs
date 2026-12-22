@@ -1,6 +1,6 @@
 //! Radio's own confirmation of the person's steps: an alert it shows itself, outside the socket.
 use crate::log::{Field, Log};
-use radio_client::Member;
+use radio_client::{Member, Request};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
@@ -60,7 +60,8 @@ pub(crate) fn system() -> Option<Arc<Confirm>> {
 
 /// A step the person asked for over the socket, waiting for their confirmation.
 pub(crate) struct Step {
-    pub(crate) held_id: String,
+    /// What the step changes, a held post's id or a mark: one step for it waits at a time.
+    pub(crate) about: String,
     pub(crate) kind: StepKind,
     pub(crate) ask: Ask,
 }
@@ -73,6 +74,12 @@ pub(crate) enum StepKind {
         as_member: Option<Member>,
     },
     Decline,
+    /// A change to one of the person's marks, with the members an agreement to work together
+    /// covers.
+    Mark {
+        request: Request,
+        members: Option<Vec<String>>,
+    },
 }
 
 impl StepKind {
@@ -81,6 +88,12 @@ impl StepKind {
         match self {
             Self::Approve { .. } => "outbox_approve",
             Self::Decline => "outbox_decline",
+            Self::Mark { request, .. } => match request {
+                Request::NetworkScopeSet { .. } => "network_scope_set",
+                Request::NetworkWorkTogetherSet { .. } => "network_work_together_set",
+                Request::NetworkDirectSet { .. } => "network_direct_set",
+                _ => "network_relay_known",
+            },
         }
     }
 }
@@ -90,17 +103,17 @@ impl StepKind {
 pub(crate) struct Queue {
     /// True while a dialog thread runs.
     pub(crate) showing: bool,
-    /// The held id of the step on screen.
+    /// What the step on screen changes.
     pub(crate) on_screen: Option<String>,
     pub(crate) waiting: VecDeque<Step>,
     pub(crate) confirmed: VecDeque<Step>,
 }
 
 impl Queue {
-    /// True when a step for `held_id` waits or is on screen.
-    pub(crate) fn asked(&self, held_id: &str) -> bool {
-        self.on_screen.as_deref() == Some(held_id)
-            || self.waiting.iter().any(|step| step.held_id == held_id)
+    /// True when a step for `about` waits or is on screen.
+    pub(crate) fn asked(&self, about: &str) -> bool {
+        self.on_screen.as_deref() == Some(about)
+            || self.waiting.iter().any(|step| step.about == about)
     }
 }
 
@@ -132,7 +145,7 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
                 queue.on_screen = None;
                 return;
             };
-            queue.on_screen = Some(step.held_id.clone());
+            queue.on_screen = Some(step.about.clone());
             step
         };
         let answer = confirm(&step.ask);

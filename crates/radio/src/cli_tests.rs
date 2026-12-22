@@ -1,4 +1,4 @@
-use super::{BodySource, CONFIRMING, Command, parse, write_answer};
+use super::{BodySource, CONFIRMING, Command, confirm_here, parse, write_answer};
 use radio_client::{Member, REQUEST_MAX_BYTES, Request};
 use std::{
     fs,
@@ -763,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 42);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 43);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -2115,5 +2115,36 @@ fn about_and_log_parse_to_their_requests() {
         vec!["log", "--since", "5"],
     ] {
         assert_eq!(parse(&args(&words)), Err(()), "{words:?}");
+    }
+}
+
+#[test]
+fn a_stopped_radios_question_takes_only_yes() {
+    for (typed, confirmed) in [
+        ("yes\n", true),
+        (" yes \r\n", true),
+        ("yes", true),
+        ("", false),
+        ("\n", false),
+        ("y\n", false),
+        ("YES\n", false),
+        ("yes please\n", false),
+        ("no\nyes\n", false),
+        ("yes                          no\n", false),
+    ] {
+        let mut stderr = Vec::new();
+        assert_eq!(
+            confirm_here(
+                "Change it?\n\nNow: a\nNew: b",
+                &mut stderr,
+                typed.as_bytes()
+            ),
+            confirmed,
+            "{typed:?}"
+        );
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            "Radio is stopped, so this changes its stores here.\n\nChange it?\n\nNow: a\nNew: b\n\nType yes to make this change: "
+        );
     }
 }

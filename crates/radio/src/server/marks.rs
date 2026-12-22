@@ -1,0 +1,322 @@
+//! The person's marks on this computer: a network's scope, its working together and its direct
+//! connection, and the relays they trust. Asked for over the socket, a mark changes only once the
+//! person confirms it in Radio's own alert; with Radio stopped, `radio` asks at its command line.
+use super::*;
+use radio_link::fleet_db::Scope;
+
+/// Refused over the socket: a shared computer has no one at it to answer an alert.
+const SHARED_MARKS: &str = "a shared computer's marks change only at its own command line";
+const MARK_ASKED: &str = "that change already waits for confirmation";
+const MARK_MOVED: &str = "the mark changed while you were asked; run the command again";
+const NOT_CHANGED: &str = "nothing was changed";
+/// The most members an alert names; it counts the rest.
+const NAMED_MAX: usize = 20;
+
+/// A change to one mark, checked, with the question that asks for it.
+#[derive(Debug, PartialEq, Eq)]
+struct MarkAsk {
+    /// The mark itself, whatever its new value: one ask for it waits at a time.
+    about: String,
+    ask: Ask,
+    /// The keys of the members an agreement to work together covers, as the question names them.
+    members: Option<Vec<String>>,
+}
+
+/// Whether `request` changes a mark. Listing the relays the person trusts changes none.
+pub fn changes_mark(request: &Request) -> bool {
+    match request {
+        Request::NetworkScopeSet { .. }
+        | Request::NetworkWorkTogetherSet { .. }
+        | Request::NetworkDirectSet { .. } => true,
+        Request::NetworkRelayKnown { url, .. } => url.is_some(),
+        _ => false,
+    }
+}
+
+impl Server {
+    /// Checks what can be checked with no change, then asks the person to confirm the mark.
+    pub(super) fn ask_mark(&mut self, request: Request) -> Result<Response, String> {
+        let MarkAsk {
+            about,
+            ask,
+            members,
+        } = self.mark_ask(&request)?;
+        if self.shared_computer()? {
+            return Err(SHARED_MARKS.into());
+        }
+        self.ask_confirmation(
+            Step {
+                about,
+                kind: StepKind::Mark { request, members },
+                ask,
+            },
+            MARK_ASKED,
+        )?;
+        Ok(Response {
+            confirming: Some(true),
+            ..success()
+        })
+    }
+
+    fn mark_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
+        let mut members = None;
+        let (about, header, mut lines, now, new) = match request {
+            Request::NetworkScopeSet { network, scope } => {
+                let info = self.require_member_network(network)?;
+                let scope = Scope::parse(scope)?;
+                if scope == Scope::Personal {
+                    return Err("a network's scope is internal or external".into());
+                }
+                if info.scope == "personal" {
+                    return Err("the personal network's scope is fixed".into());
+                }
+                let mut new = scope.as_str().to_owned();
+                if scope == Scope::External {
+                    if self
+                        .agreement(network)?
+                        .is_some_and(|record| record.body.on)
+                    {
+                        new.push_str("\nThis also turns working together off.");
+                    }
+                    if info.direct_port.is_some() {
+                        new.push_str("\nThis also turns the direct connection off.");
+                    }
+                }
+                (
+                    format!("scope {network}"),
+                    "Change a network's scope?",
+                    vec![self.network_line(network), "Mark: scope".into()],
+                    info.scope,
+                    new,
+                )
+            }
+            Request::NetworkWorkTogetherSet { network, on } => {
+                self.app_network_member(network)?;
+                let (db, _) = self.network_store_and_key(network)?;
+                let keys = db.network_members()?;
+                let now = match db.own_work_together()? {
+                    Some(record) if record.body.on => {
+                        if record.body.members == radio_link::work_together::members_hash(&keys) {
+                            "on"
+                        } else {
+                            "on, for an earlier list of members"
+                        }
+                    }
+                    _ => "off",
+                };
+                let mut new = if *on { "on" } else { "off" }.to_owned();
+                if *on {
+                    new.push_str("\nMembers: ");
+                    new.push_str(&members_line(&db.computers()?, keys.len()));
+                    members = Some(keys);
+                }
+                (
+                    format!("work together {network}"),
+                    "Change working together?",
+                    vec![self.network_line(network), "Mark: working together".into()],
+                    now.to_owned(),
+                    new,
+                )
+            }
+            Request::NetworkDirectSet { network, port } => {
+                self.can_connect_directly(network, *port)?;
+                let row = self.fleet_db()?.check_network_direct(network, *port)?;
+                (
+                    format!("direct {network}"),
+                    "Change a network's connection?",
+                    vec![self.network_line(network), "Mark: connection".into()],
+                    connection(row.direct_port),
+                    connection(*port),
+                )
+            }
+            Request::NetworkRelayKnown {
+                url: Some(url),
+                known,
+            } => {
+                if !radio_link::code::relay_name(url) {
+                    return Err("not a relay address".into());
+                }
+                let url = radio_link::relay_gate::canonical_relay(url);
+                let marked = self.fleet_db()?.known_relays()?;
+                let (now, new) = (marked.contains(&url), known.unwrap_or(true));
+                if new && !now && marked.len() >= radio_link::fleet_db::KNOWN_RELAYS_MAX {
+                    return Err(radio_link::fleet_db::KNOWN_RELAYS_FULL.into());
+                }
+                let word = |marked| if marked { "yes" } else { "no" }.to_owned();
+                (
+                    format!("relay {url}"),
+                    "Change a relay you trust?",
+                    vec![format!("Relay: {url}"), "Mark: a relay you trust".into()],
+                    word(now),
+                    word(new),
+                )
+            }
+            _ => unreachable!("not a mark"),
+        };
+        lines.push(format!("Now: {now}"));
+        lines.push(format!("New: {new}"));
+        Ok(MarkAsk {
+            about,
+            ask: Ask {
+                confirm_label: "Change".into(),
+                header: header.into(),
+                message: lines.join("\n"),
+            },
+            members,
+        })
+    }
+
+    /// Refuses a direct connection this membership or this computer cannot have.
+    fn can_connect_directly(&mut self, network: &str, port: Option<u16>) -> Result<(), String> {
+        let info = self.require_member_network(network)?;
+        if info.scope == "personal" {
+            return Err(radio_link::fleet_db::PERSONAL_DIRECT.into());
+        }
+        if info.scope == "external" {
+            return Err(radio_link::fleet_db::EXTERNAL_DIRECT.into());
+        }
+        if port.is_some() && self.fleet_db()?.link_addresses()?.is_empty() {
+            return Err(radio_link::endpoint::NO_OWN_ADDRESS.into());
+        }
+        Ok(())
+    }
+
+    /// Changes a mark the person confirmed, checked again now. An agreement to work together is
+    /// signed only over the `members` the person was shown.
+    pub(super) fn change_mark(
+        &mut self,
+        request: Request,
+        members: Option<&[String]>,
+        now: f64,
+    ) -> Result<Response, String> {
+        match request {
+            Request::NetworkScopeSet { network, scope } => {
+                self.require_member_network(&network)?;
+                let scope = Scope::parse(&scope)?;
+                if scope == Scope::External
+                    && self
+                        .agreement(&network)?
+                        .is_some_and(|record| record.body.on)
+                {
+                    match self.set_network_work_together(&network, false, now, None) {
+                        // The off record is signed and still being delivered, and no one waits
+                        // for this answer to ask again: the person's mark is made now.
+                        Err(error) if error == radio_link::node::STILL_TELLING => {}
+                        result => {
+                            result?;
+                        }
+                    }
+                }
+                let row = self.fleet_db()?.set_network_scope(&network, scope)?;
+                Ok(Response {
+                    network: Some(self.network_info(row)),
+                    ..success()
+                })
+            }
+            Request::NetworkWorkTogetherSet { network, on } => {
+                self.app_network_member(&network)?;
+                let delivered = self.set_network_work_together(&network, on, now, members)?;
+                Ok(Response {
+                    network: Some(self.require_network(&network)?),
+                    delivered: Some(delivered as u64),
+                    ..success()
+                })
+            }
+            Request::NetworkDirectSet { network, port } => {
+                self.can_connect_directly(&network, port)?;
+                let row = self.fleet_db()?.set_network_direct(&network, port)?;
+                Ok(Response {
+                    network: Some(self.network_info(row)),
+                    ..success()
+                })
+            }
+            Request::NetworkRelayKnown { url, known } => self.network_relay_known(url, known, now),
+            _ => unreachable!("not a mark"),
+        }
+    }
+
+    /// This computer's newest signed choice on working together; none without its store.
+    fn agreement(
+        &self,
+        network: &str,
+    ) -> Result<Option<radio_link::work_together::WorkTogetherRecord>, String> {
+        if self.network_store_file(network).is_err() {
+            return Ok(None);
+        }
+        Ok(self.network_store(network)?.own_work_together()?)
+    }
+}
+
+/// The alert's line for a direct connection's port.
+fn connection(port: Option<u16>) -> String {
+    port.map_or_else(
+        || "relays only".into(),
+        |port| format!("direct on port {port}"),
+    )
+}
+
+/// The members an agreement covers: this computer, then the others by name.
+fn members_line(computers: &[radio_link::fleet_db::Computer], count: usize) -> String {
+    let mut names = vec!["this computer".to_owned()];
+    names.extend(
+        computers
+            .iter()
+            .filter(|computer| computer.state == radio_link::fleet_db::State::Accepted)
+            .map(|computer| {
+                radio_rooms::clean_status_line(computer.name.as_deref().unwrap_or(&computer.key))
+            }),
+    );
+    names.truncate(NAMED_MAX);
+    let mut line = names.join(", ");
+    if count > names.len() {
+        line.push_str(&format!(" and {} more", count - names.len()));
+    }
+    line
+}
+
+/// Where a stopped Radio's stores and lock are.
+pub struct Stopped {
+    pub socket: PathBuf,
+    pub rooms_db: PathBuf,
+    pub link_dir: PathBuf,
+    pub fleet_db: PathBuf,
+}
+
+impl Stopped {
+    /// This computer's stores under Radio's own lock, serving nothing and starting no link.
+    fn open(&self) -> Result<Server, String> {
+        let lock = serve_lock(&self.socket)?;
+        let store = RoomStore::open(&self.rooms_db)?;
+        Ok(
+            Server::new(None, lock, store, &self.rooms_db, String::new())
+                .with_link_dir(self.link_dir.clone())
+                .with_fleet_db(self.fleet_db.clone()),
+        )
+    }
+
+    /// Changes a mark with Radio stopped, once `confirm` says yes to the question it is shown.
+    /// Radio's lock is held while the mark is read and while it is written, never while the
+    /// person is asked, so a command left waiting cannot keep Radio from starting.
+    pub fn change_mark(
+        &self,
+        request: Request,
+        confirm: impl FnOnce(&str) -> bool,
+    ) -> Result<Response, String> {
+        // A computer Radio never ran on has nothing to mark; no store is made for it.
+        if !self.rooms_db.is_file() {
+            return Err(radio_client::NOT_RUNNING.into());
+        }
+        let named = |error: String| network_phrase(&error).to_owned();
+        let asked = self.open()?.mark_ask(&request).map_err(named)?;
+        if !confirm(&format!("{}\n\n{}", asked.ask.header, asked.ask.message)) {
+            return Err(NOT_CHANGED.into());
+        }
+        let mut server = self.open()?;
+        if server.mark_ask(&request).map_err(named)? != asked {
+            return Err(MARK_MOVED.into());
+        }
+        server
+            .change_mark(request, asked.members.as_deref(), now()?)
+            .map_err(named)
+    }
+}

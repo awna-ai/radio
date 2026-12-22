@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 42;
+pub const PROTOCOL_MINOR: u32 = 43;
 
-/// The ops major 1, minor 42 serves, in this order.
+/// The ops major 1, minor 43 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -399,7 +399,8 @@ pub enum Request {
     NetworkList {},
     /// Marks any non-personal network in the index internal or external; unknown ids answer
     /// `no such network`. Leaving or removing a scoped network comes in a later minor.
-    /// Re-marking external first turns this computer's Work together record off.
+    /// Re-marking external first turns this computer's Work together record off. From minor 43 the
+    /// person confirms it first, as they do the other marks.
     NetworkScopeSet { network: String, scope: String },
     /// Makes the personal network by default, or an internal or external network with its own
     /// key, store and recovery file when scope is supplied (protocol minor 15).
@@ -682,8 +683,8 @@ pub struct Response {
     /// True when outbox_decline dropped the held write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<bool>,
-    /// True when outbox_approve or outbox_decline waits for the person's confirmation in Radio's
-    /// own alert, and nothing has changed yet (minor 41).
+    /// True when the step waits for the person's confirmation in Radio's own alert, and nothing has
+    /// changed yet: outbox_approve and outbox_decline (minor 41), and a changed mark (minor 43).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirming: Option<bool>,
     /// This Radio's state and installation; answered by about.

@@ -422,7 +422,7 @@ can't change another computer's line, and the person at the room's home can chan
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
 | **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
-| **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. Every success answers the sorted `known_relays`. At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
+| **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. With no `url` it answers the sorted `known_relays`; a change waits for the person (protocol minor 43). At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, whether it is trusted, and when this computer last connected to it (the current time while connected). |
 | **`computer_list`** | Lists the personal network's computers, including when this computer last connected to each one (the current time while connected). |
 | **`network_computer_accept`** | On the personal network, lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. On another network, its founder or an admitter lets in a computer waiting to join with a code. |
@@ -452,7 +452,10 @@ dropped.
 
 `network_list` lists the networks; `network_scope_set` re-marks any non-personal network in the index
 internal or external; an unknown id answers `no such network`. The personal
-network's scope is fixed. `network_init` with optional `scope` (`internal` or `external`, protocol minor 15)
+network's scope is fixed. Changing a network's scope, its working together or its direct connection, or
+a relay you trust, waits for the person (protocol minor 43): the op answers `confirming: true`, and nothing
+changes until they press Change in Radio's own alert on this computer. See *Changing a mark without a
+screen* for a computer with no one at it. `network_init` with optional `scope` (`internal` or `external`, protocol minor 15)
 starts another network; `radio network init <name> --scope internal` does the same. Its key and recovery
 file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder, and its store is
 `networks/<id>.db` beside `fleet.db`. The code ops serve that store with the network's own key
@@ -461,7 +464,7 @@ file are `networks/<id>.key` and `networks/<id>.recovery.key` in the link folder
 network's computers, even after leaving; accept lets a waiting newcomer in and answers with `delivered`,
 how many other accepted computers received its introduction over the network's link (0 with no running link).
 `network_work_together_set` signs this computer's choice over today's accepted members and sends it
-to each other member on the running network link, answering with `delivered` (0 with no running link);
+to each other member on the running network link;
 the same choice over the same members re-sends its stored record (protocol minor 24).
 `network_direct_set` allows direct connections for an internal membership on this computer's link
 addresses at a chosen fixed UDP port, plus its network's relays (protocol minor 27); omitted or null
@@ -497,15 +500,16 @@ computer-name rule doesn't listen and answers `this computer's name breaks the c
 restart Radio with --name`.
 
 **Waiting on the others.** A non-personal leave returns at once. `network_join` with an `rj1.` code,
-`network_computer_remove`, a personal `network_leave`, `network_work_together_set`,
-`network_computer_accept` and `network_scope_set` when re-marking a network external wait for the
+`network_computer_remove`, a personal `network_leave`, a confirmed `network_work_together_set`,
+`network_computer_accept` and a confirmed `network_scope_set` to external wait for the
 other computers, up to 10 seconds for each one that can't be reached:
 
 - `radio-client` waits up to 2 minutes for them.
 - Past 110 seconds, Radio answers `still telling the other computers; check network_computer_list later`
   and finishes in the background, unless it stops or a link address changes first.
-- For `network_scope_set`, the mark stays as it was while the off record keeps being delivered;
-  calling it again re-marks it.
+- `network_work_together_set` and `network_scope_set` answer at once (protocol minor 43) and wait this way
+  only after the person confirms. Past the 110 seconds the network is marked external anyway,
+  while the other computers are still told.
 - Radio answers one request at a time, so while one of them runs, another app reads `Radio did not
   answer` after 5 seconds, and its request is still carried out afterwards: check before you try a
   post again.
@@ -695,8 +699,9 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
 Every op is also a `radio` command, so a shell script, a quick test or an app in any language can
 use Radio by running the binary it bundles. Each command sends exactly its op's request over the
 socket and prints Radio's answer, unchanged, as one line of JSON. It adds no op, field or phrase,
-except that `radio outbox approve` and `decline` also say `waiting for your confirmation on this
-computer` on stderr when the answer is `confirming: true`: the socket stays the contract.
+except that a command whose answer is `confirming: true` also says `waiting for your confirmation on
+this computer` on stderr, and that the four commands that change a mark work while Radio is stopped
+(below): the socket stays the contract.
 
 Python, with nothing but the standard library (3.7 or newer, so macOS's own `python3` runs it):
 
@@ -774,8 +779,25 @@ Both run the `radio` on your `PATH`; use the path of the copy your app bundles i
 | --- | --- |
 | `0` | the answer is `"ok": true` |
 | `3` | the answer is `"refused": true` |
-| `1` | any other failure, including Radio not running (the phrase is then on stderr, and stdout is empty) |
+| `1` | any other failure, including Radio not running and a change you did not confirm (the phrase is then on stderr, and stdout is empty) |
 | `2` | a bad argument, with the usage (or what is wrong with the body file) on stderr and nothing sent; a body file over 16 KiB is `1` instead, with the daemon's phrase (a `message` body over 8 KiB stays `2`) |
+
+**Changing a mark without a screen.** A network's scope, working together, a direct connection and the
+relays you trust are your own marks, so Radio asks you in an alert before it changes one. A computer
+that can't show the alert (any but a Mac today), and a shared computer, refuses the change over the socket.
+Make it at that computer's own command line instead: stop Radio, run the command, read what it says will change,
+type `yes`, and start Radio again. On Linux:
+
+```bash
+systemctl --user stop ai.awna.radio
+radio network scope <network> external
+systemctl --user start ai.awna.radio
+```
+
+On a Mac, stop it with `launchctl bootout gui/$(id -u)/ai.awna.radio` and start it with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.awna.radio.plist`. The command changes nothing
+while a Radio runs. When Radio starts it sends a working-together choice once to each member it can reach;
+to reach one that was off, restart Radio while that member is on.
 
 Status lines are under `line`, since `radio status` is the install status. `--as human:<name>` is
 the person at the computer. `--expires-at` is seconds since the Unix epoch. A body file is read as

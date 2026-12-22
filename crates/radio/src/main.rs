@@ -156,6 +156,25 @@ fn home() -> Result<PathBuf, (i32, String)> {
         .ok_or_else(|| (1, "radio: HOME is not set".into()))
 }
 
+/// Changes one of the person's marks in Radio's own stores while Radio is stopped, once they say
+/// yes here. A computer that cannot show Radio's alert, and a shared one, have only this way.
+fn change_mark_while_stopped(
+    home: &std::path::Path,
+    request: radio_client::Request,
+) -> Result<(radio_client::Response, String), String> {
+    let response = radio::server::Stopped {
+        socket: radio_client::socket_path(home),
+        rooms_db: home.join(".local/state/radio/rooms.db"),
+        link_dir: home.join(".config/radio"),
+        fleet_db: Paths::new(home)?.fleet,
+    }
+    .change_mark(request, |question| {
+        radio::cli::confirm_here(question, &mut io::stderr().lock(), io::stdin().lock())
+    })?;
+    let line = serde_json::to_string(&response).map_err(|_| radio_client::NO_ANSWER)?;
+    Ok((response, line))
+}
+
 fn stop_signals() -> Result<libc::sigset_t, &'static str> {
     let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: sigemptyset initializes the writable signal set before any use.
@@ -181,8 +200,16 @@ fn run(args: &[String]) -> Result<(), (i32, String)> {
         let request = operation.resolve(io::stdin().lock())?;
         let home = home()?;
         let (response, line) =
-            radio_client::request_line(&radio_client::socket_path(&home), &request)
-                .map_err(|phrase| (1, format!("radio: {phrase}")))?;
+            match radio_client::request_line(&radio_client::socket_path(&home), &request) {
+                Err(phrase)
+                    if phrase == radio_client::NOT_RUNNING
+                        && radio::server::changes_mark(&request) =>
+                {
+                    change_mark_while_stopped(&home, request)
+                }
+                answered => answered,
+            }
+            .map_err(|phrase| (1, format!("radio: {phrase}")))?;
         if radio::cli::write_answer(
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),

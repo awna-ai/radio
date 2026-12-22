@@ -278,6 +278,10 @@ CREATE TABLE later_personal (
 
 const SCHEMA_21: &str = "ALTER TABLE computers ADD COLUMN last_seen INTEGER;";
 
+/// The most relays this computer marks as the person's or their household's.
+pub const KNOWN_RELAYS_MAX: usize = 64;
+pub const KNOWN_RELAYS_FULL: &str = "at most 64 relays are marked";
+pub const MEMBERS_CHANGED: &str = "the network's members changed since this was asked";
 pub const PERSONAL_DIRECT: &str = "the personal network's connection is fixed";
 pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
 pub const DIRECT_PORT_RANGE: &str = "a network's link port is 1024 to 65535";
@@ -483,8 +487,8 @@ impl FleetDb {
         let count: i64 = tx
             .query_row("SELECT COUNT(*) FROM known_relays", [], |row| row.get(0))
             .map_err(|_| READ)?;
-        if count >= 64 {
-            return Err("at most 64 relays are marked");
+        if count >= KNOWN_RELAYS_MAX as i64 {
+            return Err(KNOWN_RELAYS_FULL);
         }
         tx.execute(
             "INSERT INTO known_relays (url, marked) VALUES (?1, ?2)",
@@ -1031,6 +1035,16 @@ impl FleetDb {
             .map_err(|_| WRITE)
     }
 
+    /// Checks what `set_network_direct` would refuse, changing nothing, and answers the network
+    /// as it is now.
+    pub fn check_network_direct(
+        &self,
+        id: &str,
+        port: Option<u16>,
+    ) -> Result<Network, &'static str> {
+        direct_change(&self.conn, id, port)
+    }
+
     pub fn set_network_direct(
         &mut self,
         id: &str,
@@ -1040,34 +1054,7 @@ impl FleetDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let mut network = load_network(&tx, id)?.ok_or("no such network")?;
-        if network.scope == Scope::Personal {
-            return Err(PERSONAL_DIRECT);
-        }
-        if network.state == "left" {
-            return Err("that network was left");
-        }
-        if network.scope == Scope::External {
-            return Err(EXTERNAL_DIRECT);
-        }
-        if let Some(port) = port {
-            if port == endpoint::PORT {
-                return Err(endpoint::NETWORK_PORT);
-            }
-            if port < 1024 {
-                return Err(DIRECT_PORT_RANGE);
-            }
-            let taken: bool = tx
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 AND id != ?2 UNION ALL SELECT 1 FROM later_personal WHERE direct_port = ?1)",
-                    params![port, id],
-                    |row| row.get(0),
-                )
-                .map_err(|_| READ)?;
-            if taken {
-                return Err(DIRECT_PORT_TAKEN);
-            }
-        }
+        let mut network = direct_change(&tx, id, port)?;
         if network.direct_port != port {
             tx.execute(
                 "UPDATE networks SET direct_port = ?1 WHERE id = ?2",
@@ -1618,6 +1605,18 @@ impl FleetDb {
         on: bool,
         now: f64,
     ) -> Result<(WorkTogetherRecord, bool), &'static str> {
+        self.set_work_together_with(key, on, now, None)
+    }
+
+    /// Signs this computer's choice as `set_work_together` does, refusing in the same transaction
+    /// when `asked` is given and is not exactly today's member keys, sorted.
+    pub fn set_work_together_with(
+        &mut self,
+        key: &iroh::SecretKey,
+        on: bool,
+        now: f64,
+        asked: Option<&[String]>,
+    ) -> Result<(WorkTogetherRecord, bool), &'static str> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1626,6 +1625,9 @@ impl FleetDb {
         let own = work_together_own_key(&tx)?;
         if key.public().to_string() != own {
             return Err("that is not this computer's key");
+        }
+        if asked.is_some_and(|asked| asked != members) {
+            return Err(MEMBERS_CHANGED);
         }
         let members = work_together::members_hash(&members);
         let previous = load_work_together(&tx, &own)?;
@@ -3098,6 +3100,39 @@ fn work_together_own_key(conn: &Connection) -> Result<String, &'static str> {
         row.get(0)
     })
     .map_err(|_| READ)
+}
+
+/// The network a direct-port change is for, once the change is one `set_network_direct` allows.
+fn direct_change(conn: &Connection, id: &str, port: Option<u16>) -> Result<Network, &'static str> {
+    let network = load_network(conn, id)?.ok_or("no such network")?;
+    if network.scope == Scope::Personal {
+        return Err(PERSONAL_DIRECT);
+    }
+    if network.state == "left" {
+        return Err("that network was left");
+    }
+    if network.scope == Scope::External {
+        return Err(EXTERNAL_DIRECT);
+    }
+    if let Some(port) = port {
+        if port == endpoint::PORT {
+            return Err(endpoint::NETWORK_PORT);
+        }
+        if port < 1024 {
+            return Err(DIRECT_PORT_RANGE);
+        }
+        let taken: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM networks WHERE direct_port = ?1 AND id != ?2 UNION ALL SELECT 1 FROM later_personal WHERE direct_port = ?1)",
+                params![port, id],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)?;
+        if taken {
+            return Err(DIRECT_PORT_TAKEN);
+        }
+    }
+    Ok(network)
 }
 
 fn work_together_members(conn: &Connection) -> Result<Vec<String>, &'static str> {
