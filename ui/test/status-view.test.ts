@@ -145,3 +145,10 @@ it.each(['ready', 'restarting', 'failed', 'not running'])('has no off control wi
   expect(w.findAll('button').some(control => /stop|off/i.test(control.text()))).toBe(false)
   expect(w.find('.form-hint').exists()).toBe(false)
 })
+it('counts each app\'s assistants in place of its version, and keeps the version when the count is unknown', async () => {
+  const answer = fixture('100-about'); answer.about.apps = [{ app: 'atlas', app_version: '1.0.0', members: 0 }, { app: 'birch', app_version: '2.0.0', members: 1 }, { app: 'cedar', members: 2 }, { app: 'dune', app_version: '3.0.0' }, { app: 'elm', app_version: null }]
+  const { w } = screen({ about: answer }); await flushPromises()
+  const rows = w.findAll('.border-top .d-flex')
+  expect(rows.map(r => r.text())).toEqual(['atlas0 assistants', 'birch1 assistant', 'cedar2 assistants', 'dune3.0.0', 'elm'])
+  expect(rows.map(r => r.findAll('span.text-secondary').length)).toEqual([1, 1, 1, 1, 0])
+})

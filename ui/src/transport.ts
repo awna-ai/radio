@@ -58,12 +58,14 @@ export async function callRadio(
 export interface AboutApp {
   app: string
   appVersion: string | null
+  members: number | null
 }
 
 export interface About {
   state: string
   startedAt: number
   version: string
+  name: string | null
   installedBy: string | null
   installedVersion: string | null
   apps: AboutApp[]
@@ -72,21 +74,23 @@ export interface About {
 export async function readAbout(transport: RadioTransport): Promise<About> {
   const { about } = await callRadio(transport, 'about')
   if (!isObject(about) || typeof about.state !== 'string' || typeof about.started_at !== 'number' || !Number.isFinite(about.started_at)
-    || typeof about.version !== 'string' || !isNullableString(about.installed_by)
+    || typeof about.version !== 'string' || (about.name !== undefined && !isNullableString(about.name)) || !isNullableString(about.installed_by)
     || !isNullableString(about.installed_version) || !Array.isArray(about.apps)) {
     throw new RadioError('about', 'unreadable', unreadableMessage)
   }
   const apps = about.apps.map((entry): AboutApp => {
     if (!isObject(entry) || typeof entry.app !== 'string'
-      || (entry.app_version !== undefined && !isNullableString(entry.app_version))) {
+      || (entry.app_version !== undefined && !isNullableString(entry.app_version))
+      || (entry.members !== undefined && entry.members !== null && !(Number.isSafeInteger(entry.members) && entry.members >= 0))) {
       throw new RadioError('about', 'unreadable', unreadableMessage)
     }
-    return { app: entry.app, appVersion: entry.app_version ?? null }
+    return { app: entry.app, appVersion: entry.app_version ?? null, members: entry.members ?? null }
   })
   return {
     state: about.state,
     startedAt: about.started_at,
     version: about.version,
+    name: about.name || null,
     installedBy: about.installed_by,
     installedVersion: about.installed_version,
     apps,
@@ -99,6 +103,7 @@ export interface Computer {
   state: string
   trusted: boolean
   invitedBy: string | null
+  lastSeen: number | null
 }
 
 export async function readComputers(transport: RadioTransport): Promise<Computer[]> {
@@ -108,9 +113,10 @@ export async function readComputers(transport: RadioTransport): Promise<Computer
     if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.state !== 'string'
       || (entry.name !== undefined && !isNullableString(entry.name))
       || (entry.invited_by !== undefined && !isNullableString(entry.invited_by))
-      || (entry.trusted !== undefined && typeof entry.trusted !== 'boolean')) {
+      || (entry.trusted !== undefined && typeof entry.trusted !== 'boolean')
+      || (entry.last_seen !== undefined && entry.last_seen !== null && !(typeof entry.last_seen === 'number' && Number.isFinite(entry.last_seen) && entry.last_seen >= 0))) {
       throw new RadioError('computer_list', 'unreadable', unreadableMessage)
     }
-    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null }
+    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null, lastSeen: entry.last_seen ?? null }
   })
 }

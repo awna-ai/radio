@@ -65,7 +65,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer) })
         <div class="datagrid-item"><div class="datagrid-title">Installed by</div><div>{{ about ? about.installedBy ?? 'Unknown' : '—' }}</div></div>
       </div></div>
       <div class="card-body border-top"><div class="subheader mb-2">Apps using Radio</div>
-        <div v-for="app in about?.apps ?? []" :key="app.app" class="d-flex justify-content-between mb-1"><span>{{ app.app }}</span><span v-if="app.appVersion !== null" class="text-secondary">{{ app.appVersion }}</span></div>
+        <div v-for="app in about?.apps ?? []" :key="app.app" class="d-flex justify-content-between mb-1"><span>{{ app.app }}</span><span v-if="app.members !== null" class="text-secondary">{{ app.members }} {{ app.members === 1 ? 'assistant' : 'assistants' }}</span><span v-else-if="app.appVersion !== null" class="text-secondary">{{ app.appVersion }}</span></div>
         <div v-if="!about" class="text-secondary">—</div>
         <div v-else-if="!about.apps.length" class="text-secondary">No app uses Radio yet.</div>
       </div>

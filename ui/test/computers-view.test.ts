@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Computers from '../src/views/Computers.vue'
 import { radioTransport } from '../src/transport'
 import { radioWordsKey } from '../src/words'
+import { formatWhen } from '../src/when'
 import { fixture, fixtureTransport } from './fake-transport'
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const mounted: ReturnType<typeof mount>[] = []
@@ -24,9 +25,10 @@ it('loads computers then shows this computer and the empty row', async () => {
   let finish!: (answer: Record<string, unknown>) => void
   const w = screen(fixtureTransport({ computer_list: () => new Promise(resolve => { finish = resolve }) }))
   expect(w.text()).toContain('Loading computers…'); finish(fixture('23-computer_list')); await flushPromises()
-  expect(w.get('tbody tr').text()).toBe('This computerOnline')
+  expect(w.findAll('thead th').map(th => th.text())).toEqual(['Computer', 'Status', 'Last seen', ''])
+  expect(w.get('tbody tr').findAll('td').map(td => td.text())).toEqual(['0.0.0 this computer', 'Online', 'now', ''])
   expect(w.get('tbody tr .status').classes()).toContain('status-green')
-  expect(w.get('td[colspan="3"]').text()).toBe('No other computers yet. Add one with a code.')
+  expect(w.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.')
 })
 it.each([
   ['accepted', true, 'Trusted', 'green', ['Block', 'Remove']], ['accepted', false, 'Accepted', 'green', ['Trust', 'Block', 'Remove']],
@@ -51,7 +53,7 @@ it.each([['pending', 'Accept', 'computer_accept'], ['blocked', 'Accept', 'comput
 it('asks before removing and Keep sends nothing', async () => {
   const fake = fakeList('accepted'); const w = screen(fake); await flushPromises()
   await button(w, 'Remove').trigger('click'); expect(button(w, 'Remove from every computer').classes()).toContain('btn-danger')
-  await button(w, 'Keep').trigger('click'); expect(fake.calls).toHaveLength(1)
+  await button(w, 'Keep').trigger('click'); expect(fake.calls.map(c => c.op)).toEqual(['computer_list', 'about'])
   await button(w, 'Remove').trigger('click'); await button(w, 'Remove from every computer').trigger('click'); await flushPromises()
   expect(fake.calls.find(c => c.op === 'computer_remove')?.request).toEqual({ computer: 'a'.repeat(64) })
 })
@@ -72,7 +74,7 @@ it.each(['unreachable', { ok: false, error: 'not allowed' }, { ok: true, compute
 it('polls after each completed cycle and stops on unmount, keeping good rows on failure', async () => {
   let fail = false; let finish!: (answer: Record<string, unknown>) => void; let pending = false
   const fake = fakeList('pending', { computer_list: () => pending ? new Promise(resolve => { finish = resolve }) : fail ? 'unreachable' : { ok: true, computers: [computer()] } })
-  const w = screen(fake); await flushPromises(); await vi.advanceTimersByTimeAsync(4999); expect(fake.calls).toHaveLength(1)
+  const w = screen(fake); await flushPromises(); await vi.advanceTimersByTimeAsync(4999); expect(fake.calls.map(c => c.op)).toEqual(['computer_list', 'about'])
   fail = true; await vi.advanceTimersByTimeAsync(1); await flushPromises(); expect(w.text()).toContain('birch'); expect(w.get('.alert-danger').text()).toBe('Radio is not reachable')
   fail = false; pending = true; await tick(); const count = fake.calls.length; await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)
   finish({ ok: true, computers: [] }); await flushPromises(); expect(w.find('.alert-danger').exists()).toBe(false)
@@ -301,4 +303,29 @@ it.each([{ ok: true }, { ok: false, error: 'not allowed' }])('keeps a new code w
   expect(w.find('[role="alert"]').exists()).toBe(false)
   expect(w.text()).toContain('rj1.new-code')
   expect(w.find('.col-lg-4').exists()).toBe(true)
+})
+function aboutNamed(name: unknown) { const answer = fixture('100-about'); answer.about.name = name; return answer }
+it('names this computer from about, badged with the host\'s word for it', async () => {
+  const w = screen(fixtureTransport({ about: aboutNamed('birch-desk') })); await flushPromises()
+  const first = w.get('tbody tr')
+  expect(first.findAll('td').map(td => td.text())).toEqual(['birch-desk this computer', 'Online', 'now', ''])
+  expect(first.get('.badge').text()).toBe('this computer'); expect(first.get('.badge').classes()).toEqual(['badge', 'bg-secondary-lt', 'ms-1'])
+  expect(first.findAll('td')[2].classes()).toContain('text-secondary')
+})
+it.each([null, ''])('keeps the host\'s word with no badge when about names no computer (%j)', async name => {
+  const w = screen(fixtureTransport({ about: aboutNamed(name) })); await flushPromises()
+  expect(w.get('tbody tr td').text()).toBe('This computer'); expect(w.find('tbody tr .badge').exists()).toBe(false)
+})
+it('reads about until one read succeeds, never alerting while it fails', async () => {
+  let fail = true
+  const fake = fixtureTransport({ about: () => fail ? 'unreachable' : aboutNamed('birch-desk') }); const w = screen(fake); await flushPromises()
+  expect(w.get('tbody tr td').text()).toBe('This computer'); expect(w.find('.alert').exists()).toBe(false); expect(w.find('td[colspan="4"]').exists()).toBe(true)
+  await tick(); expect(fake.calls.filter(c => c.op === 'about')).toHaveLength(2)
+  fail = false; await tick(); expect(w.get('tbody tr td').text()).toBe('birch-desk this computer')
+  await tick(); await tick(); expect(fake.calls.filter(c => c.op === 'about')).toHaveLength(3); expect(fake.calls.filter(c => c.op === 'computer_list')).toHaveLength(5)
+})
+it.each([[1990, 'now'], [1970, 'now'], [1969, formatWhen(1969, 2000)], [1960, formatWhen(1960, 2000)], [null, '—'], [undefined, '—']])('shows a computer last seen at %j as %j', async (last_seen, text) => {
+  const w = screen(fakeList('accepted', { computer_list: { ok: true, computers: [computer('accepted', { last_seen })] } })); await flushPromises()
+  const cell = w.findAll('tbody tr')[1].findAll('td')[2]
+  expect(cell.text()).toBe(text); expect(cell.classes()).toContain('text-secondary')
 })

@@ -4,6 +4,7 @@ import { TStatus } from 'tabler-vue'
 import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
 import { useRadioWords } from '../words'
+import { formatWhen } from '../when'
 import { useComputers } from './useComputers'
 import NotRunning from './NotRunning.vue'
 import PairingCode from './PairingCode.vue'
@@ -12,7 +13,7 @@ const props = defineProps<{ apps: string[]; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const words = useRadioWords()
 const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
-const { computers, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
+const { computers, name, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
 const pairing = ref(false)
 const pairingBusy = ref(false)
 const pairingKey = ref(0)
@@ -27,6 +28,10 @@ const statuses = {
 function status(computer: Computer) {
   if (computer.state === 'accepted') return { color: 'green' as const, text: computer.trusted ? 'Trusted' : 'Accepted', actions: computer.trusted ? ['Block', 'Remove'] : ['Trust', 'Block', 'Remove'] }
   return Object.hasOwn(statuses, computer.state) ? statuses[computer.state as keyof typeof statuses] : statuses.unknown
+}
+function lastSeen(computer: Computer): string {
+  if (computer.lastSeen === null) return '—'
+  return now.value - computer.lastSeen <= 30 ? 'now' : formatWhen(computer.lastSeen, now.value)
 }
 function inviterName(id: string): string {
   return computers.value?.find(computer => computer.id === id)?.name ?? `${id.slice(0, 12)}…`
@@ -48,12 +53,13 @@ function action(computer: Computer, label: string): void {
         <div v-if="alert" :class="warning ? 'alert alert-warning m-3' : 'alert alert-danger m-3'" role="alert">{{ alert }}</div>
         <div v-if="computers === null" class="card-body text-secondary">Loading computers…</div>
         <div v-else class="table-responsive"><table class="table table-vcenter card-table">
-          <thead><tr><th>Computer</th><th>Status</th><th class="w-1"></th></tr></thead>
+          <thead><tr><th>Computer</th><th>Status</th><th>Last seen</th><th class="w-1"></th></tr></thead>
           <tbody>
-            <tr><td><IconDeviceDesktop class="icon me-2" />{{ thisComputer }}</td><td><TStatus color="green" dot>Online</TStatus></td><td></td></tr>
+            <tr><td><IconDeviceDesktop class="icon me-2" /><template v-if="name !== null">{{ name }} <span class="badge bg-secondary-lt ms-1">{{ words.thisComputer }}</span></template><template v-else>{{ thisComputer }}</template></td><td><TStatus color="green" dot>Online</TStatus></td><td class="text-secondary">now</td><td></td></tr>
             <tr v-for="computer in computers" :key="computer.id">
               <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span><div v-if="computer.state === 'pending'" class="text-secondary small">Key {{ computer.id.slice(0, 12) }}…<template v-if="computer.invitedBy"> · invited by {{ inviterName(computer.invitedBy) }}</template></div></td>
               <td><TStatus :color="status(computer).color" dot>{{ status(computer).text }}</TStatus></td>
+              <td class="text-secondary">{{ lastSeen(computer) }}</td>
               <td><div class="btn-list flex-nowrap">
                 <template v-if="confirming === computer.id">
                   <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="act(computer, 'computer_remove')">Remove from every computer</button>
@@ -62,7 +68,7 @@ function action(computer: Computer, label: string): void {
                 <template v-else><button v-for="label in status(computer).actions" :key="label" type="button" :class="computer.state === 'pending' && label === 'Accept' ? 'btn btn-primary btn-sm' : 'btn btn-sm'" :disabled="busy" @click="action(computer, label)">{{ label }}</button></template>
               </div></td>
             </tr>
-            <tr v-if="!computers.length"><td colspan="3" class="text-secondary">No other computers yet. Add one with a code.</td></tr>
+            <tr v-if="!computers.length"><td colspan="4" class="text-secondary">No other computers yet. Add one with a code.</td></tr>
           </tbody>
         </table></div>
       </div>

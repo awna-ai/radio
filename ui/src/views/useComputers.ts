@@ -1,9 +1,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { callRadio, readComputers, RadioError, type Computer, type RadioTransport } from '../transport'
+import { callRadio, readAbout, readComputers, RadioError, type Computer, type RadioTransport } from '../transport'
 import { readDeliveries, type Delivery } from '../computers'
 
 export function useComputers(transport: RadioTransport, apps: () => string[], changed: () => void) {
   const computers = ref<Computer[] | null>(null)
+  const name = ref<string | null>(null)
   const error = ref<RadioError | null>(null)
   const actionError = ref<{ message: string; warning: boolean } | null>(null)
   const busy = ref(false)
@@ -19,6 +20,7 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
   const warning = computed(() => actionError.value?.warning ?? error.value?.message.startsWith('still telling the other computers') ?? false)
   let stopped = false
   let running = false
+  let named = false
   let rerun = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -62,6 +64,9 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
         if (!answer.some(computer => computer.id === confirming.value && computer.state === 'accepted')) confirming.value = null
       }
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
+    if (!named && !stopped) {
+      try { const about = await readAbout(transport); if (!stopped) { name.value = about.name; named = true } } catch { /* the host's word stands in until about answers */ }
+    }
     await readFiles()
     running = false
     if (!stopped) {
@@ -91,5 +96,5 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
   })
   onMounted(cycle)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { computers, error, alert, warning, busy, confirming, now, files, filesError, act }
+  return { computers, name, error, alert, warning, busy, confirming, now, files, filesError, act }
 }

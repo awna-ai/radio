@@ -26,7 +26,7 @@ describe('the transport', () => {
   })
   it('maps the recorded about answer', async () => {
     const fake = fixtureTransport()
-    expect(await readAbout(fake)).toEqual({ state: 'running', startedAt: 1700000000, version: '0.0.0', installedBy: null, installedVersion: null, apps: [] })
+    expect(await readAbout(fake)).toEqual({ state: 'running', startedAt: 1700000000, version: '0.0.0', name: '0.0.0', installedBy: null, installedVersion: null, apps: [] })
     expect(fake.calls).toEqual([{ op: 'about', request: undefined }])
   })
   it('maps the installer and installed version without swapping them', async () => {
@@ -38,6 +38,19 @@ describe('the transport', () => {
   it('maps app versions and a missing app version', async () => {
     expect(await readAbout(fixtureTransport({ about: { ok: true, about: { ...about, apps: [{ app: 'Atlas', app_version: '1' }, { app: 'Birch' }] } } }))).toMatchObject({ apps: [{ app: 'Atlas', appVersion: '1' }, { app: 'Birch', appVersion: null }] })
   })
+  it('maps each app\'s members, and a missing or null count as unknown', async () => {
+    expect(await readAbout(fixtureTransport({ about: { ok: true, about: { ...about, apps: [{ app: 'Atlas', members: 0 }, { app: 'Birch', members: 2 }, { app: 'Cedar' }, { app: 'Dune', members: null }] } } })))
+      .toMatchObject({ apps: [{ app: 'Atlas', members: 0 }, { app: 'Birch', members: 2 }, { app: 'Cedar', members: null }, { app: 'Dune', members: null }] })
+  })
+  it.each([-1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1])('refuses an unreadable members count %j', async (members) => {
+    await expect(readAbout(fixtureTransport({ about: { ok: true, about: { ...about, apps: [{ app: 'Atlas', members }] } } }))).rejects.toMatchObject({ op: 'about', kind: 'unreadable' })
+  })
+  it.each([['birch-desk', 'birch-desk'], [null, null], ['', null], [undefined, null]])('maps this computer\'s name %j', async (name, expected) => {
+    expect(await readAbout(fixtureTransport({ about: { ok: true, about: { ...about, name } } }))).toMatchObject({ name: expected })
+  })
+  it.each([7, {}, []].map((name) => [name]))('refuses an unreadable name %j', async (name) => {
+    await expect(readAbout(fixtureTransport({ about: { ok: true, about: { ...about, name } } }))).rejects.toMatchObject({ op: 'about', kind: 'unreadable' })
+  })
   it.each([{ version: 1 }, { apps: [{}] }, { installed_by: undefined }, { installed_version: 1 }, { state: null }, { started_at: '2026-01-01T00:00:00Z' }, { started_at: null }, { apps: [{ app: 'Atlas', app_version: 1 }] }, { apps: null }])('refuses malformed about fields %j', async (fields) => {
     await expect(readAbout(fixtureTransport({ about: { ok: true, about: { ...about, ...fields } } }))).rejects.toMatchObject({ op: 'about', kind: 'unreadable' })
   })
@@ -48,7 +61,7 @@ describe('the transport', () => {
     expect(await readComputers(fixtureTransport())).toEqual([])
   })
   it('maps computers and defaults missing names and trust', async () => {
-    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null }])
+    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null, lastSeen: null }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null, lastSeen: null }])
   })
   it.each([null, {}, [null], [{ id: 1, state: 'accepted' }], [{ id: 'a', state: null }], [{ id: 'a', state: 'pending', name: 1 }], [{ id: 'a', state: 'pending', trusted: null }]].map((computers) => [computers]))('refuses malformed computer lists %j', async (computers) => {
     await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
@@ -60,4 +73,10 @@ it.each(['b', null])('keeps the inviter %j', async invitedBy => {
 })
 it.each([1, false, {}, []])('refuses an unreadable inviter %j', async invited_by => {
   await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'pending', invited_by }] } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
+})
+it.each([[1700000000, 1700000000], [0, 0], [null, null], [undefined, null]])('maps when a computer was last seen %j', async (last_seen, lastSeen) => {
+  expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', last_seen }] } }))).toMatchObject([{ lastSeen }])
+})
+it.each(['x', -1, JSON.parse('1e400'), true])('refuses an unreadable last seen %j', async last_seen => {
+  await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', last_seen }] } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
 })
