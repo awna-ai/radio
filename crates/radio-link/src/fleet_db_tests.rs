@@ -2994,6 +2994,10 @@ fn damaged_computer_records_are_read_errors() {
             Err("fleet.db could not be read")
         );
         assert_eq!(db.computer_records(), Err("fleet.db could not be read"));
+        assert_eq!(
+            db.listed_records(&node.public().to_string(), None, Some(1)),
+            Err("fleet.db could not be read")
+        );
     }
 }
 

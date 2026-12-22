@@ -155,7 +155,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             rest,
             &["--app", "--section", "--section-file", "--roles"],
         ),
-        ["computer", "records", rest @ ..] => ("computer_records", 0, rest, &["--app"]),
+        ["computer", "records", rest @ ..] => (
+            "computer_records",
+            0,
+            rest,
+            &["--app", "--after", "--limit"],
+        ),
         ["computer", "list", rest @ ..] => ("computer_list", 0, rest, &[]),
         ["computer", "accept", rest @ ..] => ("computer_accept", 1, rest, &[]),
         ["computer", "block", rest @ ..] => ("computer_block", 1, rest, &[]),
@@ -478,6 +483,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         }
         "computer_records" => Request::ComputerRecords {
             app: required("--app")?.into(),
+            after: seen.get("--after").map(|value| (*value).into()),
+            limit: limit()?,
         },
         "computer_list" => Request::ComputerList {},
         "computer_accept" => Request::ComputerAccept {

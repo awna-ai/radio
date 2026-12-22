@@ -77,6 +77,10 @@ const WAITING_MAX: usize = 16;
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
 /// The longest author name the home's link takes in a member's post.
 const NAME_MAX_BYTES: usize = 64;
+/// The most records in one page. The largest record's id, name, roles and version with a 4 KiB
+/// section JSON escapes to under 32 KiB, so a full page fits the client's 8 MiB cap.
+const RECORDS_PAGE_MAX: usize = 256;
+const TOO_MANY_RECORDS: &str = "too many records for one answer; ask for them in pages";
 const NOT_LINK_NAME: &str =
     "this computer's name breaks the computer-name rule; restart Radio with --name";
 
@@ -1193,12 +1197,15 @@ impl Server {
                 }
                 response.record = Some(computer_record(record, &app));
             }
-            Request::ComputerRecords { app } => {
+            Request::ComputerRecords { app, after, limit } => {
                 if self.shared_computer()? {
                     return Err(SHARED_ROOMS_ONLY.into());
                 }
                 if !radio_link::wire::app_name(&app) {
                     return Err("not an app name".into());
+                }
+                if limit.is_some_and(|limit| limit == 0 || limit as usize > RECORDS_PAGE_MAX) {
+                    return Err("not a limit".into());
                 }
                 self.fleet_db()?.fleet()?.ok_or("not in a fleet")?;
                 let dir = self.link_dir.as_deref().unwrap();
@@ -1206,11 +1213,21 @@ impl Server {
                 if let Some(link) = &self.link {
                     link.fetch_records();
                 }
-                response.records = Some(listed_computer_records(
+                // A request with neither field is an older client's, which reads one answer.
+                let paged = after.is_some() || limit.is_some();
+                let page = paged.then(|| limit.map_or(RECORDS_PAGE_MAX, |limit| limit as usize));
+                let records = listed_computer_records(
                     &*self.fleet_db()?,
                     &node.public().to_string(),
                     &app,
-                )?);
+                    after.as_deref(),
+                    page,
+                )?;
+                let past_a_page = records.len() > RECORDS_PAGE_MAX;
+                response.records = Some(records);
+                if past_a_page && !fits_the_client(&response) {
+                    return Err(TOO_MANY_RECORDS.into());
+                }
             }
             Request::LinkAddressAdd { address } => {
                 self.retry_link()?;
@@ -3832,19 +3849,19 @@ fn listed_computer_records(
     db: &radio_link::fleet_db::FleetDb,
     own: &str,
     app: &str,
+    after: Option<&str>,
+    limit: Option<usize>,
 ) -> Result<Vec<radio_client::ComputerRecord>, &'static str> {
-    let accepted: std::collections::HashSet<_> = db
-        .computers()?
-        .into_iter()
-        .filter(|computer| computer.state == radio_link::fleet_db::State::Accepted)
-        .map(|computer| computer.key)
-        .collect();
     Ok(db
-        .computer_records()?
+        .listed_records(own, after, limit)?
         .into_iter()
-        .filter(|record| record.body.key == own || accepted.contains(&record.body.key))
         .map(|record| computer_record(record, app))
         .collect())
+}
+
+/// Whether an answer's line, newline included, is within what a client reads.
+fn fits_the_client(response: &Response) -> bool {
+    serde_json::to_vec(response).is_ok_and(|line| line.len() < radio_client::RESPONSE_MAX_BYTES)
 }
 
 fn computer_record(

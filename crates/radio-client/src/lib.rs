@@ -252,7 +252,17 @@ pub enum Request {
         roles: Option<Vec<String>>,
     },
     /// Lists this computer's record and its accepted computers' records with this app's section from each; newer announced records are fetched in the background.
-    ComputerRecords { app: String },
+    /// With neither `after` nor `limit` the answer is every record, or an error once they are too
+    /// many for one answer.
+    ComputerRecords {
+        app: String,
+        /// Returns only records whose computer ids are strictly greater.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        /// The record count, from 1 to 256; defaults to 256 with `after`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// Adds one of this computer's link addresses: an IP address, at most one per family.
     LinkAddressAdd { address: String },
     /// Lists this computer's link addresses and the fixed port.

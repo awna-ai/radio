@@ -1785,7 +1785,11 @@ fn records_cross_the_socket() {
         section: section.map(String::from),
         roles,
     };
-    let records = |app: &str| Request::ComputerRecords { app: app.into() };
+    let records = |app: &str| Request::ComputerRecords {
+        app: app.into(),
+        after: None,
+        limit: None,
+    };
     assert_eq!(
         send(&Request::Register {
             app: "lantern".into(),
@@ -2065,8 +2069,9 @@ fn listed_records_in_process_follow_local_acceptance() {
     db.apply_computer(&node.public(), &record).unwrap();
     let own = computer_record(own, "lantern");
     let peer_record = computer_record(record.clone(), "lantern");
-    let list =
-        |db: &FleetDb| listed_computer_records(db, &node.public().to_string(), "lantern").unwrap();
+    let list = |db: &FleetDb| {
+        listed_computer_records(db, &node.public().to_string(), "lantern", None, None).unwrap()
+    };
     assert_eq!(list(&db), vec![own.clone()]);
     db.accept("cedar").unwrap();
     let mut expected = vec![own.clone(), peer_record];

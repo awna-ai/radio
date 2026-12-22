@@ -490,7 +490,7 @@ section per app.
 | Op | What it does |
 | --- | --- |
 | **`resign`** | Sets your app's section: text up to 4 KiB, which Radio carries and never reads. An empty `section` removes it, and leaving it out keeps it. With `roles`, it replaces the computer's roles (at most 8 names, by the computer-name rule). |
-| **`computer_records`** | Reads this computer's record and those of the computers it has accepted, each with your app's section. |
+| **`computer_records`** | Reads this computer's record and those of the computers it has accepted, each with your app's section. In a large network, ask in pages: send `limit` (at most 256), then the last id of each page as `after`, until a page is short. |
 
 - Your app must be registered first, and a computer holds at most 8 apps' sections.
 - The record is signed with the daemon's name (its host name, or `radio serve --name`), so that
@@ -794,7 +794,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network leave <network>` | `network_leave` |
 | `radio network forget <network>` | `network_forget` |
 | `radio resign --app <app> [--section <text>]` (`--section ""` removes it), or `--section-file <path>` (`-` reads stdin; an empty file is refused); `--roles <role>,...` (`--roles ""` clears them) | `resign` |
-| `radio computer records --app <app>` | `computer_records` |
+| `radio computer records --app <app> [--after <id>] [--limit <n>]` | `computer_records` |
 | `radio link address add <address>` (an IP address, no port) | `link_address_add` |
 | `radio link address list` | `link_address_list` |
 | `radio link address remove <address>` | `link_address_remove` |

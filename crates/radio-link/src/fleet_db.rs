@@ -1891,6 +1891,37 @@ impl FleetDb {
             .filter(|record| computer.name.as_deref() == Some(record.body.name.as_str())))
     }
 
+    /// The records an app may read, by key: `own` and those of accepted computers, those after
+    /// `after` when given, at most `limit` when given.
+    pub fn listed_records(
+        &self,
+        own: &str,
+        after: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<ComputerRecord>, &'static str> {
+        // A negative LIMIT is no limit in SQLite.
+        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT record FROM computer_records AS held
+                 WHERE key > ?1 AND (key = ?2 OR EXISTS (
+                     SELECT 1 FROM computers WHERE key = held.key AND state = 'accepted'))
+                 ORDER BY key LIMIT ?3",
+            )
+            .map_err(|_| READ)?;
+        let rows = stmt
+            .query_map(params![after.unwrap_or(""), own, limit], |row| {
+                row.get::<_, String>(0)
+            })
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| READ)?;
+        rows.iter()
+            .map(|text| parse_computer_record(text))
+            .collect()
+    }
+
+    /// Every record held, those of pending and blocked computers too.
     pub fn computer_records(&self) -> Result<Vec<ComputerRecord>, &'static str> {
         let mut stmt = self
             .conn
