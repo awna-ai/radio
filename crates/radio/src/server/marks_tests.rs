@@ -396,6 +396,32 @@ fn a_change_whose_question_no_longer_holds_is_refused() {
 }
 
 #[test]
+fn an_external_mark_holds_when_less_is_left_to_turn_off() {
+    let (_fixture, mut server, network, asked) = marks_fixture(Answer::Confirmed);
+    let [(together, _), (direct, _), (scope, _), _] = mark_requests(&network);
+    server.dispatch(together.clone()).unwrap();
+    server.dispatch(direct.clone()).unwrap();
+    server.settle_confirmations();
+    let (mut apart, mut relayed) = (together, direct);
+    apart["on"] = serde_json::json!(false);
+    relayed["port"] = serde_json::json!(null);
+    for request in [apart, relayed, scope] {
+        server.dispatch(request).unwrap();
+    }
+    let settled = server.settle_confirmations();
+    assert!(
+        settled.len() == 3 && settled.iter().all(Result::is_ok),
+        "{settled:?}"
+    );
+    assert!(
+        asked.lock().unwrap()[4]
+            .message
+            .ends_with("This also turns the direct connection off.")
+    );
+    assert_eq!(marks(&mut server, &network).0, "external");
+}
+
+#[test]
 fn a_choice_still_being_sent_is_made() {
     assert_eq!(super::marks::told(Ok(2)), Ok(Some(2)));
     assert_eq!(

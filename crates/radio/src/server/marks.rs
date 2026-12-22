@@ -23,12 +23,14 @@ struct MarkAsk {
 }
 
 impl MarkAsk {
-    /// Refuses when the question the person answered is no longer the one Radio would ask.
+    /// Refuses when Radio would now say something the person was not shown. A line they were
+    /// shown that no longer applies, such as what else a change turns off, refuses nothing.
     fn still(&self, ask: &Ask, members: Option<&[String]>) -> Result<(), String> {
         if self.members.as_deref() != members {
             return Err(radio_link::fleet_db::MEMBERS_CHANGED.into());
         }
-        if self.ask != *ask {
+        let shown = |line| ask.message.lines().any(|asked| asked == line);
+        if self.ask.header != ask.header || !self.ask.message.lines().all(shown) {
             return Err(MARK_MOVED.into());
         }
         Ok(())
@@ -209,7 +211,7 @@ impl Server {
         Ok(())
     }
 
-    /// Changes a mark the person confirmed, when Radio would still ask the same question. An
+    /// Changes a mark the person confirmed, when the question they answered still holds. An
     /// agreement to work together is signed only over the `members` the person was shown.
     pub(super) fn change_mark(
         &mut self,

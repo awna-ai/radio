@@ -158,9 +158,9 @@ or drops it with `outbox_decline`.
   places, the same 2 minutes, a Cancel that Return presses. The alert names the network (for a relay,
   its URL), the mark, its value now and the new one, what else marking a network external turns
   off, and, for turning working together on, the members the agreement covers by name (the first 20,
-  then how many more). Only Change makes the change, checked again then. When the question would
-  no longer read the same, it is refused with `the mark changed while you were asked; ask again`; a
-  refusal then changes nothing and is only in Radio's log. An agreement is signed only over the members the alert named:
+  then how many more). Only Change makes the change, checked again then. When Radio would
+  now say something the alert did not, it is refused with `the mark changed while you were asked; ask again`; a
+  refusal then changes nothing and is only in Radio's log. An agreement is signed only over the members the alert named or counted:
   when they changed meanwhile it is refused with `the network's members changed since this was asked`.
   What each op's row refuses is refused when asked. One change of a given mark waits at a time:
   `that change already waits for confirmation`. Read `network_list`, or
