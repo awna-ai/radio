@@ -148,8 +148,8 @@ killed), and carries no extended attribute over. Each point below says how it wa
 With `--publish` it first checks, before building, that `origin` is a GitHub repository, that
 GitHub's copy of the tag names the same commit, and that the tag has no release yet (a draft
 counts); every `gh` call names that repository. It also reads the versions of macOS, Xcode, the linker,
-the SDK and Rust for the notes' *Built with* line, and refuses if a tool fails or prints none. Only the
-version itself is taken from a tool's output. After the build it uploads the three files from its
+the SDK and Rust for the notes' *Built with* line, and refuses if a tool fails or prints none, so publishing
+needs Xcode itself, not only the Command Line Tools. Only the version is taken from a tool's output. After the build it uploads the three files from its
 private temporary folder as a draft, downloads them again and compares them byte for byte, checks
 the draft lists exactly those three, asks GitHub for the tag's commit once more, and only then
 publishes the draft. A draft that fails any of these stays a draft, and the script prints the
