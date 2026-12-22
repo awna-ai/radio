@@ -12,7 +12,10 @@ export STUB_GIT
 STUB_ID=$(command -v id)
 export STUB_ID
 STUB_MKDIR=$(command -v mkdir)
-export STUB_MKDIR
+STUB_TAR=$(command -v tar)
+STUB_GZIP=$(command -v gzip)
+STUB_PERL=$(command -v perl)
+export STUB_MKDIR STUB_TAR STUB_GZIP STUB_PERL
 host=$(uname -s)
 export PATH="$tmp/bin:$PATH"
 term_title=Bramble'wick'
@@ -64,6 +67,29 @@ case "${STUB_STAGE_ORDER:-0}:${*: -1}" in
         for file in THIRD-PARTY-NOTICES LICENSE radio; do : > "${*: -1}/$file"; done
         printf '%s\n' "${*: -1}" >> "$STUB_ROOT/calls/stage-order" ;;
 esac
+STUB
+# The real packers, noting any option variable that reaches them; STUB_PACK breaks one step.
+cat > "$tmp/bin/tar" <<'STUB'
+#!/usr/bin/env bash
+for variable in TAR_OPTIONS TAR_WRITER_OPTIONS; do
+    [ -z "${!variable+set}" ] || printf '%s\n' "$variable" >> "$STUB_ROOT/calls/packer-options"
+done
+case "${STUB_PACK:-}: $* " in
+    tar:*' -cf - '*) "$STUB_TAR" "$@"; exit 1 ;;
+    short:*' -cf - '*) exec "$STUB_TAR" "${@:1:$#-1}" ;;
+esac
+exec "$STUB_TAR" "$@"
+STUB
+cat > "$tmp/bin/gzip" <<'STUB'
+#!/usr/bin/env bash
+[ -z "${GZIP+set}" ] || printf 'GZIP\n' >> "$STUB_ROOT/calls/packer-options"
+"$STUB_GZIP" "$@" || exit
+[ "${STUB_PACK:-}" != gzip ]
+STUB
+cat > "$tmp/bin/perl" <<'STUB'
+#!/usr/bin/env bash
+case "${STUB_PACK:-}:$*" in times:*'utime('*) exit 1 ;; esac
+exec "$STUB_PERL" "$@"
 STUB
 cat > "$tmp/bin/uname" <<'STUB'
 #!/usr/bin/env bash
@@ -522,7 +548,7 @@ fail() {
 new_case() {
     case_number=$1
     cases=$((cases + 1))
-    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT
+    unset STUB_UNAME STUB_ELF STUB_ELF_MACHINE STUB_ACCOUNT STUB_PACK
     repo="$tmp/case-$case_number"
     mkdir -p "$repo/scripts"
     rm -rf "$tmp/calls" "$tmp/server"
@@ -667,6 +693,7 @@ check_same_packs() {
     STUB_STAGE_ORDER=1 GZIP=-1 TAR_OPTIONS=--mtime=@0 TAR_WRITER_OPTIONS=gzip:compression-level=1 \
         expect 0 'release: built v0.1.0' v0.1.0
     [ "$(sort -u "$tmp/calls/stage-order" | wc -l)" -eq 2 ] || fail 'staging order was not changed'
+    [ ! -f "$tmp/calls/packer-options" ] || fail 'an option variable reached a packer'
     cmp -s "$tmp/first-sums" "$out/SHA256SUMS" || fail 'two packs of one build differ'
     for folder in "$@"; do check_packing "$out/$folder.tar.gz" "$folder" 1111111111; done
 }
@@ -1590,6 +1617,17 @@ if printf '%s\n' "$output" | grep -F -q -- --publish; then fail 'Linux suggested
 
 new_case linux-same-packs
 check_same_packs Linux radio-v0.1.0-linux-x86_64 radio-v0.1.0-linux-arm64
+
+# A pack that stops, or leaves an entry out while tar still succeeds, is never checksummed.
+for step in times tar gzip short; do
+    new_case "pack-$step"
+    export STUB_UNAME=Linux STUB_PACK=$step
+    case "$step" in
+        times) refused 1 'could not set the times of the x86_64-unknown-linux-gnu files' v0.1.0 ;;
+        short) refused 1 'the x86_64-unknown-linux-gnu archive does not hold the files packed' v0.1.0 ;;
+        *) refused 1 'could not pack the x86_64-unknown-linux-gnu binary' v0.1.0 ;;
+    esac
+done
 
 new_case linux-publish
 export STUB_UNAME=Linux

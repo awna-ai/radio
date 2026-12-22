@@ -642,6 +642,9 @@ for i in 0 1; do
     # Named entries in a fixed order, a format with no room for other times, and a gzip header with no name or time.
     COPYFILE_DISABLE=1 tar "${tar_flags[@]}" --format=ustar --no-recursion -cf - -C "$work/stage" "${entries[@]}" 2> /dev/null |
         gzip -n -9 > "$work/dist/$folder.tar.gz" 2> /dev/null || fail "could not pack the $target binary"
+    # tar can leave an entry out with only a warning.
+    printf '%s\n' "$folder/" "${entries[@]:1}" > "$work/entries"
+    tar -tzf "$work/dist/$folder.tar.gz" 2> /dev/null | cmp -s "$work/entries" - || fail "the $target archive does not hold the files packed"
 done
 cd "$work/dist"
 shasum -a 256 "radio-$tag-$prefix-${arches[0]}.tar.gz" "radio-$tag-$prefix-${arches[1]}.tar.gz" > SHA256SUMS 2> /dev/null || fail 'could not checksum the archives'
