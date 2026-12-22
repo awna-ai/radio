@@ -11,6 +11,8 @@ STUB_GIT=$(command -v git)
 export STUB_GIT
 STUB_ID=$(command -v id)
 export STUB_ID
+STUB_MKDIR=$(command -v mkdir)
+export STUB_MKDIR
 host=$(uname -s)
 export PATH="$tmp/bin:$PATH"
 term_title=Bramble'wick'
@@ -52,6 +54,16 @@ for arg in "$@"; do
     fi
 done
 exec "$STUB_GIT" "$@"
+STUB
+# With STUB_STAGE_ORDER, the staged files already exist in another order when release.sh fills them.
+cat > "$tmp/bin/mkdir" <<'STUB'
+#!/usr/bin/env bash
+"$STUB_MKDIR" "$@" || exit
+case "${STUB_STAGE_ORDER:-0}:${*: -1}" in
+    1:*/stage/radio-*)
+        for file in THIRD-PARTY-NOTICES LICENSE radio; do : > "${*: -1}/$file"; done
+        printf '%s\n' "${*: -1}" >> "$STUB_ROOT/calls/stage-order" ;;
+esac
 STUB
 cat > "$tmp/bin/uname" <<'STUB'
 #!/usr/bin/env bash
@@ -610,6 +622,52 @@ no_edit() {
     fi
 }
 
+# Give the tag's commit a committer time that no other time in the fixture shares.
+date_tag() {
+    local dated next
+    dated=$(GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE="$1 +0000" \
+        git -C "$repo" commit-tree 'v0.1.0^{tree}' -m dated) || exit 1
+    GIT_COMMITTER_DATE='1222222222 +0000' git -C "$repo" tag -f -a -m v0.1.0 v0.1.0 "$dated" > /dev/null || exit 1
+    next=$(git -C "$repo" commit-tree 'HEAD^{tree}' -p "$dated" -m next) || exit 1
+    git -C "$repo" reset -q --hard "$next" || exit 1
+    printf '%s\t%s\n' "$next" refs/heads/main "$next" refs/green/main > "$tmp/green-refs"
+}
+
+# Read the raw headers: tar's own listing sorts nothing, but it hides extension headers and the exact time.
+check_packing() {
+    local archive=$1 folder=$2 time=$3
+    [ "$(perl -e 'open my $in, "<:raw", $ARGV[0] or die; read $in, my $head, 8; print unpack "H*", $head' "$archive")" = 1f8b080000000000 ] ||
+        fail 'gzip header holds a name or a time'
+    gzip -dc "$archive" | perl -e '
+        binmode STDIN;
+        while ((read(STDIN, my $head, 512) // 0) == 512 && $head =~ /[^\0]/) {
+            my ($name, $size, $time, $type, $magic) = unpack "Z100 x24 Z12 Z12 x8 a1 x100 a8", $head;
+            print join(" ", $name, oct $time =~ s/ //gr, $type, $magic eq "ustar\x{0}00" ? "ustar" : "other"), "\n";
+            my $blocks = int((oct($size =~ s/ //gr) + 511) / 512);
+            read(STDIN, my $body, $blocks * 512) if $blocks;
+        }
+    ' > "$tmp/actual"
+    printf '%s\n' "$folder/ $time 5 ustar" "$folder/LICENSE $time 0 ustar" \
+        "$folder/THIRD-PARTY-NOTICES $time 0 ustar" "$folder/radio $time 0 ustar" > "$tmp/expected"
+    cmp -s "$tmp/expected" "$tmp/actual" || fail 'archive entry order, times or kinds differ'
+}
+
+# One build packed twice gives one SHA256SUMS, whatever the clock, the staging order or the packers' own variables.
+check_same_packs() {
+    local folder
+    export STUB_UNAME=$1
+    shift
+    date_tag 1111111111
+    expect 0 'release: built v0.1.0' v0.1.0
+    cp "$out/SHA256SUMS" "$tmp/first-sums" || fail 'first pack absent'
+    sleep 1
+    STUB_STAGE_ORDER=1 GZIP=-1 TAR_OPTIONS=--mtime=@0 TAR_WRITER_OPTIONS=gzip:compression-level=1 \
+        expect 0 'release: built v0.1.0' v0.1.0
+    [ "$(sort -u "$tmp/calls/stage-order" | wc -l)" -eq 2 ] || fail 'staging order was not changed'
+    cmp -s "$tmp/first-sums" "$out/SHA256SUMS" || fail 'two packs of one build differ'
+    for folder in "$@"; do check_packing "$out/$folder.tar.gz" "$folder" 1111111111; done
+}
+
 macos_cases() {
 new_case 1
 refused 2 usage:
@@ -753,6 +811,9 @@ grep -F -x -q 'metadata --locked --offline --format-version 1 --filter-platform 
 [ ! -f "$tmp/calls/gh" ] || fail 'local build called gh'
 [ "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1 ] || fail 'worktree not removed'
 [ -f "$repo/scratch.txt" ] || fail 'dirty file removed'
+
+new_case same-packs
+check_same_packs Darwin radio-v0.1.0-macos-arm64 radio-v0.1.0-macos-x86_64
 
 arm=radio-v0.1.0-macos-arm64
 new_case notices
@@ -1523,6 +1584,9 @@ for arch in x86_64 aarch64; do
     grep -q "^build --release --locked -p radio --target $arch-unknown-linux-gnu --target-dir " "$tmp/calls/cargo" || fail 'Linux build flags differ'
 done
 if printf '%s\n' "$output" | grep -F -q -- --publish; then fail 'Linux suggested publishing'; fi
+
+new_case linux-same-packs
+check_same_packs Linux radio-v0.1.0-linux-x86_64 radio-v0.1.0-linux-arm64
 
 new_case linux-publish
 export STUB_UNAME=Linux
