@@ -847,11 +847,14 @@ async fn drive(
             loop {
                 tokio::time::sleep(wait).await;
                 let neighbors = rejoin_link.topic_neighbors().len();
+                let full = neighbors >= crate::fleet_topic::FIRST_CONTACTS;
                 // A few neighbours may be a small group that formed apart from the others.
-                let refill = neighbors < crate::fleet_topic::FIRST_CONTACTS
-                    && synced.elapsed() >= rejoin_link.limits().topic_refill;
+                let refill = !full && synced.elapsed() >= rejoin_link.limits().topic_refill;
                 if neighbors == 0 || refill {
                     let _ = rejoin_link.sync_topic().await;
+                }
+                // Gossip replaces a lost neighbour itself, so a full set starts the wait again.
+                if neighbors == 0 || refill || full {
                     synced = tokio::time::Instant::now();
                 }
                 wait = if neighbors == 0 {

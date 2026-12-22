@@ -1969,9 +1969,18 @@ async fn a_neighbor_counts_toward_the_first_contacts() {
 
 #[tokio::test]
 async fn the_inviter_comes_first_again_in_the_next_fleet() {
-    let a = computer("garden", Limits::default()).await;
-    let b = computer("birch", Limits::default()).await;
+    // A leave dials each sleeping computer in turn.
+    let limits = || Limits {
+        dial: Duration::from_millis(500),
+        ..Limits::default()
+    };
+    let a = computer("garden", limits()).await;
+    let b = computer("birch", limits()).await;
+    let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let asleep = [asleep.local_addr().unwrap()];
     found(&a);
+    // More than one pick's worth, so the first pick leaves the inviter marked as tried.
+    add_accepted(&a, 5, &asleep);
     enter(&a, &b).await;
     for computer in [&b, &a] {
         bounded(join::leave(
@@ -1989,7 +1998,6 @@ async fn the_inviter_comes_first_again_in_the_next_fleet() {
         .found(&a.key, "harbor", &a._dir.0.join("next"))
         .unwrap();
     // Enough of them that `a` is unlikely to pick `b`: `b` has to dial `a`.
-    let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    add_accepted(&a, 200, &[asleep.local_addr().unwrap()]);
+    add_accepted(&a, 200, &asleep);
     enter(&a, &b).await;
 }
