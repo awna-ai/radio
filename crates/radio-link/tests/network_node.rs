@@ -1671,6 +1671,7 @@ fn network_version_window(malformed: bool) {
         None,
         Arc::default(),
         None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -1779,6 +1780,7 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
             None,
             Arc::default(),
             hook,
+            None,
         )
         .unwrap()
     };
