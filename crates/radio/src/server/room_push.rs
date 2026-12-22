@@ -96,6 +96,7 @@ impl Worker {
             failures: HashMap::new(),
             outbox: super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
+            went_back: HashMap::new(),
             pruned: Instant::now(),
             turn,
         };
@@ -140,6 +141,8 @@ struct Pusher {
     outbox: super::room_outbox::Outbox,
     /// Rooms a member refused, each backing off on its own.
     refused: HashMap<(EndpointId, String), Failure>,
+    /// When a participant last held less of a room than it had said, as one that lost its cache does.
+    went_back: HashMap<(EndpointId, String), Instant>,
     pruned: Instant,
     /// How long one participant's turn may last; the person's own computers have no such limit.
     turn: Option<Duration>,
@@ -317,7 +320,7 @@ impl Pusher {
             match answer {
                 Ok(held) => {
                     self.refused.remove(&room);
-                    self.record(&member, &push, held)?;
+                    self.record(key, &push, held)?;
                 }
                 Err(reason) if refuses_room(reason) => {
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());
@@ -358,9 +361,10 @@ impl Pusher {
     }
 
     /// Keeps what a member says it holds after `push`.
-    fn record(&mut self, member: &str, push: &RoomPush, held: Cached) -> Result<(), String> {
+    fn record(&mut self, key: EndpointId, push: &RoomPush, held: Cached) -> Result<(), String> {
+        let member = key.to_string();
         let Some(people) = &push.participants else {
-            return self.store.pushed(member, &push.room, held.through);
+            return self.store.pushed(&member, &push.room, held.through);
         };
         let held = Positions {
             through: held.through,
@@ -370,14 +374,21 @@ impl Pusher {
             through: if push.from_start { 0 } else { push.after },
             participants: people.after,
         };
-        self.store.participant_pushed(member, &push.room, held)?;
-        // A member that took nothing, or holds less than it said, ends its turn and backs off: only
-        // a member whose answers go forward is sent more at once.
-        if held == before
-            || held.through < before.through
-            || held.participants < before.participants
-        {
+        self.store.participant_pushed(&member, &push.room, held)?;
+        // A member that took nothing ends its turn and backs off. One that holds less than it said
+        // is sent the room again from there, once in a while for each room.
+        if held == before {
             return Err(BAD_REPLY.into());
+        }
+        if held.through < before.through || held.participants < before.participants {
+            let now = Instant::now();
+            self.went_back
+                .retain(|_, at| now.duration_since(*at) < MAX_BACKOFF);
+            let room = (key, push.room.clone());
+            if self.went_back.contains_key(&room) {
+                return Err(BAD_REPLY.into());
+            }
+            self.went_back.insert(room, now);
         }
         Ok(())
     }
@@ -607,6 +618,7 @@ mod tests {
             failures: HashMap::new(),
             outbox: super::super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
+            went_back: HashMap::new(),
             pruned: Instant::now(),
             turn: Some(TURN),
         };
@@ -683,7 +695,8 @@ mod tests {
         type Answer = fn(&RoomPush) -> Cached;
         for (name, answer, expected) in [
             ("nothing", nothing as Answer, 1),
-            ("back", forward_then_back, 2),
+            // One going back is let pass; the second within its window is not.
+            ("back", forward_then_back, 4),
             ("no-people", silent, 1),
         ] {
             let bad = Arc::new(Mutex::new(None));
@@ -714,6 +727,70 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(folder);
         }
+    }
+
+    #[test]
+    fn a_participant_that_lost_its_cache_gets_every_room_back_in_one_turn() {
+        let cache = Arc::new(Mutex::new(HashMap::<(EndpointId, String), Cached>::new()));
+        let kept = cache.clone();
+        // It takes a push only from the position it holds, as a real cache does.
+        let (folder, mut worker, line, both) = network_worker("lost", move |key, push| {
+            let mut kept = kept.lock().unwrap();
+            let held = kept.entry((key, push.room.clone())).or_insert(Cached {
+                through: 0,
+                participants: Some(0),
+            });
+            let people = push.participants.as_ref().unwrap();
+            let from = if push.from_start { 0 } else { push.after };
+            if (from, Some(people.after)) == (held.through, held.participants) {
+                *held = all(push);
+            }
+            Ok(*held)
+        });
+        let Audience::Participants(network) = &worker.audience else {
+            unreachable!()
+        };
+        let (network, own) = (network.clone(), worker.own.to_string());
+        let now = crate::server::now().unwrap();
+        let rooms = ["garden", "hearth", "orchard", "porch"];
+        let wren = Author::human("wren");
+        for room in &rooms[1..] {
+            let store = &mut worker.store;
+            store
+                .create_room(room, "maple", "Room", now, &network)
+                .unwrap();
+            for key in both {
+                store
+                    .add_participant(room, &network, "maple", &own, &key.to_string())
+                    .unwrap();
+            }
+            store.post(room, "maple", &wren, "hello", now).unwrap();
+        }
+        line.connected.lock().unwrap().extend(both);
+        worker.cycle();
+        let whole = cache.lock().unwrap().clone();
+        assert_eq!(whole.len(), rooms.len() * both.len());
+        cache.lock().unwrap().retain(|(key, _), _| *key != both[0]);
+        for room in rooms {
+            worker
+                .store
+                .post(room, "maple", &wren, "again", now)
+                .unwrap();
+        }
+        worker.cycle();
+        let held = cache.lock().unwrap();
+        for room in rooms {
+            for key in both {
+                assert_eq!(
+                    held.get(&(key, room.to_owned())).map(|held| held.through),
+                    Some(2),
+                    "{room}"
+                );
+            }
+        }
+        assert!(worker.failures.is_empty());
+        drop(held);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

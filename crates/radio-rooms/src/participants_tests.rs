@@ -452,6 +452,25 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
     let mut store = home(&fixture);
     say(&mut store, "from home", NOW);
     post_from(&mut store, &key('b'), '1', NOW);
+    // A personal room keeps no author keys, so its remote post must gain none.
+    let personal = key('d');
+    store
+        .create_room("porch", "maple", "Porch", NOW, &personal)
+        .unwrap();
+    store
+        .post_from_member(
+            "porch",
+            &personal,
+            "maple",
+            &key('b'),
+            &"2".repeat(32),
+            "birch",
+            &Author::member("helper", "juniper"),
+            "from afar",
+            NOW,
+            NOW,
+        )
+        .unwrap();
     store
         .conn
         .execute_batch(&format!(
@@ -471,6 +490,15 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
         .map(|m| m.author_host.clone())
         .collect();
     assert_eq!(authors, [home_key(), key('b')]);
+    let keyed: i64 = store
+        .conn
+        .query_row(
+            "SELECT count(author_key) FROM messages WHERE room = 'porch'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(keyed, 0);
 }
 
 #[test]

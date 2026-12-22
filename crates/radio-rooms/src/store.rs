@@ -259,6 +259,8 @@ const MIGRATIONS: &[&str] = &[
 
 /// The most participants one room keeps.
 pub const PARTICIPANTS_MAX: i64 = 1_000;
+/// The refusal for an invitation to a room with a write waiting for the person's approval.
+pub const ROOM_AWAITS_APPROVAL: &str = "the room has writes waiting for approval";
 /// The refusal for an invitation past [`PARTICIPANTS_MAX`].
 pub const TOO_MANY_PARTICIPANTS: &str = "the room has too many participants";
 
@@ -647,7 +649,8 @@ impl RoomStore {
     }
 
     /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
-    /// participant when it has none. Answers every participant, first to last.
+    /// participant when it has none. Answers every participant, first to last. While a write into the
+    /// room waits for the person's approval, nobody joins who would then receive it.
     pub fn add_participant(
         &mut self,
         room: &str,
@@ -667,6 +670,13 @@ impl RoomStore {
             participants.push(opener.to_owned());
         }
         if !participants.iter().any(|stored| stored == key) {
+            let waiting: bool = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM held WHERE room = ?1)")
+                .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+                .map_err(|_| UNREADABLE)?;
+            if waiting {
+                return Err(ROOM_AWAITS_APPROVAL.into());
+            }
             let count = i64::try_from(participants.len()).map_err(|_| UNREADABLE)?;
             if count >= PARTICIPANTS_MAX {
                 return Err(TOO_MANY_PARTICIPANTS.into());

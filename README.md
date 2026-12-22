@@ -378,12 +378,12 @@ answers as a missing one, and the left-network check is part of that op's room l
 A room of an internal or external network has participants: the computers that may post to it over
 that network's link (protocol minor 40). The computer that opened it is the first. To let another
 computer in, send `room_invite` with the `room`, `networks: true` and `computer`, that computer's
-id in the room's network as `network_computer_list` shows it; it must already be accepted there. The
-answer lists every participant, first to last. A post from any other computer answers as if the room
+id in the room's network as `network_computer_list` shows it; it must already be accepted there, and
+no write into the room may be waiting for the person's approval. The answer lists every participant, first to last. A post from any other computer answers as if the room
 did not exist.
 
 Each participant's Radio keeps its own copy of the room, sent by the room's home over that network's
-link: read it with `networks: true`. No other computer is sent anything of the room. An author at
+link, starting with its messages of the last thirty days: read it with `networks: true`. No other computer is sent anything of the room. An author at
 another computer is never `human`; the person there has the kind `person`. A post into such a copy
 waits in the outbox and is not sent to the room's home yet.
 

@@ -14665,6 +14665,56 @@ fn room_invite_refuses_in_order() {
 }
 
 #[test]
+fn nobody_joins_a_room_between_an_ask_and_its_approval() {
+    let (_fixture, server, network, opener, cedar) = invite_fixture();
+    let mut server = server.with_confirm(Some(answering(Answer::Confirmed).0));
+    let cedar = cedar.public().to_string();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
+        )
+        .unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    for (op, answer) in [("post", "outbox_approve"), ("status_set", "outbox_decline")] {
+        let held = held_id(server.dispatch(held_write(op, "garden", &wren)).unwrap());
+        let key = if op == "post" {
+            cedar.clone()
+        } else {
+            let birch = network_waiter(&mut server, &network, "birch");
+            server
+                .dispatch(serde_json::json!({
+                    "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+                }))
+                .unwrap();
+            birch.public().to_string()
+        };
+        assert_eq!(
+            room_invite(&mut server, "garden", &key, true),
+            Err(radio_rooms::ROOM_AWAITS_APPROVAL.into()),
+            "{op}"
+        );
+        assert!(
+            room_invite(&mut server, "garden", &opener, true).is_ok(),
+            "one already in changes nothing"
+        );
+        confirmed(
+            &mut server,
+            serde_json::json!({"v":1,"op":answer,"id":held}),
+        )
+        .unwrap();
+        let joined = room_invite(&mut server, "garden", &key, true).unwrap();
+        assert_eq!(joined.last(), Some(&key), "{op}");
+    }
+}
+
+#[test]
 fn a_network_room_takes_posts_from_its_participants_only() {
     use radio_link::{
         room::{Incoming, RoomHome},
