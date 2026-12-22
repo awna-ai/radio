@@ -180,6 +180,9 @@ pub struct Limits {
     pub catch_up: Duration,
     /// How often a computer with some topic neighbours, but fewer than five, dials a few more.
     pub topic_refill: Duration,
+    /// About how often a computer compares what it holds of the personal network with one of its
+    /// topic neighbours. Each computer answers one other at most once in half this time.
+    pub topic_catch_up: Duration,
 }
 
 impl Default for Limits {
@@ -205,6 +208,7 @@ impl Default for Limits {
             handshake: Duration::from_secs(5),
             catch_up: Duration::from_secs_f64(crate::topic::ANNOUNCEMENT_SEND_WINDOW),
             topic_refill: Duration::from_secs(300),
+            topic_catch_up: Duration::from_secs(60),
         }
     }
 }

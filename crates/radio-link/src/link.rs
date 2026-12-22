@@ -74,6 +74,7 @@ impl Together {
 #[derive(Default)]
 pub(crate) struct CatchUpWindow {
     answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
+    pub(crate) rounds: std::sync::atomic::AtomicU64,
 }
 
 impl CatchUpWindow {
@@ -579,6 +580,12 @@ impl Link {
     #[doc(hidden)]
     pub fn topic_dials(&self) -> u64 {
         self.gate.topic_dials.load(Ordering::Relaxed)
+    }
+
+    /// The comparisons with a topic neighbour that ran to their end.
+    #[doc(hidden)]
+    pub fn catch_up_rounds(&self) -> u64 {
+        self.catch_up.rounds.load(Ordering::Relaxed)
     }
 
     #[doc(hidden)]

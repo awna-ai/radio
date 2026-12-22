@@ -84,28 +84,20 @@ impl Computer {
 
     /// Stops this computer's Radio and starts it again on the same key, address and store.
     fn restart(self, name: &str, handlers: Arc<dyn radio_link::handler::Handlers>) -> Self {
+        self.sleep().wake(name, handlers, Limits::default())
+    }
+
+    /// Stops this computer's Radio and keeps its key, address and store.
+    fn sleep(self) -> Asleep {
         let Self { node, key, db, dir } = self;
         let addrs = node.addrs();
         drop(node);
-        let node = Node::start(
-            key.clone(),
-            &addrs,
-            db.clone(),
-            Local {
-                rooms: None,
-                room_cache: None,
-                rooms_only: false,
-                shared: Arc::default(),
-                deliveries: None,
-                name: name.into(),
-                sha: SHA.into(),
-                clients: None,
-            },
-            Limits::default(),
-            handlers,
-        )
-        .unwrap();
-        Self { node, key, db, dir }
+        Asleep {
+            addrs,
+            key,
+            db,
+            dir,
+        }
     }
 
     fn status(&self) -> serde_json::Value {
@@ -147,6 +139,48 @@ impl Computer {
             .into_iter()
             .find(|row| row.key == other.node.id().to_string())
             .map(|row| row.state)
+    }
+}
+
+struct Asleep {
+    addrs: Vec<std::net::SocketAddr>,
+    key: SecretKey,
+    db: Arc<Mutex<FleetDb>>,
+    dir: Temp,
+}
+
+impl Asleep {
+    fn wake(
+        self,
+        name: &str,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+        limits: Limits,
+    ) -> Computer {
+        let Self {
+            addrs,
+            key,
+            db,
+            dir,
+        } = self;
+        let node = Node::start(
+            key.clone(),
+            &addrs,
+            db.clone(),
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: name.into(),
+                sha: SHA.into(),
+                clients: None,
+            },
+            limits,
+            handlers,
+        )
+        .unwrap();
+        Computer { node, key, db, dir }
     }
 }
 
@@ -1065,4 +1099,234 @@ fn personal_node_refuses_an_accepted_computer_without_addresses() {
             .err(),
         Some(radio_link::endpoint::NO_ADDRESS)
     );
+}
+
+/// Limits that compare what two computers hold every second or so.
+fn catching_up() -> Limits {
+    Limits {
+        topic_catch_up: Duration::from_secs(1),
+        ..Limits::default()
+    }
+}
+
+/// Accepted, trusted computers with no address, in every store given.
+fn inviters(stores: &[&Arc<Mutex<FleetDb>>], dirs: &[&Temp], count: usize) -> Vec<SecretKey> {
+    let keys: Vec<_> = (0..count).map(|_| SecretKey::generate()).collect();
+    assert_eq!(stores.len(), dirs.len());
+    for (store, dir) in stores.iter().zip(dirs) {
+        let _held = store.lock().unwrap();
+        let mut db = rusqlite::Connection::open(dir.0.join("fleet.db")).unwrap();
+        let tx = db.transaction().unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+                 VALUES (?1, ?2, 'accepted', NULL, 1, '[]', 10.0)",
+                rusqlite::params![key.public().to_string(), format!("inviter-{i}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    keys
+}
+
+fn introduction(
+    fleet: &str,
+    inviter: &SecretKey,
+    counter: u64,
+    newcomer: &SecretKey,
+    name: &str,
+) -> radio_link::membership::SignedRecord {
+    use radio_link::membership::{self, RecordBody};
+    let addrs: [std::net::SocketAddr; 1] = ["127.0.0.1:9".parse().unwrap()];
+    membership::sign(
+        RecordBody::Introduction {
+            fleet: fleet.into(),
+            inviter: inviter.public().to_string(),
+            counter,
+            newcomer: newcomer.public().to_string(),
+            name: name.into(),
+            addrs: addrs.to_vec(),
+            consent: membership::consent(
+                newcomer,
+                fleet,
+                &inviter.public().to_string(),
+                name,
+                &addrs,
+            ),
+        },
+        inviter,
+    )
+}
+
+fn digest(computer: &Computer) -> radio_link::catch_up::Digest {
+    computer
+        .db
+        .lock()
+        .unwrap()
+        .catch_up_digest(&computer.node.id())
+        .unwrap()
+}
+
+/// Polls until `ready`, for longer than one bounded step takes.
+fn within(limit: Duration, what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_computer_that_slept_through_a_thousand_changes_catches_up_within_two_rounds() {
+    use radio_link::{
+        computer_record::{self, ComputerBody},
+        fleet_db::Applied,
+        membership::{self, RecordBody},
+    };
+    let (a, b) = joined_with(catching_up());
+    let b = b.sleep();
+    let inviters = inviters(&[&a.db, &b.db], &[&a.dir, &b.dir], 200);
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap().body.id;
+    let own = a.node.id();
+    let (mut stay, mut gone, mut changes) = (Vec::new(), Vec::new(), 0);
+    for (i, inviter) in inviters.iter().enumerate() {
+        let newcomers = [(); 3].map(|()| SecretKey::generate());
+        let mut db = a.db.lock().unwrap();
+        for (counter, newcomer) in (1..).zip(&newcomers) {
+            let name = format!("cedar-{i}-{counter}");
+            let record = introduction(&fleet, inviter, counter, newcomer, &name);
+            assert_eq!(
+                db.apply(&own, "garden", &record, now()),
+                Ok(Applied::Added { pending: false })
+            );
+        }
+        let leave = membership::sign(
+            RecordBody::Removal {
+                fleet: fleet.clone(),
+                signer: newcomers[0].public().to_string(),
+                counter: 1,
+                subject: newcomers[0].public().to_string(),
+            },
+            &newcomers[0],
+        );
+        assert_eq!(
+            db.apply(&own, "garden", &leave, now()),
+            Ok(Applied::Removed(newcomers[0].public()))
+        );
+        let record = computer_record::sign(
+            ComputerBody {
+                fleet: fleet.clone(),
+                key: newcomers[1].public().to_string(),
+                version: 7,
+                name: format!("cedar-{i}-2"),
+                roles: vec![],
+                addrs: vec![],
+                apps: Default::default(),
+            },
+            &newcomers[1],
+        );
+        db.apply_computer(&own, &record).unwrap();
+        changes += 5;
+        gone.push(newcomers[0].public());
+        stay.push(newcomers[1].public());
+        stay.push(newcomers[2].public());
+    }
+    assert_eq!(changes, 1000);
+
+    let woke = Instant::now();
+    let b = b.wake(
+        "birch",
+        Arc::new(radio_link::handler::NoHandlers),
+        catching_up(),
+    );
+    within(Duration::from_secs(60), "never caught up", || {
+        b.node.link().catch_up_rounds() >= 2 || digest(&a) == digest(&b)
+    });
+    assert_eq!(digest(&a), digest(&b));
+    println!("caught up {:?} after waking", woke.elapsed());
+    let db = b.db.lock().unwrap();
+    for key in &stay {
+        assert_eq!(
+            db.computer(&key.to_string()).unwrap().state,
+            State::Accepted
+        );
+    }
+    for key in &gone {
+        assert_eq!(db.computer(&key.to_string()).unwrap().state, State::Removed);
+    }
+    for key in stay.iter().step_by(2) {
+        assert_eq!(db.computer_record(key).unwrap().unwrap().body.version, 7);
+    }
+}
+
+#[test]
+fn a_forged_record_in_a_catch_up_reply_is_dropped_and_the_rest_apply() {
+    let (a, b) = joined_with(catching_up());
+    let b = b.sleep();
+    let inviter = &inviters(&[&a.db, &b.db], &[&a.dir, &b.dir], 1)[0];
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap().body.id;
+    let [forged, good] = [(); 2].map(|()| SecretKey::generate());
+    for (counter, newcomer, name) in [(1, &forged, "cedar"), (2, &good, "aspen")] {
+        let record = introduction(&fleet, inviter, counter, newcomer, name);
+        a.db.lock()
+            .unwrap()
+            .apply(&a.node.id(), "garden", &record, now())
+            .unwrap();
+    }
+    // What this computer serves is the stored text, so the peer now offers a signature the
+    // inviter never made.
+    let changed = rusqlite::Connection::open(a.dir.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE membership_records SET record = json_set(record, '$.signature', ?2) WHERE subject = ?1",
+            [forged.public().to_string(), "0".repeat(128)],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let b = b.wake(
+        "birch",
+        Arc::new(radio_link::handler::NoHandlers),
+        catching_up(),
+    );
+    within(Duration::from_secs(30), "never caught up", || {
+        b.node.link().catch_up_rounds() >= 2
+    });
+    let db = b.db.lock().unwrap();
+    assert_eq!(
+        db.computer(&good.public().to_string()).unwrap().state,
+        State::Accepted
+    );
+    assert!(db.computer(&forged.public().to_string()).is_err());
+}
+
+#[test]
+fn a_removal_learned_by_catch_up_closes_the_removed_computers_connections() {
+    let (a, b) = joined_with(catching_up());
+    let c = Computer::new("cedar");
+    c.node.join(a.code(), now()).unwrap();
+    wait(|| b.state(&c) == Some(State::Pending));
+    b.node.accept("cedar").unwrap();
+    wait(|| b.node.link().connected_to(&c.node.id()));
+    let b = {
+        let b = b.sleep();
+        b.wake(
+            "birch",
+            Arc::new(radio_link::handler::NoHandlers),
+            catching_up(),
+        )
+    };
+    within(Duration::from_secs(20), "never reconnected", || {
+        b.node.link().connected_to(&c.node.id())
+    });
+    // Only this store hears of it: neither the removed computer nor the other one is told.
+    a.db.lock().unwrap().remove(&a.key, "cedar", now()).unwrap();
+    within(
+        Duration::from_secs(30),
+        "the removal was never learned",
+        || b.state(&c) == Some(State::Removed),
+    );
+    within(Duration::from_secs(5), "the connection stayed open", || {
+        !b.node.link().connected_to(&c.node.id())
+    });
 }
