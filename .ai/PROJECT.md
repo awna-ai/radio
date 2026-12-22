@@ -140,8 +140,9 @@ killed), and carries no extended attribute over. Each point below says how it wa
    hoc. Terms of five or more letters are matched anywhere, since Rust packs string literals with
    nothing between them; shorter ones only as whole words, because they turn up inside the
    library's symbol names.
-5. It packs `radio-<tag>-macos-<arch>.tar.gz` (the binary and `LICENSE`, owned by `root:wheel`, no
-   macOS metadata) and `SHA256SUMS` into `target/release-dist/<tag>/`, replacing an earlier build of
+5. It packs `radio-<tag>-macos-<arch>.tar.gz` (the binary, `LICENSE` and `THIRD-PARTY-NOTICES`, owned
+   by `root:wheel`, no macOS metadata, in a fixed order, each with the tag commit's committer time and
+   no name or time in the gzip header) and `SHA256SUMS` into `target/release-dist/<tag>/`, replacing an earlier build of
    that tag only once the build has passed.
 
 With `--publish` it first checks, before building, that `origin` is a GitHub repository, that
