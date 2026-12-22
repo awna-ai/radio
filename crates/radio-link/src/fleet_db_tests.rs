@@ -7647,3 +7647,197 @@ fn joining_refuses_an_unassembled_answer() {
         assert_eq!(count(&db, table), 0);
     }
 }
+
+/// The answer with `rows` more computers, their records, and as many removed keys.
+fn sized_answer(mut answer: JoinAnswer, inviter: &iroh::SecretKey, rows: usize) -> JoinAnswer {
+    answer
+        .computers
+        .retain(|computer| computer.key == inviter.public().to_string());
+    answer.records.clear();
+    for n in 0..rows {
+        let key = iroh::SecretKey::generate();
+        let body = ComputerBody {
+            fleet: answer.fleet.body.id.clone(),
+            key: key.public().to_string(),
+            version: 1,
+            name: format!("computer-{n}"),
+            roles: vec![],
+            addrs: vec![],
+            apps: Default::default(),
+        };
+        answer.computers.push(Known {
+            key: body.key.clone(),
+            name: body.name.clone(),
+            invited_by: Some(inviter.public().to_string()),
+            addrs: vec![],
+        });
+        answer.records.push(computer_record::sign(body, &key));
+    }
+    answer.removed = (0..rows).map(|n| format!("{n:064x}")).collect();
+    answer
+}
+
+/// Joins a new store, personal or another network's, with a sized answer.
+/// `before` sees the store and the answer first.
+fn join_sized(
+    network: bool,
+    rows: usize,
+    before: impl FnOnce(&FleetDb, &JoinAnswer),
+) -> (Temp, FleetDb) {
+    let inviter = iroh::SecretKey::generate();
+    let node = iroh::SecretKey::generate().public();
+    let temp = Temp::new();
+    let mut db = temp.open();
+    if network {
+        let home = Temp::new();
+        let (mut founder, inviter) = network_store(&home);
+        let (code, _) = founder
+            .create_network_code(&inviter, None, None, None, 10.0)
+            .unwrap();
+        let answer = JoinAnswer {
+            chunks: 0,
+            fleet: founder.fleet().unwrap().unwrap(),
+            computers: vec![Known {
+                key: inviter.public().to_string(),
+                name: "birch".into(),
+                invited_by: None,
+                addrs: vec![],
+            }],
+            removed: vec![],
+            records: vec![],
+        };
+        let answer = sized_answer(answer, &inviter, rows);
+        before(&db, &answer);
+        db.joined_network(&node, &code, &answer, 10.0).unwrap();
+    } else {
+        let (code, answer) = answer(&inviter);
+        let answer = sized_answer(answer, &inviter, rows);
+        before(&db, &answer);
+        db.joined(&node, &code, &answer, 10.0).unwrap();
+    }
+    (temp, db)
+}
+
+/// Keeps a signed record about `subject`, queued for a relay.
+fn keep_signed(db: &FleetDb, counter: i64, subject: &str, held: bool) {
+    let signer = "a".repeat(64);
+    db.conn
+        .execute(
+            "INSERT OR IGNORE INTO fleet_records (seq, epoch, version, record) VALUES (1000, 1000, 1000, '')",
+            [],
+        )
+        .unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO membership_records (signer, counter, subject, kind, held, record, under) VALUES (?1, ?2, ?3, 'removal', ?4, '', 1000)",
+            params![signer, counter, subject, held],
+        )
+        .unwrap();
+    db.conn
+        .execute(
+            "INSERT INTO relay_outbox VALUES ('relay', ?1)",
+            [db.conn.last_insert_rowid()],
+        )
+        .unwrap();
+    if held {
+        db.conn
+            .execute(
+                "INSERT INTO held VALUES (?1, ?2, 1)",
+                params![signer, subject],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn joining_prepares_statements_and_drops_holds_once_for_any_size() {
+    use rusqlite::hooks::{AuthContext, Authorization};
+    // What SQLite was asked to compile, and the steps it ran, while the answer was stored.
+    let work = |network, rows, kept| {
+        let compiled = Arc::new(AtomicU64::new(0));
+        let steps = Arc::new(AtomicU64::new(0));
+        let (_temp, db) = join_sized(network, rows, |db, _| {
+            for n in 0..kept {
+                keep_signed(db, n + 1, &format!("{n:064x}"), false);
+            }
+            let count = compiled.clone();
+            db.conn
+                .authorizer(Some(move |_: AuthContext<'_>| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Authorization::Allow
+                }))
+                .unwrap();
+            let count = steps.clone();
+            db.conn
+                .progress_handler(
+                    1,
+                    Some(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }),
+                )
+                .unwrap();
+        });
+        let work = (
+            compiled.load(Ordering::Relaxed),
+            steps.load(Ordering::Relaxed),
+        );
+        assert_eq!(count(&db, "computers"), rows as i64 + 1);
+        assert_eq!(count(&db, "computer_records"), rows as i64);
+        assert_eq!(count(&db, "tombstones"), rows as i64);
+        assert_eq!(count(&db, "membership_records"), kept);
+        work
+    };
+    for network in [false, true] {
+        let (few, few_steps) = work(network, 2, 0);
+        let (many, many_steps) = work(network, 40, 0);
+        assert!(few > 0 && many_steps > few_steps);
+        assert_eq!(many, few, "network {network}: compiled per row");
+        // Records already kept cost the same however many rows the answer has.
+        let (_, few_kept) = work(network, 2, 100);
+        let (_, many_kept) = work(network, 40, 100);
+        assert!(few_kept > few_steps);
+        assert_eq!(
+            many_kept - many_steps,
+            few_kept - few_steps,
+            "network {network}: kept records read per row"
+        );
+    }
+}
+
+#[test]
+fn joining_drops_the_holds_on_the_computers_it_names_and_keeps_the_rest() {
+    for network in [false, true] {
+        let stranger = "b".repeat(64);
+        let mut known = String::new();
+        let (_temp, db) = join_sized(network, 3, |db, answer| {
+            known = answer.computers[2].key.clone();
+            keep_signed(db, 1, &known, true);
+            keep_signed(db, 2, &answer.removed[1], true);
+            keep_signed(db, 3, &stranger, true);
+            keep_signed(db, 4, &known, false);
+            assert_eq!(count(db, "relay_outbox"), 4);
+        });
+        let rows = |sql: &str| -> Vec<(i64, String)> {
+            let mut stmt = db.conn.prepare(sql).unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let left = vec![(3, stranger.clone()), (4, known)];
+        assert_eq!(
+            rows("SELECT counter, subject FROM membership_records ORDER BY counter"),
+            left,
+            "network {network}"
+        );
+        assert_eq!(
+            rows(
+                "SELECT m.counter, m.subject FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq ORDER BY m.counter"
+            ),
+            left
+        );
+        assert_eq!(count(&db, "relay_outbox"), 2);
+        assert_eq!(rows("SELECT 0, subject FROM held"), [(0, stranger)]);
+    }
+}
