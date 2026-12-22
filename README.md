@@ -521,6 +521,10 @@ section per app.
 - Link minor 12 carries a member's status set or clear to the home. With protocol minor 31,
   these edits wait in the same outbox as posts. An older computer resets the stream, which
   the member reads as a failure and backs off.
+- Link minor 14 lets a member of a network that missed a changed network record ask for it:
+  when its network link starts and every ten minutes after, it asks the founder, then each
+  admitter, and keeps a newer record only after checking it. An older computer resets the
+  request, and the member asks the next one.
 
 ### Sending files
 
