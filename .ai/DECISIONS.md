@@ -98,9 +98,12 @@ but hears introductions and record announcements only after upgrading or through
 
 Added 2026-12-22: the topic is given at most five computers to dial at a time, counting the
 neighbours it has, not every accepted one. Five is how many neighbours gossip keeps. The inviter
-goes first, then accepted computers with a stored address in random order, and none is given twice
-before all of them have been given once. A computer with no stored address only fills a place left over.
-While there is no neighbour, each re-join (after 1 second, doubling to 60) gives the next five.
+goes first, then accepted computers with a stored address in random order, and none of these is
+given twice before all of them have been given once. A computer with no stored address only fills a
+place left over. While there is no neighbour, each re-join (after 1 second, doubling to 60) gives the
+next five. With one to four neighbours, the places left are filled every five minutes, so groups that
+formed apart find each other. Accepting a computer, or answering its join, no longer dials it unless
+it is picked; a newcomer dials its inviter first.
 
 ## 2026-11-20: D28. A deliberation's round can be stepped with the seats that posted
 

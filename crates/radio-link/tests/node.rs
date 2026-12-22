@@ -40,6 +40,14 @@ impl Computer {
     }
 
     fn with_handlers(name: &str, handlers: Arc<dyn radio_link::handler::Handlers>) -> Self {
+        Self::with_limits(name, handlers, Limits::default())
+    }
+
+    fn with_limits(
+        name: &str,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+        limits: Limits,
+    ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "radio-node-{}-{}",
@@ -62,7 +70,7 @@ impl Computer {
                 sha: SHA.into(),
                 clients: None,
             },
-            Limits::default(),
+            limits,
             handlers,
         )
         .unwrap();
@@ -162,7 +170,11 @@ fn wait(mut ready: impl FnMut() -> bool) {
 }
 
 fn joined() -> (Computer, Computer) {
-    let a = Computer::new("garden");
+    joined_with(Limits::default())
+}
+
+fn joined_with(limits: Limits) -> (Computer, Computer) {
+    let a = Computer::with_limits("garden", Arc::new(radio_link::handler::NoHandlers), limits);
     let b = Computer::new("birch");
     a.found();
     assert_eq!(b.node.join(a.code(), now()), Ok(()));
@@ -835,6 +847,50 @@ fn status_lists_a_connected_computer_until_its_connection_closes() {
     a.node.block(&b_key).unwrap();
     wait(|| listed(&a.status(), &b_key).is_none());
     wait(|| listed(&b.status(), &a_key).is_none());
+}
+
+/// Adds an accepted computer to a store, as a join answer or an accept would.
+fn seat(to: &Computer, other: &Computer, name: &str, addrs: &[std::net::SocketAddr]) {
+    rusqlite::Connection::open(to.dir.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+             VALUES (?1, ?2, 'accepted', NULL, 0, ?3, 10.0)",
+            rusqlite::params![
+                other.node.id().to_string(),
+                name,
+                serde_json::to_string(addrs).unwrap()
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_computer_with_a_neighbor_still_finds_the_ones_outside_its_group() {
+    let (a, b) = joined_with(Limits {
+        topic_refill: Duration::from_millis(1500),
+        ..Limits::default()
+    });
+    let c = Computer::new("cedar");
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap();
+    rusqlite::Connection::open(c.dir.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO fleet VALUES (1, ?1)",
+            [serde_json::to_string(&fleet).unwrap()],
+        )
+        .unwrap();
+    // `c` has no address for `a`, and `a` has a neighbor already, so only a refill joins them.
+    seat(&c, &a, "garden", &[]);
+    seat(&a, &c, "cedar", &c.node.addrs());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !a.node.link().topic_neighbors().contains(&c.node.id())
+        || !c.node.link().topic_neighbors().contains(&a.node.id())
+    {
+        assert!(Instant::now() < deadline, "the two groups never met");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(a.node.link().topic_neighbors().contains(&b.node.id()));
 }
 
 #[test]

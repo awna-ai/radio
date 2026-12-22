@@ -1935,7 +1935,6 @@ async fn the_topic_reaches_the_one_computer_awake_after_a_first_pick_that_is_all
     drop(conn);
     // The first pick took 5 of the 20 asleep. Four more reach all 16 computers left, in any order.
     for _ in 0..4 {
-        assert!(a.link.topic_neighbors().is_empty());
         bounded(a.link.sync_topic()).await.unwrap();
         if timeout(Duration::from_millis(500), async {
             while !a.link.topic_neighbors().contains(&b.link.id()) {
@@ -1991,7 +1990,8 @@ async fn the_inviter_comes_first_again_in_the_next_fleet() {
         .unwrap()
         .found(&a.key, "harbor", &a._dir.0.join("next"))
         .unwrap();
+    // Enough of them that `a` is unlikely to pick `b`: `b` has to dial `a`.
     let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    add_accepted(&a, 20, &[asleep.local_addr().unwrap()]);
+    add_accepted(&a, 200, &[asleep.local_addr().unwrap()]);
     enter(&a, &b).await;
 }

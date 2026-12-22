@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 
 /// The most computers the topic is given to dial at once, counting the neighbours it has.
 /// Gossip keeps five neighbours, so more first contacts would only push others out.
-const FIRST_CONTACTS: usize = 5;
+pub(crate) const FIRST_CONTACTS: usize = 5;
 
 /// An accepted computer the topic could dial.
 pub(crate) struct Contact {

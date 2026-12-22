@@ -843,14 +843,22 @@ async fn drive(
         let rejoin_link = link.clone();
         joins.spawn(async move {
             let mut wait = REJOIN_FIRST;
+            let mut synced = tokio::time::Instant::now();
             loop {
                 tokio::time::sleep(wait).await;
-                if rejoin_link.topic_neighbors().is_empty() {
+                let neighbors = rejoin_link.topic_neighbors().len();
+                // A few neighbours may be a small group that formed apart from the others.
+                let refill = neighbors < crate::fleet_topic::FIRST_CONTACTS
+                    && synced.elapsed() >= rejoin_link.limits().topic_refill;
+                if neighbors == 0 || refill {
                     let _ = rejoin_link.sync_topic().await;
-                    wait = (wait * 2).min(REJOIN_MAX);
-                } else {
-                    wait = REJOIN_FIRST;
+                    synced = tokio::time::Instant::now();
                 }
+                wait = if neighbors == 0 {
+                    (wait * 2).min(REJOIN_MAX)
+                } else {
+                    REJOIN_FIRST
+                };
             }
         });
         let (publisher_link, publisher_key) = (link.clone(), key.clone());

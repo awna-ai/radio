@@ -178,6 +178,8 @@ pub struct Limits {
     /// How often a member asks for a newer network record, and how often each answerer
     /// answers one member.
     pub catch_up: Duration,
+    /// How often a computer with some topic neighbours, but fewer than five, dials a few more.
+    pub topic_refill: Duration,
 }
 
 impl Default for Limits {
@@ -202,6 +204,7 @@ impl Default for Limits {
             dial: Duration::from_secs(5),
             handshake: Duration::from_secs(5),
             catch_up: Duration::from_secs_f64(crate::topic::ANNOUNCEMENT_SEND_WINDOW),
+            topic_refill: Duration::from_secs(300),
         }
     }
 }
