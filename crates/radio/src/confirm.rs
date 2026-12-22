@@ -84,9 +84,12 @@ pub(crate) enum StepKind {
     Post(HumanPost),
 }
 
-/// A post by the person, with the network its room was in when they were asked.
+/// A post by the person, with the room as it was when they were asked: only that very room, not
+/// a later one of the same name, takes it.
 pub(crate) struct HumanPost {
     pub(crate) network: String,
+    pub(crate) home: String,
+    pub(crate) created: f64,
     pub(crate) room: String,
     pub(crate) author: Member,
     pub(crate) body: String,
@@ -135,12 +138,16 @@ pub(crate) struct OnScreen {
 }
 
 impl Queue {
-    /// True when a step for `about` waits or is on screen.
+    /// True when a step for `about` waits, is on screen, or is confirmed and not applied yet.
     pub(crate) fn asked(&self, about: &str) -> bool {
         self.on_screen
             .as_ref()
             .is_some_and(|step| step.about == about)
-            || self.waiting.iter().any(|step| step.about == about)
+            || self
+                .waiting
+                .iter()
+                .chain(&self.confirmed)
+                .any(|step| step.about == about)
     }
 
     /// True while a post of the person's into `room` waits, is on screen, or is confirmed and

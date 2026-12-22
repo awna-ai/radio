@@ -3122,7 +3122,7 @@ impl Server {
     }
 
     /// Whether a post into `room` waits for the person's confirmation (SECURITY N15): their own
-    /// post into any network but the personal one, one with no index row included.
+    /// post into any network but the personal one, one of unknown scope included.
     fn must_confirm(&mut self, room: &str, author: &Author) -> Result<bool, String> {
         if !author.is_human() {
             return Ok(false);
@@ -3136,10 +3136,10 @@ impl Server {
 
     /// Asks the person to confirm their own post, as the room keeps it; nothing is written now.
     fn ask_human_post(&mut self, room: String, author: Author, body: &str) -> Result<(), String> {
-        let network = self.store.room(&room)?.ok_or("no such room")?.network;
+        let row = self.store.room(&room)?.ok_or("no such room")?;
         let author = member(author);
         let body = radio_rooms::clean_body(body);
-        let mut lines = vec![self.network_line(&network), format!("Room: {room}")];
+        let mut lines = vec![self.network_line(&row.network), format!("Room: {room}")];
         // Whoever that computer lets in later is sent this too.
         if self.store.is_cached(&room)? {
             lines
@@ -3160,7 +3160,9 @@ impl Server {
                     message: lines.join("\n"),
                 },
                 kind: StepKind::Post(HumanPost {
-                    network,
+                    network: row.network,
+                    home: row.home,
+                    created: row.created,
                     room,
                     author,
                     body,
@@ -3170,14 +3172,16 @@ impl Server {
         )
     }
 
-    /// Writes the person's confirmed post, checked again now: into the same room of the same
-    /// network as they were asked about.
+    /// Writes the person's confirmed post, checked again now: only into the very room they were
+    /// asked about, never a later one of the same name.
     fn confirmed_post(&mut self, post: HumanPost, response: &mut Response) -> Result<(), String> {
         let now = now()?;
         let author = self.member(post.author)?;
         self.store
             .room(&post.room)?
-            .filter(|row| row.network == post.network)
+            .filter(|row| {
+                (&row.network, &row.home, row.created) == (&post.network, &post.home, post.created)
+            })
             .ok_or("no such room")?;
         let post_id = self.require_postable(&post.room, &author, true)?;
         self.write_post(

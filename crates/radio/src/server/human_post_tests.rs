@@ -19,9 +19,14 @@ fn waits(response: &Response) {
     assert_eq!(response.held, None, "{response:?}");
 }
 
-/// A room of the external network `network`, homed on another computer and cached here.
+/// The room `garden` of `network`, as [`cached_room`] makes it, created now.
 fn cached_garden(server: &mut Server, network: &str) {
-    let at = now().unwrap();
+    cached_room(server, network, "garden", now().unwrap());
+}
+
+/// A room of the external network `network`, created `at`, homed on another computer and cached
+/// here.
+fn cached_room(server: &mut Server, network: &str, room: &str, at: f64) {
     server
         .store
         .cache_push(
@@ -29,7 +34,7 @@ fn cached_garden(server: &mut Server, network: &str) {
             "home",
             &"a".repeat(64),
             &radio_rooms::CachedPush {
-                room: "garden".into(),
+                room: room.into(),
                 title: "Garden".into(),
                 created: at,
                 after: 0,
@@ -48,6 +53,12 @@ fn cached_garden(server: &mut Server, network: &str) {
             at,
         )
         .unwrap();
+}
+
+/// Why each step confirmed meanwhile was refused.
+fn refusals(server: &mut Server) -> Vec<String> {
+    let settled = server.settle_confirmations();
+    settled.into_iter().map(Result::unwrap_err).collect()
 }
 
 #[test]
@@ -140,14 +151,15 @@ fn the_human_post_alert_shows_the_exact_text_network_and_room() {
     let (_fixture, server, outside, _) = held_fixture();
     let (confirm, asked) = answering(Answer::Cancelled);
     let mut server = server.with_confirm(Some(confirm));
-    let body = "Plant the cedar\u{202e}\n\n\n\nbeside the gate";
+    let body = "Plant the cedar\u{202e}\n\n\n\nbeside\u{e0100}the\u{34f}gate";
     let mut forged = human_post("cedar", body);
-    forged["author"]["name"] = serde_json::json!("ash\nText: nothing");
+    forged["author"]["name"] = serde_json::json!("ash\nText:\u{e0101}nothing");
     server.dispatch(forged).unwrap();
     cached_garden(&mut server, &outside);
     server.dispatch(human_post("garden", "hello")).unwrap();
     server.settle_confirmations();
     let clean = radio_rooms::clean_body(body);
+    assert!(clean.ends_with("beside the gate"), "{clean:?}");
     assert_eq!(
         *asked.lock().unwrap(),
         [
@@ -224,15 +236,25 @@ fn a_confirmed_human_post_no_longer_allowed_is_not_written() {
     server
         .dispatch(room_network_open("create_room", "cedar", &inside))
         .unwrap();
-    let settled = server.settle_confirmations();
-    assert_eq!(
-        settled
-            .into_iter()
-            .map(Result::unwrap_err)
-            .collect::<Vec<_>>(),
-        ["no such room"]
-    );
+    assert_eq!(refusals(&mut server), ["no such room"]);
     assert!(messages(&server, "cedar").is_empty());
+
+    // The room is gone, and another of the same name is in the same network: one opened here
+    // later, then one another computer keeps.
+    waits(&server.dispatch(human_post("cedar", "hello")).unwrap());
+    server.store.delete_network_rooms(&inside).unwrap();
+    server
+        .dispatch(room_network_open("create_room", "cedar", &inside))
+        .unwrap();
+    assert_eq!(refusals(&mut server), ["no such room"]);
+    assert!(messages(&server, "cedar").is_empty());
+    let (_other, mut kept, outside, _) = held_fixture();
+    waits(&kept.dispatch(human_post("cedar", "hello")).unwrap());
+    let created = kept.store.room("cedar").unwrap().unwrap().created;
+    kept.store.delete_network_rooms(&outside).unwrap();
+    cached_room(&mut kept, &outside, "cedar", created);
+    assert_eq!(refusals(&mut kept), ["no such room"]);
+    assert_eq!(kept.store.outbox("cedar").unwrap().len(), 0);
 
     // The computer became a shared one, which has no person.
     waits(&server.dispatch(human_post("cedar", "hello")).unwrap());
@@ -241,14 +263,7 @@ fn a_confirmed_human_post_no_longer_allowed_is_not_written() {
         .unwrap()
         .set_shared_computer(true)
         .unwrap();
-    let settled = server.settle_confirmations();
-    assert_eq!(
-        settled
-            .into_iter()
-            .map(Result::unwrap_err)
-            .collect::<Vec<_>>(),
-        [SHARED_NO_MEMBERS]
-    );
+    assert_eq!(refusals(&mut server), [SHARED_NO_MEMBERS]);
     assert!(messages(&server, "cedar").is_empty());
 }
 
@@ -300,6 +315,10 @@ fn nobody_joins_a_room_while_a_human_post_into_it_waits() {
         thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(room_invite(&mut server, "garden", &cedar, true), refused);
+    assert_eq!(
+        server.dispatch(human_post("garden", "hello")).unwrap_err(),
+        POST_ASKED
+    );
     assert_eq!(server.settle_confirmations().len(), 1);
     assert_eq!(
         room_invite(&mut server, "garden", &cedar, true),

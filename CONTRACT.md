@@ -150,8 +150,8 @@ or drops it with `outbox_decline`.
   word). Radio shows one alert at a time and keeps at most 16 more steps waiting, in memory only,
   so they are dropped when Radio stops. Refused with nothing changed:
   `this computer cannot show Radio's confirmation` where Radio cannot show an alert (only macOS
-  can today), `that held post already waits for confirmation` for a held write already waiting or
-  on screen, and `too many steps wait for confirmation` past the 16. Read `outbox_list` to see
+  can today), `that held post already waits for confirmation` for a held write whose last
+  step is not taken or dropped yet, and `too many steps wait for confirmation` past the 16. Read `outbox_list` to see
   when a step was taken. An app shows held writes to the person and asks only on the person's word.
 - **Changing a mark** (minor 43, SECURITY N15). `network_scope_set`, `network_work_together_set`,
   `network_direct_set`, and `network_relay_known` with a `url` change nothing when asked. They
@@ -181,7 +181,7 @@ or drops it with `outbox_decline`.
   checked as any post is, answers `confirming: true` with no `seq`, `queued` or `post_id`, and Radio
   shows the same alert, headed *Post this as you?*, with the network, the room, who it is sent as,
   the text's size and the exact text. Only Post there writes it, or queues it for a cached room's
-  home, checked again at that moment and only into the same room of the same network. Cancel, the
+  home, checked again at that moment and only into that very room, not a later one of the same name. Cancel, the
   timeout, a failed alert, a refusal then or Radio stopping leaves nothing behind: such a post is not
   a held write and `outbox_list` never shows it, so an app keeps the person's text until it reads the
   post in the room. The refusals are the ones above, with `that post already waits for confirmation`
@@ -662,4 +662,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 41 makes `outbox_approve` and `outbox_decline` wait for the person's own confirmation: each answers `confirming: true` and changes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert leave the write held (*Posts held for review*). New refusals: `this computer cannot show Radio's confirmation`, `that held post already waits for confirmation` and `too many steps wait for confirmation`. In `radio-client`, `Response` gains `confirming: Option<bool>`.
 - Minor 42 adds optional `after` and `limit` to `computer_records`, so an app reads a network of any size in pages. A request with neither answers as before, and `too many records for one answer; ask for them in pages` once the records are past 8 MiB, which was an answer the client could not read. In `radio-client`, `Request::ComputerRecords` gains `after` and `limit`, so a Rust app that builds it adds `None` for each.
 - Minor 43 makes `network_scope_set`, `network_work_together_set`, `network_direct_set`, and `network_relay_known` with a `url` wait for the person's own confirmation: each answers `confirming: true`, with no `network`, `delivered` or `known_relays`, and changes nothing until the person confirms in Radio's own alert (*Changing a mark*). An app that read the changed network from the answer reads `network_list` instead. A shared computer, and one that cannot show the alert, changes them with the `radio` command while Radio is stopped. New refusals: `that change already waits for confirmation` and `a shared computer's marks change only at its own command line`. No request or answer field is new.
-- Minor 44 makes a `post` by a `human` author into a room of any network but the personal one wait for the person's own confirmation: it answers `confirming: true` and writes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert drop it (*Posts held for review*). New refusal: `that post already waits for confirmation`. `room_invite` refuses a new participant while such a post waits. No shape changes in `radio-client`.
+- Minor 44 makes a `post` by a `human` author into a room of any network but the personal one wait for the person's own confirmation: it answers `confirming: true` and writes nothing until the person confirms in Radio's own alert on this computer; Cancel, the timeout or a failed alert drop it (*Posts held for review*). New refusal: `that post already waits for confirmation`. `room_invite` refuses a new participant while such a post waits. Room text, and what a handler's reply may not hold, now also count U+034F, U+17B4 to U+17B5, U+180B to U+180F, U+1BCA0 to U+1BCA3 and U+E0080 to U+E0FFF as invisible characters. No shape changes in `radio-client`.
