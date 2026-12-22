@@ -54,6 +54,8 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Record { record } => record.verify().is_ok(),
                 Request::WorkTogether { record } => record.verify().is_ok(),
                 Request::Network { record } => record.verify().is_ok(),
+                // The link's 64-hex check is crate-private, so any decoded network id counts.
+                Request::NetworkVersion { .. } => true,
                 Request::Fetch { key } => key.parse::<radio_link::EndpointId>().is_ok(),
                 Request::RoomPush { push } => radio_link::wire::valid_room_push(&push),
                 Request::Room { post } => radio_link::wire::valid_room_post(&post),
@@ -64,6 +66,7 @@ pub fn frame(data: &[u8]) -> u32 {
         if let Some(answer) = decode!(Answer, framing::CONTROL_CAP) {
             checked += u32::from(match answer {
                 Answer::Computer { record } => record.verify().is_ok(),
+                Answer::Network { record } => record.verify().is_ok(),
                 Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
@@ -235,6 +238,11 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::Room { post: room_post() }).unwrap(),
+            serde_json::to_vec(&Request::NetworkVersion {
+                network: "ab".repeat(32),
+                version: 1,
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::RoomStatus {
                 edit: radio_link::wire::RoomStatusEdit {
                     room: "garden".into(),
@@ -252,6 +260,10 @@ mod tests {
             serde_json::to_vec(&Answer::Ok).unwrap(),
             serde_json::to_vec(&Answer::Posted { seq: 1 }).unwrap(),
             serde_json::to_vec(&Answer::Computer { record: computer() }).unwrap(),
+            serde_json::to_vec(&Answer::Network {
+                record: fleet::found(&node(), "garden").unwrap().0,
+            })
+            .unwrap(),
             serde_json::to_vec(&JoinRequest {
                 code: code().encode(),
                 consent: String::new(),
