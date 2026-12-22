@@ -545,6 +545,14 @@ fail() {
     failed=1
 }
 
+# A helper that isn't defined on this host must fail the test, not pass unseen. bash runs this in a child process,
+# where setting failed would be lost, so it leaves a line that the end of the test reads. Bash 3.2 has no such hook.
+# shellcheck disable=SC2329
+command_not_found_handle() {
+    printf 'release_test: FAIL %s: no command %s\n' "${case_number:-setup}" "$1" >> "$tmp/not-found"
+    return 127
+}
+
 new_case() {
     case_number=$1
     cases=$((cases + 1))
@@ -698,33 +706,6 @@ check_same_packs() {
     for folder in "$@"; do check_packing "$out/$folder.tar.gz" "$folder" 1111111111; done
 }
 
-macos_cases() {
-new_case 1
-refused 2 usage:
-refused 2 usage: v1.2
-refused 2 usage: v01.2.3
-refused 2 usage: v0.1.0 --bogus
-refused 2 usage: v0.1.0 --publish extra
-
-new_case 2
-refused 1 'release: no tag v9.9.9' v9.9.9
-
-new_case 3
-git -C "$repo" tag v0.2.0 'v0.1.0^{commit}'
-refused 1 'is not the workspace version 0.1.0' v0.2.0
-[ ! -e "$repo/target/release-dist/v0.2.0" ] || fail 'refused version created a dist'
-
-new_case 4
-export STUB_TARGETS=aarch64-apple-darwin
-refused 1 'rustup target add x86_64-apple-darwin' v0.1.0
-if [ -f "$tmp/calls/cargo" ] && grep -q '^build ' "$tmp/calls/cargo"; then
-    fail 'built with a missing target'
-fi
-
-new_case 5
-export RADIO_TERMS_FILE="$tmp/absent.txt"
-refused 1 'release: no term list' v0.1.0
-
 check_notices() {
     local folder=$1 missing=$2 crate file
     shift 2
@@ -760,6 +741,33 @@ EOF
     done
     cmp -s "$tmp/wanted" "$tmp/notices" || fail 'notices differ'
 }
+
+macos_cases() {
+new_case 1
+refused 2 usage:
+refused 2 usage: v1.2
+refused 2 usage: v01.2.3
+refused 2 usage: v0.1.0 --bogus
+refused 2 usage: v0.1.0 --publish extra
+
+new_case 2
+refused 1 'release: no tag v9.9.9' v9.9.9
+
+new_case 3
+git -C "$repo" tag v0.2.0 'v0.1.0^{commit}'
+refused 1 'is not the workspace version 0.1.0' v0.2.0
+[ ! -e "$repo/target/release-dist/v0.2.0" ] || fail 'refused version created a dist'
+
+new_case 4
+export STUB_TARGETS=aarch64-apple-darwin
+refused 1 'rustup target add x86_64-apple-darwin' v0.1.0
+if [ -f "$tmp/calls/cargo" ] && grep -q '^build ' "$tmp/calls/cargo"; then
+    fail 'built with a missing target'
+fi
+
+new_case 5
+export RADIO_TERMS_FILE="$tmp/absent.txt"
+refused 1 'release: no term list' v0.1.0
 
 new_case 6
 export RUSTFLAGS=--bogus
@@ -1708,6 +1716,10 @@ else
 fi
 mv "$tmp/strip-saved" "$tmp/bin/aarch64-linux-gnu-strip"
 
+if [ -s "$tmp/not-found" ]; then
+    cat "$tmp/not-found"
+    failed=1
+fi
 if [ "$failed" -ne 0 ] || [ "$cases" -eq 0 ]; then
     exit 1
 fi
