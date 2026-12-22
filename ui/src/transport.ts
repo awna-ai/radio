@@ -97,6 +97,9 @@ export async function readAbout(transport: RadioTransport): Promise<About> {
   }
 }
 
+/** The latest time a JavaScript Date can hold, in seconds: a later `last_seen` could not be drawn. */
+const latestDate = 8.64e12
+
 export interface Computer {
   id: string
   name: string | null
@@ -114,7 +117,7 @@ export async function readComputers(transport: RadioTransport): Promise<Computer
       || (entry.name !== undefined && !isNullableString(entry.name))
       || (entry.invited_by !== undefined && !isNullableString(entry.invited_by))
       || (entry.trusted !== undefined && typeof entry.trusted !== 'boolean')
-      || (entry.last_seen !== undefined && entry.last_seen !== null && !(typeof entry.last_seen === 'number' && Number.isFinite(entry.last_seen) && entry.last_seen >= 0))) {
+      || (entry.last_seen !== undefined && entry.last_seen !== null && !(typeof entry.last_seen === 'number' && entry.last_seen >= 0 && entry.last_seen <= latestDate))) {
       throw new RadioError('computer_list', 'unreadable', unreadableMessage)
     }
     return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null, lastSeen: entry.last_seen ?? null }
