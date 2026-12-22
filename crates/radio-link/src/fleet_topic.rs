@@ -360,12 +360,16 @@ fn first_contacts(
         .iter()
         .filter(|contact| reachable(contact) && !tried.contains(&contact.id))
         .count();
-    if untried <= wanted {
-        tried.clear();
-    }
     contacts.truncate(wanted);
-    tried.extend(contacts.iter().map(|contact| contact.id));
-    contacts.into_iter().map(|contact| contact.id).collect()
+    let picked: Vec<_> = contacts.into_iter().map(|contact| contact.id).collect();
+    if untried <= wanted {
+        // Everyone has been picked, so any place left over opens the next round.
+        tried.clear();
+        tried.extend(&picked[untried..]);
+    } else {
+        tried.extend(&picked);
+    }
+    picked
 }
 
 /// The minimum pause after a computer-record fetch fails.
@@ -458,20 +462,18 @@ mod tests {
 
     #[test]
     fn every_computer_is_picked_once_before_any_is_picked_again() {
-        let fleet = contacts(23, true);
-        let inviter = fleet[7].id;
-        let mut tried = HashSet::new();
-        for _round in 0..3 {
-            let mut seen = HashSet::new();
-            for _ in 0..4 {
-                let picked = first_contacts(copy(&fleet), Some(inviter), 5, &mut tried);
-                assert_eq!(picked.len(), 5);
-                assert!(picked.iter().all(|id| seen.insert(*id)));
+        for size in [20, 23] {
+            let fleet = contacts(size, true);
+            let inviter = fleet[7].id;
+            let mut tried = HashSet::new();
+            let picked: Vec<_> = (0..size)
+                .flat_map(|_| first_contacts(copy(&fleet), Some(inviter), 5, &mut tried))
+                .collect();
+            // Read as one list, each run of `size` holds the whole fleet, the inviter first.
+            for round in picked.chunks(size) {
+                assert_eq!(round.iter().collect::<HashSet<_>>().len(), size);
+                assert_eq!(round[0], inviter);
             }
-            // The fifth pick takes the three left, and two again.
-            seen.extend(first_contacts(copy(&fleet), Some(inviter), 5, &mut tried));
-            assert_eq!(seen.len(), 23);
-            tried.clear();
         }
     }
 
