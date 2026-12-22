@@ -109,11 +109,10 @@ fn removed_by_right(
     {
         return Ok(true);
     }
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM tombstones WHERE key = ?1 AND signer = ?2 AND name IS NOT NULL)",
-        [key, signer],
-        |row| row.get(0),
     )
+    .and_then(|mut stmt| stmt.query_row([key, signer], |row| row.get(0)))
     .map_err(|_| READ)
 }
 
@@ -143,12 +142,9 @@ fn seen_before(conn: &Connection, signer: &str, counter: u64) -> Result<bool, &'
     let Ok(counter) = i64::try_from(counter) else {
         return Ok(true);
     };
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM records WHERE signer = ?1 AND counter = ?2)",
-        params![signer, counter],
-        |row| row.get(0),
-    )
-    .map_err(|_| READ)
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM records WHERE signer = ?1 AND counter = ?2)")
+        .and_then(|mut stmt| stmt.query_row(params![signer, counter], |row| row.get(0)))
+        .map_err(|_| READ)
 }
 
 /// Whether another record of `signer`'s with this counter is kept here. A signer that left and
@@ -157,11 +153,10 @@ fn counter_kept(conn: &Connection, signer: &str, counter: u64) -> Result<bool, &
     let Ok(counter) = i64::try_from(counter) else {
         return Ok(true);
     };
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM membership_records WHERE signer = ?1 AND counter = ?2)",
-        params![signer, counter],
-        |row| row.get(0),
     )
+    .and_then(|mut stmt| stmt.query_row(params![signer, counter], |row| row.get(0)))
     .map_err(|_| READ)
 }
 
@@ -193,12 +188,9 @@ impl<'a> Introductions<'a> {
 }
 
 fn held_here(conn: &Connection, signer: &str, key: &str) -> Result<bool, &'static str> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM held WHERE signer = ?1 AND subject = ?2)",
-        [signer, key],
-        |row| row.get(0),
-    )
-    .map_err(|_| READ)
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM held WHERE signer = ?1 AND subject = ?2)")
+        .and_then(|mut stmt| stmt.query_row([signer, key], |row| row.get(0)))
+        .map_err(|_| READ)
 }
 
 impl FleetDb {
@@ -275,7 +267,8 @@ impl FleetDb {
         theirs: &[Entry],
         now: f64,
     ) -> Result<Vec<Wanted>, &'static str> {
-        let conn = &self.conn;
+        // One read of the store for the whole list: a lookup outside one locks the file each time.
+        let conn = &self.conn.unchecked_transaction().map_err(|_| READ)?;
         let fleet = personal(conn)?;
         let own = own.to_string();
         let kept = Kept::load(conn)?;
@@ -336,11 +329,8 @@ impl FleetDb {
             let removed = gone || matches!(entry.membership, Some(Membership::Removed { .. }));
             if entry.version > 0 && !removed && key != own && !(shared && entry.sections) {
                 let held: Option<i64> = conn
-                    .query_row(
-                        "SELECT version FROM computer_records WHERE key = ?1",
-                        [key],
-                        |row| row.get(0),
-                    )
+                    .prepare_cached("SELECT version FROM computer_records WHERE key = ?1")
+                    .and_then(|mut stmt| stmt.query_row([key], |row| row.get(0)))
                     .optional()
                     .map_err(|_| READ)?;
                 let accepted = match &member {

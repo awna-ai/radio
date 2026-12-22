@@ -3345,21 +3345,17 @@ fn all_computers(conn: &Connection) -> Result<Vec<Computer>, &'static str> {
         .map_err(|_| READ)
 }
 fn find_computer(conn: &Connection, key: &str) -> Result<Option<Computer>, &'static str> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers WHERE key = ?1",
-        [key],
-        computer_row,
     )
+    .and_then(|mut stmt| stmt.query_row([key], computer_row))
     .optional()
     .map_err(|_| READ)
 }
 fn tombstoned(conn: &Connection, key: &str) -> Result<bool, &'static str> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tombstones WHERE key = ?1)",
-        [key],
-        |r| r.get(0),
-    )
-    .map_err(|_| READ)
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM tombstones WHERE key = ?1)")
+        .and_then(|mut stmt| stmt.query_row([key], |r| r.get(0)))
+        .map_err(|_| READ)
 }
 fn recipients(
     conn: &Connection,
@@ -3973,11 +3969,10 @@ fn name_taken(conn: &Connection, name: &str, key: &str) -> Result<bool, &'static
     .map_err(|_| READ)
 }
 fn introductions(conn: &Connection, signer: &str, now: f64) -> Result<i64, &'static str> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT COUNT(*) FROM records WHERE signer = ?1 AND kind = 'introduction' AND at > ?2",
-        params![signer, now - DAY],
-        |r| r.get(0),
     )
+    .and_then(|mut stmt| stmt.query_row(params![signer, now - DAY], |r| r.get(0)))
     .map_err(|_| READ)
 }
 fn introductions_since(conn: &Connection, signer: &str, since: f64) -> Result<i64, &'static str> {
