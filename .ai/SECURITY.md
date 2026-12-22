@@ -225,9 +225,10 @@ The personal store keeps none (`crates/radio-link/src/fleet_db_history_tests.rs`
 Computer list and accept serve non-personal networks (minor 23); block, trust and remove still
 serve only the personal network. Scoped leave and forget
 are built; scoped removals remain library only. N1 is built for room bindings, local-client
-visibility and read-only rooms after leaving (below); its network transport remains unbuilt.
-No other control N3 to N15 is built except N9 for codes and the library join exchange, N4's
-hold in part, and N15 for approving and declining a held post (below). Each row marked **not built**
+visibility and read-only rooms after leaving (below); over a network link only posts into a room
+homed here are built (N12), and room history is not. No other control N3 to N15 is built except N9
+for codes and the library join exchange, N4's hold in part, the home's half of N12's participant
+rule, and N15 for approving and declining a held post (below). Each row marked **not built**
 remains the design that the step building it is held to: that step replaces **not built** with its
 tests and names the control it proves. The fleet rows below (§ *Trust boundaries* and the gaps) keep
 holding for the personal network.
@@ -321,9 +322,12 @@ when applying it.
   `delete_network_rooms_deletes_only_selected_network_and_cascades`,
   `delete_network_rooms_refuses_local_without_writes`.
   A personal link now accepts posts only for rooms homed here on its personal network; the
-  room-post rows under *Trust boundaries* name the tests. Carrying room history and posts over
-  non-personal network links remains **not built**, including the transport test that a member
-  of one such network cannot post into another network's room here.
+  room-post rows under *Trust boundaries* name the tests. A link of another network takes posts only
+  for that network's own rooms homed here, from their participants (N12):
+  `crates/radio/src/server_tests.rs` `a_network_room_takes_posts_from_its_participants_only` proves at
+  the home that a post arriving on one network cannot reach another network's room. Carrying room
+  history over non-personal network links remains **not built**, and so does that test over a real
+  link.
 - **N2. A key and an endpoint per membership.** `node.key` is only an ordinary computer's personal
   identity, and a shared computer's first personal one. Every other membership has its own key and
   its own endpoint and UDP socket (the transport's endpoint has exactly one id). Separate keys and
@@ -643,13 +647,13 @@ when applying it.
   that network's new messages and says so. Admission follows the scale caps (a cap on the
   participants an admitter may let in). Test: the 21st post in a minute and the 601st in a day are
   refused at both; a record raising the cap above the ceiling is held to the ceiling.
-- **N15. The person's own steps are confirmed outside the socket (not yet designed).** Approving or
+- **N15. The person's own steps are confirmed outside the socket (partly built).** Approving or
   declining a held post, bringing in a quote agents may read, changing a scope, relay, connection or
   working-together mark, and a `human` post into a network other than personal each need a
   confirmation that Radio asks for itself, outside the socket (on its own screen or in a prompt it
   shows), so no process can give it through the socket, an agent with shell access included; a
   same-user process that reads Radio's files or drives its prompt is not stopped by it (a gap
-  below). It is designed and sized with the hold. Until it is built, these steps are socket ops like
+  below). It is designed and sized with the hold. Until the rest is built, the other steps are socket ops like
   any other (a gap below), and the steps it leaves out stay socket ops (a gap below).
   Test: each step asked for over the socket alone changes nothing until Radio's own confirmation.
   **Partly built** (minor 41) for approving and declining a held post: `outbox_approve` and
@@ -797,6 +801,9 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | An app can ask again straight after Cancel and keep up to 16 asks waiting, delaying the person's own approvals | there is no back-off and all apps share the queue | N15, minor 41 | when apps are told apart on the socket |
 | A long text, many short lines (filler, or characters that look blank but are not whitespace) or one long line, may be clipped by the alert, so the person can approve text they did not see | the alert's layout is the system's and only whitespace runs collapse; the size line shows how much text there is | N15, minor 41 | when Radio lays out its own confirmation |
 | Text that reads like the collapsed-run marker (`[N blank lines]`) looks like a collapsed run | the marker is plain text in the alert | N15, minor 41 | when Radio lays out its own confirmation |
+| The alert does not say why a post was held: not the network's scope, where the draft came from, or the leak check, `flagged` included | it names the network, room, authors and exact text only; `outbox_list` carries the draft's source and the leak check, so the app that asks can show them | N15, minor 41 | when Radio lays out its own confirmation |
+| A room's participants can grow between the ask and the person's Approve, and the alert does not name them | `room_invite` is not held (N12); participants only limit who may post, since no room history leaves over a network link yet | N15, minor 41 | before rooms are pushed over network links |
+| If the alert's backend panics while 16 steps wait, every later ask is refused until Radio restarts | the full queue is checked before a new dialog thread starts; nothing is applied, and no way to make the macOS backend panic is known | N15, minor 41 | when the confirmation queue changes |
 | A confirmed step can be asked again before it is applied | only waiting and showing steps block another ask for that held post. After the first succeeds the second finds no such held post | N15, minor 41 | when the confirmation queue changes |
 | A same-user process can read every membership key and speak as this computer in any network with a client of its own, edit marks, bindings and held posts in Radio's stores directly, or drive Radio's own prompt (a process the person granted Accessibility control can press the alert's button), so neither the hold nor N15 stops it | the same-user boundary, as for the link key (the row below); N15 and the hold stop what reaches Radio through the socket | several-networks design, 2026-11-20 | if Radio can hold its keys and stores where only Radio reaches them |
 | Until the rest of N15 is built, any same-user process can post as `human` under any name, bring in a quote agents may read, and change every mark, so the hold stops an honest app's mistake, not a prompt-injected agent with shell access; from minor 41 it can no longer approve or decline a held post through the socket | the socket can't tell which app is calling (the same-user rows below); N15 is designed with the hold, and none of these steps can reach another network before the network steps are built | several-networks design, 2026-11-20 | when the hold is built, with N15 |
