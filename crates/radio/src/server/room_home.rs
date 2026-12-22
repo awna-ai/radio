@@ -149,20 +149,21 @@ impl LinkStore {
     }
 
     pub(super) fn get(&mut self) -> Result<&mut RoomStore, &'static str> {
-        self.get_at(Instant::now())
+        self.get_at(Instant::now)
     }
 
-    fn get_at(&mut self, now: Instant) -> Result<&mut RoomStore, &'static str> {
+    fn get_at(&mut self, clock: impl Fn() -> Instant) -> Result<&mut RoomStore, &'static str> {
         if self.store.is_none() {
             if self
                 .failed
-                .is_some_and(|at| now.saturating_duration_since(at) < REOPEN)
+                .is_some_and(|at| clock().saturating_duration_since(at) < REOPEN)
             {
                 return Err(ROOM_STORE);
             }
             match RoomStore::open(&self.path) {
                 Ok(store) => self.store = Some(store),
-                Err(_) => self.failed = Some(now),
+                // Counted from the end: a locked store takes seconds to say so.
+                Err(_) => self.failed = Some(clock()),
             }
         }
         self.store.as_mut().ok_or(ROOM_STORE)
@@ -300,14 +301,18 @@ mod tests {
         let path = folder.join("rooms.db");
         std::fs::create_dir_all(&path).unwrap();
         let mut store = LinkStore::new(&path, None);
-        let start = Instant::now();
-        assert_eq!(store.get_at(start).err(), Some(ROOM_STORE));
+        let failed = Instant::now();
+        assert_eq!(store.get_at(|| failed).err(), Some(ROOM_STORE));
+        // Opening it again takes this long to fail.
+        let clock = std::cell::Cell::new(failed + REOPEN);
+        let slow = || clock.replace(failed + REOPEN * 2);
+        assert_eq!(store.get_at(slow).err(), Some(ROOM_STORE));
         std::fs::remove_dir(&path).unwrap();
-        let early = start + REOPEN - Duration::from_millis(1);
-        assert_eq!(store.get_at(early).err(), Some(ROOM_STORE));
+        let early = failed + REOPEN * 3 - Duration::from_millis(1);
+        assert_eq!(store.get_at(|| early).err(), Some(ROOM_STORE));
         assert!(!path.exists(), "asking again soon does not touch the store");
-        assert!(store.get_at(start + REOPEN).is_ok());
-        assert!(store.get_at(start).is_ok(), "an open store stays open");
+        assert!(store.get_at(|| failed + REOPEN * 3).is_ok());
+        assert!(store.get_at(|| failed).is_ok(), "an open store stays open");
         let _ = std::fs::remove_dir_all(folder);
     }
 
