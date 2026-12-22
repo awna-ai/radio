@@ -507,8 +507,8 @@ section per app.
   but hears introductions and announcements only after upgrading or through the catch-up a later
   step adds.
 - Link minor 9 carries a network's changed record from its founder to the other members, who check
-  it and move their link to the homes it names; a member at minor 8 keeps its old record until a
-  later step catches it up.
+  it and move their link to the homes it names; a member at minor 8 keeps its old record until it
+  upgrades and asks for the newest one (link minor 14, below).
 
 - Link minor 10 carries a member computer's room post to the room's home over the personal link.
   The home numbers it and answers its seq; an older computer resets the unknown request, which
@@ -522,9 +522,9 @@ section per app.
   these edits wait in the same outbox as posts. An older computer resets the stream, which
   the member reads as a failure and backs off.
 - Link minor 14 lets a member of a network that missed a changed network record ask for it:
-  when its network link starts and every ten minutes after, it asks the founder, then each
-  admitter, and keeps a newer record only after checking it. An older computer resets the
-  request, and the member asks the next one.
+  when its network link starts and about every ten minutes after, it asks the founder, then
+  each admitter, and keeps a newer record only after checking it. An older computer resets
+  the request, and the member asks the next one.
 
 ### Sending files
 
