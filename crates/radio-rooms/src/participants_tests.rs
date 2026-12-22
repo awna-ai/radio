@@ -304,6 +304,20 @@ fn a_push_is_refused_whole_when_an_author_or_a_participant_is_not_one() {
         assert_eq!(cache.room("garden"), Ok(None), "{what} must store nothing");
     }
     assert_eq!(apply(&mut cache, &good), Ok(held(1, 2)));
+    let empty = changed(&|p| {
+        p.after = 2;
+        p.keys.clear();
+        p.batch.after = 1;
+        p.batch.from_start = false;
+        p.batch.messages.clear();
+    });
+    assert_eq!(
+        apply(&mut cache, &empty),
+        Err(MESSAGE_INVALID.into()),
+        "nothing at all, for a room already held"
+    );
+    assert_eq!(cache.tail("garden", 10).unwrap().len(), 1);
+    assert_eq!(participants(&cache.conn, "garden").unwrap().len(), 2);
 }
 
 #[test]

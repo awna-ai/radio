@@ -289,6 +289,7 @@ mod tests {
     }
     #[test]
     fn room_push_and_cached_frames_are_checked() {
+        let home = "ab".repeat(32);
         for value in [
             serde_json::json!({"type":"room_push","push":{
                 "room":"lobby","title":"A shared room","created":1,
@@ -297,6 +298,15 @@ mod tests {
                     "author_kind":"human","author":"a member","body":"hello",
                     "sent_at":1,"delivered_at":null
                 }],"status":[],"at":1
+            }}),
+            serde_json::json!({"type":"room_push","push":{
+                "room":"lobby","title":"A shared room","created":1,
+                "after":0,"from_start":true,"messages":[{
+                    "seq":1,"kind":"post","author_host":home,
+                    "author_kind":"helper","author":"a member","body":"hello",
+                    "sent_at":1,"delivered_at":null
+                }],"status":[],"at":1,
+                "participants":{"after":0,"keys":[home]}
             }}),
             serde_json::json!({"type":"cached","through":1}),
         ] {

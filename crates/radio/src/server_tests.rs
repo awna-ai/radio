@@ -14821,7 +14821,14 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         wire::{BAD_POST, NO_ROOM},
     };
     let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let birch = network_waiter(&mut server, &network, "birch");
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+        }))
+        .unwrap();
     let cedar_id = cedar.public().to_string();
+    let birch_id = birch.public().to_string();
     let (members, _) = server.network_store_and_key(&network).unwrap();
     let index = server.network_sync().unwrap().deliveries;
     let cache = room_cache::NetworkCache::open(
@@ -14839,6 +14846,12 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         author_host: own.clone(),
         ..push.messages[0].clone()
     });
+    push.messages.push(radio_link::wire::PushedMessage {
+        seq: 3,
+        author_host: birch_id.clone(),
+        ..push.messages[0].clone()
+    });
+    push.participants.as_mut().unwrap().keys.push(birch_id);
     let send = |push: &radio_link::wire::RoomPush, arrived_on: &str| {
         cache.push(&IncomingPush {
             from: cedar.public(),
@@ -14865,8 +14878,8 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
     assert_eq!(
         send(&push, &network),
         Ok(Cached {
-            through: 2,
-            participants: Some(2),
+            through: 3,
+            participants: Some(3),
         })
     );
     let shown: Vec<_> = server
@@ -14876,7 +14889,7 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         .into_iter()
         .map(|message| message.author_host)
         .collect();
-    assert_eq!(shown, ["cedar", "test-host"]);
+    assert_eq!(shown, ["cedar", "test-host", "birch"]);
     rusqlite::Connection::open(server.fleet_db_path.as_ref().unwrap())
         .unwrap()
         .execute(
