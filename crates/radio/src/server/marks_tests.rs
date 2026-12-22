@@ -366,3 +366,183 @@ fn a_confirmed_mark_no_longer_allowed_changes_nothing() {
     );
     assert_eq!(marks(&mut server, &network).0, "internal");
 }
+
+#[test]
+fn a_change_whose_question_no_longer_holds_is_refused() {
+    let (_fixture, mut server, network, asked) = marks_fixture(Answer::Confirmed);
+    let [(together, _), (direct, _), (scope, _), _] = mark_requests(&network);
+    // The scope question is asked while there is no agreement and no direct connection to lose.
+    server.dispatch(together).unwrap();
+    server.dispatch(direct).unwrap();
+    server.dispatch(scope.clone()).unwrap();
+    let settled = server.settle_confirmations();
+    assert!(settled[0].is_ok() && settled[1].is_ok(), "{settled:?}");
+    assert_eq!(
+        settled[2],
+        Err("the mark changed while you were asked; ask again".to_owned())
+    );
+    assert_eq!(
+        marks(&mut server, &network),
+        ("internal".to_owned(), true, Some(7400), vec![])
+    );
+    // Asked again, it says what it turns off, and applies.
+    server.dispatch(scope).unwrap();
+    assert!(server.settle_confirmations()[0].is_ok());
+    assert!(
+        asked.lock().unwrap()[3]
+            .message
+            .ends_with("This also turns the direct connection off.")
+    );
+}
+
+#[test]
+fn a_choice_still_being_sent_is_made() {
+    assert_eq!(super::marks::told(Ok(2)), Ok(Some(2)));
+    assert_eq!(
+        super::marks::told(Err(radio_link::node::STILL_TELLING.into())),
+        Ok(None)
+    );
+    assert_eq!(
+        super::marks::told(Err("the link stopped".into())),
+        Err("the link stopped".to_owned())
+    );
+}
+
+#[test]
+fn an_agreements_question_names_twenty_members_and_counts_the_rest() {
+    let member = |at: usize| radio_link::fleet_db::Computer {
+        key: format!("key-{at}"),
+        name: Some(format!("cedar-{at:02}")),
+        state: radio_link::fleet_db::State::Accepted,
+        invited_by: None,
+        trusted: false,
+        addrs: vec![],
+        last_seen: None,
+    };
+    let line = |others: usize| {
+        let computers: Vec<_> = (1..=others).map(member).collect();
+        super::marks::members_line(&computers, others + 1)
+    };
+    assert!(line(19).ends_with("cedar-18, cedar-19"));
+    assert!(line(21).ends_with("cedar-18, cedar-19 and 2 more"));
+}
+
+/// The fixture's computer with its Radio stopped.
+fn stopped(fixture: &Fixture, server: Server) -> Stopped {
+    let stopped = Stopped {
+        socket: fixture.socket(),
+        rooms_db: fixture.db(),
+        link_dir: server.link_dir.clone().unwrap(),
+        fleet_db: server.fleet_db_path.clone().unwrap(),
+    };
+    drop(server);
+    stopped
+}
+
+fn typed(request: serde_json::Value) -> Request {
+    let mut request = request;
+    request.as_object_mut().unwrap().remove("v");
+    serde_json::from_value(request).unwrap()
+}
+
+#[test]
+fn a_shared_computers_marks_change_at_its_own_command_line_while_radio_is_stopped() {
+    for shared in [false, true] {
+        let (fixture, mut server, network, asked) = marks_fixture(Answer::Confirmed);
+        server
+            .fleet_db()
+            .unwrap()
+            .set_shared_computer(shared)
+            .unwrap();
+        let stopped = stopped(&fixture, server);
+        for (request, mark) in mark_requests(&network) {
+            let request = typed(request);
+            let before = marks(&mut stopped.open().unwrap(), &network);
+            assert_eq!(
+                stopped.change_mark(request.clone(), |_| false),
+                Err("nothing was changed".to_owned())
+            );
+            assert_eq!(marks(&mut stopped.open().unwrap(), &network), before);
+            let answer = stopped.change_mark(request, |question| {
+                assert!(question.contains(&format!("Mark: {mark}\n")), "{question}");
+                // The lock is free while the person is asked.
+                drop(serve_lock(&stopped.socket).unwrap());
+                true
+            });
+            assert!(answer.unwrap().ok);
+            assert_ne!(marks(&mut stopped.open().unwrap(), &network), before);
+        }
+        assert!(asked.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_mark_that_moved_while_the_command_line_asked_is_not_changed() {
+    let (fixture, server, network, _) = marks_fixture(Answer::Confirmed);
+    let stopped = stopped(&fixture, server);
+    let [(together, _), (direct, _), (scope, _), _] = mark_requests(&network);
+    let answer = stopped.change_mark(typed(scope), |_| {
+        stopped.change_mark(typed(direct), |_| true).unwrap();
+        true
+    });
+    assert_eq!(
+        answer,
+        Err("the mark changed while you were asked; ask again".to_owned())
+    );
+    let answer = stopped.change_mark(typed(together), |_| {
+        let_in(&mut stopped.open().unwrap(), &network, "cedar");
+        true
+    });
+    assert_eq!(
+        answer,
+        Err("the network's members changed since this was asked".to_owned())
+    );
+    assert_eq!(
+        marks(&mut stopped.open().unwrap(), &network),
+        ("internal".to_owned(), false, Some(7400), vec![])
+    );
+    // A Radio that starts while the person is asked keeps its marks to itself.
+    let mut running = None;
+    let answer = stopped.change_mark(
+        typed(serde_json::json!({"op":"network_relay_known","url":"https://relay.example"})),
+        |_| {
+            running = Some(serve_lock(&stopped.socket).unwrap());
+            true
+        },
+    );
+    assert_eq!(answer, Err("another Radio serves radio.sock".to_owned()));
+}
+
+#[test]
+fn the_command_lines_question_makes_no_index_before_yes() {
+    let fixture = Fixture::new();
+    let stopped = Stopped {
+        socket: fixture.socket(),
+        rooms_db: fixture.db(),
+        link_dir: fixture.0.join("config"),
+        fleet_db: fixture.0.join("fleet/fleet.db"),
+    };
+    drop(fixture.reader());
+    let relay =
+        typed(serde_json::json!({"op":"network_relay_known","url":"https://relay.example"}));
+    for (request, error) in [
+        (relay.clone(), "nothing was changed"),
+        (
+            typed(
+                serde_json::json!({"op":"network_scope_set","network":"cd".repeat(32),"scope":"external"}),
+            ),
+            "no such network",
+        ),
+    ] {
+        assert_eq!(
+            stopped.change_mark(request, |_| false),
+            Err(error.to_owned())
+        );
+        assert!(!stopped.fleet_db.exists());
+    }
+    let answer = stopped.change_mark(relay, |_| true).unwrap();
+    assert_eq!(
+        answer.known_relays,
+        Some(vec!["https://relay.example/".to_owned()])
+    );
+}

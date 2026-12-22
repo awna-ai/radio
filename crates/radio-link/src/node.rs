@@ -1005,16 +1005,24 @@ fn store_network_record(
 /// starts: the choice may have been signed while Radio was stopped. A member that holds it
 /// already ignores it, and one that is off now hears it at the next start.
 async fn tell_work_together(link: &Link, db: &Mutex<FleetDb>) {
-    let Some((record, peers)) = db.lock().ok().and_then(|db| {
-        let record = db.own_work_together().ok().flatten()?;
-        Some((record, db.network_peers(&link.id()).ok()?))
-    }) else {
-        return;
+    // Read again for each member: the choice may change while an earlier one is dialed.
+    let stored = || {
+        let db = db.lock().ok()?;
+        db.own_work_together().ok().flatten()
     };
-    for (key, addrs) in peers {
+    if stored().is_none() {
+        return;
+    }
+    let peers = db
+        .lock()
+        .ok()
+        .and_then(|db| db.network_peers(&link.id()).ok());
+    for (key, addrs) in peers.unwrap_or_default() {
         // As in a catch-up round, a pooled connection would keep the member's inbound slot.
         if let Ok(peer) = link.dial(key, &addrs).await {
-            let _ = peer.send_work_together(&record).await;
+            if let Some(record) = stored() {
+                let _ = peer.send_work_together(&record).await;
+            }
             peer.connection().close(crate::link::IDLE.into(), &[]);
         }
     }

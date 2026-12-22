@@ -7,7 +7,7 @@ use radio_link::fleet_db::Scope;
 /// Refused over the socket: a shared computer has no one at it to answer an alert.
 const SHARED_MARKS: &str = "a shared computer's marks change only at its own command line";
 const MARK_ASKED: &str = "that change already waits for confirmation";
-const MARK_MOVED: &str = "the mark changed while you were asked; run the command again";
+const MARK_MOVED: &str = "the mark changed while you were asked; ask again";
 const NOT_CHANGED: &str = "nothing was changed";
 /// The most members an alert names; it counts the rest.
 const NAMED_MAX: usize = 20;
@@ -20,6 +20,19 @@ struct MarkAsk {
     ask: Ask,
     /// The keys of the members an agreement to work together covers, as the question names them.
     members: Option<Vec<String>>,
+}
+
+impl MarkAsk {
+    /// Refuses when the question the person answered is no longer the one Radio would ask.
+    fn still(&self, ask: &Ask, members: Option<&[String]>) -> Result<(), String> {
+        if self.members.as_deref() != members {
+            return Err(radio_link::fleet_db::MEMBERS_CHANGED.into());
+        }
+        if self.ask != *ask {
+            return Err(MARK_MOVED.into());
+        }
+        Ok(())
+    }
 }
 
 /// Whether `request` changes a mark. Listing the relays the person trusts changes none.
@@ -59,6 +72,15 @@ impl Server {
     }
 
     fn mark_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
+        // With no index yet there is no network and no relay marked, and asking makes none.
+        let no_index = self.fleet_db.is_none()
+            && self.fleet_db_path.as_deref().is_some_and(|path| {
+                fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            });
+        if no_index && !matches!(request, Request::NetworkRelayKnown { .. }) {
+            return Err("no such network".into());
+        }
         let mut members = None;
         let (about, header, mut lines, now, new) = match request {
             Request::NetworkScopeSet { network, scope } => {
@@ -96,7 +118,9 @@ impl Server {
                 let keys = db.network_members()?;
                 let now = match db.own_work_together()? {
                     Some(record) if record.body.on => {
-                        if record.body.members == radio_link::work_together::members_hash(&keys) {
+                        if !on
+                            || record.body.members == radio_link::work_together::members_hash(&keys)
+                        {
                             "on"
                         } else {
                             "on, for an earlier list of members"
@@ -137,7 +161,11 @@ impl Server {
                     return Err("not a relay address".into());
                 }
                 let url = radio_link::relay_gate::canonical_relay(url);
-                let marked = self.fleet_db()?.known_relays()?;
+                let marked = if no_index {
+                    Vec::new()
+                } else {
+                    self.fleet_db()?.known_relays()?
+                };
                 let (now, new) = (marked.contains(&url), known.unwrap_or(true));
                 if new && !now && marked.len() >= radio_link::fleet_db::KNOWN_RELAYS_MAX {
                     return Err(radio_link::fleet_db::KNOWN_RELAYS_FULL.into());
@@ -181,14 +209,16 @@ impl Server {
         Ok(())
     }
 
-    /// Changes a mark the person confirmed, checked again now. An agreement to work together is
-    /// signed only over the `members` the person was shown.
+    /// Changes a mark the person confirmed, when Radio would still ask the same question. An
+    /// agreement to work together is signed only over the `members` the person was shown.
     pub(super) fn change_mark(
         &mut self,
         request: Request,
+        ask: &Ask,
         members: Option<&[String]>,
         now: f64,
     ) -> Result<Response, String> {
+        self.mark_ask(&request)?.still(ask, members)?;
         match request {
             Request::NetworkScopeSet { network, scope } => {
                 self.require_member_network(&network)?;
@@ -198,14 +228,7 @@ impl Server {
                         .agreement(&network)?
                         .is_some_and(|record| record.body.on)
                 {
-                    match self.set_network_work_together(&network, false, now, None) {
-                        // The off record is signed and still being delivered, and no one waits
-                        // for this answer to ask again: the person's mark is made now.
-                        Err(error) if error == radio_link::node::STILL_TELLING => {}
-                        result => {
-                            result?;
-                        }
-                    }
+                    told(self.set_network_work_together(&network, false, now, None))?;
                 }
                 let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 Ok(Response {
@@ -215,10 +238,10 @@ impl Server {
             }
             Request::NetworkWorkTogetherSet { network, on } => {
                 self.app_network_member(&network)?;
-                let delivered = self.set_network_work_together(&network, on, now, members)?;
+                let delivered = told(self.set_network_work_together(&network, on, now, members))?;
                 Ok(Response {
                     network: Some(self.require_network(&network)?),
-                    delivered: Some(delivered as u64),
+                    delivered: delivered.map(|count| count as u64),
                     ..success()
                 })
             }
@@ -247,6 +270,15 @@ impl Server {
     }
 }
 
+/// A choice still being sent is already signed and stored, and no one waits for this answer to
+/// ask again: the person's mark is made, with no count of the members told.
+pub(super) fn told(delivered: Result<usize, String>) -> Result<Option<usize>, String> {
+    match delivered {
+        Err(error) if error == radio_link::node::STILL_TELLING => Ok(None),
+        delivered => delivered.map(Some),
+    }
+}
+
 /// The alert's line for a direct connection's port.
 fn connection(port: Option<u16>) -> String {
     port.map_or_else(
@@ -256,7 +288,7 @@ fn connection(port: Option<u16>) -> String {
 }
 
 /// The members an agreement covers: this computer, then the others by name.
-fn members_line(computers: &[radio_link::fleet_db::Computer], count: usize) -> String {
+pub(super) fn members_line(computers: &[radio_link::fleet_db::Computer], count: usize) -> String {
     let mut names = vec!["this computer".to_owned()];
     names.extend(
         computers
@@ -284,7 +316,7 @@ pub struct Stopped {
 
 impl Stopped {
     /// This computer's stores under Radio's own lock, serving nothing and starting no link.
-    fn open(&self) -> Result<Server, String> {
+    pub(super) fn open(&self) -> Result<Server, String> {
         let lock = serve_lock(&self.socket)?;
         let store = RoomStore::open(&self.rooms_db)?;
         Ok(
@@ -311,12 +343,8 @@ impl Stopped {
         if !confirm(&format!("{}\n\n{}", asked.ask.header, asked.ask.message)) {
             return Err(NOT_CHANGED.into());
         }
-        let mut server = self.open()?;
-        if server.mark_ask(&request).map_err(named)? != asked {
-            return Err(MARK_MOVED.into());
-        }
-        server
-            .change_mark(request, asked.members.as_deref(), now()?)
+        self.open()?
+            .change_mark(request, &asked.ask, asked.members.as_deref(), now()?)
             .map_err(named)
     }
 }

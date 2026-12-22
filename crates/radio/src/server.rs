@@ -3367,7 +3367,7 @@ impl Server {
             StepKind::Mark { request, members } => {
                 let relay = matches!(request, Request::NetworkRelayKnown { .. });
                 response = self
-                    .change_mark(request, members.as_deref(), now()?)
+                    .change_mark(request, &step.ask, members.as_deref(), now()?)
                     .map_err(|error| network_phrase(&error).to_owned())?;
                 if !relay {
                     self.sync_network_links();

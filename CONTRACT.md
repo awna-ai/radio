@@ -37,7 +37,10 @@ them against these lines. They are independent of the repo's semver tags.
   `{"ok": true, "radio": "<semver>", "protocol": {"major": <n>, "minor": <n>}, "majors": [<n>, …], "ops": [<op>, …]}`.
   A client calls it once per process and then uses only the ops and optional fields that minor lists.
 - **Within a major, change is additive only.** A new op or a new optional field is a minor bump. Nothing
-  is removed, and nothing changes meaning.
+  is removed, and nothing changes meaning. One exception, twice so far (minors 41 and 43): an op that
+  takes one of the person's own steps (SECURITY N15) may come to wait for their confirmation. It then
+  answers `confirming: true` without the fields it gave once the step was taken, so an app that acts on
+  the step reads `confirming` or the list again.
 - **A breaking change is a new major.** The daemon serves it and the major before it while any
   registered client still speaks the older one.
 - **Why that is enough:** an install never replaces a newer daemon with an older one, so the daemon on a
@@ -155,8 +158,9 @@ or drops it with `outbox_decline`.
   places, the same 2 minutes, a Cancel that Return presses. The alert names the network (for a relay,
   its URL), the mark, its value now and the new one, what else marking a network external turns
   off, and, for turning working together on, the members the agreement covers by name (the first 20,
-  then how many more). Only Change makes the change, checked again then; a refusal then changes
-  nothing and is only in Radio's log. An agreement is signed only over the members the alert named:
+  then how many more). Only Change makes the change, checked again then. When the question would
+  no longer read the same, it is refused with `the mark changed while you were asked; ask again`; a
+  refusal then changes nothing and is only in Radio's log. An agreement is signed only over the members the alert named:
   when they changed meanwhile it is refused with `the network's members changed since this was asked`.
   What each op's row refuses is refused when asked. One change of a given mark waits at a time:
   `that change already waits for confirmation`. Read `network_list`, or
@@ -168,8 +172,8 @@ or drops it with `outbox_decline`.
     question on standard error and change the mark only when `yes` is typed (or piped) on standard
     input. They then print the op's answer from before minor 43. They take Radio's own lock to read and to write, so
     they are refused with `another Radio serves radio.sock` while one starts, runs or stops,
-    and never hold it while they ask. With no `yes` they say `nothing was changed`; when the mark
-    changed while they asked, `the mark changed while you were asked; run the command again`.
+    and never hold it while they ask (a Radio started in the instant they hold it is refused the same way). With no `yes` they say `nothing was changed`; when the mark
+    changed while they asked, `the mark changed while you were asked; ask again`.
     Radio sends a working-together choice made this way to the other members once, as that network's link starts.
 - **Listing.** `outbox_list` shows held writes in every network's rooms without `networks: true`:
   only an app showing them to the person should call it.
