@@ -623,3 +623,17 @@ fn queued_status_edits_keep_shapes_order_and_share_the_waiting_limit() {
     );
     assert_eq!(queue(&mut store, "room", 1001, NOW), Ok(()));
 }
+
+#[test]
+fn a_delivered_post_its_home_never_sends_back_leaves_after_thirty_days() {
+    let fixture = Store::new("outbox-unreturned");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    queue(&mut store, "room", 1, NOW).unwrap();
+    // The number and its time are the home's word.
+    store.delivered(&id(1), 2, NOW * 10.0).unwrap();
+    let days = super::super::cache::CACHE_AGE;
+    assert_eq!(store.expire_outbox(NOW + days), Ok(0));
+    assert_eq!(store.expire_outbox(NOW + days + 1.0), Ok(1));
+    assert!(store.outbox("room").unwrap().is_empty());
+}

@@ -272,9 +272,9 @@ or drops it with `outbox_decline`.
 - A waiting post or status edit becomes unreachable after 24 hours, or when the home permanently refuses it;
   it is never sent again. At most 1,000 posts and status edits may wait across rooms bound to the same home key;
   another write answers `the room is unreachable` and writes nothing. Delivered and unreachable
-  entries do not count toward that bound. Unreachable entries are removed after 30 days, and
+  entries do not count toward that bound. Unreachable entries, and sent ones their home never sends back, are removed after 30 days, and
   outbox entries whose room is no longer cached are removed.
-- A member keeps cached messages for 30 days, pruning after each applied push and once an hour.
+- A member keeps cached messages for 30 days, pruning once an hour, and stores none that are older when they come.
   A cached room is removed when its newest message is older than 30 days, or when it has no
   messages and its last applied push is older than 30 days. Rooms opened here are untouched.
   A new cache starts at the first message sent within the last 30 days, then receives every
@@ -316,14 +316,14 @@ or drops it with `outbox_decline`.
   The text of those posts is bounded too, at 1 MiB (1,048,576 bytes) a day, and the text of the status messages apart at as much:
   a write that would pass it is past the rate, in all this says of the rate.
 - The rooms of one internal or external network, those kept here and those cached, take at most about 1 GiB on this
-  computer. Each room counts 8 KiB, each participant of it 512 bytes, and each message 1 KiB, with 4 KiB more for every
+  computer. Each room counts 16 KiB, each participant of it 512 bytes, and each message 1 KiB, with 4 KiB more for every
   4 KiB, or part of it, that its text and names hold past the first 512 bytes. Once they take that much, Radio stores no
   new message of that network, and says so: `network_list` shows it with `rooms_full: true` (minor 46), and a `post`, `status_set`, `status_clear` or
   `deliberation_turn` into its rooms, or a `post` or `status_set` into one kept on another computer, answers
-  `that network's rooms are full on this computer`, writes nothing and asks the person nothing; the approval of a held one keeps it
+  `that network's rooms are full on this computer`, writes nothing and asks the person nothing; a write held for review into a room kept here is still held, and its approval keeps it
   held. A participant's write for a room kept here waits in its outbox as one past the rate does, and the rooms other computers send wait there, with
   their status lines and new participants, and go on where they stopped when there is space again. The person may always clear a
-  line, and a room may still be opened. Cached messages leave after thirty days and give their space back; rooms kept here are never trimmed, so
+  line, and a room may still be opened. Cached messages leave after thirty days and their space is used again (the file does not shrink); rooms kept here are never trimmed, so
   only leaving the network and then `network_forget` empties a network they fill. `local` rooms and the personal network have no such bound.
 - The home sends such a room, with its participants, messages and live status lines, over that
   network's link to its participants and to no other computer. A participant's Radio caches it as it

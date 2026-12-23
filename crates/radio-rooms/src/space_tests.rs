@@ -60,7 +60,7 @@ fn full<T: std::fmt::Debug + PartialEq>(answer: Result<T, String>) {
 fn a_room_is_as_big_as_what_it_holds() {
     let fixture = Store::new("space-size");
     let mut store = home(&fixture);
-    let empty = 8_192 + 3 * 512;
+    let empty = 16_384 + 3 * 512;
     assert_eq!(size(&store, "garden"), empty);
     post_as(&mut store, "garden", 'b', 1, NOW, NOW).unwrap();
     assert_eq!(size(&store, "garden"), empty + 1_024);
@@ -228,6 +228,7 @@ fn what_is_counted_is_what_the_file_takes() {
     let long = |letter: &str| letter.repeat(NAME_MAX_CHARS);
     for (name, bytes) in [
         ("rooms", None),
+        ("statuses", None),
         ("short", Some(1)),
         ("unspilt", Some(384)),
         ("spilling", Some(900)),
@@ -268,9 +269,11 @@ fn what_is_counted_is_what_the_file_takes() {
                 [],
             ).unwrap();
         } else {
+            // With `statuses`, every room holds all the status a room may.
+            let rooms = if name == "statuses" { 150 } else { 3_000 };
             store.conn.execute(
-                "INSERT INTO rooms (id, home, title, created, network) SELECT printf('%064d', n), ?1, ?2, 0, ?3 FROM n",
-                params![long("h"), "t".repeat(120), network()],
+                "INSERT INTO rooms (id, home, title, created, network) SELECT printf('%064d', n), ?1, ?2, 0, ?3 FROM n WHERE n <= ?4",
+                params![long("h"), "\u{10348}".repeat(120), network(), rooms],
             ).unwrap();
             store.conn.execute(
                 "INSERT INTO room_participants SELECT printf('%064d', 1 + n % 100), printf('%064x', n), n FROM n",
@@ -279,7 +282,7 @@ fn what_is_counted_is_what_the_file_takes() {
             store.conn.execute(
                 "INSERT INTO room_status (room, key, line, set_by_kind, set_by, set_at)
                     SELECT printf('%064d', 1 + n % 150), printf('%040d', n), ?1, 'helper', ?2, 0 FROM n",
-                params!["x".repeat(100), long("w")],
+                params!["x".repeat(100), long("\u{10348}")],
             ).unwrap();
             store
                 .conn

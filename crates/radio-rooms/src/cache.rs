@@ -38,15 +38,22 @@ impl RoomStore {
         require_room(&self.conn, room, networks)
     }
 
-    /// Removes cached history older than thirty days, returning the number of rooms removed.
+    /// Removes cached history older than thirty days, returning the number of rooms removed. It looks
+    /// for it before it takes the write lock, and lets the lock go every few rooms, so a large cache
+    /// does not keep other writers out.
     pub fn prune_cache(&mut self, now: f64) -> Result<usize, String> {
         let now = finite(now)?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| UNWRITABLE)?;
-        let removed = prune(&tx, now)?;
-        tx.commit().map_err(|_| UNWRITABLE)?;
+        let mut removed = 0;
+        for rooms in aged(&self.conn, now)?.chunks(PRUNED_AT_ONCE) {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| UNWRITABLE)?;
+            for room in rooms {
+                removed += prune(&tx, room, now)?;
+            }
+            tx.commit().map_err(|_| UNWRITABLE)?;
+        }
         Ok(removed)
     }
 
@@ -176,7 +183,12 @@ impl RoomStore {
             insert_participant(&tx, &push.room, key, position as i64)?;
         }
         let through = messages.last().map_or(held, |message| message.seq);
+        let old = |message: &Message| message.sent_at < now - CACHE_AGE;
         for (message, pushed) in messages.iter().zip(&push.messages) {
+            // What the next prune would drop is not stored: a push reads no more than it brings.
+            if old(message) {
+                continue;
+            }
             let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
             // One past the rate is left out and the room goes on, so its home can't stop it.
             if let Some(author) = author_key
@@ -197,7 +209,10 @@ impl RoomStore {
         tx.prepare_cached("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET through = excluded.through, cached_at = excluded.cached_at")
             .and_then(|mut stmt| stmt.execute(params![push.room, home_key, through as i64, now])).map_err(|_| UNWRITABLE)?;
         super::outbox::remove_cached(&tx)?;
-        prune(&tx, now)?;
+        if !messages.is_empty() && messages.iter().all(old) {
+            tx.prepare_cached("DELETE FROM rooms WHERE id = ?1 AND NOT EXISTS(SELECT 1 FROM messages WHERE room = ?1)")
+                .and_then(|mut stmt| stmt.execute([&push.room])).map_err(|_| UNWRITABLE)?;
+        }
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(Positions {
             through,
@@ -300,23 +315,26 @@ pub(super) fn require_home(conn: &Connection, room: &str) -> Result<(), String> 
 }
 
 pub(super) const CACHE_AGE: f64 = 30.0 * 86400.0;
+/// The rooms one transaction of a prune goes over.
+const PRUNED_AT_ONCE: usize = 64;
 /// How far ahead of this clock a home's time may be: a member's 120 s post window plus the link's 120 s push window,
 /// with a minute to spare. A later time would keep a cached message past the thirty-day prune.
 pub(super) const FUTURE_SKEW: f64 = 300.0;
 
-fn prune(conn: &Connection, now: f64) -> Result<usize, String> {
-    let cutoff = now - CACHE_AGE;
-    // Keep the newest-message decision before pruning erases its evidence.
-    let expired: Vec<String> = conn.prepare_cached("SELECT room FROM room_cache WHERE COALESCE((SELECT MAX(sent_at) FROM messages WHERE messages.room = room_cache.room), cached_at) < ?1")
-        .and_then(|mut stmt| stmt.query_map([cutoff], |row| row.get(0))?.collect()).map_err(|_| UNREADABLE)?;
-    conn.prepare_cached("DELETE FROM messages WHERE sent_at < ?1 AND EXISTS(SELECT 1 FROM room_cache WHERE room_cache.room = messages.room)")
-        .and_then(|mut stmt| stmt.execute([cutoff])).map_err(|_| UNWRITABLE)?;
-    let mut remove = conn
-        .prepare_cached("DELETE FROM rooms WHERE id = ?1")
+/// The cached rooms that hold something older than thirty days, or nothing and are that old.
+fn aged(conn: &Connection, now: f64) -> Result<Vec<String>, String> {
+    conn.prepare_cached("SELECT room FROM room_cache WHERE COALESCE((SELECT MIN(sent_at) FROM messages WHERE messages.room = room_cache.room), cached_at) < ?1")
+        .and_then(|mut stmt| stmt.query_map([now - CACHE_AGE], |row| row.get(0))?.collect())
+        .map_err(|_| UNREADABLE.into())
+}
+
+/// Removes one cached room's messages older than thirty days, and the room when it holds none newer.
+/// Returns the number of rooms removed.
+fn prune(conn: &Connection, room: &str, now: f64) -> Result<usize, String> {
+    let removed = conn.prepare_cached("DELETE FROM rooms WHERE id = ?1 AND COALESCE((SELECT MAX(sent_at) FROM messages WHERE room = ?1), (SELECT cached_at FROM room_cache WHERE room = ?1)) < ?2")
+        .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE])).map_err(|_| UNWRITABLE)?;
+    conn.prepare_cached("DELETE FROM messages WHERE room = ?1 AND sent_at < ?2")
+        .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE]))
         .map_err(|_| UNWRITABLE)?;
-    let mut removed = 0;
-    for room in expired {
-        removed += remove.execute([room]).map_err(|_| UNWRITABLE)?;
-    }
     Ok(removed)
 }

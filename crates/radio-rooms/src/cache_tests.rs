@@ -602,3 +602,59 @@ fn prune_cache_drops_old_rooms_even_with_recent_cache_activity() {
     assert_eq!(store.prune_cache(later + 30.0 * 86400.0 + 1.0), Ok(1));
     assert!(store.room(&batch.room).unwrap().is_none());
 }
+
+#[test]
+fn a_push_leaves_older_messages_to_the_prune() {
+    let fixture = Store::new("cache-own-prune");
+    let mut store = fixture.open();
+    let mut batch = push();
+    let later = NOW + 31.0 * 86400.0;
+    batch.after = 0;
+    batch.messages[0].seq = 1;
+    for room in ["quiet", "busy"] {
+        batch.room = room.into();
+        store
+            .cache_push(NETWORK, "home", &key(), &batch, NOW)
+            .unwrap();
+    }
+    batch.after = 1;
+    batch.messages[0].seq = 2;
+    batch.messages[0].sent_at = later;
+    store
+        .cache_push(NETWORK, "home", &key(), &batch, later)
+        .unwrap();
+    let held = |store: &RoomStore, room: &str| -> Vec<u64> {
+        let messages = store.tail(room, 32).unwrap();
+        messages.iter().map(|message| message.seq).collect()
+    };
+    batch.after = 2;
+    batch.messages[0].seq = 3;
+    batch.messages[0].sent_at = NOW;
+    let through = store.cache_push(NETWORK, "home", &key(), &batch, later);
+    assert_eq!(through, Ok(3), "the room goes on past an old message");
+    assert_eq!(held(&store, "busy"), [1, 2], "an old one is not stored");
+    assert_eq!(held(&store, "quiet"), [1], "a push reads no other room");
+    assert_eq!(store.prune_cache(later), Ok(1));
+    assert!(store.room("quiet").unwrap().is_none());
+    assert_eq!(held(&store, "busy"), [2]);
+}
+
+#[test]
+fn a_prune_with_nothing_to_drop_never_waits_for_the_write_lock() {
+    let fixture = Store::new("cache-idle-prune");
+    let mut store = fixture.open();
+    store
+        .cache_push(NETWORK, "home", &key(), &push(), NOW)
+        .unwrap();
+    let mut other = fixture.open();
+    let _writing = other
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    store
+        .conn
+        .busy_timeout(std::time::Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(store.prune_cache(NOW), Ok(0));
+    assert!(store.prune_cache(NOW + 31.0 * 86400.0).is_err());
+}

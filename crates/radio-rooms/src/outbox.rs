@@ -288,7 +288,7 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         let mut changed = expire(&tx, now, None)?;
-        changed += tx.prepare_cached("DELETE FROM outbox WHERE failed_at < ?1 OR NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room)")
+        changed += tx.prepare_cached("DELETE FROM outbox WHERE failed_at < ?1 OR (seq IS NOT NULL AND queued_at < ?1) OR NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room)")
             .and_then(|mut stmt| stmt.execute([now - super::cache::CACHE_AGE])).map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(changed)

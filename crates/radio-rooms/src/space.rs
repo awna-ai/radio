@@ -30,7 +30,7 @@ macro_rules! message_size {
 /// The migration that sizes every room.
 pub(super) const SIZES: &str = concat!(
     "
-    ALTER TABLE rooms ADD COLUMN size INTEGER NOT NULL DEFAULT 8192;
+    ALTER TABLE rooms ADD COLUMN size INTEGER NOT NULL DEFAULT 16384;
     UPDATE rooms SET size = size
         + 512 * (SELECT COUNT(*) FROM room_participants WHERE room = rooms.id)
         + (SELECT COALESCE(SUM(",
