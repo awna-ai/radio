@@ -1886,6 +1886,17 @@ async fn a_newcomer_to_a_large_fleet_dials_a_few_computers_and_the_inviter_is_on
     .await
     .unwrap()
     .unwrap();
+    // Counted before the wait below, since gossip dials again from 5 seconds on while nobody answers.
+    dials(&b, FIRST_CONTACTS).await;
+    // The newcomer may reach the inviter first, which leaves the inviter one dial fewer.
+    bounded(async {
+        while a.link.topic_dials() < FIRST_CONTACTS - 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(a.link.topic_dials() <= FIRST_CONTACTS);
     let joined = Instant::now();
     while !a.link.topic_neighbors().contains(&b.link.id())
         || !b.link.topic_neighbors().contains(&a.link.id())
@@ -1896,10 +1907,6 @@ async fn a_newcomer_to_a_large_fleet_dials_a_few_computers_and_the_inviter_is_on
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Any further dials have started by now.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(b.link.topic_dials(), FIRST_CONTACTS);
-    assert!(a.link.topic_dials() <= FIRST_CONTACTS);
     stop(&[&a, &b]).await;
 }
 
