@@ -14858,11 +14858,8 @@ fn room_remove_takes_a_participant_out_and_an_invitation_lets_it_back() {
         "the person may ask it back"
     );
     // A computer that is no longer accepted in the network can still be taken out of the room.
-    server
-        .dispatch(serde_json::json!({
-            "v":1,"op":"network_computer_block","network":network,"computer":"cedar"
-        }))
-        .unwrap();
+    let (mut db, _) = server.network_store_and_key(&network).unwrap();
+    db.block("cedar").unwrap();
     assert_eq!(
         room_invite(&mut server, "garden", &cedar, true),
         Err(NOT_NETWORK_MEMBER.into())
