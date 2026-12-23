@@ -11212,13 +11212,26 @@ fn pushed_admitter_changes_reach_the_members_store() {
 fn network_computer_list_reports_stored_and_live_last_seen() {
     let mut fixture = RecordPushFixture::with_relay_count(1);
     let member_id: radio_link::EndpointId = fixture.member_key.public();
-    assert!(fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_admitter_add","network":fixture.network,"computer":member_id.to_string()})).unwrap().ok);
+    // The member's ask for a newer record connects too, but closes as soon as it is answered.
+    // Only a connection the founder keeps is still up when the list is read.
+    fixture
+        .founder
+        .network_links_for_test()
+        .node_for_test(&fixture.network)
+        .unwrap()
+        .link()
+        .keep("test", vec![member_id]);
     fixture.wait_for(|| {
         fixture
             .founder
             .network_links_for_test()
             .node_for_test(&fixture.network)
-            .is_some_and(|node| node.link().connected_to(&member_id))
+            .is_some_and(|node| {
+                node.link()
+                    .kept("test")
+                    .iter()
+                    .any(|peer| peer.state == radio_link::KeptState::Connected)
+            })
     });
     let other_id = radio_link::SecretKey::generate().public().to_string();
     {
