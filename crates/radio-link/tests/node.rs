@@ -969,6 +969,68 @@ fn the_topic_is_joined_again_after_its_connections_close() {
 }
 
 #[test]
+fn an_accepted_computer_is_dialed_though_an_earlier_dial_to_it_failed() {
+    let (a, b) = joined();
+    let dials = b.node.link().topic_dials();
+    let c = Computer::new("cedar");
+    c.node.join(a.code(), now()).unwrap();
+    wait(|| b.state(&c) == Some(State::Pending));
+    // The topic names cedar to birch, whose own gate refuses the dial while cedar waits there.
+    wait(|| b.node.link().topic_dials() > dials);
+    b.node.accept("cedar").unwrap();
+    within(
+        Duration::from_secs(10),
+        "the accepted computer was never dialed",
+        || {
+            b.node.link().topic_neighbors().contains(&c.node.id())
+                && c.node.link().topic_neighbors().contains(&b.node.id())
+        },
+    );
+}
+
+#[test]
+fn a_topic_dial_that_failed_is_tried_again() {
+    let (a, b) = joined();
+    // birch keeps no address for garden, so only garden's own dial can join them again.
+    rusqlite::Connection::open(b.dir.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE computers SET addrs = '[]', last_addr = NULL WHERE key = ?1",
+            [a.node.id().to_string()],
+        )
+        .unwrap();
+    let dials = a.node.link().topic_dials();
+    let b = b.sleep();
+    // Another key at birch's address fails garden's dial at once.
+    let mut stranger = Computer::new("cedar").sleep();
+    stranger.addrs = b.addrs.clone();
+    let stranger = stranger.wake(
+        "cedar",
+        Arc::new(radio_link::handler::NoHandlers),
+        Limits::default(),
+    );
+    within(
+        Duration::from_secs(20),
+        "the topic dialed only once",
+        || a.node.link().topic_dials() >= dials + 2,
+    );
+    drop(stranger);
+    let b = b.wake(
+        "birch",
+        Arc::new(radio_link::handler::NoHandlers),
+        Limits::default(),
+    );
+    within(
+        Duration::from_secs(60),
+        "the topic was never joined again",
+        || {
+            a.node.link().topic_neighbors().contains(&b.node.id())
+                && b.node.link().topic_neighbors().contains(&a.node.id())
+        },
+    );
+}
+
+#[test]
 fn fetching_records_never_waits_for_an_offline_computer() {
     let (a, b) = joined();
     let id = b.node.id();
