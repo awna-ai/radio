@@ -572,3 +572,145 @@ fn the_command_lines_question_makes_no_index_before_yes() {
         Some(vec!["https://relay.example/".to_owned()])
     );
 }
+
+/// `garden`, a room of `network` kept on another computer, whose status shows `work`.
+fn cached_garden(server: &mut Server, network: &str) {
+    let at = now().unwrap();
+    server
+        .store
+        .cache_push(
+            network,
+            "home",
+            &radio_link::SecretKey::from_bytes(&[71; 32])
+                .public()
+                .to_string(),
+            &radio_rooms::CachedPush {
+                room: "garden".into(),
+                title: "Garden".into(),
+                created: at,
+                after: 0,
+                from_start: true,
+                messages: vec![radio_rooms::Message {
+                    seq: 1,
+                    kind: radio_rooms::MessageKind::Post,
+                    author_host: "home".into(),
+                    author: Author::human("member"),
+                    body: "First".into(),
+                    sent_at: at,
+                    delivered_at: None,
+                }],
+                status: vec![radio_rooms::StatusLine {
+                    key: "work".into(),
+                    line: "Ready".into(),
+                    set_by: Author::member("helper", "wren"),
+                    set_at: at,
+                    expires_at: None,
+                }],
+            },
+            at,
+        )
+        .unwrap();
+}
+
+/// Queues, while `network` is internal, a post, a status line and two clears by the unbound
+/// `wren`, and a post by `juniper`, whom an app binds to the network.
+fn queue_writes(server: &mut Server, network: &str) {
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"juniper","network":network},
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    for (op, name, fields) in [
+        (
+            "post",
+            "wren",
+            serde_json::json!({"body":"An unbound post"}),
+        ),
+        (
+            "status_set",
+            "wren",
+            serde_json::json!({"key":"mood","line":"Busy"}),
+        ),
+        ("status_clear", "wren", serde_json::json!({"key":"work"})),
+        ("status_clear", "wren", serde_json::json!({"key":"unseen"})),
+        (
+            "post",
+            "juniper",
+            serde_json::json!({"body":"A bound post"}),
+        ),
+    ] {
+        let mut request = serde_json::json!({"v":1,"op":op,"room":"garden","networks":true,
+            "author":{"kind":"helper","name":name}});
+        for (field, value) in fields.as_object().unwrap() {
+            request[field] = value.clone();
+        }
+        let answer = server.dispatch(request).unwrap();
+        assert_eq!(answer.queued, Some(true), "{op} by {name}");
+    }
+}
+
+/// What one step of `network`'s outbox worker sends, on a store of its own as the worker has.
+fn sent_by_a_step(fixture: &Fixture, network: &str) -> Vec<String> {
+    use super::room_outbox::{Homes, Outbox, Outgoing};
+    let mut sent = vec![];
+    let homes = Homes {
+        network,
+        turn: Some(Duration::from_secs(10)),
+    };
+    Outbox::default()
+        .step(
+            &mut fixture.reader(),
+            &homes,
+            now().unwrap(),
+            Instant::now,
+            |_, outgoing| {
+                sent.push(match outgoing {
+                    Outgoing::Post(post) => format!("post {}", post.body),
+                    Outgoing::Status(edit) => format!("status {} {:?}", edit.key, edit.line),
+                });
+                Ok(Some(1 + sent.len() as u64))
+            },
+            |_| true,
+        )
+        .unwrap();
+    sent
+}
+
+#[test]
+fn marking_a_network_external_holds_what_an_unbound_member_had_queued_for_it() {
+    for at_the_command_line in [false, true] {
+        let (fixture, mut server, network, _) = marks_fixture(Answer::Confirmed);
+        cached_garden(&mut server, &network);
+        queue_writes(&mut server, &network);
+        let queued = server.store.outbox("garden").unwrap();
+        let external = serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"});
+        let server = if at_the_command_line {
+            let stopped = stopped(&fixture, server);
+            assert!(stopped.change_mark(typed(external), |_| true).unwrap().ok);
+            stopped.open().unwrap()
+        } else {
+            let answer = marked(&mut server, external).unwrap();
+            assert_eq!(answer.network.unwrap().scope, "external");
+            server
+        };
+        assert_eq!(
+            sent_by_a_step(&fixture, &network),
+            ["status work None", "post A bound post"],
+            "only a clear of a line the room shows and a bound member's post still leave"
+        );
+        let held = server.store.held_list(Some(&network)).unwrap();
+        assert_eq!(
+            held.iter()
+                .map(|held| (held.id.as_str(), held.kind.word(), held.body.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (queued[0].post_id.as_str(), "post", "An unbound post"),
+                (queued[1].post_id.as_str(), "status", "Busy"),
+            ]
+        );
+        assert_eq!(held[1].key.as_deref(), Some("mood"));
+    }
+}
