@@ -735,7 +735,7 @@ when applying it.
   16 KiB, its status included, a participant 512 bytes and a message 1 KiB, with 4 KiB more for each
   page a longer one spills into, so the file takes at most about a fifth more than is counted. Triggers
   in the store keep each room's size and each network's, so no write path of these three can miss them,
-  and the check reads one row, before the store's write lock. A push reads only its own room, and the
+  and the check reads one row, before the store's write lock. A push prunes no other room, and the
   hourly prune looks for old messages before it takes the write lock, so a full network does not hold
   up the others' writes.
   Past the cap a participant's write answers `room_store`, so its outbox tries again; a home's push answers

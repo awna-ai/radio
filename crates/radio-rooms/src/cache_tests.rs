@@ -658,3 +658,21 @@ fn a_prune_with_nothing_to_drop_never_waits_for_the_write_lock() {
     assert_eq!(store.prune_cache(NOW), Ok(0));
     assert!(store.prune_cache(NOW + 31.0 * 86400.0).is_err());
 }
+
+#[test]
+fn a_prune_keeps_a_room_opened_here_since_it_looked() {
+    let fixture = Store::new("cache-reopened");
+    let mut store = fixture.open();
+    store
+        .cache_push(NETWORK, "home", &key(), &push(), NOW)
+        .unwrap();
+    let later = NOW + 31.0 * 86400.0;
+    let room = push().room;
+    assert_eq!(aged(&store.conn, later), Ok(vec![room.clone()]));
+    store
+        .conn
+        .execute("DELETE FROM room_cache WHERE room = ?1", [&room])
+        .unwrap();
+    assert_eq!(prune(&store.conn, &room, later), Ok(0));
+    assert_eq!(store.tail(&room, 32).unwrap().len(), 1);
+}

@@ -1753,6 +1753,14 @@ impl Server {
                 if body.is_some() && leak_check.is_none() {
                     return Err(EDIT_NEEDS_CHECK.into());
                 }
+                // A held room or deliberation may still open in a full network.
+                if matches!(
+                    held.kind,
+                    HeldKind::Post | HeldKind::Status | HeldKind::Turn
+                ) && self.others_network(&held.room)?.is_some()
+                {
+                    self.store.require_space(&held.network)?;
+                }
                 let ask = self.confirmation_ask(&held, Some((body.as_deref(), as_member.as_ref())));
                 self.ask_confirmation(
                     Step {

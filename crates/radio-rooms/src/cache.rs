@@ -329,11 +329,11 @@ fn aged(conn: &Connection, now: f64) -> Result<Vec<String>, String> {
 }
 
 /// Removes one cached room's messages older than thirty days, and the room when it holds none newer.
-/// Returns the number of rooms removed.
+/// Returns the number of rooms removed. A room no longer cached is left as it is.
 fn prune(conn: &Connection, room: &str, now: f64) -> Result<usize, String> {
-    let removed = conn.prepare_cached("DELETE FROM rooms WHERE id = ?1 AND COALESCE((SELECT MAX(sent_at) FROM messages WHERE room = ?1), (SELECT cached_at FROM room_cache WHERE room = ?1)) < ?2")
+    let removed = conn.prepare_cached("DELETE FROM rooms WHERE id = (SELECT room FROM room_cache WHERE room = ?1 AND COALESCE((SELECT MAX(sent_at) FROM messages WHERE room = ?1), cached_at) < ?2)")
         .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE])).map_err(|_| UNWRITABLE)?;
-    conn.prepare_cached("DELETE FROM messages WHERE room = ?1 AND sent_at < ?2")
+    conn.prepare_cached("DELETE FROM messages WHERE room = (SELECT room FROM room_cache WHERE room = ?1) AND sent_at < ?2")
         .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE]))
         .map_err(|_| UNWRITABLE)?;
     Ok(removed)

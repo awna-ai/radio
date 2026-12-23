@@ -1128,7 +1128,7 @@ pub struct NetworkInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_weights: Option<Vec<u16>>,
     /// True while the network's rooms take all the space they may on this computer, so it stores no
-    /// new message of theirs; absent otherwise. Only `network_list` says it.
+    /// new message of theirs; absent otherwise. `network_list` always says it; another answer may leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms_full: Option<bool>,
 }

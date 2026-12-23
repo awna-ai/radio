@@ -320,8 +320,8 @@ or drops it with `outbox_decline`.
   4 KiB, or part of it, that its text and names hold past the first 512 bytes. Once they take that much, Radio stores no
   new message of that network, and says so: `network_list` shows it with `rooms_full: true` (minor 46), and a `post`, `status_set`, `status_clear` or
   `deliberation_turn` into its rooms, or a `post` or `status_set` into one kept on another computer, answers
-  `that network's rooms are full on this computer`, writes nothing and asks the person nothing; a write held for review into a room kept here is still held, and its approval keeps it
-  held. A participant's write for a room kept here waits in its outbox as one past the rate does, and the rooms other computers send wait there, with
+  `that network's rooms are full on this computer`, writes nothing and asks the person nothing; a write held for review into a room kept here is still held, and `outbox_approve` of a held write
+  answers the same and keeps it held. A participant's write for a room kept here waits in its outbox as one past the rate does, and the rooms other computers send wait there, with
   their status lines and new participants, and go on where they stopped when there is space again. The person may always clear a
   line, and a room may still be opened. Cached messages leave after thirty days and their space is used again (the file does not shrink); rooms kept here are never trimmed, so
   only leaving the network and then `network_forget` empties a network they fill. `local` rooms and the personal network have no such bound.

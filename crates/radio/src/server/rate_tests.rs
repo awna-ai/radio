@@ -180,31 +180,73 @@ fn a_participant_past_its_rate_is_asked_to_try_again() {
 
 /// Has `room` take all the space its network's rooms may.
 fn take_all_space(fixture: &Fixture, room: &str) {
+    resize(fixture, room, 1 << 30);
+}
+
+fn resize(fixture: &Fixture, room: &str, size: i64) {
     rusqlite::Connection::open(fixture.db())
         .unwrap()
-        .execute("UPDATE rooms SET size = 1073741824 WHERE id = ?1", [room])
+        .execute(
+            "UPDATE rooms SET size = ?2 WHERE id = ?1",
+            rusqlite::params![room, size],
+        )
+        .unwrap();
+}
+
+/// Writes as much text as a day's posts may hold, and all but a few bytes of what its status
+/// messages may, an hour ago.
+fn write_a_days_text(fixture: &Fixture, server: &mut Server, room: &str) {
+    let host = server.host.clone();
+    let earlier = now().unwrap() - 3_600.0;
+    let (ash, text) = (Author::human("ash"), "x".repeat(4_096));
+    for _ in 0..256 {
+        let store = &mut server.store;
+        store.post(room, &host, &ash, &text, earlier).unwrap();
+    }
+    let seq = server
+        .store
+        .set_status_visible(room, "mood", "calm", &host, &ash, None, earlier, true)
+        .unwrap();
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute(
+            "UPDATE messages SET body = CAST(zeroblob(1048576 - 3) AS TEXT) WHERE room = ?1 AND seq = ?2",
+            rusqlite::params![room, seq as i64],
+        )
         .unwrap();
 }
 
 #[test]
 fn a_megabyte_of_text_in_a_day_is_all_this_computer_may_write() {
-    let (_fixture, mut server, _, _) = held_fixture();
-    let host = server.host.clone();
-    let earlier = now().unwrap() - 3_600.0;
-    let text = "x".repeat(4_096);
-    for _ in 0..256 {
-        server
-            .store
-            .post("birch", &host, &Author::human("ash"), &text, earlier)
-            .unwrap();
+    let (fixture, mut server, _, inside) = held_fixture();
+    let person = serde_json::json!({"kind":"human","name":"ash"});
+    let mut convene = room_network_open("deliberation_convene", "council", &inside);
+    convene["author"] = wren();
+    convene["seats"] = serde_json::json!([wren(), {"kind":"human","name":"finch"}]);
+    server.dispatch(convene).unwrap();
+    let held = ["post", "status_set"]
+        .map(|op| held_id(server.dispatch(held_write(op, "cedar", &wren())).unwrap()));
+    write_a_days_text(&fixture, &mut server, "birch");
+    write_a_days_text(&fixture, &mut server, "cedar");
+    for (op, room, author) in [
+        ("post", "birch", wren()),
+        ("deliberation_turn", "council", wren()),
+        ("status_set", "birch", wren()),
+        ("status_clear", "birch", wren()),
+        ("post", "cedar", person),
+    ] {
+        assert_eq!(
+            server.dispatch(held_write(op, room, &author)),
+            Err(RATE_REACHED.into()),
+            "{op} into {room}"
+        );
     }
-    assert_eq!(
-        server.dispatch(held_write("post", "birch", &wren())),
-        Err(RATE_REACHED.into())
-    );
-    server
-        .dispatch(held_write("status_set", "birch", &wren()))
-        .unwrap();
+    for id in held {
+        server.dispatch(approve_request(&id)).unwrap();
+        let settled = server.settle_confirmations();
+        assert_eq!(settled, [Err(RATE_REACHED.to_owned())]);
+    }
+    assert_eq!(held_list(&mut server).len(), 2);
 }
 
 #[test]
@@ -263,10 +305,17 @@ fn a_full_network_takes_no_write_and_says_so() {
         server.dispatch(held_write("post", "cedar", &person)),
         Err(ROOMS_FULL.into())
     );
+    assert_eq!(
+        server.dispatch(approve_request(&id)),
+        Err(ROOMS_FULL.into())
+    );
     assert!(server.settle_confirmations().is_empty());
     assert!(asked.lock().unwrap().is_empty(), "no alert was shown");
+    resize(&fixture, "cedar", 16_384);
     server.dispatch(approve_request(&id)).unwrap();
-    assert_eq!(server.settle_confirmations(), [Err(ROOMS_FULL.to_owned())]);
+    take_all_space(&fixture, "cedar");
+    let settled = server.settle_confirmations();
+    assert_eq!(settled, [Err(ROOMS_FULL.to_owned())], "filled meanwhile");
     assert_eq!(held_list(&mut server).len(), 1, "it can be approved later");
     assert!(messages(&server, "cedar").is_empty());
 }
@@ -280,6 +329,7 @@ fn a_write_for_another_home_waits_for_space_here() {
             .dispatch(held_write("post", "hearth", &wren()))
             .unwrap(),
     );
+    server.dispatch(approve_request(&id)).unwrap();
     // Any room of the network fills it.
     take_all_space(&fixture, "cedar");
     let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
@@ -290,11 +340,22 @@ fn a_write_for_another_home_waits_for_space_here() {
             "{op}"
         );
     }
-    server.dispatch(approve_request(&id)).unwrap();
     assert_eq!(server.settle_confirmations(), [Err(ROOMS_FULL.to_owned())]);
     assert_eq!(held_list(&mut server).len(), 1);
     assert!(server.store.outbox("hearth").unwrap().is_empty());
     // A clear takes a line away, there and here.
     let cleared = server.dispatch(held_write("status_clear", "hearth", &juniper));
     assert_eq!(cleared.unwrap().queued, Some(true));
+}
+
+#[test]
+fn a_held_room_may_be_opened_in_a_full_network() {
+    let (fixture, mut server, outside, _) = held_fixture();
+    let mut open = room_network_open("create_room", "aspen", &outside);
+    open["author"] = wren();
+    let id = held_id(server.dispatch(open).unwrap());
+    take_all_space(&fixture, "cedar");
+    server.dispatch(approve_request(&id)).unwrap();
+    assert!(matches!(server.settle_confirmations()[..], [Ok(_)]));
+    assert!(server.store.room("aspen").unwrap().is_some());
 }
