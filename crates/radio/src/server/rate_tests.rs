@@ -98,7 +98,7 @@ fn a_reached_rate_keeps_a_held_post_and_asks_the_person_nothing() {
 }
 
 #[test]
-fn the_persons_own_networks_have_no_rate() {
+fn the_persons_own_networks_have_neither_rate_nor_cap() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
     server
@@ -122,7 +122,13 @@ fn the_persons_own_networks_have_no_rate() {
                 .dispatch(held_write("status_set", room, &person))
                 .unwrap();
         }
+        // Nor a bound on what their rooms take.
+        take_all_space(&fixture, room);
+        server.dispatch(held_write("post", room, &person)).unwrap();
     }
+    let listed = server.dispatch(serde_json::json!({"v":1,"op":"network_list"}));
+    let networks = listed.unwrap().networks.unwrap();
+    assert_eq!((networks.len(), networks[0].rooms_full), (1, None));
 }
 
 #[test]
