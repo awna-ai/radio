@@ -11355,20 +11355,14 @@ fn the_last_relay_removal_is_not_pushed() {
         .unwrap();
     assert!(db.fleet().unwrap().unwrap().body.relays.is_empty());
     // A rejected push would log synchronously; an accepted push logs before releasing its count.
+    // The member's stored record proves nothing here: the member asks for a newer one as its own
+    // link starts, and an answer after the removal brings the new record without a push.
     fixture.wait_for(|| {
         !fixture
             .founder
             .network_links_for_test()
             .pushing_for_test(&fixture.network)
     });
-    let (db, _) = fixture
-        .member
-        .network_store_and_key(&fixture.network)
-        .unwrap();
-    assert_eq!(
-        db.fleet().unwrap().unwrap().body.relays,
-        vec![fixture.weight_url.clone()]
-    );
     assert!(
         !fs::read_to_string(fixture._founder_dir.0.join("record.log"))
             .unwrap()
