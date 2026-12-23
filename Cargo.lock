@@ -2541,7 +2541,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "awna-launch",
  "getrandom 0.4.3",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "radio-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "radio-link"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "radio-panels"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "regex",
  "serde",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "radio-relay"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "radio-link",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "radio-rooms"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rusqlite",
