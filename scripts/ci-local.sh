@@ -281,10 +281,14 @@ if command -v cargo > /dev/null 2>&1; then
     fi
     run cargo fmt --all --check
     run cargo fmt --manifest-path fuzz/Cargo.toml --check
+    # Some of the radio tests start the relay program and build it if they must, against a time limit.
+    # Built here first, it takes as long as it needs.
+    relay_build=(cargo build --locked -p radio-relay)
     # Workspace feature unification differs from the shipped client, rooms store and daemon;
     # check those configurations separately, and enable the relay explicitly for its tests.
     if [ "$tier" = full ]; then
         run cargo clippy --all-targets --locked -- -D warnings
+        run "${relay_build[@]}"
         run cargo test --locked
         run cargo test --locked -p radio-client -p radio-rooms
     elif [ "${#crates[@]}" -gt 0 ]; then
@@ -295,6 +299,9 @@ if command -v cargo > /dev/null 2>&1; then
             case "$crate" in radio-client | radio-rooms) alone+=(-p "$crate") ;; esac
         done
         run cargo clippy --all-targets --locked "${packages[@]}" -- -D warnings
+        if [[ " ${crates[*]} " == *' radio '* ]]; then
+            run "${relay_build[@]}"
+        fi
         run cargo test --locked "${packages[@]}"
         # radio-link's one_builder test reads every crate's sources, so it runs for any crate's change.
         if [ "$fuzz" -eq 0 ]; then

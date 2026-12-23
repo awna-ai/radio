@@ -172,7 +172,8 @@ machine is fixed, a green run that contains the frozen commit clears it.
 ## Running the checks
 
 `bash scripts/ci-local.sh` runs everything: shellcheck, the term check's own test, the term check,
-gitleaks, `cargo fmt`, `cargo clippy` and `cargo test`, for the workspace and for `fuzz/`. It needs
+gitleaks, `cargo fmt`, `cargo clippy` and `cargo test`, for the workspace and for `fuzz/`. It builds `radio-relay`
+before the `radio` tests, some of which start it and otherwise build it against a time limit. It needs
 Rust 1.99.0 or later, edition 2024 (the repo's `rust-toolchain.toml` picks the version), and a C++ compiler (the fuzz crate's `libfuzzer-sys` builds libFuzzer);
 shellcheck and gitleaks are skipped when missing. It also installs the screen package from its lock
 file (`pnpm --dir ui install --frozen-lockfile`) and runs its tests (`pnpm --dir ui test`), which

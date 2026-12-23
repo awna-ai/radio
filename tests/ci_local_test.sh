@@ -103,6 +103,15 @@ lacks() {
         fail "$1: unexpected: $2"
     fi
 }
+# The first line is there once, and before the second.
+before() {
+    local first second
+    first=$(grep -n -F -x -- "$2" "$tmp/out" | cut -d: -f1)
+    second=$(grep -n -F -x -- "$3" "$tmp/out" | head -n 1 | cut -d: -f1)
+    if ! [[ "$first" =~ ^[0-9]+$ && "$second" =~ ^[0-9]+$ ]] || [ "$first" -ge "$second" ]; then
+        fail "$1: not once and before '$3': $2"
+    fi
+}
 always() {
     has "$1" 'shellcheck scripts/*.sh tests/*.sh'
     has "$1" 'bash scripts/term-check.sh'
@@ -113,6 +122,7 @@ always() {
     has "$1" 'cargo fmt --manifest-path fuzz/Cargo.toml --check'
 }
 fuzz_test='cargo test --manifest-path fuzz/Cargo.toml --locked'
+relay_build='cargo build --locked -p radio-relay'
 ui_install='pnpm --dir ui install --frozen-lockfile'
 ui_test='pnpm --dir ui test'
 
@@ -134,6 +144,18 @@ lacks rooms 'bash tests/term_check_test.sh'
 lacks rooms "$ui_install"
 lacks rooms "$ui_test"
 
+# The radio tests start the relay program, so it is built before them, and not for any other tests.
+before rooms "$relay_build" 'cargo test --locked -p radio -p radio-rooms'
+reset
+printf '// touched\n' >> "$repo/crates/radio/src/main.rs"
+list --tier touched --list || fail "radio: exit $?"
+before radio "$relay_build" 'cargo test --locked -p radio'
+reset
+printf '// touched\n' >> "$repo/crates/radio-relay/src/main.rs"
+list --tier touched --list || fail "relay alone: exit $?"
+has 'relay alone' 'cargo test --locked -p radio-relay'
+lacks 'relay alone' "$relay_build"
+
 # The fuzz targets depend on radio-link, so a radio-link change checks them too.
 reset
 printf '// touched\n' >> "$repo/crates/radio-link/src/lib.rs"
@@ -142,6 +164,7 @@ has link 'cargo clippy --all-targets --locked -p radio -p radio-link -p radio-re
 has link 'cargo test --locked -p radio'
 has link 'cargo clippy --locked -p radio --all-targets -- -D warnings'
 has link "$fuzz_test"
+before link "$relay_build" 'cargo test --locked -p radio -p radio-link -p radio-relay'
 lacks link 'cargo test --locked -p radio-link --test one_builder'
 has link 'cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings'
 
@@ -186,6 +209,7 @@ always release
 has release 'bash tests/release_test.sh'
 lacks release 'cargo test'
 lacks release 'cargo clippy'
+lacks release "$relay_build"
 reset
 printf '# x\n' >> "$repo/tests/ci_local_test.sh"
 printf '# x\n' >> "$repo/scripts/ci-local.sh"
@@ -289,6 +313,7 @@ reset
 list --list || fail "full: exit $?"
 always full
 has full 'cargo test --locked'
+before full "$relay_build" 'cargo test --locked'
 has full 'cargo test --locked -p radio-client -p radio-rooms'
 has full 'cargo test --locked -p radio'
 has full 'cargo clippy --locked -p radio --all-targets -- -D warnings'
