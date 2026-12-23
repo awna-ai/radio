@@ -130,7 +130,7 @@ or drops it with `outbox_decline`.
   Otherwise it answers `removed: false` and nothing leaves, since the key is the member's own text.
 - **Queued, then held.** When the person marks a network `external`, the posts and status lines that
   members with no `register` binding to that network, or with one to another, have queued for its cached
-  rooms are held there and then, oldest first. They stay held when the mark then fails. Each leaves its room's `outbox` and shows in `outbox_list` with its `post_id` as `id`, its
+  rooms are held there and then, oldest first. When the mark then fails, they stay held, and what was given up or dropped stays so. Each leaves its room's `outbox` and shows in `outbox_list` with its `post_id` as `id`, its
   `held_at` the time of the mark and its `leak_check` `not_run`. Past the network's 100 held writes
   the rest become `unreachable: true` and are never sent. A queued clear stays queued only while the
   room shows a live line under its key; any other is dropped. A write already on its way at that

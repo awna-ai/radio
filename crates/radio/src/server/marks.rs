@@ -328,7 +328,7 @@ impl Stopped {
     /// This computer's stores under Radio's own lock, serving nothing and starting no link.
     pub(super) fn open(&self) -> Result<Server, String> {
         let lock = serve_lock(&self.socket)?;
-        // Asking must not upgrade a store: the Radio that keeps it would then refuse to start.
+        // Asking must not upgrade these two stores: the Radio that keeps them would then refuse to start.
         if radio_rooms::store_is_older(&self.rooms_db)?
             || (self.fleet_db.exists() && radio_link::fleet_db::store_is_older(&self.fleet_db)?)
         {
