@@ -110,10 +110,12 @@ Also 2026-12-22: iroh-gossip moved from 0.101 to 0.102. In 0.101 a computer whos
 was not dialed again while Radio ran, unless it connected in first, so an accept, a re-join or a
 refill could name it and dial nobody; two computers that each failed to reach the other stayed apart
 until one restarted. 0.102 forgets the failed dial, so the next of those dials it. It also dials some
-computers itself, on top of the five Radio gives: a computer it was given is tried once more after 10
-seconds, and while it knows no other computer in the topic it tries the last eight it was given and one
-recent neighbour after 5, 10, 20 and 40 seconds and then each minute. Every one of these dials passes
-the gate. The messages between computers are the same, and a computer on 0.101 still links.
+computers itself, on top of the five Radio gives. A computer it was given that has not answered is
+tried once more after 10 seconds. While it knows no other computer in the topic, it tries the last
+eight it was given and one recent neighbour after 5, 10, 20 and 40 seconds and then each minute. It
+also tries computers other members told it of, as 0.101 did, and now again on a timer while it has no
+neighbour, or only one or two. Every one of these dials passes the gate. The messages between
+computers are the same, and a computer on 0.101 still links.
 
 ## 2026-11-20: D28. A deliberation's round can be stepped with the seats that posted
 
