@@ -469,6 +469,13 @@ fn quick_publishes_share_one_announcer() {
     assert_eq!(b.node.published(), 2);
 }
 
+/// `outer` waits at `gate`, which must never let it in. Gossip still dials `gate` from `outer` now and
+/// then, and `outer` counts that connection until the refusal reaches it, so only one that lasts fails.
+fn apart(gate: &Computer, outer: &Computer) {
+    assert!(!gate.node.link().connected_to(&outer.node.id()));
+    wait(|| !outer.node.link().connected_to(&gate.node.id()));
+}
+
 fn gossip_trio() -> (Computer, Computer, Computer) {
     let (a, b) = joined();
     let c = Computer::new("cedar");
@@ -507,8 +514,7 @@ fn gossip_trio() -> (Computer, Computer, Computer) {
         a.node.link().topic_neighbors().contains(&b.node.id())
             && c.node.link().topic_neighbors().contains(&b.node.id())
     });
-    assert!(!a.node.link().connected_to(&c.node.id()));
-    assert!(!c.node.link().connected_to(&a.node.id()));
+    apart(&a, &c);
     (a, b, c)
 }
 
@@ -529,8 +535,7 @@ fn a_removal_crosses_the_fleet_topic_without_a_stored_outer_address() {
     wait(|| b.state(&d).is_some() && c.state(&d).is_some());
     a.node.remove(&d.node.id().to_string(), now()).unwrap();
     wait(|| c.state(&d) == Some(State::Removed));
-    assert!(!a.node.link().connected_to(&c.node.id()));
-    assert!(!c.node.link().connected_to(&a.node.id()));
+    apart(&a, &c);
 }
 
 #[test]
@@ -576,8 +581,7 @@ fn an_announcement_crosses_the_topic_and_is_fetched_only_on_demand() {
     wait(|| b.db.lock().unwrap().computer_record(&a.node.id()).unwrap() == Some(record.clone()));
     c.node.fetch_records();
     wait(|| c.db.lock().unwrap().computer_record(&a.node.id()).unwrap() == Some(record.clone()));
-    assert!(!a.node.link().connected_to(&c.node.id()));
-    assert!(!c.node.link().connected_to(&a.node.id()));
+    apart(&a, &c);
 }
 
 #[test]
