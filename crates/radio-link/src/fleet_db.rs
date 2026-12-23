@@ -4211,6 +4211,11 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     difference == 0
 }
 
+/// Whether opening the existing store at `path` would migrate it, read without migrating it.
+pub fn store_is_older(path: &Path) -> Result<bool, &'static str> {
+    Ok(stored_version(path)? < SCHEMA_VERSION)
+}
+
 /// Reads the schema version of an existing store at `path`, without creating or migrating it.
 pub fn stored_version(path: &Path) -> Result<i64, &'static str> {
     let folder = path

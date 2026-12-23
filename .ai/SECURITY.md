@@ -736,7 +736,8 @@ when applying it.
   change with `radio` while Radio is stopped. That command asks on standard error and takes only
   `yes`, typed or piped. It takes Radio's own serve lock to read the mark and again to write it, and changes nothing
   while another Radio holds it, or when the mark, the members or the question changed between the two,
-  unless the question only lost a line.
+  unless the question only lost a line. It never upgrades a store: while `rooms.db` or `fleet.db` is an
+  older Radio's it refuses before it asks (`the_command_line_asks_nothing_over_stores_an_older_radio_keeps`).
   A working-together choice signed that way is sent to the other members once, as the network's link
   starts. Proven by the tests in `server/marks_tests.rs`,
   `a_mark_changes_at_the_command_line_only_while_radio_is_stopped` and

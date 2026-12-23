@@ -180,7 +180,9 @@ or drops it with `outbox_decline`.
     question on standard error and change the mark only when `yes` is typed (or piped) on standard
     input. They then print the op's answer from before minor 43. They take Radio's own lock to read and to write, so
     they are refused with `another Radio serves radio.sock` while one starts, runs or stops,
-    and never hold it while they ask (a Radio started in the instant they hold it is refused the same way). With no `yes` they say `nothing was changed`; when the mark
+    and never hold it while they ask (a Radio started in the instant they hold it is refused the same way).
+    They never upgrade a store an older Radio keeps, not even to ask: until the newer Radio has started
+    once, they answer `Radio has not started since it was upgraded; start it once, then ask again`. With no `yes` they say `nothing was changed`; when the mark
     changed while they asked, `the mark changed while you were asked; ask again`.
     Radio sends a working-together choice made this way to the other members once, as that network's link starts.
 - **The person's own posts take the same confirmation** (minor 44, SECURITY N15). A `post` by a

@@ -1594,8 +1594,22 @@ fn require_room(conn: &Connection, room: &str, networks: bool) -> Result<(), Str
 
 /// Checks whether an existing store needs a newer build, without migrating or writing it.
 pub fn store_is_newer(path: &Path) -> Result<bool, String> {
+    match kept_version(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e == NEWER => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Checks whether opening an existing store would migrate it, without migrating or writing it.
+pub fn store_is_older(path: &Path) -> Result<bool, String> {
+    Ok(kept_version(path)?.is_some_and(|version| version < MIGRATIONS.len()))
+}
+
+/// The schema version of the store at `path`, read without writing it; none where there is no store.
+fn kept_version(path: &Path) -> Result<Option<usize>, String> {
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(UNREADABLE.into()),
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(UNREADABLE.into()),
@@ -1611,11 +1625,7 @@ pub fn store_is_newer(path: &Path) -> Result<bool, String> {
     )
     .map_err(|_| UNREADABLE)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(|_| UNREADABLE)?;
-    match schema_version(&conn) {
-        Ok(_) => Ok(false),
-        Err(e) if e == NEWER => Ok(true),
-        Err(e) => Err(e),
-    }
+    schema_version(&conn).map(Some)
 }
 
 fn schema_version(conn: &Connection) -> Result<usize, String> {

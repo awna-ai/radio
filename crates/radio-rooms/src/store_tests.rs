@@ -2722,6 +2722,27 @@ fn checking_store_versions_never_changes_the_file() {
 }
 
 #[test]
+fn an_older_store_is_told_from_a_current_one_without_changing_it() {
+    let fixture = Store::new("version-older");
+    assert_eq!(store_is_older(&fixture.path()), Ok(false));
+    assert!(!fixture.path().exists());
+    drop(fixture.open());
+    assert_eq!(store_is_older(&fixture.path()), Ok(false));
+    for (step, answer) in [("- 1", Ok(true)), ("+ 2", Err(NEWER.to_owned()))] {
+        let conn = Connection::open(fixture.path()).unwrap();
+        conn.execute(
+            &format!("UPDATE schema_version SET version = version {step}"),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let before = fs::read(fixture.path()).unwrap();
+        assert_eq!(store_is_older(&fixture.path()), answer);
+        assert_eq!(fs::read(fixture.path()).unwrap(), before);
+    }
+}
+
+#[test]
 fn registered_tracks_apps_even_without_members() {
     let fixture = Store::new("registered");
     let mut store = fixture.open();

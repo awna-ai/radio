@@ -714,3 +714,44 @@ fn marking_a_network_external_holds_what_an_unbound_member_had_queued_for_it() {
         assert_eq!(held[1].key.as_deref(), Some("mood"));
     }
 }
+
+#[test]
+fn the_command_line_asks_nothing_over_stores_an_older_radio_keeps() {
+    let (fixture, server, network, _) = marks_fixture(Answer::Confirmed);
+    let stopped = stopped(&fixture, server);
+    let [_, _, (scope, _), _] = mark_requests(&network);
+    let rooms = |version: &str| {
+        let conn = rusqlite::Connection::open(&stopped.rooms_db).unwrap();
+        conn.execute(
+            &format!("UPDATE schema_version SET version = version {version}"),
+            [],
+        )
+        .unwrap();
+    };
+    let index = |version: i64| {
+        let conn = rusqlite::Connection::open(&stopped.fleet_db).unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+    };
+    let current = radio_link::fleet_db::stored_version(&stopped.fleet_db).unwrap();
+    let refused = || {
+        assert_eq!(
+            stopped.change_mark(typed(scope.clone()), |_| panic!("nothing is asked")),
+            Err(
+                "Radio has not started since it was upgraded; start it once, then ask again"
+                    .to_owned()
+            )
+        );
+    };
+    rooms("- 1");
+    refused();
+    assert_eq!(radio_rooms::store_is_older(&stopped.rooms_db), Ok(true));
+    rooms("+ 1");
+    index(current - 1);
+    refused();
+    assert_eq!(
+        radio_link::fleet_db::stored_version(&stopped.fleet_db),
+        Ok(current - 1)
+    );
+    index(current);
+    assert!(stopped.change_mark(typed(scope), |_| true).unwrap().ok);
+}

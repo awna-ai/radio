@@ -9,6 +9,9 @@ const SHARED_MARKS: &str = "a shared computer's marks change only at its own com
 const MARK_ASKED: &str = "that change already waits for confirmation";
 const MARK_MOVED: &str = "the mark changed while you were asked; ask again";
 const NOT_CHANGED: &str = "nothing was changed";
+/// Refused at the command line: only a Radio that starts upgrades the stores an older one keeps.
+const OLDER_STORES: &str =
+    "Radio has not started since it was upgraded; start it once, then ask again";
 /// The most members an alert names; it counts the rest.
 const NAMED_MAX: usize = 20;
 
@@ -324,6 +327,12 @@ impl Stopped {
     /// This computer's stores under Radio's own lock, serving nothing and starting no link.
     pub(super) fn open(&self) -> Result<Server, String> {
         let lock = serve_lock(&self.socket)?;
+        // Asking must not upgrade a store: the Radio that keeps it would then refuse to start.
+        if radio_rooms::store_is_older(&self.rooms_db)?
+            || (self.fleet_db.exists() && radio_link::fleet_db::store_is_older(&self.fleet_db)?)
+        {
+            return Err(OLDER_STORES.into());
+        }
         let store = RoomStore::open(&self.rooms_db)?;
         Ok(
             Server::new(None, lock, store, &self.rooms_db, String::new())
