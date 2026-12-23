@@ -246,7 +246,7 @@ fn standing(
         return Err(ROOM_HELD.into());
     }
     let mut known = if people.is_some() && !foreign {
-        participants(conn, &push.room)?
+        places(conn, &push.room)?
     } else {
         Vec::new()
     };

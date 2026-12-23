@@ -443,10 +443,11 @@ fn a_store_from_before_line_keys_keeps_its_lines_as_its_own() {
     store
         .conn
         .execute_batch(&format!(
-            "DROP INDEX messages_counted;
+            "ALTER TABLE room_participants DROP COLUMN removed;
+             DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);

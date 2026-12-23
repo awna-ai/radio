@@ -567,7 +567,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":44},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":45},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -14816,6 +14816,105 @@ fn room_invite_refuses_in_order() {
     }
 }
 
+fn room_remove(
+    server: &mut Server,
+    room: &str,
+    computer: &str,
+    networks: bool,
+) -> Result<Vec<String>, String> {
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"room_remove","room":room,"computer":computer,"networks":networks
+        }))
+        .map(|answer| {
+            answer
+                .participants
+                .expect("room_remove answers its participants")
+        })
+}
+
+#[test]
+fn room_remove_takes_a_participant_out_and_an_invitation_lets_it_back() {
+    let (_fixture, mut server, network, opener, cedar) = invite_fixture();
+    let cedar = cedar.public().to_string();
+    room_invite(&mut server, "garden", &cedar, true).unwrap();
+    assert_eq!(
+        room_remove(&mut server, "garden", &cedar, true),
+        Ok(vec![opener.clone()])
+    );
+    assert_eq!(
+        room_remove(&mut server, "garden", &cedar, true),
+        Ok(vec![opener.clone()]),
+        "a repeat changes nothing"
+    );
+    assert!(
+        server.store.since("garden", 0, 500).unwrap().is_empty(),
+        "a removal posts no room message"
+    );
+    let both = vec![opener.clone(), cedar.clone()];
+    assert_eq!(
+        room_invite(&mut server, "garden", &cedar, true),
+        Ok(both),
+        "the person may ask it back"
+    );
+    // A computer that is out of the network can still be taken out of the room.
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_computer_remove","network":network,"computer":"cedar"
+        }))
+        .unwrap();
+    assert_eq!(
+        room_invite(&mut server, "garden", &cedar, true),
+        Err(NOT_NETWORK_MEMBER.into())
+    );
+    assert_eq!(
+        room_remove(&mut server, "garden", &cedar, true),
+        Ok(vec![opener])
+    );
+}
+
+#[test]
+fn room_remove_refuses_in_order() {
+    let (_fixture, mut server, _network, opener, cedar) = invite_fixture();
+    let cedar = cedar.public().to_string();
+    let personal = room_post_network(&mut server);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
+        .unwrap();
+    server
+        .dispatch(room_network_open("create_room", "hearth", &personal))
+        .unwrap();
+    for (room, computer, networks, error) in [
+        ("garden", cedar.as_str(), false, "no such room"),
+        ("missing", cedar.as_str(), true, "no such room"),
+        ("porch", "not a key", true, NO_PARTICIPANTS),
+        ("hearth", "not a key", true, NO_PARTICIPANTS),
+        ("garden", "not a key", true, NOT_COMPUTER_ID),
+        ("garden", opener.as_str(), true, radio_rooms::HOME_STAYS),
+        ("garden", cedar.as_str(), true, radio_rooms::NOT_PARTICIPANT),
+    ] {
+        assert_eq!(
+            room_remove(&mut server, room, computer, networks),
+            Err(error.into()),
+            "{room} {computer}"
+        );
+    }
+    assert_eq!(
+        room_remove(&mut server, "garden", &cedar.to_uppercase(), true),
+        Err(NOT_COMPUTER_ID.into())
+    );
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    assert_eq!(
+        room_remove(&mut server, "missing", "not a key", true),
+        Err(SHARED_NO_ROOMS.into()),
+        "a shared computer refuses before any other check"
+    );
+}
+
 #[test]
 fn nobody_joins_a_room_between_an_ask_and_its_approval() {
     let (_fixture, server, network, opener, cedar) = invite_fixture();
@@ -14951,6 +15050,20 @@ fn a_network_room_takes_posts_from_its_participants_only() {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].author_host, "cedar");
     assert_eq!(messages[0].body, post.body);
+
+    while woken.try_recv().is_ok() {}
+    room_remove(&mut server, "garden", &cedar_id, true).unwrap();
+    assert_eq!(
+        home.post(&incoming),
+        Err(NO_ROOM),
+        "a removed computer is answered as if the room did not exist, its retries too"
+    );
+    assert!(woken.try_recv().is_err());
+    assert_eq!(
+        server.store.since("garden", 0, 500).unwrap().len(),
+        1,
+        "what it said before stays"
+    );
 }
 
 #[test]
@@ -15044,6 +15157,13 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
     assert_eq!(
         server.store.status("garden", now().unwrap()).unwrap().len(),
         1
+    );
+    room_remove(&mut server, "garden", &cedar.public().to_string(), true).unwrap();
+    let late = changed(|edit| edit.id = "ef".repeat(16));
+    assert_eq!(
+        send(&late, cedar.public(), &network),
+        Err(NO_ROOM),
+        "a computer taken out of the room changes nothing in it"
     );
 }
 
@@ -15336,6 +15456,22 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
         fixture.member.store.room("unshared").unwrap().is_none(),
         "a room nobody was invited to never leaves its home"
     );
+
+    // Taken out of the room, it gets nothing more of it, though the link still brings it others.
+    room_remove(&mut fixture.founder, "garden", &member_id, true).unwrap();
+    say(&mut fixture.founder, "garden", "after the removal");
+    room_invite(&mut fixture.founder, "unshared", &member_id, true).unwrap();
+    fixture.wait_for(|| fixture.member.store.is_cached("unshared") == Ok(true));
+    assert_eq!(
+        fixture.member.store.since("garden", 0, 10).unwrap().len(),
+        3,
+        "it keeps what it had and is sent nothing new"
+    );
+    post.id = "8".repeat(32);
+    assert_eq!(pusher.post(home, &post), Err(radio_link::wire::NO_ROOM));
+
+    room_invite(&mut fixture.founder, "garden", &member_id, true).unwrap();
+    cached(&fixture, 4);
 }
 
 /// Says `op` with `rest` at `server`, into a room it holds a copy of, and answers the write's id.

@@ -68,7 +68,8 @@ impl Incoming<'_> {
 }
 
 /// Every participant of the rooms homed at `?2` on network `?1`, with what each already holds. `start` is
-/// the first message young enough to cache, where a participant that holds none begins.
+/// the first message young enough to cache, where a participant that holds none begins. A removed
+/// participant is owed nothing, but its place still counts, so its messages keep their author.
 const HOLDINGS: &str = "
     WITH shared AS MATERIALIZED (
         SELECT r.id, r.home, r.title, r.created, r.network,
@@ -81,7 +82,7 @@ const HOLDINGS: &str = "
     ), holdings AS (
         SELECT shared.*, p.key AS member,
             COALESCE(s.through, 0) AS through, COALESCE(s.participants, 0) AS held
-        FROM shared JOIN room_participants p ON p.room = shared.id
+        FROM shared JOIN room_participants p ON p.room = shared.id AND p.removed = 0
             LEFT JOIN room_pushes s ON s.member = p.key AND s.room = shared.id
     ), owed AS (
         SELECT * FROM holdings
@@ -154,7 +155,7 @@ impl RoomStore {
         let Some((room, people, through, held, start)) = row else {
             return Ok(None);
         };
-        let everyone = participants(&self.conn, &room.id)?;
+        let everyone = places(&self.conn, &room.id)?;
         let own = everyone.first().ok_or(UNREADABLE)?;
         let keys: Vec<String> = everyone
             .iter()

@@ -53,6 +53,7 @@ const UNBOUND: &str = "radio.sock could not be set up";
 pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
 pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
 pub const NO_INVITATIONS: &str = "the room takes no invitations";
+pub const NO_PARTICIPANTS: &str = "the room has no participants";
 pub const NOT_COMPUTER_ID: &str = "not a computer id";
 pub const NOT_NETWORK_MEMBER: &str = "that computer is not a member of the network";
 pub const SHARED_ROOMS_ONLY: &str = "a shared computer's personal networks carry rooms only";
@@ -840,6 +841,7 @@ impl Server {
                 Request::CreateRoom { .. }
                     | Request::DeliberationConvene { .. }
                     | Request::RoomInvite { .. }
+                    | Request::RoomRemove { .. }
             );
         if let Some((room, true)) = existing_room_write
             && !matches!(
@@ -1710,6 +1712,13 @@ impl Server {
                 networks,
             } => {
                 response.participants = Some(self.room_invite(&room, &computer, networks)?);
+            }
+            Request::RoomRemove {
+                room,
+                computer,
+                networks,
+            } => {
+                response.participants = Some(self.room_remove(&room, &computer, networks)?);
             }
             Request::OutboxList { network } => {
                 if let Some(network) = &network {
@@ -3016,24 +3025,8 @@ impl Server {
         computer: &str,
         networks: bool,
     ) -> Result<Vec<String>, String> {
-        if self.shared_computer()? {
-            return Err(SHARED_NO_ROOMS.into());
-        }
-        self.require_writable_room(room, networks)?;
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
-        if network == "local"
-            || self
-                .fleet_db()?
-                .personal_network()?
-                .is_some_and(|row| row.id == network)
-        {
-            return Err(NO_INVITATIONS.into());
-        }
-        let key = radio_rooms::is_network_id(computer)
-            .then(|| computer.parse::<radio_link::EndpointId>().ok())
-            .flatten()
-            .filter(|key| key.to_string() == computer)
-            .ok_or(NOT_COMPUTER_ID)?;
+        let network = self.network_with_participants(room, networks, NO_INVITATIONS)?;
+        let key = computer_id(computer)?;
         let (db, own) = self.network_store_and_key(&network)?;
         let opener = own.public().to_string();
         // This computer's own key has no accepted row in its own network store.
@@ -3050,6 +3043,45 @@ impl Server {
         }
         self.store
             .add_participant(room, &network, &self.host, &opener, computer)
+    }
+
+    /// Takes a computer out of a room homed here and answers who is left, the room's opener
+    /// first. It need not be in the network any more.
+    fn room_remove(
+        &mut self,
+        room: &str,
+        computer: &str,
+        networks: bool,
+    ) -> Result<Vec<String>, String> {
+        let network = self.network_with_participants(room, networks, NO_PARTICIPANTS)?;
+        computer_id(computer)?;
+        let opener = self.network_store_and_key(&network)?.1.public().to_string();
+        self.store
+            .remove_participant(room, &network, &self.host, &opener, computer)
+    }
+
+    /// The network of a room homed here that has participants; a personal or local room, which
+    /// has none, is refused as `without`.
+    fn network_with_participants(
+        &mut self,
+        room: &str,
+        networks: bool,
+        without: &'static str,
+    ) -> Result<String, String> {
+        if self.shared_computer()? {
+            return Err(SHARED_NO_ROOMS.into());
+        }
+        self.require_writable_room(room, networks)?;
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        if network == "local"
+            || self
+                .fleet_db()?
+                .personal_network()?
+                .is_some_and(|row| row.id == network)
+        {
+            return Err(without.into());
+        }
+        Ok(network)
     }
 
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
@@ -4098,6 +4130,15 @@ fn collapse_blank_runs(text: &str) -> String {
 fn author(member: Member) -> Author {
     Author::member(member.kind, member.name)
 }
+/// A computer's id exactly as Radio writes it, as the key it stands for.
+fn computer_id(id: &str) -> Result<radio_link::EndpointId, String> {
+    radio_rooms::is_network_id(id)
+        .then(|| id.parse::<radio_link::EndpointId>().ok())
+        .flatten()
+        .filter(|key| key.to_string() == id)
+        .ok_or_else(|| NOT_COMPUTER_ID.to_owned())
+}
+
 /// A fresh retry or held id: 32 lowercase hex characters.
 fn random_id() -> Result<String, String> {
     let mut random = [0; 16];

@@ -402,6 +402,11 @@ id in the room's network as `network_computer_list` shows it; it must already be
 no write into the room may be waiting for the person's approval. The answer lists every participant, first to last. A post from any other computer answers as if the room
 did not exist.
 
+To take a computer out of a room you keep, send `room_remove` with the same fields; the answer lists who is
+left. Your computer sends it nothing more of the room and takes nothing from it. What it already has stays
+on that computer, and what it wrote stays in the room. `room_invite` lets it back in, with what was
+written in between.
+
 Each participant's Radio keeps its own copy of the room, sent by the room's home over that network's
 link, starting with its messages of the last thirty days: read it with `networks: true`. No other computer is sent anything of the room. An author at
 another computer is never `human`; the person there has the kind `person`. A post or a status edit into such a copy waits in the outbox,

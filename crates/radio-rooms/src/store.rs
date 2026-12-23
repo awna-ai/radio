@@ -265,6 +265,11 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX messages_counted
         ON messages (author_key, MAX(sent_at, COALESCE(delivered_at, sent_at)));
 ",
+    // A participant the home removed keeps its position, so its earlier messages keep their author.
+    "
+    ALTER TABLE room_participants ADD COLUMN removed INTEGER NOT NULL DEFAULT 0
+        CHECK (removed IN (0, 1));
+",
 ];
 
 /// The most participants one room keeps.
@@ -273,6 +278,10 @@ pub const PARTICIPANTS_MAX: i64 = 1_000;
 pub const ROOM_AWAITS_APPROVAL: &str = "the room has writes waiting for approval";
 /// The refusal for an invitation past [`PARTICIPANTS_MAX`].
 pub const TOO_MANY_PARTICIPANTS: &str = "the room has too many participants";
+/// The refusal for removing the computer a room is homed on.
+pub const HOME_STAYS: &str = "a room's own computer can't be removed from it";
+/// The refusal for removing a computer that was never in the room.
+pub const NOT_PARTICIPANT: &str = "that computer is not in the room";
 
 /// The reserved kind for the person at the computer.
 pub const HUMAN: &str = "human";
@@ -670,8 +679,9 @@ impl RoomStore {
     }
 
     /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
-    /// participant when it has none. Answers every participant, first to last. While a write into the
-    /// room waits for the person's approval, nobody joins who would then receive it.
+    /// participant when it has none. One removed before comes back in its old place. Answers every
+    /// participant, first to last. While a write into the room waits for the person's approval, nobody
+    /// joins who would then receive it.
     pub fn add_participant(
         &mut self,
         room: &str,
@@ -685,12 +695,12 @@ impl RoomStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
         require_member_room(&tx, room, network, home)?;
-        let mut participants = participants(&tx, room)?;
-        if participants.is_empty() {
+        let mut places = places(&tx, room)?;
+        if places.is_empty() {
             insert_participant(&tx, room, opener, 0)?;
-            participants.push(opener.to_owned());
+            places.push(opener.to_owned());
         }
-        if !participants.iter().any(|stored| stored == key) {
+        if !participants(&tx, room)?.iter().any(|stored| stored == key) {
             let waiting: bool = tx
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM held WHERE room = ?1)")
                 .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
@@ -698,21 +708,45 @@ impl RoomStore {
             if waiting {
                 return Err(ROOM_AWAITS_APPROVAL.into());
             }
-            let count = i64::try_from(participants.len()).map_err(|_| UNREADABLE)?;
-            if count >= PARTICIPANTS_MAX {
-                return Err(TOO_MANY_PARTICIPANTS.into());
+            if places.iter().any(|stored| stored == key) {
+                mark_removed(&tx, room, key, false)?;
+            } else {
+                let next = i64::try_from(places.len()).map_err(|_| UNREADABLE)?;
+                if next >= PARTICIPANTS_MAX {
+                    return Err(TOO_MANY_PARTICIPANTS.into());
+                }
+                insert_participant(&tx, room, key, next)?;
             }
-            let next: i64 = tx
-                .prepare_cached(
-                    "SELECT COALESCE(MAX(position), -1) + 1 FROM room_participants WHERE room = ?1",
-                )
-                .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
-                .map_err(|_| UNREADABLE)?;
-            insert_participant(&tx, room, key, next)?;
-            participants.push(key.to_owned());
         }
+        let participants = participants(&tx, room)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(participants)
+    }
+
+    /// Takes `key` out of a room homed here, on `network`, and answers who is left, first to last. It is
+    /// sent nothing more and may write nothing; its earlier messages stay. One removed already stays so.
+    pub fn remove_participant(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        opener: &str,
+        key: &str,
+    ) -> Result<Vec<String>, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        require_member_room(&tx, room, network, home)?;
+        if key == opener {
+            return Err(HOME_STAYS.into());
+        }
+        if !mark_removed(&tx, room, key, true)? {
+            return Err(NOT_PARTICIPANT.into());
+        }
+        let left = participants(&tx, room)?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(left)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1482,12 +1516,38 @@ fn numbered_post(
 
 /// The room's participants, first to last.
 fn participants(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
-    conn.prepare_cached("SELECT key FROM room_participants WHERE room = ?1 ORDER BY position")
+    keys(
+        conn,
+        room,
+        "SELECT key FROM room_participants WHERE room = ?1 AND removed = 0 ORDER BY position",
+    )
+}
+
+/// Everyone with a place in the room, first to last: its participants, and those it had, who may
+/// have written what it still holds.
+fn places(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
+    keys(
+        conn,
+        room,
+        "SELECT key FROM room_participants WHERE room = ?1 ORDER BY position",
+    )
+}
+
+fn keys(conn: &Connection, room: &str, query: &str) -> Result<Vec<String>, String> {
+    conn.prepare_cached(query)
         .and_then(|mut stmt| {
             stmt.query_map([room], |row| row.get(0))?
                 .collect::<Result<Vec<String>, _>>()
         })
         .map_err(|_| UNREADABLE.into())
+}
+
+/// Marks whether a key with a place in the room is out of it, answering false for one with none.
+fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Result<bool, String> {
+    conn.prepare_cached("UPDATE room_participants SET removed = ?3 WHERE room = ?1 AND key = ?2")
+        .and_then(|mut stmt| stmt.execute(params![room, key, removed]))
+        .map(|changed| changed == 1)
+        .map_err(|_| UNWRITABLE.into())
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the
@@ -1504,7 +1564,8 @@ fn require_participant(
     let admitted: bool = conn
         .prepare_cached(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
-                THEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1 AND key = ?2)
+                THEN EXISTS(SELECT 1 FROM room_participants
+                    WHERE room = ?1 AND key = ?2 AND removed = 0)
                 ELSE ?2 = ?3 END",
         )
         .and_then(|mut stmt| stmt.query_row(params![room, sender, opener], |row| row.get(0)))

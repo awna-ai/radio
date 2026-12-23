@@ -488,12 +488,13 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
     store
         .conn
         .execute_batch(&format!(
-            "DROP INDEX messages_counted;
+            "ALTER TABLE room_participants DROP COLUMN removed;
+             DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 3
+            MIGRATIONS.len() - 4
         ))
         .unwrap();
     drop(store);
@@ -593,4 +594,249 @@ fn messages_come_only_to_a_participant() {
         Err(MESSAGE_INVALID.into())
     );
     assert_eq!(cache.room("garden"), Ok(None));
+}
+
+fn remove(store: &mut RoomStore, member: &str) -> Result<Vec<String>, String> {
+    store.remove_participant("garden", &network(), "maple", &home_key(), member)
+}
+fn try_post(store: &mut RoomStore, sender: &str, id: char) -> Result<u64, String> {
+    store.post_from_participant(
+        "garden",
+        &network(),
+        "maple",
+        sender,
+        &id.to_string().repeat(32),
+        "birch",
+        &Author::member("helper", "juniper"),
+        "from afar",
+        NOW,
+        NOW,
+        &home_key(),
+    )
+}
+fn try_line(store: &mut RoomStore, sender: &str, id: char) -> Result<Option<u64>, String> {
+    store.status_from_participant(
+        "garden",
+        &network(),
+        "maple",
+        sender,
+        &id.to_string().repeat(32),
+        "birch",
+        &Author::member("helper", "juniper"),
+        StatusEdit::Set {
+            key: "work".into(),
+            line: "Digging".into(),
+            expires_at: None,
+        },
+        NOW,
+        &home_key(),
+    )
+}
+
+#[test]
+fn a_removed_participant_is_sent_nothing_more_and_may_write_nothing() {
+    let fixture = Store::new("participants-removed");
+    let mut store = home(&fixture);
+    invite(&mut store, &key('c'));
+    say(&mut store, "to all three", NOW);
+    assert_eq!(post_from(&mut store, &key('b'), '1', NOW), 2);
+    assert_eq!(owed(&store), [key('b'), key('c')]);
+
+    assert_eq!(
+        remove(&mut store, &key('b')),
+        Ok(vec![home_key(), key('c')])
+    );
+    assert_eq!(store.is_participant("garden", &key('b')), Ok(false));
+    assert_eq!(owed(&store), [key('c')], "even what it was owed before");
+    assert_eq!(batch(&store, &key('b')), None);
+    let gone = Err("no such room".to_owned());
+    assert_eq!(try_post(&mut store, &key('b'), '2'), gone);
+    assert_eq!(
+        try_post(&mut store, &key('b'), '1'),
+        gone,
+        "nor is a retry of a write already taken answered"
+    );
+    assert_eq!(
+        try_line(&mut store, &key('b'), '3'),
+        Err("no such room".into())
+    );
+    assert_eq!(try_post(&mut store, &key('c'), '4'), Ok(3));
+}
+
+#[test]
+fn a_removed_participants_messages_stay_and_reach_the_others() {
+    let homes = Store::new("participants-removed-home");
+    let caches = Store::new("participants-removed-cache");
+    let mut store = home(&homes);
+    invite(&mut store, &key('c'));
+    post_from(&mut store, &key('b'), '1', NOW);
+    remove(&mut store, &key('b')).unwrap();
+    invite(&mut store, &key('d'));
+    say(&mut store, "after it left", NOW);
+    let mut cache = caches.open();
+    let push = batch(&store, &key('c')).unwrap();
+    assert_eq!(
+        push.keys,
+        [home_key(), key('b'), key('c'), key('d')],
+        "its place in the list stays, so its messages keep their author"
+    );
+    assert_eq!(
+        cache.cache_participant_push(
+            &network(),
+            &key('c'),
+            "maple",
+            &home_key(),
+            &push,
+            names,
+            NOW
+        ),
+        Ok(held(2, 4))
+    );
+    let authors: Vec<_> = cache
+        .tail("garden", 10)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.author_host)
+        .collect();
+    assert_eq!(authors, ["birch", "maple"]);
+}
+
+#[test]
+fn an_invitation_lets_a_removed_participant_back_in_where_it_was() {
+    let homes = Store::new("participants-back-home");
+    let caches = Store::new("participants-back-cache");
+    let mut store = home(&homes);
+    let mut cache = caches.open();
+    say(&mut store, "before", NOW);
+    deliver(&mut store, &mut cache, &key('b'));
+    remove(&mut store, &key('b')).unwrap();
+    say(&mut store, "meanwhile", NOW);
+    assert_eq!(deliver(&mut store, &mut cache, &key('b')), 0);
+    invite(&mut store, &key('b'));
+    assert_eq!(
+        store.add_participant("garden", &network(), "maple", &home_key(), &key('b')),
+        Ok(vec![home_key(), key('b')]),
+        "once, in its old place"
+    );
+    assert_eq!(deliver(&mut store, &mut cache, &key('b')), 1);
+    let bodies: Vec<_> = cache
+        .tail("garden", 10)
+        .unwrap()
+        .into_iter()
+        .map(|message| message.body)
+        .collect();
+    assert_eq!(bodies, ["before", "meanwhile"]);
+    assert_eq!(try_post(&mut store, &key('b'), '1'), Ok(3));
+}
+
+#[test]
+fn a_removed_participant_waits_like_anyone_while_a_write_awaits_approval() {
+    let fixture = Store::new("participants-back-held");
+    let mut store = home(&fixture);
+    store
+        .conn
+        .execute(
+            "INSERT INTO held (id, room, author_host, author_kind, author, body, kind, leak_check, held_at)
+             VALUES (?1, 'garden', 'maple', 'helper', 'wren', 'not yet', 'post', 'not_run', 1.0)",
+            ["1".repeat(32)],
+        )
+        .unwrap();
+    assert_eq!(
+        remove(&mut store, &key('b')),
+        Ok(vec![home_key()]),
+        "a removal need not wait"
+    );
+    assert_eq!(
+        store.add_participant("garden", &network(), "maple", &home_key(), &key('b')),
+        Err(ROOM_AWAITS_APPROVAL.into())
+    );
+    assert_eq!(owed(&store), Vec::<String>::new());
+}
+
+#[test]
+fn only_a_participant_other_than_the_home_is_removed() {
+    let fixture = Store::new("participants-remove-refused");
+    let mut store = home(&fixture);
+    store
+        .create_room("fresh", "maple", "Fresh", NOW, &network())
+        .unwrap();
+    for room in ["garden", "fresh"] {
+        assert_eq!(
+            store.remove_participant(room, &network(), "maple", &home_key(), &home_key()),
+            Err(HOME_STAYS.into()),
+            "{room}"
+        );
+        assert_eq!(
+            store.remove_participant(room, &network(), "maple", &home_key(), &key('c')),
+            Err(NOT_PARTICIPANT.into()),
+            "{room}"
+        );
+    }
+    for (room, network, home) in [
+        ("garden", key('f'), "maple"),
+        ("garden", network(), "oak"),
+        ("absent", network(), "maple"),
+    ] {
+        assert_eq!(
+            store.remove_participant(room, &network, home, &home_key(), &key('b')),
+            Err("no such room".into())
+        );
+    }
+    assert_eq!(store.is_participant("garden", &key('b')), Ok(true));
+    assert_eq!(remove(&mut store, &key('b')), Ok(vec![home_key()]));
+    assert_eq!(
+        remove(&mut store, &key('b')),
+        Ok(vec![home_key()]),
+        "a repeat changes nothing"
+    );
+    store
+        .conn
+        .execute(
+            "INSERT INTO room_cache VALUES ('garden', ?1, 0, 1.0)",
+            [home_key()],
+        )
+        .unwrap();
+    assert_eq!(
+        remove(&mut store, &key('b')),
+        Err(HOMED_ELSEWHERE.into()),
+        "only a room's own home removes anyone"
+    );
+}
+
+#[test]
+fn a_removal_made_while_a_write_waits_for_the_lock_refuses_that_write() {
+    let fixture = Store::new("participants-remove-race");
+    let store = home(&fixture);
+    let mut writer = fixture.open();
+    store.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| try_post(&mut writer, &key('b'), '1'));
+        // Long enough for the write to pass its first look and wait for the lock.
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        store
+            .conn
+            .execute_batch("UPDATE room_participants SET removed = 1 WHERE position = 1; COMMIT")
+            .unwrap();
+        assert_eq!(write.join().unwrap(), Err("no such room".into()));
+    });
+    assert!(store.tail("garden", 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_store_from_before_removals_keeps_every_participant() {
+    let fixture = Store::new("participants-pre-removed");
+    let store = home(&fixture);
+    store
+        .conn
+        .execute_batch(&format!(
+            "ALTER TABLE room_participants DROP COLUMN removed;
+             DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(&store.conn), Ok(MIGRATIONS.len()));
+    assert_eq!(store.is_participant("garden", &key('b')), Ok(true));
+    assert_eq!(remove(&mut store, &key('b')), Ok(vec![home_key()]));
 }
