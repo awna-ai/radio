@@ -176,6 +176,7 @@ impl Gossip {
                     }
                 }
                 OutEvent::DisconnectPeer(_) | OutEvent::PeerData(..) => {}
+                other => unreachable!("the simulation does not model {other:?}"),
             }
         }
     }

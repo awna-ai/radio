@@ -46,6 +46,16 @@ fn transport_versions_and_features_are_pinned() {
             .collect();
         assert_eq!(versions, ["1.3.0"], "{name}");
     }
+    let versions: Vec<_> = packages
+        .iter()
+        .filter(|(name, _, _, _)| *name == "iroh-gossip")
+        .map(|(_, version, _, _)| *version)
+        .collect();
+    assert_eq!(
+        versions,
+        ["0.102.0"],
+        "0.101 never dials a computer again after one failed dial"
+    );
     let sources: Vec<_> = packages
         .iter()
         .filter(|(name, _, _, _)| *name == "noq-proto")

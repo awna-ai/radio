@@ -26,7 +26,7 @@ iroh-relay = { version = "=1.3.0", default-features = false, optional = true, fe
 rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
 bytes = "=1.12.1"
 futures-lite = "=2.6.1"
-iroh-gossip = { version = "=0.101.0", default-features = false, features = ["net"] }
+iroh-gossip = { version = "=0.102.0", default-features = false, features = ["net"] }
 iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
 libc = "=0.2.191"
 
