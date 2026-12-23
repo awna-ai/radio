@@ -405,7 +405,7 @@ did not exist.
 To take a computer out of a room you keep, send `room_remove` with the same fields; the answer lists who is
 left. Your computer sends it nothing more of the room and takes nothing from it. What it already has stays
 on that computer, and what it wrote stays in the room. `room_invite` lets it back in, with what was
-written in between.
+written in between, as far as its Radio's thirty days reach.
 
 Each participant's Radio keeps its own copy of the room, sent by the room's home over that network's
 link, starting with its messages of the last thirty days: read it with `networks: true`. No other computer is sent anything of the room. An author at

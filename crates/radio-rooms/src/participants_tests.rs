@@ -200,6 +200,10 @@ fn people_go_first_in_batches_and_messages_wait_for_the_last_of_them() {
     for i in 0..200 {
         invite(&mut store, &format!("{i:064x}"));
     }
+    // Two who are out again, one in each batch, keep their places.
+    for i in [5, 150] {
+        remove(&mut store, &format!("{i:064x}")).unwrap();
+    }
     say(&mut store, "hello", NOW);
     let first = batch(&store, &key('b')).unwrap();
     assert_eq!(first.keys.len(), PARTICIPANTS_BATCH);
@@ -640,6 +644,7 @@ fn a_removed_participant_is_sent_nothing_more_and_may_write_nothing() {
     invite(&mut store, &key('c'));
     say(&mut store, "to all three", NOW);
     assert_eq!(post_from(&mut store, &key('b'), '1', NOW), 2);
+    try_line(&mut store, &key('b'), '3').unwrap();
     assert_eq!(owed(&store), [key('b'), key('c')]);
 
     assert_eq!(
@@ -656,11 +661,14 @@ fn a_removed_participant_is_sent_nothing_more_and_may_write_nothing() {
         gone,
         "nor is a retry of a write already taken answered"
     );
-    assert_eq!(
-        try_line(&mut store, &key('b'), '3'),
-        Err("no such room".into())
-    );
-    assert_eq!(try_post(&mut store, &key('c'), '4'), Ok(3));
+    for id in ['3', '5'] {
+        assert_eq!(
+            try_line(&mut store, &key('b'), id),
+            Err("no such room".into()),
+            "a retry or a new edit"
+        );
+    }
+    assert_eq!(try_post(&mut store, &key('c'), '4'), Ok(4));
 }
 
 #[test]
@@ -727,6 +735,91 @@ fn an_invitation_lets_a_removed_participant_back_in_where_it_was() {
         .collect();
     assert_eq!(bodies, ["before", "meanwhile"]);
     assert_eq!(try_post(&mut store, &key('b'), '1'), Ok(3));
+}
+
+#[test]
+fn a_participant_let_back_in_keeps_only_the_last_thirty_days() {
+    let later = NOW + 40.0 * DAY;
+    // Its Radio was off all along, so its copy stands where it stopped; or ran, and let the copy go.
+    for ran in [false, true] {
+        let homes = Store::new(&format!("participants-late-home-{ran}"));
+        let caches = Store::new(&format!("participants-late-cache-{ran}"));
+        let mut store = home(&homes);
+        let mut cache = caches.open();
+        say(&mut store, "before", NOW);
+        deliver(&mut store, &mut cache, &key('b'));
+        remove(&mut store, &key('b')).unwrap();
+        say(&mut store, "meanwhile", NOW + 2.0 * DAY);
+        say(&mut store, "lately", NOW + 39.0 * DAY);
+        if ran {
+            assert_eq!(cache.prune_cache(later), Ok(1));
+        }
+        invite(&mut store, &key('b'));
+        let mut sent = Vec::new();
+        while let Some(push) = store
+            .participant_batch(&key('b'), &network(), "maple", later, 32, "")
+            .unwrap()
+        {
+            sent.push(push.batch.messages.len());
+            assert!(sent.len() < 9, "the pushes must end");
+            let positions = cache
+                .cache_participant_push(
+                    &network(),
+                    &key('b'),
+                    "maple",
+                    &home_key(),
+                    &push,
+                    names,
+                    later,
+                )
+                .unwrap();
+            store
+                .participant_pushed(&key('b'), "garden", positions)
+                .unwrap();
+        }
+        // The home goes on from where the copy stood, whatever the age; a copy let go starts again.
+        assert_eq!(sent, if ran { vec![2, 1] } else { vec![2] });
+        let bodies: Vec<_> = cache
+            .tail("garden", 10)
+            .unwrap()
+            .into_iter()
+            .map(|message| message.body)
+            .collect();
+        assert_eq!(bodies, ["lately"], "ran: {ran}");
+    }
+}
+
+#[test]
+fn a_removed_place_still_counts_for_those_who_come_after_it() {
+    let homes = Store::new("participants-places-home");
+    let caches = Store::new("participants-places-cache");
+    let mut store = home(&homes);
+    let mut cache = caches.open();
+    invite(&mut store, &key('c'));
+    assert_eq!(deliver(&mut store, &mut cache, &key('b')), 1);
+    remove(&mut store, &key('c')).unwrap();
+    assert_eq!(batch(&store, &key('b')), None, "nobody is told");
+    invite(&mut store, &key('d'));
+    let push = batch(&store, &key('b')).unwrap();
+    assert_eq!((push.after, push.keys.clone()), (3, vec![key('d')]));
+    assert_eq!(apply(&mut cache, &push), Ok(held(0, 4)));
+
+    let tx = store.conn.transaction().unwrap();
+    for position in 4..PARTICIPANTS_MAX {
+        insert_participant(&tx, "garden", &format!("{position:064x}"), position).unwrap();
+    }
+    tx.commit().unwrap();
+    let mut add = |member: &str| {
+        store
+            .add_participant("garden", &network(), "maple", &home_key(), member)
+            .map(|left| left.len())
+    };
+    assert_eq!(
+        add(&"9".repeat(64)),
+        Err(TOO_MANY_PARTICIPANTS.into()),
+        "the removed place is not free"
+    );
+    assert_eq!(add(&key('c')), Ok(PARTICIPANTS_MAX as usize));
 }
 
 #[test]

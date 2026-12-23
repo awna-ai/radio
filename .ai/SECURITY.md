@@ -682,18 +682,19 @@ when applying it.
   **Built so far: a room's home removes a participant from that room** (`room_remove`). It needs no signature, because
   the home alone decides whom it sends the room to and whose writes it numbers. The mark stands in the home's
   store and is read in the statement that picks each push and inside the transaction that numbers each write,
-  so once the removal is answered at most one push already handed to the link still goes out, and no write is taken; a
+  so once the removal is answered at most one push already chosen still goes out, within the 25 s or so a push may
+  take, and no write is taken; a
   removed computer gets `no_room`, as a stranger does. Its place in the list stays, so its earlier
   messages keep their author at every receiver. The home's own key can't be removed. A computer that left or was removed from
   the network can still be taken out of the room, so one that comes back to the network stays out of the room.
   `room_invite` lets it back in under every check of a first invitation, and it is then sent what was
-  written while it was out, however old.
+  written since its copy stopped, however old: its Radio keeps only the last thirty days of that, but an altered one may keep it all.
   **Not built:** the signed records (naming moderators, removal from the network, hidden messages, mutes) and the local
   block. The other participants are not told of a home's removal, and a removed computer keeps what it holds.
   `room_remove` is not held for the person's own step: it only narrows who is sent the room, but any app of this user
-  may call it, as it may `room_invite`.
+  may call it, and may undo it with `room_invite`, which is not held either.
   Tests: `crates/radio-rooms/src/participants_tests.rs` (`a_removed_*`, `a_removal_*`, `only_a_participant_*`,
-  `an_invitation_lets_*`); `crates/radio/src/server_tests.rs` `room_remove_*`,
+  `an_invitation_lets_*`, `a_participant_let_*`); `crates/radio/src/server_tests.rs` `room_remove_*`,
   `a_network_room_takes_posts_from_its_participants_only`,
   `an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room`.
 - **N14. Rates are capped per participant, under a ceiling of this computer's own.** 20 posts a
@@ -1294,6 +1295,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 | Copies of a join code's secret and the recovery key's secret are not wiped from memory after use (the link key's own type is) | the same-user boundary above: only a process that can read Radio's memory could find them | fleet record review, 2026-11-13 | if Radio ever runs where another user's process could read its memory |
 | A rollback whose newer daemon moved `fleet.db`'s schema puts back the store from before it, so whatever that daemon wrote there (a removal, a join, a used code, a spent record counter) is gone here while other computers may have it; one that created `fleet.db` where there was none removes it, and any `recovery.key` or delivery folder it made stays | it happens only when a release that migrates `fleet.db` fails to answer within the install's wait; the older build can't read the newer store at all, and the schema test keeps every other rollback from touching fleet records, except one where `fleet.db`'s version can't be read before or after, which is restored so the older build can start | install review, 2026-11-17 | when a release first migrates `fleet.db` |
 | A `fleet.db` (or rooms store) that can't be snapshotted fails every upgrade, and the version before it keeps running | an upgrade that can't promise a rollback doesn't start; the snapshot fails on a damaged store, a link in its place, one busy past 5 s, a full disk, or a leftover snapshot that can't be removed | install review, 2026-11-17 | if an upgrade is ever stuck on it |
+| A rollback puts the rooms store back as it was before the upgrade, so a participant taken out of a room by the newer daemon in that moment is in it again, and is sent the room | it takes a `room_remove` answered between the newer daemon's start and the install giving up on it, and the older build can't be trusted to read a rooms store the newer one may have migrated; `room_remove` again takes it out | removal review, 2026-12-23 | if a removal is ever seen undone by an upgrade |
 | If putting either store back fails during a rollback, the version before it is not started | each restore is a rename inside one folder, and removing a store that was not there before is three unlinks; the install says the version before it did not start again, and a newer install repairs it | install delta review, 2026-11-12 | if a failed restore is ever seen |
 | Two slow clients ahead of an install's check can get a busy daemon restarted | each client holds the daemon for at most 10 s, and every write is a transaction, so a restart loses no committed write | install delta review, 2026-11-12 | when connections are served concurrently |
 | An earlier import's path on a stalled network volume can hold the install while it checks that path | the open does not block on the file, but a stalled volume can stall the path lookup | install delta review, 2026-11-12 | if a store is ever imported from a network volume |

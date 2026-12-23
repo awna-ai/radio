@@ -14857,10 +14857,10 @@ fn room_remove_takes_a_participant_out_and_an_invitation_lets_it_back() {
         Ok(both),
         "the person may ask it back"
     );
-    // A computer that is out of the network can still be taken out of the room.
+    // A computer that is no longer accepted in the network can still be taken out of the room.
     server
         .dispatch(serde_json::json!({
-            "v":1,"op":"network_computer_remove","network":network,"computer":"cedar"
+            "v":1,"op":"network_computer_block","network":network,"computer":"cedar"
         }))
         .unwrap();
     assert_eq!(

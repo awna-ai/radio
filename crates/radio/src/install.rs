@@ -1054,7 +1054,8 @@ impl Installer<'_> {
             Some(record) => {
                 let sha256 = self.place_binary(&self.source, &self.version)?;
                 // A newer daemon may migrate either store before it answers. Fleet records hold
-                // signed counters and removals, so `fleet.db` goes back only if its schema moved.
+                // signed counters and removals, so `fleet.db` goes back only if its schema moved. The rooms
+                // store always goes back, and a removal from a room made meanwhile is undone with it.
                 let stores = [(&self.paths.rooms, false), (&self.paths.fleet, true)];
                 let snapshots = stores.map(|(store, _)| with_suffix(store, ".before-upgrade"));
                 let mut had_store = [None; 2];
