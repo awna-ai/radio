@@ -10830,6 +10830,48 @@ fn relay_weight_changes_rebind_but_unchanged_weights_keep_the_node() {
     );
 }
 
+// Cargo names the package under test in the environment, and a dependency's build script watches
+// those names. Without them this build matches one made outside the tests, and compiles nothing again.
+fn record_test_relay_build() -> std::process::Command {
+    let mut build = std::process::Command::new(env!("CARGO"));
+    build
+        .args([
+            "build",
+            "-j",
+            "2",
+            "--locked",
+            "-p",
+            "radio-relay",
+            "--message-format=json",
+        ])
+        .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("CARGO_PKG_") || text.starts_with("CARGO_MANIFEST_") {
+            build.env_remove(&name);
+        }
+    }
+    build
+}
+
+#[test]
+fn the_relay_build_leaves_out_the_package_under_test() {
+    let build = record_test_relay_build();
+    for name in [
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_NAME",
+        "CARGO_PKG_VERSION_MAJOR",
+    ] {
+        assert!(std::env::var_os(name).is_some(), "cargo sets {name}");
+        assert!(
+            build
+                .get_envs()
+                .any(|(removed, value)| removed == name && value.is_none()),
+            "{name} reaches the relay build"
+        );
+    }
+}
+
 // Build the standalone relay once; the daemon itself never enables the server feature.
 fn record_test_relay_binary() -> &'static PathBuf {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -10841,17 +10883,7 @@ fn record_test_relay_binary() -> &'static PathBuf {
             .unwrap();
         let stdout_path = build_dir.0.join("build.stdout");
         let stderr_path = build_dir.0.join("build.stderr");
-        let mut child = std::process::Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-j",
-                "2",
-                "--locked",
-                "-p",
-                "radio-relay",
-                "--message-format=json",
-            ])
-            .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        let mut child = record_test_relay_build()
             .stdout(fs::File::create(&stdout_path).unwrap())
             .stderr(fs::File::create(&stderr_path).unwrap())
             .spawn()
