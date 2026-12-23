@@ -54,7 +54,7 @@ fn transport_versions_and_features_are_pinned() {
     assert_eq!(
         versions,
         ["0.102.0"],
-        "0.101 never dials a computer again after one failed dial"
+        "0.101 does not dial a computer again after one failed dial"
     );
     let sources: Vec<_> = packages
         .iter()

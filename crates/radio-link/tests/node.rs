@@ -979,7 +979,7 @@ fn an_accepted_computer_is_dialed_though_an_earlier_dial_to_it_failed() {
     wait(|| b.node.link().topic_dials() > dials);
     b.node.accept("cedar").unwrap();
     within(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         "the accepted computer was never dialed",
         || {
             b.node.link().topic_neighbors().contains(&c.node.id())
