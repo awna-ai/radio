@@ -789,7 +789,11 @@ fn a_participant_let_back_in_keeps_only_the_last_thirty_days() {
                 .collect()
         };
         // A push stores nothing past thirty days; what the copy already held leaves at the hourly prune.
-        let held = if ran { vec!["lately"] } else { vec!["before", "lately"] };
+        let held = if ran {
+            vec!["lately"]
+        } else {
+            vec!["before", "lately"]
+        };
         assert_eq!(bodies(&cache), held, "ran: {ran}");
         // The room stays, so the prune removes no room, only the message past thirty days.
         assert_eq!(cache.prune_cache(later), Ok(0));
