@@ -567,7 +567,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":45},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":46},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -15947,6 +15947,53 @@ fn the_serve_loop_applies_a_confirmed_step_without_another_request() {
     assert!(log.contains("confirmed"), "{log}");
     assert!(log.contains("applied"), "{log}");
     assert!(!log.contains("hello"), "{log}");
+}
+
+#[test]
+fn the_serve_loop_prunes_old_caches_without_a_request() {
+    let (fixture, mut server, outside, _) = held_fixture();
+    // Stored as it came, forty days ago; no request reaches the socket after that.
+    let long_ago = now().unwrap() - 40.0 * 86_400.0;
+    server
+        .store
+        .cache_push(
+            &outside,
+            "home",
+            &"a".repeat(64),
+            &radio_rooms::CachedPush {
+                room: "garden".into(),
+                title: "Garden".into(),
+                created: long_ago,
+                after: 0,
+                from_start: true,
+                messages: vec![radio_rooms::Message {
+                    seq: 1,
+                    kind: radio_rooms::MessageKind::Post,
+                    author_host: "home".into(),
+                    author: radio_rooms::Author::human("member"),
+                    body: "First".into(),
+                    sent_at: long_ago,
+                    delivered_at: None,
+                }],
+                status: vec![],
+            },
+            long_ago,
+        )
+        .unwrap();
+    let reader = fixture.reader();
+    assert_eq!(reader.is_cached("garden"), Ok(true));
+    fs::create_dir_all(fixture.socket().parent().unwrap()).unwrap();
+    server.listener = Some(UnixListener::bind(fixture.socket()).unwrap());
+    let stopping = server.stopping();
+    let serving = thread::spawn(move || server.serve());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reader.is_cached("garden") == Ok(true) {
+        assert!(Instant::now() < deadline, "the old cache was not pruned");
+        thread::sleep(Duration::from_millis(20));
+    }
+    stopping.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    assert_eq!(reader.is_cached("garden"), Ok(false));
 }
 
 fn alert_post() -> (Fixture, Server, String) {

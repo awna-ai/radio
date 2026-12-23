@@ -645,8 +645,9 @@ impl Server {
         drop(worker);
     }
 
-    /// Once an hour, before a request, drops what caches keep no longer and gives up on posts that
-    /// waited too long. The personal link's worker does so too, but a computer may have no such link.
+    /// Once an hour, from the serve loop and before a request, drops what caches keep no longer and
+    /// gives up on posts that waited too long. The personal link's worker does so too, but a computer
+    /// may have no such link, and a push no longer prunes.
     fn tidy_rooms(&mut self) {
         if self.rooms_tidied.is_some_and(|at| at.elapsed() < TIDY) {
             return;
@@ -3759,6 +3760,7 @@ impl Server {
             let busy = self.busy();
             let guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
             self.apply_confirmed();
+            self.tidy_rooms();
             match incoming {
                 Some(Ok(stream)) => {
                     if self.stopping.load(Ordering::SeqCst) {

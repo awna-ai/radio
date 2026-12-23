@@ -114,6 +114,10 @@ impl RoomStore {
                     (through, participants, known)
                 }
             };
+        // Again under the lock, so pushes racing on other connections never pass a cap together.
+        if people.is_some() {
+            space::require_space(&tx, network)?;
+        }
         let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
         not_ahead(created, now)?;
         let people_only = people
