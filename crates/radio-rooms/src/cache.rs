@@ -175,6 +175,12 @@ impl RoomStore {
         let through = messages.last().map_or(held, |message| message.seq);
         for (message, pushed) in messages.iter().zip(&push.messages) {
             let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
+            // One past the rate is left out and the room goes on, so its home can't stop it.
+            if let Some(author) = author_key
+                && !rates::within_rate(&tx, &push.room, home_key, author, message)?
+            {
+                continue;
+            }
             tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at, author_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")
                 .and_then(|mut stmt| stmt.execute(params![push.room, message.seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at, author_key])).map_err(|_| UNWRITABLE)?;
         }

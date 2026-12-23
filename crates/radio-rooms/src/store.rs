@@ -260,6 +260,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE room_status ADD COLUMN set_by_key TEXT
         CHECK (length(set_by_key) = 64 AND set_by_key NOT GLOB '*[^0-9a-f]*');
 ",
+    // An author's messages by the time they count at for the rates.
+    "
+    CREATE INDEX messages_counted
+        ON messages (author_key, MAX(sent_at, COALESCE(delivered_at, sent_at)));
+",
 ];
 
 /// The most participants one room keeps.
@@ -407,6 +412,10 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 #[path = "held.rs"]
 mod held;
 pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
+
+#[path = "rates.rs"]
+mod rates;
+pub use rates::{Counted, RATE_REACHED};
 
 #[path = "remote_status.rs"]
 mod remote_status;
@@ -721,31 +730,30 @@ impl RoomStore {
         now: f64,
         opener: Option<&str>,
     ) -> Result<u64, String> {
-        if let Some(opener) = opener {
-            // A plain read first, so a sender who may not post never waits for the write lock.
-            require_participant(&self.conn, room, network, home, sender, opener)?;
+        let numbered = |conn: &Connection| {
+            require_member_room(conn, room, network, home)?;
+            if let Some(opener) = opener {
+                require_participant(conn, room, network, home, sender, opener)?;
+            }
+            let previous = numbered_post(conn, room, sender, id)?;
+            if previous.is_none() && opener.is_some() {
+                let at = finite(sent_at)?.max(finite(now)?);
+                rates::require_rate(conn, network, Some(sender), Counted::Post, at)?;
+            }
+            Ok::<_, String>(previous)
+        };
+        // A plain read first, so a sender who may not post now never waits for the write lock.
+        if opener.is_some()
+            && let Some(seq) = numbered(&self.conn)?
+        {
+            return Ok(seq);
         }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        require_member_room(&tx, room, network, home)?;
-        if let Some(opener) = opener {
-            require_participant(&tx, room, network, home, sender, opener)?;
-        }
-        let previous: Option<(String, i64)> = tx
-            .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
-            .and_then(|mut stmt| {
-                let mut rows =
-                    stmt.query_map(params![sender, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                rows.next().transpose()
-            })
-            .map_err(|_| UNREADABLE)?;
-        if let Some((stored_room, seq)) = previous {
-            if stored_room != room {
-                return Err(POST_REUSED.into());
-            }
-            return u64::try_from(seq).map_err(|_| UNREADABLE.into());
+        if let Some(seq) = numbered(&tx)? {
+            return Ok(seq);
         }
         let (author_host, author, body, sent_at) =
             clean_message(author_host, author, body, sent_at)?;
@@ -1447,6 +1455,28 @@ fn keep_author_key(
             .map_err(|_| UNWRITABLE)?;
     }
     Ok(())
+}
+
+/// The number a sender's post already has here, by the identifier its retries carry.
+fn numbered_post(
+    conn: &Connection,
+    room: &str,
+    sender: &str,
+    id: &str,
+) -> Result<Option<u64>, String> {
+    let previous: Option<(String, i64)> = conn
+        .prepare_cached("SELECT room, seq FROM remote_posts WHERE sender = ?1 AND id = ?2")
+        .and_then(|mut stmt| {
+            stmt.query_map(params![sender, id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .next()
+                .transpose()
+        })
+        .map_err(|_| UNREADABLE)?;
+    match previous {
+        Some((stored_room, _)) if stored_room != room => Err(POST_REUSED.into()),
+        Some((_, seq)) => u64::try_from(seq).map(Some).map_err(|_| UNREADABLE.into()),
+        None => Ok(None),
+    }
 }
 
 /// The room's participants, first to last.

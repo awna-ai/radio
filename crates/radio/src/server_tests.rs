@@ -32,6 +32,8 @@ fn build_hash_is_read_once_and_matches_the_binary() {
 mod human_post_tests;
 #[path = "server/marks_tests.rs"]
 mod marks_tests;
+#[path = "server/rate_tests.rs"]
+mod rate_tests;
 
 pub(super) struct Fixture(PathBuf);
 

@@ -1,0 +1,473 @@
+use super::*;
+use crate::store::tests::Store;
+
+/// The first second of a clock minute and of a clock day.
+const DAWN: f64 = 40.0 * DAY;
+const NOW: f64 = DAWN + 12.0 * 3600.0;
+const MINUTE: f64 = 60.0;
+const DAY: f64 = 86_400.0;
+
+fn key(letter: char) -> String {
+    letter.to_string().repeat(64)
+}
+fn network() -> String {
+    key('e')
+}
+fn helper() -> Author {
+    Author::member("helper", "juniper")
+}
+/// A home named `maple` (key `a`) with the rooms `garden` and `orchard`, both joined by `b` and `c`.
+fn home(fixture: &Store) -> RoomStore {
+    let mut store = fixture.open();
+    for room in ["garden", "orchard"] {
+        store
+            .create_room(room, "maple", "A room", DAWN, &network())
+            .unwrap();
+        for member in ['b', 'c'] {
+            store
+                .add_participant(room, &network(), "maple", &key('a'), &key(member))
+                .unwrap();
+        }
+    }
+    store
+}
+fn post_as(
+    store: &mut RoomStore,
+    room: &str,
+    sender: char,
+    id: u32,
+    sent: f64,
+    at: f64,
+) -> Result<u64, String> {
+    store.post_from_participant(
+        room,
+        &network(),
+        "maple",
+        &key(sender),
+        &format!("{id:032x}"),
+        "birch",
+        &helper(),
+        "from afar",
+        sent,
+        at,
+        &key('a'),
+    )
+}
+fn post(store: &mut RoomStore, id: u32, at: f64) -> Result<u64, String> {
+    post_as(store, "garden", 'b', id, at, at)
+}
+fn edit(
+    store: &mut RoomStore,
+    sender: char,
+    id: u32,
+    line: Option<&str>,
+    at: f64,
+) -> Result<Option<u64>, String> {
+    let key_of = "plan".to_owned();
+    store.status_from_participant(
+        "garden",
+        &network(),
+        "maple",
+        &key(sender),
+        &format!("{id:032x}"),
+        "birch",
+        &helper(),
+        match line {
+            Some(line) => StatusEdit::Set {
+                key: key_of,
+                line: line.into(),
+                expires_at: None,
+            },
+            None => StatusEdit::Clear { key: key_of },
+        },
+        at,
+        &key('a'),
+    )
+}
+fn refused<T: std::fmt::Debug + PartialEq>(answer: Result<T, String>) {
+    assert_eq!(answer, Err(RATE_REACHED.to_owned()));
+}
+
+#[test]
+fn a_participants_twenty_first_post_in_a_minute_waits() {
+    let fixture = Store::new("rate-minute");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        // Every room the home keeps in the network counts.
+        let room = ["garden", "orchard"][id as usize % 2];
+        post_as(&mut store, room, 'b', id, NOW, NOW + f64::from(id)).unwrap();
+    }
+    let last = NOW + 19.0;
+    refused(post(&mut store, 20, last));
+    refused(post_as(&mut store, "orchard", 'b', 20, last, last));
+    assert_eq!(post(&mut store, 18, last), Ok(10), "a retry is no new post");
+    assert!(
+        post_as(&mut store, "garden", 'c', 21, last, last).is_ok(),
+        "another participant has a rate of its own"
+    );
+    refused(post(&mut store, 20, NOW + 59.9));
+    assert!(
+        post(&mut store, 20, NOW + MINUTE).is_ok(),
+        "the first one is a minute old"
+    );
+    refused(post(&mut store, 22, NOW + MINUTE));
+}
+
+#[test]
+fn a_participants_six_hundred_and_first_post_in_a_day_waits() {
+    let fixture = Store::new("rate-day");
+    let mut store = home(&fixture);
+    for id in 0..600 {
+        post(&mut store, id, NOW + f64::from(id) * 10.0).unwrap();
+    }
+    refused(post(&mut store, 600, NOW + 6_100.0));
+    refused(post(&mut store, 600, NOW + DAY - 1.0));
+    assert!(post(&mut store, 600, NOW + DAY).is_ok());
+}
+
+#[test]
+fn a_refused_post_never_waits_for_the_write_lock() {
+    let fixture = Store::new("rate-lock");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        post(&mut store, id, NOW).unwrap();
+        edit(&mut store, 'b', id, Some("x"), NOW).unwrap();
+    }
+    let blocker = Connection::open(fixture.path()).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    refused(post(&mut store, 20, NOW));
+    refused(edit(&mut store, 'b', 20, Some("x"), NOW));
+    assert_eq!(post(&mut store, 19, NOW), Ok(39), "nor does a retry");
+}
+
+#[test]
+fn a_post_from_a_clock_ahead_counts_where_a_receiver_counts_it() {
+    let fixture = Store::new("rate-ahead");
+    let mut store = home(&fixture);
+    // The sender's clock runs 100 seconds ahead: each post counts at the time it says.
+    for id in 0..20 {
+        post_as(&mut store, "garden", 'b', id, NOW + 100.0, NOW).unwrap();
+    }
+    refused(post_as(&mut store, "garden", 'b', 20, NOW + 100.0, NOW));
+    refused(post_as(&mut store, "garden", 'b', 20, NOW, NOW + MINUTE));
+    assert!(post_as(&mut store, "garden", 'b', 20, NOW, NOW + 160.0).is_ok());
+}
+
+#[test]
+fn a_clock_that_was_wrong_once_does_not_silence_anyone() {
+    let fixture = Store::new("rate-clock");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        post(&mut store, id, NOW + 30.0 * DAY).unwrap();
+    }
+    assert!(post(&mut store, 20, NOW).is_ok());
+}
+
+#[test]
+fn status_edits_have_a_rate_of_their_own_and_empty_clears_count() {
+    let fixture = Store::new("rate-status");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        post(&mut store, id, NOW).unwrap();
+        let line = (id % 2 == 0).then_some("on it");
+        edit(&mut store, 'b', id, line, NOW).unwrap();
+        if id == 18 {
+            edit(&mut store, 'c', 100, None, NOW).unwrap_err();
+        }
+    }
+    refused(edit(&mut store, 'b', 20, Some("more"), NOW));
+    refused(edit(&mut store, 'b', 20, None, NOW));
+    assert_eq!(edit(&mut store, 'b', 19, None, NOW).unwrap(), Some(40));
+    // A clear that finds no line leaves no message, but is remembered all the same.
+    assert_eq!(edit(&mut store, 'c', 21, None, NOW), Ok(None));
+    for id in 22..41 {
+        assert_eq!(edit(&mut store, 'c', id, None, NOW), Ok(None));
+    }
+    refused(edit(&mut store, 'c', 41, None, NOW));
+    assert!(edit(&mut store, 'b', 20, Some("more"), NOW + MINUTE).is_ok());
+}
+
+#[test]
+fn this_computers_own_writes_are_counted_by_network() {
+    let fixture = Store::new("rate-own");
+    let mut store = home(&fixture);
+    store
+        .create_room("elsewhere", "maple", "A room", DAWN, &key('f'))
+        .unwrap();
+    store
+        .create_room("mine", "maple", "A room", DAWN, "local")
+        .unwrap();
+    let wren = Author::member("helper", "wren");
+    for id in 0..19 {
+        let room = ["garden", "orchard"][id % 2];
+        store.post(room, "maple", &wren, "hello", NOW).unwrap();
+        store.post("mine", "maple", &wren, "hello", NOW).unwrap();
+        post(&mut store, id as u32, NOW).unwrap();
+    }
+    let own =
+        |store: &RoomStore, network: &str, counted| store.require_own_rate(network, counted, NOW);
+    assert_eq!(own(&store, &network(), Counted::Post), Ok(()));
+    store.post("garden", "maple", &wren, "hello", NOW).unwrap();
+    refused(own(&store, &network(), Counted::Post));
+    assert_eq!(own(&store, &key('f'), Counted::Post), Ok(()));
+    assert_eq!(own(&store, &network(), Counted::Status), Ok(()));
+    for _ in 0..10 {
+        let by = Author::human("maple");
+        store
+            .set_status("garden", "plan", "on it", "maple", &by, None, NOW)
+            .unwrap();
+        store
+            .clear_status("garden", "plan", "maple", &by, NOW)
+            .unwrap();
+    }
+    refused(own(&store, &network(), Counted::Status));
+    assert_eq!(
+        store.require_own_rate(&network(), Counted::Status, NOW + MINUTE),
+        Ok(())
+    );
+}
+
+/// A push of `room` from the home whose key is `home`, as the participant `b` is sent it.
+fn push(room: &str, home: char, after: u64, messages: Vec<Message>) -> ParticipantPush {
+    ParticipantPush {
+        batch: Batch {
+            room: room.into(),
+            title: "A room".into(),
+            created: DAWN,
+            after,
+            from_start: after == 0,
+            messages,
+            status: vec![],
+        },
+        after: if after == 0 { 0 } else { 3 },
+        keys: if after == 0 {
+            vec![key(home), key('b'), key('c')]
+        } else {
+            vec![]
+        },
+    }
+}
+fn message(seq: u64, kind: MessageKind, sent_at: f64, delivered_at: Option<f64>) -> Message {
+    Message {
+        seq,
+        kind,
+        author_host: key('c'),
+        author: helper(),
+        body: format!("{seq}"),
+        sent_at,
+        delivered_at,
+    }
+}
+fn apply(store: &mut RoomStore, home: char, push: &ParticipantPush) -> Positions {
+    store
+        .cache_participant_push(
+            &network(),
+            &key('b'),
+            "oak",
+            &key(home),
+            push,
+            |_| None,
+            NOW,
+        )
+        .unwrap()
+}
+/// Pushes one message for each time, 32 to a push, answering the sequence numbers kept.
+fn receive(
+    store: &mut RoomStore,
+    room: &str,
+    home: char,
+    messages: impl Iterator<Item = (MessageKind, f64, Option<f64>)>,
+) -> Vec<u64> {
+    let all: Vec<Message> = messages
+        .enumerate()
+        .map(|(index, (kind, sent, delivered))| message(index as u64 + 1, kind, sent, delivered))
+        .collect();
+    let mut after = 0;
+    for chunk in all.chunks(32) {
+        let held = apply(store, home, &push(room, home, after, chunk.to_vec()));
+        after += chunk.len() as u64;
+        assert_eq!(held.through, after, "the room never stops at one left out");
+    }
+    let mut kept = Vec::new();
+    while let Ok(page) = store.since(room, kept.last().copied().unwrap_or(0), 500) {
+        if page.is_empty() {
+            break;
+        }
+        kept.extend(page.iter().map(|message| message.seq));
+    }
+    kept
+}
+
+#[test]
+fn a_receiver_leaves_out_what_a_home_let_past_the_minute() {
+    let fixture = Store::new("rate-receive-minute");
+    let mut store = fixture.open();
+    let posts = |count| (0..count).map(|_| (MessageKind::Post, NOW, None));
+    // Counted across pushes, and across the rooms of one home.
+    assert_eq!(receive(&mut store, "garden", 'd', posts(15)).len(), 15);
+    assert_eq!(
+        receive(&mut store, "orchard", 'd', posts(40)),
+        (1..=5).collect::<Vec<u64>>()
+    );
+    assert_eq!(
+        receive(&mut store, "meadow", 'a', posts(20)).len(),
+        20,
+        "one home can't use up what an author may post at another"
+    );
+    let edits = (0..25).map(|_| (MessageKind::StatusSet, NOW, None));
+    assert_eq!(receive(&mut store, "yard", 'd', edits).len(), 20);
+}
+
+#[test]
+fn a_receiver_leaves_out_what_a_home_let_past_the_day() {
+    let fixture = Store::new("rate-receive-day");
+    let mut store = fixture.open();
+    let posts = (0..620).map(|n| (MessageKind::Post, DAWN + f64::from(n) * 10.0, None));
+    assert_eq!(
+        receive(&mut store, "garden", 'd', posts),
+        (1..=600).collect::<Vec<u64>>()
+    );
+}
+
+#[test]
+fn a_home_cannot_hide_a_flood_behind_times_it_makes_up() {
+    let fixture = Store::new("rate-made-up");
+    let mut store = fixture.open();
+    // Sent now, numbered on another day each; and each a little older than the one before.
+    let numbered = (0..40).map(|n| (MessageKind::Post, NOW, Some(NOW - f64::from(n) * DAY)));
+    assert_eq!(receive(&mut store, "garden", 'd', numbered).len(), 20);
+    let backwards = (0..40).map(|n| (MessageKind::Post, NOW + 59.0 - f64::from(n), None));
+    assert_eq!(receive(&mut store, "orchard", 'a', backwards).len(), 20);
+}
+
+#[test]
+fn a_receiver_keeps_everything_an_honest_home_numbered() {
+    let fixture = Store::new("rate-honest-home");
+    let mut store = home(&fixture);
+    let (mut id, mut at) = (0, DAWN - 45.0);
+    // A participant that posts as fast as it may, its clock now and then ahead or its post old.
+    while at < DAWN + 400.0 {
+        for room in ["garden", "orchard"] {
+            let sent = at + f64::from([0, 90, -4_000][id as usize % 3]);
+            if post_as(&mut store, room, 'c', id, sent, at).is_ok() {
+                id += 1;
+            }
+        }
+        at += 1.5;
+    }
+    assert!(id > 100, "{id} posts were numbered");
+    let now = DAWN + 400.0;
+    // Whatever the order the rooms come in.
+    for order in [["", "garden"], ["garden", ""]] {
+        let cached = Store::new("rate-honest-cache");
+        let mut cache = cached.open();
+        for before in order {
+            let room = if before.is_empty() {
+                "garden"
+            } else {
+                "orchard"
+            };
+            while let Some(push) = store
+                .participant_batch(&key('b'), &network(), "maple", now, 32, before)
+                .unwrap()
+                .filter(|push| push.batch.room == room)
+            {
+                let held = cache
+                    .cache_participant_push(
+                        &network(),
+                        &key('b'),
+                        "maple",
+                        &key('a'),
+                        &push,
+                        |_| None,
+                        now,
+                    )
+                    .unwrap();
+                store.participant_pushed(&key('b'), room, held).unwrap();
+            }
+            let count = |store: &RoomStore| store.since(room, 0, 500).unwrap().len();
+            assert_eq!(count(&cache), count(&store), "{room}");
+        }
+        for room in ["garden", "orchard"] {
+            let none = Positions {
+                through: 0,
+                participants: 0,
+            };
+            store.participant_pushed(&key('b'), room, none).unwrap();
+        }
+    }
+}
+
+#[test]
+fn personal_rooms_have_no_rate() {
+    let fixture = Store::new("rate-personal");
+    let mut store = fixture.open();
+    store
+        .create_room("garden", "maple", "A room", DAWN, &network())
+        .unwrap();
+    for id in 0..30 {
+        store
+            .post_from_member(
+                "garden",
+                &network(),
+                "maple",
+                &key('b'),
+                &format!("{id:032x}"),
+                "birch",
+                &helper(),
+                "from afar",
+                NOW,
+                NOW,
+            )
+            .unwrap();
+    }
+    let mut push = push("orchard", 'd', 0, vec![]).batch;
+    push.messages = (1..=30)
+        .map(|seq| message(seq, MessageKind::Post, NOW, None))
+        .collect();
+    store
+        .cache_push(&network(), "oak", &key('d'), &push, NOW)
+        .unwrap();
+    assert_eq!(store.since("orchard", 0, 500).unwrap().len(), 30);
+}
+
+#[test]
+fn a_store_from_before_the_rates_counts_what_it_holds() {
+    let fixture = Store::new("rate-upgrade");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        post(&mut store, id, NOW).unwrap();
+    }
+    store
+        .conn
+        .execute_batch(&format!(
+            "DROP INDEX messages_counted;
+             DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(&store.conn), Ok(MIGRATIONS.len()));
+    refused(post(&mut store, 20, NOW));
+}
+
+#[test]
+fn counting_reads_only_an_authors_recent_messages() {
+    let fixture = Store::new("rate-plan");
+    let store = home(&fixture);
+    for sql in [SENT_HERE, SENT_BY_HOME] {
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .raw_query()
+            .mapped(|row| row.get(3))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan[0].contains("messages_counted (author_key=? AND <expr>>? AND <expr><?)"),
+            "{plan:?}"
+        );
+    }
+}

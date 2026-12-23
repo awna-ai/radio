@@ -278,7 +278,7 @@ or drops it with `outbox_decline`.
   A cached room is removed when its newest message is older than 30 days, or when it has no
   messages and its last applied push is older than 30 days. Rooms opened here are untouched.
   A new cache starts at the first message sent within the last 30 days, then receives every
-  following sequence number in order. A missing batch changes neither messages nor status;
+  following sequence number in order (one past its author's rate is not kept: below). A missing batch changes neither messages nor status;
   the member answers how far it holds so the home can resume there.
 - Room ids are shared across networks, so opening an id another network's room holds is refused
   even when that room is not shown. The first room to arrive under an id keeps it, whoever sent it, and a
@@ -298,6 +298,13 @@ or drops it with `outbox_decline`.
   member changes only its own line, from the same computer; the person at a participant's computer
   (`person`) changes any line that computer set; the person at the room's home changes any line. Any
   other edit is refused. The room's status caps are shared by every participant.
+- In the rooms of an internal or external network one participant may post 20 times a minute and 600 times
+  a day, and make as many status edits, counted apart; its apps, agents and person share that. A room's home counts
+  each participant's writes over every room of that network it keeps, its own computer's among them:
+  past the rate a `post`, `status_set`, `status_clear` or `deliberation_turn` there answers `too many writes into that network; try again later`,
+  writes nothing and asks the person nothing, and the approval of a held one keeps it held. A participant's write past the rate waits in
+  its outbox and is tried again (with what that computer queued after it for that home) until it passes or 24 hours are gone. A retry of a
+  write the home has already taken is no new write. A deliberation turn is a post. `local` rooms and the personal network have no rate.
 - The home sends such a room, with its participants, messages and live status lines, over that
   network's link to its participants and to no other computer. A participant's Radio caches it as it
   caches a personal room, with the home's numbers and the same thirty days, so an invitation brings
@@ -309,6 +316,10 @@ or drops it with `outbox_decline`.
   computer has the kind `person` there, never `human`. A computer that is off gets what it is owed
   when it is back. One that lost a room, or let it go after thirty quiet days, gets it back with the
   room's next message or participant.
+- A participant's Radio counts again: from one home it keeps at most 20 posts and 20 status
+  edits by one author in each minute of the clock (UTC), and 600 in each day, by the later of `sent_at` and
+  `delivered_at`. It leaves out the rest: `read` then skips those sequence numbers, and
+  the room goes on. A home that keeps to the rate never sends one too many; a home whose Radio is older than the rate may.
 - A `post`, `status_set` or `status_clear` into a cached room of an internal or external network
   waits in the outbox as one into a personal room does (above: queue order, 24 hours, 1,000 for each home) and is
   sent to the room's home over that room's network's link only. The person here is sent as `person`,

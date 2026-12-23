@@ -15,7 +15,9 @@ use radio_client::{
     PROTOCOL_MINOR, Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
 };
 use radio_panels::TimeBox;
-use radio_rooms::{Author, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore};
+use radio_rooms::{
+    Author, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore,
+};
 use relay_ops::WaitingRelay;
 use std::{
     collections::HashSet,
@@ -1520,6 +1522,9 @@ impl Server {
                 if self.must_hold(&room, &author, &held)? {
                     self.hold(&room, &author, &body, held, now, &mut response)?;
                 } else if self.must_confirm(&room, &author)? {
+                    if post_id.is_none() {
+                        self.require_own_rate(&room, Counted::Post, now)?;
+                    }
                     self.ask_human_post(room, author, &body)?;
                     response.confirming = Some(true);
                 } else {
@@ -1563,6 +1568,7 @@ impl Server {
                         self.store.require_status_owner(&room, &key, &author, now)?;
                         self.hold(&room, &author, &line, held, now, &mut response)?;
                     } else {
+                        self.require_own_rate(&room, Counted::Status, now)?;
                         let seq = self.store.set_status_visible(
                             &room, &key, &line, &self.host, &author, expires_at, now, networks,
                         )?;
@@ -1635,6 +1641,7 @@ impl Server {
                     // The round is taken again at approval; nothing is kept now.
                     self.hold(&room, &author, &body, held, now, &mut response)?;
                 } else {
+                    self.require_own_rate(&room, Counted::Post, now)?;
                     response.seq = Some(self.store.post_turn(
                         &room,
                         &self.host,
@@ -1791,6 +1798,7 @@ impl Server {
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;
+                    self.require_own_rate(&room, Counted::Status, now)?;
                     let seq = self
                         .store
                         .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
@@ -3124,14 +3132,24 @@ impl Server {
     /// Whether a post into `room` waits for the person's confirmation (SECURITY N15): their own
     /// post into any network but the personal one, one of unknown scope included.
     fn must_confirm(&mut self, room: &str, author: &Author) -> Result<bool, String> {
-        if !author.is_human() {
-            return Ok(false);
-        }
+        Ok(author.is_human() && self.others_network(room)?.is_some())
+    }
+
+    /// The network of `room` unless it is the person's own: every one but `local` and the personal
+    /// one, one of unknown scope included.
+    fn others_network(&mut self, room: &str) -> Result<Option<String>, String> {
         let network = self.store.room(room)?.ok_or("no such room")?.network;
-        Ok(!matches!(
-            self.room_scope(&network)?.as_str(),
-            "local" | "personal"
-        ))
+        let own = matches!(self.room_scope(&network)?.as_str(), "local" | "personal");
+        Ok((!own).then_some(network))
+    }
+
+    /// Refuses a write by this computer into a room homed here once it has written as much into the
+    /// room's network as any participant may (SECURITY N14). The person's own networks have no rate.
+    fn require_own_rate(&mut self, room: &str, counted: Counted, now: f64) -> Result<(), String> {
+        match self.others_network(room)? {
+            Some(network) => self.store.require_own_rate(&network, counted, now),
+            None => Ok(()),
+        }
     }
 
     /// Asks the person to confirm their own post, as the room keeps it; nothing is written now.
@@ -3225,6 +3243,7 @@ impl Server {
             response.post_id = Some(post_id);
             response.queued = Some(true);
         } else {
+            self.require_own_rate(room, Counted::Post, now)?;
             response.seq = Some(
                 self.store
                     .post_visible(room, &self.host, author, body, now, networks)?,
@@ -3582,6 +3601,11 @@ impl Server {
             return Ok(());
         }
         self.require_writable_room(room, true)?;
+        let counted = match held.kind {
+            HeldKind::Status => Counted::Status,
+            _ => Counted::Post,
+        };
+        self.require_own_rate(room, counted, now)?;
         response.seq = Some(match held.kind {
             HeldKind::Post => self
                 .store

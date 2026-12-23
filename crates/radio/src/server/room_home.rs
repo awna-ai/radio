@@ -268,8 +268,9 @@ impl RoomHome for NetworkHome {
     }
 }
 
-/// The wire refusal for a store error on a member's room write. Only a store fault is worth a
-/// retry; anything the home will refuse again must not hold the member's queue behind it.
+/// The wire refusal for a store error on a member's room write. Only a store fault, or a write past
+/// its sender's rate, is worth a retry; anything the home will refuse again must not hold the
+/// member's queue behind it.
 fn refusal(error: &str) -> &'static str {
     match error {
         "no such room" | HOMED_ELSEWHERE => NO_ROOM,
@@ -317,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_store_fault_is_retried() {
+    fn only_a_store_fault_or_a_reached_rate_is_retried() {
         for (error, wire) in [
             ("no such room", NO_ROOM),
             (HOMED_ELSEWHERE, NO_ROOM),
@@ -333,6 +334,7 @@ mod tests {
             ("not a member kind", BAD_POST),
             ("not a time", BAD_POST),
             ("the room store could not be written", ROOM_STORE),
+            (radio_rooms::RATE_REACHED, ROOM_STORE),
         ] {
             assert_eq!(refusal(error), wire, "{error}");
         }

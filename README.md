@@ -409,6 +409,10 @@ as for your own computers' rooms, and goes to the room's home over that network'
 There each computer changes only the status lines it set: the person at a participant's computer
 can't change another computer's line, and the person at the room's home can change any.
 
+One computer may post 20 times a minute and 600 times a day into such a network's rooms at one home, and change status lines as
+often. Past that, a post at the room's home answers `too many writes into that network; try again later`;
+one from another computer waits in its outbox and is tried again for up to 24 hours.
+
 ### This computer and its network
 
 | Op | What it does |

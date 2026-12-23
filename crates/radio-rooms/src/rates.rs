@@ -1,0 +1,140 @@
+//! How much one participant may write into the rooms of a network that is not the person's own.
+//!
+//! A write counts at the later of the time its author gave and the time its home numbered it. The
+//! home looks back from each new write, so no stretch of a minute or a day ever holds more than the
+//! rate. A receiver counts by the clock's own minutes and days: the same totals whatever order the
+//! rooms come in, and never less than an honest home let through.
+use super::*;
+
+/// The refusal for a write past the rate; the same write may pass later.
+pub const RATE_REACHED: &str = "too many writes into that network; try again later";
+
+const MINUTE: f64 = 60.0;
+const DAY: f64 = 86_400.0;
+/// The most posts one participant may make in a minute and in a day, and the most status edits.
+const RATE: [(f64, i64); 2] = [(MINUTE, 20), (DAY, 600)];
+
+/// What a rate counts: posts and status edits each have their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counted {
+    /// A room post, a deliberation turn among them.
+    Post,
+    /// A status line set or cleared.
+    Status,
+}
+
+macro_rules! sent {
+    ($rooms:literal) => {
+        concat!(
+            "SELECT COUNT(*) FROM messages m WHERE m.author_key IS ?1
+                AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) >= ?2
+                AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) < ?3
+                AND (m.kind = 'post') = ?4 AND ",
+            $rooms
+        )
+    };
+}
+/// One author's messages in the rooms of a network homed here; no key is this home's own.
+const SENT_HERE: &str = sent!(
+    "EXISTS(SELECT 1 FROM rooms r WHERE r.id = m.room AND r.network = ?5)
+        AND NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room)"
+);
+/// One author's messages in the rooms one home sends, the room being filled among them.
+const SENT_BY_HOME: &str = sent!(
+    "(m.room = ?5 OR EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room AND c.home_key = ?6))"
+);
+/// One participant's status edits, those that changed nothing included. A key belongs to one network.
+const EDITS: &str = "SELECT COUNT(*) FROM remote_edits
+    WHERE sender = ?1 AND received_at >= ?2 AND received_at < ?3";
+
+/// Refuses one more write at `at` when `count` finds the rate reached in the minute or the day before
+/// it. Writes a little ahead count too, as clocks differ; one far ahead is an old clock's mistake.
+fn require(at: f64, count: impl Fn(f64, f64) -> rusqlite::Result<i64>) -> Result<(), String> {
+    for (span, most) in RATE {
+        let sent = count((at - span).next_up(), at + cache::FUTURE_SKEW).map_err(|_| UNREADABLE)?;
+        if sent >= most {
+            return Err(RATE_REACHED.into());
+        }
+    }
+    Ok(())
+}
+
+/// Refuses one more of an author's messages here past the rate. `author` is the participant's key,
+/// none for this computer.
+pub(super) fn require_rate(
+    conn: &Connection,
+    network: &str,
+    author: Option<&str>,
+    counted: Counted,
+    at: f64,
+) -> Result<(), String> {
+    require(at, |from, to| {
+        conn.prepare_cached(SENT_HERE)?.query_row(
+            params![author, from, to, counted == Counted::Post, network],
+            |row| row.get(0),
+        )
+    })
+}
+
+/// Refuses a status edit past its sender's rate at this home.
+pub(super) fn require_edit_rate(conn: &Connection, sender: &str, at: f64) -> Result<(), String> {
+    require(at, |from, to| {
+        conn.prepare_cached(EDITS)?
+            .query_row(params![sender, from, to], |row| row.get(0))
+    })
+}
+
+/// Whether a pushed message is within what its author may write at the home that sends it. Nobody
+/// signs a post yet, so a home can put words under a key; counted by home, those use up nothing the
+/// key's owner may write at another.
+pub(super) fn within_rate(
+    conn: &Connection,
+    room: &str,
+    home_key: &str,
+    author: &str,
+    message: &Message,
+) -> Result<bool, String> {
+    let at = message
+        .delivered_at
+        .map_or(message.sent_at, |numbered| numbered.max(message.sent_at));
+    for (span, most) in RATE {
+        let start = (at / span).floor() * span;
+        let sent: i64 = conn
+            .prepare_cached(SENT_BY_HOME)
+            .and_then(|mut stmt| {
+                stmt.query_row(
+                    params![
+                        author,
+                        start,
+                        start + span,
+                        message.kind == MessageKind::Post,
+                        room,
+                        home_key
+                    ],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| UNREADABLE)?;
+        if sent >= most {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl RoomStore {
+    /// Refuses one more write by this computer into the rooms homed here on `network` once it has
+    /// reached the rate every participant has.
+    pub fn require_own_rate(
+        &self,
+        network: &str,
+        counted: Counted,
+        now: f64,
+    ) -> Result<(), String> {
+        require_rate(&self.conn, network, None, counted, finite(now)?)
+    }
+}
+
+#[cfg(test)]
+#[path = "rates_tests.rs"]
+mod tests;

@@ -122,35 +122,31 @@ impl RoomStore {
         now: f64,
         opener: Option<&str>,
     ) -> Result<Option<u64>, String> {
-        if let Some(opener) = opener {
-            // A plain read first, so a sender who may not write never waits for the write lock.
-            require_participant(&self.conn, room, network, home, sender, opener)?;
+        let applied = |conn: &Connection| {
+            require_member_room(conn, room, network, home)?;
+            if let Some(opener) = opener {
+                require_participant(conn, room, network, home, sender, opener)?;
+            }
+            let previous = applied_edit(conn, room, sender, id)?;
+            if previous.is_none() && opener.is_some() {
+                rates::require_edit_rate(conn, sender, finite(now)?)?;
+            }
+            Ok::<_, String>(previous)
+        };
+        // A plain read first, so a sender who may not write now never waits for the write lock.
+        if opener.is_some()
+            && let Some(answer) = applied(&self.conn)?
+        {
+            return Ok(answer);
         }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        require_member_room(&tx, room, network, home)?;
-        if let Some(opener) = opener {
-            require_participant(&tx, room, network, home, sender, opener)?;
+        if let Some(answer) = applied(&tx)? {
+            return Ok(answer);
         }
         let from = opener.map(|_| sender);
-        let previous: Option<(String, Option<i64>)> = tx
-            .prepare_cached("SELECT room, seq FROM remote_edits WHERE sender = ?1 AND id = ?2")
-            .and_then(|mut stmt| {
-                let mut rows =
-                    stmt.query_map(params![sender, id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                rows.next().transpose()
-            })
-            .map_err(|_| UNREADABLE)?;
-        if let Some((stored_room, seq)) = previous {
-            if stored_room != room {
-                return Err(POST_REUSED.into());
-            }
-            return seq
-                .map(|seq| u64::try_from(seq).map_err(|_| UNREADABLE.into()))
-                .transpose();
-        }
         let seq = match edit {
             StatusEdit::Set {
                 key,
@@ -186,6 +182,31 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
+    }
+}
+
+/// What a sender's edit was answered, by the identifier its retries carry.
+fn applied_edit(
+    conn: &Connection,
+    room: &str,
+    sender: &str,
+    id: &str,
+) -> Result<Option<Option<u64>>, String> {
+    let previous: Option<(String, Option<i64>)> = conn
+        .prepare_cached("SELECT room, seq FROM remote_edits WHERE sender = ?1 AND id = ?2")
+        .and_then(|mut stmt| {
+            stmt.query_map(params![sender, id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .next()
+                .transpose()
+        })
+        .map_err(|_| UNREADABLE)?;
+    match previous {
+        Some((stored_room, _)) if stored_room != room => Err(POST_REUSED.into()),
+        Some((_, seq)) => seq
+            .map(|seq| u64::try_from(seq).map_err(|_| UNREADABLE.into()))
+            .transpose()
+            .map(Some),
+        None => Ok(None),
     }
 }
 
