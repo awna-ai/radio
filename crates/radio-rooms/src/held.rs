@@ -248,6 +248,54 @@ impl RoomStore {
         Ok(())
     }
 
+    /// Holds what members no app binds have queued for `network`'s rooms, so that it waits for the
+    /// person instead of its room's home, answering how many it held. A held write keeps its queued
+    /// id. Past [`HELD_MAX`] a write is given up as unreachable, and a clear stays queued only for a
+    /// line its room shows, since any other key would carry the member's own text unseen.
+    pub fn hold_queued(&mut self, network: &str, now: f64) -> Result<usize, String> {
+        const UNBOUND: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
+            AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)
+            AND NOT EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
+                AND m.name = outbox.author AND m.network IS NOT NULL)";
+        let now = finite(now)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        super::outbox::expire(&tx, now, None)?;
+        let left = HELD_MAX as i64 - held_for(&tx, network)?;
+        let write = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
+            tx.execute(sql, values).map_err(|_| UNWRITABLE)
+        };
+        write(
+            &format!(
+                "DELETE FROM outbox WHERE {UNBOUND} AND kind = 'status_clear'
+                 AND NOT EXISTS(SELECT 1 FROM room_status s WHERE s.room = outbox.room
+                     AND s.key = outbox.status_key AND (s.expires_at IS NULL OR s.expires_at > ?2))"
+            ),
+            &[&network, &now],
+        )?;
+        let held = write(
+            &format!(
+                "INSERT INTO held (id, room, author_host, author_kind, author, body, kind, status_key, expires_at, leak_check, held_at)
+                 SELECT post_id, room, author_host, author_kind, author, body,
+                     CASE kind WHEN 'post' THEN 'post' ELSE 'status' END, status_key, expires_at, 'not_run', ?2
+                 FROM outbox WHERE {UNBOUND} AND kind <> 'status_clear' ORDER BY id LIMIT ?3"
+            ),
+            &[&network, &now, &left.max(0)],
+        )?;
+        write(
+            "DELETE FROM outbox WHERE post_id IN (SELECT id FROM held)",
+            &[],
+        )?;
+        write(
+            &format!("UPDATE outbox SET failed_at = ?2 WHERE {UNBOUND} AND kind <> 'status_clear'"),
+            &[&network, &now],
+        )?;
+        tx.commit().map_err(|_| UNWRITABLE)?;
+        Ok(held)
+    }
+
     /// Lists held writes oldest first, every network's or one network's.
     pub fn held_list(&self, network: Option<&str>) -> Result<Vec<Held>, String> {
         let sql = format!(
@@ -485,17 +533,20 @@ impl RoomStore {
 
 /// Refuses one more held write for `network` once it holds [`HELD_MAX`], held rooms included.
 fn require_room_for_held(conn: &Connection, network: &str) -> Result<(), String> {
-    let waiting: i64 = conn
-        .prepare_cached(&format!(
-            "SELECT COUNT(*) FROM {HELD_FROM} WHERE COALESCE(r.network, h.network) = ?1"
-        ))
-        .and_then(|mut stmt| stmt.query_row([network], |r| r.get(0)))
-        .map_err(|_| UNREADABLE)?;
-    if waiting >= HELD_MAX as i64 {
+    if held_for(conn, network)? >= HELD_MAX as i64 {
         Err(HELD_FULL.into())
     } else {
         Ok(())
     }
+}
+
+/// How many writes `network` holds, held rooms included.
+fn held_for(conn: &Connection, network: &str) -> Result<i64, String> {
+    conn.prepare_cached(&format!(
+        "SELECT COUNT(*) FROM {HELD_FROM} WHERE COALESCE(r.network, h.network) = ?1"
+    ))
+    .and_then(|mut stmt| stmt.query_row([network], |r| r.get(0)))
+    .map_err(|_| UNREADABLE.into())
 }
 
 /// Removes one held write inside the caller's transaction; a missing one refuses the release.

@@ -707,3 +707,170 @@ fn a_store_with_held_posts_keeps_them_when_rooms_can_be_held() {
     store.delete_network_rooms(OUTSIDE).unwrap();
     assert!(store.held_list(None).unwrap().is_empty());
 }
+
+/// A room of `network` kept on another computer, whose status shows `work` and showed `gone`.
+fn cached(store: &mut RoomStore, room: &str, network: &str) {
+    let line = |key: &str, expires_at| StatusLine {
+        key: key.into(),
+        line: "Ready".into(),
+        set_by: helper(),
+        set_at: NOW,
+        expires_at,
+    };
+    store
+        .cache_push(
+            network,
+            "home",
+            &"a".repeat(64),
+            &CachedPush {
+                room: room.into(),
+                title: "Room".into(),
+                created: NOW,
+                after: 0,
+                from_start: true,
+                messages: vec![Message {
+                    seq: 1,
+                    kind: MessageKind::Post,
+                    author_host: "home".into(),
+                    author: Author::human("member"),
+                    body: "First".into(),
+                    sent_at: NOW,
+                    delivered_at: None,
+                }],
+                status: vec![line("work", None), line("gone", Some(NOW + 5.0))],
+            },
+            NOW,
+        )
+        .unwrap();
+}
+
+fn queued(store: &mut RoomStore, n: usize, room: &str, author: &Author, now: f64) {
+    store
+        .queue_post(room, "member-computer", author, "A post", &id(n), now)
+        .unwrap();
+}
+
+fn waiting(store: &RoomStore, network: &str) -> Vec<String> {
+    let rows = store.waiting(network, 1_000).unwrap();
+    rows.into_iter().map(|row| row.post_id).collect()
+}
+
+#[test]
+fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
+    let fixture = Store::new("held-queued");
+    let mut store = fixture.open();
+    cached(&mut store, "square", OUTSIDE);
+    cached(&mut store, "garden", OTHER);
+    let bound = Author::member("helper", "wren");
+    let members = [
+        (helper(), None),
+        (bound.clone(), Some(OUTSIDE.to_owned())),
+        // The same name under another kind is another member.
+        (Author::member("tool", "juniper"), Some(OUTSIDE.to_owned())),
+    ];
+    store
+        .register_bound("lantern", "1.0", &members, NOW)
+        .unwrap();
+    queued(&mut store, 2, "square", &helper(), NOW);
+    queued(&mut store, 3, "square", &helper(), NOW);
+    queued(&mut store, 4, "square", &bound, NOW);
+    queued(&mut store, 5, "square", &Author::human("sam"), NOW);
+    queued(&mut store, 6, "garden", &helper(), NOW);
+    store
+        .queue_status_set(
+            "square",
+            "member-computer",
+            &helper(),
+            "mood",
+            "Busy",
+            Some(NOW + 60.0),
+            &id(7),
+            NOW,
+        )
+        .unwrap();
+    for (n, key) in [(8, "work"), (9, "gone"), (10, "unseen")] {
+        store
+            .queue_status_clear("square", "member-computer", &helper(), key, &id(n), NOW)
+            .unwrap();
+    }
+    store.refuse_queued(&id(2), NOW).unwrap();
+    // Last, since queueing gives up what is too old by then: the mark must not hold it either.
+    queued(&mut store, 1, "square", &helper(), NOW - 90_000.0);
+
+    assert_eq!(store.hold_queued(OUTSIDE, NOW + 9.0), Ok(2));
+    let held = store.held_list(None).unwrap();
+    assert_eq!(
+        held,
+        [
+            Held {
+                id: id(3),
+                room: "square".into(),
+                network: OUTSIDE.into(),
+                kind: HeldKind::Post,
+                author: helper(),
+                author_host: "member-computer".into(),
+                body: "A post".into(),
+                key: None,
+                expires_at: None,
+                drafted_from: None,
+                leak_check: LeakCheck::NotRun,
+                held_at: NOW + 9.0,
+                terms: None,
+            },
+            Held {
+                id: id(7),
+                kind: HeldKind::Status,
+                body: "Busy".into(),
+                key: Some("mood".into()),
+                expires_at: Some(NOW + 60.0),
+                ..held[0].clone()
+            },
+        ]
+    );
+    assert_eq!(waiting(&store, OUTSIDE), [id(4), id(5), id(8)]);
+    assert_eq!(waiting(&store, OTHER), [id(6)]);
+    let failed: Vec<_> = store
+        .outbox("square")
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.failed_at.is_some())
+        .map(|row| row.post_id)
+        .collect();
+    assert_eq!(failed, [id(2), id(1)], "refused before, and too old");
+    assert_eq!(store.hold_queued(OUTSIDE, NOW + 9.0), Ok(0), "held once");
+}
+
+#[test]
+fn queued_writes_past_the_networks_cap_are_given_up_never_left_to_go() {
+    let fixture = Store::new("held-queued-cap");
+    let mut store = fixture.open();
+    cached(&mut store, "square", OUTSIDE);
+    hold(&mut store, 500, "square", NOW).unwrap();
+    for n in 1..=HELD_MAX {
+        queued(&mut store, n, "square", &helper(), NOW);
+    }
+    assert_eq!(store.hold_queued(OUTSIDE, NOW), Ok(HELD_MAX - 1));
+    let held = store.held_list(None).unwrap();
+    assert_eq!(held.len(), HELD_MAX);
+    assert_eq!((&held[1].id, &held[99].id), (&id(1), &id(99)));
+    assert!(waiting(&store, OUTSIDE).is_empty());
+    let left = store.outbox("square").unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!((&left[0].post_id, left[0].failed_at), (&id(100), Some(NOW)));
+}
+
+#[test]
+fn a_write_held_on_its_way_is_held_no_longer_once_its_home_numbers_it() {
+    let fixture = Store::new("held-on-its-way");
+    let mut store = fixture.open();
+    cached(&mut store, "square", OUTSIDE);
+    queued(&mut store, 1, "square", &helper(), NOW);
+    queued(&mut store, 2, "square", &helper(), NOW);
+    assert_eq!(store.is_waiting(&id(1)), Ok(true));
+    store.hold_queued(OUTSIDE, NOW).unwrap();
+    assert_eq!(store.is_waiting(&id(1)), Ok(false));
+    store.delivered(&id(1), 2, NOW).unwrap();
+    let held = store.held_list(None).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].id, id(2));
+}

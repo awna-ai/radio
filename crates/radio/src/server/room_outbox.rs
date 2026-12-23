@@ -79,6 +79,10 @@ impl Outbox {
                 {
                     break;
                 }
+                // The rows were read before the earlier sends; the person may have held one since.
+                if !store.is_waiting(&row.post_id)? {
+                    continue;
+                }
                 if strangers {
                     radio_rooms::as_person(&mut row.author, &row.author_host);
                 }
@@ -650,6 +654,37 @@ mod tests {
             store.outbox("garden").unwrap().is_empty(),
             "the step must clear a post whose room is no longer cached"
         );
+    }
+    #[test]
+    fn a_write_held_during_an_earlier_send_is_not_sent() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        for id in 1..=2 {
+            let (author, id) = (Author::member("helper", "juniper"), format!("{id:032x}"));
+            store
+                .queue_post("garden", "member", &author, "A post", &id, NOW)
+                .unwrap();
+        }
+        let mut person = RoomStore::open(&files.0.join("rooms.db")).unwrap();
+        let mut sent = vec![];
+        Outbox::default()
+            .step(
+                &mut store,
+                &STRANGERS,
+                NOW,
+                frozen(),
+                posts(|_, post| {
+                    person.hold_queued(OWN.network, NOW).unwrap();
+                    sent.push(post.id.clone());
+                    Ok(3)
+                }),
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(sent, [format!("{:032x}", 1)]);
+        let held = store.held_list(None).unwrap();
+        assert_eq!(held.len(), 1, "the one that left is held no longer");
+        assert_eq!(held[0].id, format!("{:032x}", 2));
     }
     #[test]
     fn a_missing_room_is_a_permanent_refusal() {

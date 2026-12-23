@@ -232,6 +232,10 @@ impl Server {
                 {
                     told(self.set_network_work_together(&network, false, now, None))?;
                 }
+                // Before the mark: a mark that then fails leaves writes held, never one let out.
+                if scope == Scope::External {
+                    self.store.hold_queued(&network, now)?;
+                }
                 let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 Ok(Response {
                     network: Some(self.network_info(row)),

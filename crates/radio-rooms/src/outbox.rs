@@ -275,6 +275,11 @@ impl RoomStore {
         self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
             .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, network], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
+    /// Whether the write `post_id` still waits to be sent: one held or given up since does not.
+    pub fn is_waiting(&self, post_id: &str) -> Result<bool, String> {
+        self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM outbox WHERE post_id = ?1 AND seq IS NULL AND failed_at IS NULL)")
+            .and_then(|mut stmt| stmt.query_row([post_id], |r| r.get(0))).map_err(|_| UNREADABLE.into())
+    }
     /// Expires old waiting posts and removes abandoned outbox rows.
     pub fn expire_outbox(&mut self, now: f64) -> Result<usize, String> {
         let now = finite(now)?;
@@ -289,6 +294,7 @@ impl RoomStore {
         Ok(changed)
     }
     /// Records a post's number, even one already given up on, and removes it when already cached.
+    /// A write held while it was on its way has left, so it is held no longer.
     pub fn delivered(&mut self, post_id: &str, seq: u64, now: f64) -> Result<(), String> {
         let now = finite(now)?;
         let seq = i64::try_from(seq).map_err(|_| UNWRITABLE)?;
@@ -298,6 +304,9 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE)?;
         tx.prepare_cached("UPDATE outbox SET seq = ?2, delivered_at = ?3, failed_at = NULL WHERE post_id = ?1 AND seq IS NULL")
             .and_then(|mut stmt| stmt.execute(params![post_id, seq, now])).map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("DELETE FROM held WHERE id = ?1")
+            .and_then(|mut stmt| stmt.execute([post_id]))
+            .map_err(|_| UNWRITABLE)?;
         remove_cached(&tx)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(())
@@ -364,7 +373,7 @@ pub(super) fn remove_cached(conn: &Connection) -> Result<usize, String> {
         .and_then(|mut stmt| stmt.execute([])).map_err(|_| UNWRITABLE.into())
 }
 
-fn expire(conn: &Connection, now: f64, home_key: Option<&str>) -> Result<usize, String> {
+pub(super) fn expire(conn: &Connection, now: f64, home_key: Option<&str>) -> Result<usize, String> {
     conn.prepare_cached("UPDATE outbox SET failed_at = ?1 WHERE seq IS NULL AND failed_at IS NULL AND queued_at < ?2 AND (?3 IS NULL OR EXISTS(SELECT 1 FROM room_cache c WHERE c.room = outbox.room AND c.home_key = ?3))")
         .and_then(|mut stmt| stmt.execute(params![now, now - 86400.0, home_key])).map_err(|_| UNWRITABLE.into())
 }
