@@ -359,7 +359,7 @@ or drops it with `outbox_decline`.
 
 A `network` object is `{id, name, scope, state, work_together}`, with optional `direct_port` (u16),
 present while this computer allows direct connections for that internal membership, and always for a shared computer's later personal membership,
-and optional `rooms_full`, `true` while the network's rooms take all the space they may on this computer (§ *Rooms*); `network_list` always says it, and another op's answer may leave it out. `network_init` and `network_join` also
+and optional `rooms_full`, `true` while the network's rooms take all the space they may on this computer (§ *Rooms*), absent otherwise; only `network_list` says it, and another op's answer leaves it out. `network_init` and `network_join` also
 include the record's `version` and `founder`. The two admitter ops include `version` and
 `admitters` (the list of computer keys), leaving `admitters` out of every other answer. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
