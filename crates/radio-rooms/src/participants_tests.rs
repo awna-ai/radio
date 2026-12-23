@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::space::tests::UNSIZED;
 use crate::store::tests::Store;
 
 const NOW: f64 = 4_000_000.0;
@@ -492,13 +493,13 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
     store
         .conn
         .execute_batch(&format!(
-            "ALTER TABLE room_participants DROP COLUMN removed;
+            "{UNSIZED} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 4
+            MIGRATIONS.len() - 5
         ))
         .unwrap();
     drop(store);
@@ -922,9 +923,9 @@ fn a_store_from_before_removals_keeps_every_participant() {
     store
         .conn
         .execute_batch(&format!(
-            "ALTER TABLE room_participants DROP COLUMN removed;
+            "{UNSIZED} ALTER TABLE room_participants DROP COLUMN removed;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);

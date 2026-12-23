@@ -363,6 +363,11 @@ mod tests {
     }
 
     #[test]
+    fn a_full_network_asks_a_rooms_home_to_try_again() {
+        assert_eq!(refusal(radio_rooms::ROOMS_FULL), ROOM_STORE);
+    }
+
+    #[test]
     fn a_shared_computer_applies_its_personal_room_cache() {
         let fixture = Fixture::new();
         let fleet = fixture.fleet();

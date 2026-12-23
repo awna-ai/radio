@@ -14,6 +14,9 @@ const DAY: f64 = 86_400.0;
 /// The most posts one participant may make in a minute and in a day, and the most status edits.
 const RATE: [(f64, i64); 2] = [(MINUTE, 20), (DAY, 600)];
 
+/// The most text, in bytes, one participant's posts may hold in a day, and its status messages.
+const TEXT: i64 = 1024 * 1024;
+
 /// What a rate counts: posts and status edits each have their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counted {
@@ -26,7 +29,7 @@ pub enum Counted {
 macro_rules! sent {
     ($rooms:literal) => {
         concat!(
-            "SELECT COUNT(*) FROM messages m WHERE m.author_key IS ?1
+            "SELECT COUNT(*), COALESCE(SUM(octet_length(m.body)), 0) FROM messages m WHERE m.author_key IS ?1
                 AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) >= ?2
                 AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) < ?3
                 AND (m.kind = 'post') = ?4 AND ",
@@ -44,7 +47,7 @@ const SENT_BY_HOME: &str = sent!(
     "(m.room = ?5 OR EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room AND c.home_key = ?6))"
 );
 /// One participant's status edits, those that changed nothing included. A key belongs to one network.
-const EDITS: &str = "SELECT COUNT(*) FROM remote_edits
+const EDITS: &str = "SELECT COUNT(*), 0 FROM remote_edits
     WHERE sender = ?1 AND received_at >= ?2 AND received_at < ?3";
 
 /// When the clock's own minute or day that holds `at` began.
@@ -52,14 +55,19 @@ fn start_of(at: f64, span: f64) -> f64 {
     (at / span).floor() * span
 }
 
-/// Refuses one more write at `at` when `count` finds the rate reached in the minute or the day before
-/// it. Writes a little ahead count too, as clocks differ, and so does the rest of the clock's minute or
-/// day, as a receiver counts it; one further ahead is an old clock's mistake.
-fn require(at: f64, count: impl Fn(f64, f64) -> rusqlite::Result<i64>) -> Result<(), String> {
+/// Refuses one more write of `text` bytes at `at` when `sent`, the writes and their bytes from one
+/// time to another, finds the rate reached in the minute or the day before it. Writes a little ahead
+/// count too, as clocks differ, and so does the rest of the clock's minute or day, as a receiver
+/// counts it; one further ahead is an old clock's mistake.
+fn require(
+    at: f64,
+    text: usize,
+    sent: impl Fn(f64, f64) -> rusqlite::Result<(i64, i64)>,
+) -> Result<(), String> {
     for (span, most) in RATE {
         let to = (at + cache::FUTURE_SKEW).max(start_of(at, span) + span);
-        let sent = count((at - span).next_up(), to).map_err(|_| UNREADABLE)?;
-        if sent >= most {
+        let (count, bytes) = sent((at - span).next_up(), to).map_err(|_| UNREADABLE)?;
+        if count >= most || bytes + text as i64 > TEXT {
             return Err(RATE_REACHED.into());
         }
     }
@@ -73,21 +81,24 @@ pub(super) fn require_rate(
     network: &str,
     author: Option<&str>,
     counted: Counted,
+    text: usize,
     at: f64,
 ) -> Result<(), String> {
-    require(at, |from, to| {
+    require(at, text, |from, to| {
         conn.prepare_cached(SENT_HERE)?.query_row(
             params![author, from, to, counted == Counted::Post, network],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
     })
 }
 
 /// Refuses a status edit past its sender's rate at this home.
 pub(super) fn require_edit_rate(conn: &Connection, sender: &str, at: f64) -> Result<(), String> {
-    require(at, |from, to| {
+    require(at, 0, |from, to| {
         conn.prepare_cached(EDITS)?
-            .query_row(params![sender, from, to], |row| row.get(0))
+            .query_row(params![sender, from, to], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
     })
 }
 
@@ -106,7 +117,7 @@ pub(super) fn within_rate(
         .map_or(message.sent_at, |numbered| numbered.max(message.sent_at));
     for (span, most) in RATE {
         let start = start_of(at, span);
-        let sent: i64 = conn
+        let (count, bytes): (i64, i64) = conn
             .prepare_cached(SENT_BY_HOME)
             .and_then(|mut stmt| {
                 stmt.query_row(
@@ -118,11 +129,11 @@ pub(super) fn within_rate(
                         room,
                         home_key
                     ],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
             })
             .map_err(|_| UNREADABLE)?;
-        if sent >= most {
+        if count >= most || bytes + message.body.len() as i64 > TEXT {
             return Ok(false);
         }
     }
@@ -130,18 +141,19 @@ pub(super) fn within_rate(
 }
 
 impl RoomStore {
-    /// Refuses one more write by this computer into the rooms homed here on `network` once it has
-    /// reached the rate every participant has.
+    /// Refuses one more write of `text` bytes by this computer into the rooms homed here on `network`
+    /// once it would pass the rate every participant has.
     pub fn require_own_rate(
         &self,
         network: &str,
         counted: Counted,
+        text: usize,
         now: f64,
     ) -> Result<(), String> {
-        require_rate(&self.conn, network, None, counted, finite(now)?)
+        require_rate(&self.conn, network, None, counted, text, finite(now)?)
     }
 }
 
 #[cfg(test)]
 #[path = "rates_tests.rs"]
-mod tests;
+pub(in crate::store) mod tests;

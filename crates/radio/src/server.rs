@@ -1525,7 +1525,7 @@ impl Server {
                     self.hold(&room, &author, &body, held, now, &mut response)?;
                 } else if self.must_confirm(&room, &author)? {
                     if post_id.is_none() {
-                        self.require_own_rate(&room, Counted::Post, now)?;
+                        self.require_own_rate(&room, Counted::Post, body.len(), now)?;
                     }
                     self.ask_human_post(room, author, &body)?;
                     response.confirming = Some(true);
@@ -1553,6 +1553,7 @@ impl Server {
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
+                    self.require_cache_space(&room)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
                     if self.must_hold(&room, &author, &held)? {
                         self.hold(&room, &author, &line, held, now, &mut response)?;
@@ -1570,7 +1571,8 @@ impl Server {
                         self.store.require_status_owner(&room, &key, &author, now)?;
                         self.hold(&room, &author, &line, held, now, &mut response)?;
                     } else {
-                        self.require_own_rate(&room, Counted::Status, now)?;
+                        let text = key.len() + ": ".len() + line.len();
+                        self.require_own_rate(&room, Counted::Status, text, now)?;
                         let seq = self.store.set_status_visible(
                             &room, &key, &line, &self.host, &author, expires_at, now, networks,
                         )?;
@@ -1643,7 +1645,7 @@ impl Server {
                     // The round is taken again at approval; nothing is kept now.
                     self.hold(&room, &author, &body, held, now, &mut response)?;
                 } else {
-                    self.require_own_rate(&room, Counted::Post, now)?;
+                    self.require_own_rate(&room, Counted::Post, body.len(), now)?;
                     response.seq = Some(self.store.post_turn(
                         &room,
                         &self.host,
@@ -1809,7 +1811,7 @@ impl Server {
                     self.require_bound_here(&room, &author)?;
                     // The person can always take a line away; there are no more clears than sets.
                     if !author.is_human() {
-                        self.require_own_rate(&room, Counted::Status, now)?;
+                        self.require_own_rate(&room, Counted::Status, key.len(), now)?;
                     }
                     let seq = self
                         .store
@@ -1966,6 +1968,8 @@ impl Server {
                 .network_store_reader(&row.id)
                 .and_then(|db| db.works_together().map_err(str::to_owned))
                 .unwrap_or(false);
+        let rooms_full = row.scope != radio_link::fleet_db::Scope::Personal
+            && self.store.network_full(&row.id).unwrap_or(false);
         radio_client::NetworkInfo {
             id: row.id,
             name: row.name,
@@ -1978,6 +1982,7 @@ impl Server {
             admitters: None,
             relays: None,
             relay_weights: None,
+            rooms_full: rooms_full.then_some(true),
         }
     }
 
@@ -2577,6 +2582,7 @@ impl Server {
                 admitters: None,
                 relays: None,
                 relay_weights: None,
+                rooms_full: None,
             })
     }
 
@@ -2600,6 +2606,7 @@ impl Server {
             admitters: None,
             relays: None,
             relay_weights: None,
+            rooms_full: None,
         })
     }
 
@@ -3178,11 +3185,28 @@ impl Server {
         Ok((!own).then_some(network))
     }
 
-    /// Refuses a write by this computer into a room homed here once it has written as much into the
-    /// room's network as any participant may (SECURITY N14). The person's own networks have no rate.
-    fn require_own_rate(&mut self, room: &str, counted: Counted, now: f64) -> Result<(), String> {
+    /// Refuses a write of `text` bytes by this computer into a room homed here once it has written as
+    /// much into the room's network as any participant may, or that network's rooms are full here
+    /// (SECURITY N14). The person's own networks have neither bound.
+    fn require_own_rate(
+        &mut self,
+        room: &str,
+        counted: Counted,
+        text: usize,
+        now: f64,
+    ) -> Result<(), String> {
+        let Some(network) = self.others_network(room)? else {
+            return Ok(());
+        };
+        self.store.require_own_rate(&network, counted, text, now)?;
+        self.store.require_space(&network)
+    }
+
+    /// Refuses a write into a cached room whose network's rooms are full here: what its home then
+    /// numbers could not be kept (SECURITY N14).
+    fn require_cache_space(&mut self, room: &str) -> Result<(), String> {
         match self.others_network(room)? {
-            Some(network) => self.store.require_own_rate(&network, counted, now),
+            Some(network) => self.store.require_space(&network),
             None => Ok(()),
         }
     }
@@ -3251,7 +3275,9 @@ impl Server {
         networks: bool,
     ) -> Result<Option<String>, String> {
         let post_id = if networks && self.store.is_cached(room)? {
-            Some(self.queued_write(room, author)?)
+            let post_id = self.queued_write(room, author)?;
+            self.require_cache_space(room)?;
+            Some(post_id)
         } else {
             self.require_writable_room(room, networks)?;
             None
@@ -3278,7 +3304,7 @@ impl Server {
             response.post_id = Some(post_id);
             response.queued = Some(true);
         } else {
-            self.require_own_rate(room, Counted::Post, now)?;
+            self.require_own_rate(room, Counted::Post, body.len(), now)?;
             response.seq = Some(
                 self.store
                     .post_visible(room, &self.host, author, body, now, networks)?,
@@ -3607,6 +3633,7 @@ impl Server {
             if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {
                 return Err(NOT_A_NAME.into());
             }
+            self.require_cache_space(room)?;
             let post_id = random_id()?;
             match held.kind {
                 HeldKind::Post => self
@@ -3636,11 +3663,14 @@ impl Server {
             return Ok(());
         }
         self.require_writable_room(room, true)?;
-        let counted = match held.kind {
-            HeldKind::Status => Counted::Status,
-            _ => Counted::Post,
+        let (counted, text) = match held.kind {
+            HeldKind::Status => {
+                let key = held.key.as_deref().unwrap_or_default();
+                (Counted::Status, key.len() + ": ".len() + body.len())
+            }
+            _ => (Counted::Post, body.len()),
         };
-        self.require_own_rate(room, counted, now)?;
+        self.require_own_rate(room, counted, text, now)?;
         response.seq = Some(match held.kind {
             HeldKind::Post => self
                 .store
@@ -3992,6 +4022,7 @@ fn twin_answer(
                         admitters: None,
                         relays: None,
                         relay_weights: None,
+                        rooms_full: None,
                     })
             })
             .ok_or("no such network")?

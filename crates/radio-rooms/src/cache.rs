@@ -83,6 +83,9 @@ impl RoomStore {
         {
             return Ok(held);
         }
+        if people.is_some() {
+            space::require_space(&self.conn, network)?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

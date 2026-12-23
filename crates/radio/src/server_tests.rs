@@ -4719,6 +4719,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         admitters: None,
         relays: None,
         relay_weights: None,
+        rooms_full: None,
     }
 }
 
@@ -4850,6 +4851,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 admitters: None,
                 relays: None,
                 relay_weights: None,
+                rooms_full: None,
             }),
             ..response
         }

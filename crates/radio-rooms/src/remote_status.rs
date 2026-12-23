@@ -122,6 +122,11 @@ impl RoomStore {
         now: f64,
         opener: Option<&str>,
     ) -> Result<Option<u64>, String> {
+        // The text its message will hold, before cleaning, which never makes it longer.
+        let text = match &edit {
+            StatusEdit::Set { key, line, .. } => status_event(key, line).len(),
+            StatusEdit::Clear { key } => key.len(),
+        };
         let applied = |conn: &Connection| {
             require_member_room(conn, room, network, home)?;
             if let Some(opener) = opener {
@@ -132,7 +137,8 @@ impl RoomStore {
                 let at = finite(now)?;
                 rates::require_edit_rate(conn, sender, at)?;
                 // The edits remembered are dropped by age; the messages they left are kept.
-                rates::require_rate(conn, network, Some(sender), Counted::Status, at)?;
+                rates::require_rate(conn, network, Some(sender), Counted::Status, text, at)?;
+                space::require_space(conn, network)?;
             }
             Ok::<_, String>(previous)
         };

@@ -1,23 +1,24 @@
 use super::*;
+use crate::store::space::tests::UNSIZED;
 use crate::store::tests::Store;
 
 /// The first second of a clock minute and of a clock day.
-const DAWN: f64 = 40.0 * DAY;
-const NOW: f64 = DAWN + 12.0 * 3600.0;
+pub(in crate::store) const DAWN: f64 = 40.0 * DAY;
+pub(in crate::store) const NOW: f64 = DAWN + 12.0 * 3600.0;
 const MINUTE: f64 = 60.0;
-const DAY: f64 = 86_400.0;
+pub(in crate::store) const DAY: f64 = 86_400.0;
 
-fn key(letter: char) -> String {
+pub(in crate::store) fn key(letter: char) -> String {
     letter.to_string().repeat(64)
 }
-fn network() -> String {
+pub(in crate::store) fn network() -> String {
     key('e')
 }
-fn helper() -> Author {
+pub(in crate::store) fn helper() -> Author {
     Author::member("helper", "juniper")
 }
 /// A home named `maple` (key `a`) with the rooms `garden` and `orchard`, both joined by `b` and `c`.
-fn home(fixture: &Store) -> RoomStore {
+pub(in crate::store) fn home(fixture: &Store) -> RoomStore {
     let mut store = fixture.open();
     for room in ["garden", "orchard"] {
         store
@@ -31,7 +32,7 @@ fn home(fixture: &Store) -> RoomStore {
     }
     store
 }
-fn post_as(
+pub(in crate::store) fn post_as(
     store: &mut RoomStore,
     room: &str,
     sender: char,
@@ -238,8 +239,9 @@ fn this_computers_own_writes_are_counted_by_network() {
         store.post("mine", "maple", &wren, "hello", NOW).unwrap();
         post(&mut store, id as u32, NOW).unwrap();
     }
-    let own =
-        |store: &RoomStore, network: &str, counted| store.require_own_rate(network, counted, NOW);
+    let own = |store: &RoomStore, network: &str, counted| {
+        store.require_own_rate(network, counted, 5, NOW)
+    };
     assert_eq!(own(&store, &network(), Counted::Post), Ok(()));
     store.post("garden", "maple", &wren, "hello", NOW).unwrap();
     refused(own(&store, &network(), Counted::Post));
@@ -256,13 +258,18 @@ fn this_computers_own_writes_are_counted_by_network() {
     }
     refused(own(&store, &network(), Counted::Status));
     assert_eq!(
-        store.require_own_rate(&network(), Counted::Status, NOW + MINUTE),
+        store.require_own_rate(&network(), Counted::Status, 5, NOW + MINUTE),
         Ok(())
     );
 }
 
 /// A push of `room` from the home whose key is `home`, as the participant `b` is sent it.
-fn push(room: &str, home: char, after: u64, messages: Vec<Message>) -> ParticipantPush {
+pub(in crate::store) fn push(
+    room: &str,
+    home: char,
+    after: u64,
+    messages: Vec<Message>,
+) -> ParticipantPush {
     ParticipantPush {
         batch: Batch {
             room: room.into(),
@@ -281,7 +288,12 @@ fn push(room: &str, home: char, after: u64, messages: Vec<Message>) -> Participa
         },
     }
 }
-fn message(seq: u64, kind: MessageKind, sent_at: f64, delivered_at: Option<f64>) -> Message {
+pub(in crate::store) fn message(
+    seq: u64,
+    kind: MessageKind,
+    sent_at: f64,
+    delivered_at: Option<f64>,
+) -> Message {
     Message {
         seq,
         kind,
@@ -292,7 +304,11 @@ fn message(seq: u64, kind: MessageKind, sent_at: f64, delivered_at: Option<f64>)
         delivered_at,
     }
 }
-fn apply(store: &mut RoomStore, home: char, push: &ParticipantPush) -> Positions {
+pub(in crate::store) fn apply(
+    store: &mut RoomStore,
+    home: char,
+    push: &ParticipantPush,
+) -> Positions {
     store
         .cache_participant_push(
             &network(),
@@ -475,10 +491,10 @@ fn a_store_from_before_the_rates_counts_what_it_holds() {
     store
         .conn
         .execute_batch(&format!(
-            "ALTER TABLE room_participants DROP COLUMN removed;
+            "{UNSIZED} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);
@@ -505,4 +521,181 @@ fn counting_reads_only_an_authors_recent_messages() {
             "{plan:?}"
         );
     }
+}
+
+/// [`post_as`] in `garden` by `b`, with a text of `bytes` bytes.
+fn post_text(
+    store: &mut RoomStore,
+    room: &str,
+    id: u32,
+    bytes: usize,
+    at: f64,
+) -> Result<u64, String> {
+    store.post_from_participant(
+        room,
+        &network(),
+        "maple",
+        &key('b'),
+        &format!("{id:032x}"),
+        "birch",
+        &helper(),
+        &"x".repeat(bytes),
+        at,
+        at,
+        &key('a'),
+    )
+}
+
+#[test]
+fn a_participants_posts_hold_a_megabyte_a_day() {
+    let fixture = Store::new("rate-text");
+    let mut store = home(&fixture);
+    for id in 0..255 {
+        let room = ["garden", "orchard"][id as usize % 2];
+        post_text(
+            &mut store,
+            room,
+            id,
+            BODY_MAX_BYTES,
+            NOW + f64::from(id) * 10.0,
+        )
+        .unwrap();
+    }
+    let last = NOW + 2_600.0;
+    post_text(&mut store, "garden", 255, BODY_MAX_BYTES - 1, last).unwrap();
+    refused(post_text(&mut store, "garden", 256, 2, last));
+    assert!(
+        post_text(&mut store, "garden", 256, 1, last).is_ok(),
+        "the last byte fits"
+    );
+    refused(post_text(&mut store, "orchard", 257, 1, last));
+    assert!(post_as(&mut store, "garden", 'c', 1, last, last).is_ok());
+    assert!(
+        edit(&mut store, 'b', 1, Some("on it"), last).is_ok(),
+        "status messages are counted apart"
+    );
+    assert!(post_text(&mut store, "garden", 257, 1, NOW + DAY).is_ok());
+}
+
+#[test]
+fn a_participants_status_messages_hold_a_megabyte_a_day() {
+    let fixture = Store::new("rate-text-status");
+    let mut store = home(&fixture);
+    edit(&mut store, 'b', 0, Some("on it"), NOW).unwrap();
+    // No rate lets anyone near it today, so one message stands for them all.
+    let grow = |store: &RoomStore, bytes: i64| {
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET body = CAST(zeroblob(?1) AS TEXT) WHERE seq = 1",
+                [bytes],
+            )
+            .unwrap();
+    };
+    // The message says `plan: done`.
+    grow(&store, TEXT - 9);
+    refused(edit(&mut store, 'b', 1, Some("done"), NOW));
+    grow(&store, TEXT - 10);
+    assert!(edit(&mut store, 'b', 1, Some("done"), NOW).is_ok());
+    refused(edit(&mut store, 'b', 2, None, NOW));
+    grow(&store, TEXT - 14);
+    assert!(edit(&mut store, 'b', 2, None, NOW).is_ok());
+}
+
+#[test]
+fn this_computers_own_text_is_counted_by_network() {
+    let fixture = Store::new("rate-text-own");
+    let mut store = home(&fixture);
+    let wren = Author::member("helper", "wren");
+    for _ in 0..255 {
+        let text = "x".repeat(BODY_MAX_BYTES);
+        store
+            .post("garden", "maple", &wren, &text, NOW - 3_600.0)
+            .unwrap();
+    }
+    let own = |text| store.require_own_rate(&network(), Counted::Post, text, NOW);
+    // The day's 600 is not reached, nor this minute's 20.
+    assert_eq!(own(BODY_MAX_BYTES), Ok(()));
+    refused(own(BODY_MAX_BYTES + 1));
+    assert_eq!(
+        store.require_own_rate(&network(), Counted::Status, BODY_MAX_BYTES + 1, NOW),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_receiver_leaves_out_what_a_home_let_past_the_days_text() {
+    let fixture = Store::new("rate-text-receive");
+    let mut store = fixture.open();
+    let at = |seq: u64| DAWN + seq as f64 * 10.0;
+    let mut all: Vec<Message> = (1..=260)
+        .map(|seq| Message {
+            body: "x".repeat(BODY_MAX_BYTES),
+            ..message(seq, MessageKind::Post, at(seq), None)
+        })
+        .collect();
+    all[9].body = "x".repeat(BODY_MAX_BYTES - 4);
+    all.push(Message {
+        body: "xxxx".into(),
+        ..message(261, MessageKind::Post, at(261), None)
+    });
+    all.push(message(262, MessageKind::StatusSet, at(262), None));
+    let mut after = 0;
+    for chunk in all.chunks(32) {
+        let held = apply(&mut store, 'd', &push("garden", 'd', after, chunk.to_vec()));
+        after += chunk.len() as u64;
+        assert_eq!(held.through, after);
+    }
+    let kept: Vec<u64> = store
+        .since("garden", 0, 500)
+        .unwrap()
+        .iter()
+        .map(|it| it.seq)
+        .collect();
+    let expected: Vec<u64> = (1..=256).chain([261, 262]).collect();
+    assert_eq!(kept, expected, "one that still fits is kept");
+}
+
+#[test]
+fn a_receiver_keeps_every_text_an_honest_home_let_through_in_any_order() {
+    let fixture = Store::new("rate-text-honest");
+    let mut store = home(&fixture);
+    for id in 0..500 {
+        // Of many sizes, so the home's last megabyte is filled by whatever still fits.
+        let room = ["garden", "orchard"][id as usize % 2];
+        let bytes = [4096, 17, 3000, 2048, 4000][id as usize % 5];
+        let _ = post_text(&mut store, room, id, bytes, DAWN + f64::from(id) * 10.0);
+    }
+    let cached = Store::new("rate-text-honest-cache");
+    let mut cache = cached.open();
+    for (room, before) in [("orchard", "garden"), ("garden", "")] {
+        while let Some(push) = store
+            .participant_batch(&key('c'), &network(), "maple", NOW, 32, before)
+            .unwrap()
+            .filter(|push| push.batch.room == room)
+        {
+            let held = cache
+                .cache_participant_push(
+                    &network(),
+                    &key('c'),
+                    "maple",
+                    &key('a'),
+                    &push,
+                    |_| None,
+                    NOW,
+                )
+                .unwrap();
+            store.participant_pushed(&key('c'), room, held).unwrap();
+        }
+    }
+    let text = |store: &RoomStore| -> i64 {
+        store
+            .conn
+            .query_row("SELECT SUM(octet_length(body)) FROM messages", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert!(text(&store) > TEXT - 2_048, "the day is full");
+    assert_eq!(text(&cache), text(&store));
 }

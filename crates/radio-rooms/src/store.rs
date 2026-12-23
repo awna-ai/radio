@@ -270,6 +270,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE room_participants ADD COLUMN removed INTEGER NOT NULL DEFAULT 0
         CHECK (removed IN (0, 1));
 ",
+    space::SIZES,
 ];
 
 /// The most participants one room keeps.
@@ -425,6 +426,10 @@ pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakChe
 #[path = "rates.rs"]
 mod rates;
 pub use rates::{Counted, RATE_REACHED};
+
+#[path = "space.rs"]
+mod space;
+pub use space::ROOMS_FULL;
 
 #[path = "remote_status.rs"]
 mod remote_status;
@@ -773,7 +778,8 @@ impl RoomStore {
             if previous.is_none() && opener.is_some() {
                 cache::not_ahead(sent_at, now)?;
                 let at = finite(sent_at)?.max(finite(now)?);
-                rates::require_rate(conn, network, Some(sender), Counted::Post, at)?;
+                rates::require_rate(conn, network, Some(sender), Counted::Post, body.len(), at)?;
+                space::require_space(conn, network)?;
             }
             Ok::<_, String>(previous)
         };
@@ -1403,6 +1409,11 @@ fn append(
     Ok(seq as u64)
 }
 
+/// The text of the message a status line leaves in its room.
+fn status_event(key: &str, line: &str) -> String {
+    format!("{key}: {line}")
+}
+
 /// Sets a cleaned status line inside the caller's transaction, after the caller's room check.
 /// `from` is the membership key of the participant whose computer sent it, none for this home's own.
 #[allow(clippy::too_many_arguments)]
@@ -1429,7 +1440,7 @@ fn apply_status_set(
     conn.prepare_cached("INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, expires_at, set_by_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT (room, key) DO UPDATE SET line = excluded.line, set_by = excluded.set_by, set_by_kind = excluded.set_by_kind, set_at = excluded.set_at, expires_at = excluded.expires_at, set_by_key = excluded.set_by_key")
         .and_then(|mut stmt| stmt.execute(params![room, key, line, by_name, by_kind, now, expires_at, from]))
         .map_err(|_| UNWRITABLE)?;
-    let event = format!("{key}: {line}");
+    let event = status_event(key, line);
     let seq = append(
         conn,
         room,

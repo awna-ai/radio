@@ -7,7 +7,7 @@
       "started_at": "<time>",
       "version": "<string>",
       "name": "<string>",
-      "protocol": {"major": 1, "minor": 45},
+      "protocol": {"major": 1, "minor": 46},
       "installed_by": null,
       "installed_version": null,
       "apps": []

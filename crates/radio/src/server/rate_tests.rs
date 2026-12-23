@@ -1,5 +1,5 @@
 use super::*;
-use radio_rooms::RATE_REACHED;
+use radio_rooms::{RATE_REACHED, ROOMS_FULL};
 
 fn wren() -> serde_json::Value {
     serde_json::json!({"kind":"helper","name":"wren"})
@@ -176,4 +176,125 @@ fn a_participant_past_its_rate_is_asked_to_try_again() {
             assert_eq!((posted, edited), (Err(ROOM_STORE), Err(ROOM_STORE)));
         }
     }
+}
+
+/// Has `room` take all the space its network's rooms may.
+fn take_all_space(fixture: &Fixture, room: &str) {
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute("UPDATE rooms SET size = 1073741824 WHERE id = ?1", [room])
+        .unwrap();
+}
+
+#[test]
+fn a_megabyte_of_text_in_a_day_is_all_this_computer_may_write() {
+    let (_fixture, mut server, _, _) = held_fixture();
+    let host = server.host.clone();
+    let earlier = now().unwrap() - 3_600.0;
+    let text = "x".repeat(4_096);
+    for _ in 0..256 {
+        server
+            .store
+            .post("birch", &host, &Author::human("ash"), &text, earlier)
+            .unwrap();
+    }
+    assert_eq!(
+        server.dispatch(held_write("post", "birch", &wren())),
+        Err(RATE_REACHED.into())
+    );
+    server
+        .dispatch(held_write("status_set", "birch", &wren()))
+        .unwrap();
+}
+
+#[test]
+fn a_full_network_takes_no_write_and_says_so() {
+    let (fixture, server, outside, inside) = held_fixture();
+    let (confirm, asked) = answering(Answer::Confirmed);
+    let mut server = server.with_confirm(Some(confirm));
+    let person = serde_json::json!({"kind":"human","name":"ash"});
+    let mut convene = room_network_open("deliberation_convene", "council", &inside);
+    convene["author"] = wren();
+    convene["seats"] = serde_json::json!([wren(), {"kind":"human","name":"finch"}]);
+    server.dispatch(convene).unwrap();
+    server
+        .dispatch(held_write("status_set", "birch", &wren()))
+        .unwrap();
+    let id = held_id(
+        server
+            .dispatch(held_write("post", "cedar", &wren()))
+            .unwrap(),
+    );
+    take_all_space(&fixture, "birch");
+    for (op, room) in [
+        ("post", "birch"),
+        ("status_set", "birch"),
+        ("status_clear", "birch"),
+        ("deliberation_turn", "council"),
+    ] {
+        assert_eq!(
+            server.dispatch(held_write(op, room, &wren())),
+            Err(ROOMS_FULL.into()),
+            "{op}"
+        );
+    }
+    assert!(messages(&server, "council").is_empty());
+    let mut clear = held_write("status_clear", "birch", &person);
+    clear["key"] = serde_json::json!("busy-wren");
+    let cleared = server.dispatch(clear).unwrap();
+    assert_eq!(cleared.removed, Some(true), "the person can always clear");
+    // Only that network is full.
+    let full = |server: &mut Server, network: &str| {
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+            .unwrap()
+            .networks
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == network)
+            .unwrap()
+            .rooms_full
+    };
+    assert_eq!(full(&mut server, &inside), Some(true));
+    assert_eq!(full(&mut server, &outside), None);
+    take_all_space(&fixture, "cedar");
+    assert_eq!(full(&mut server, &outside), Some(true));
+    assert_eq!(
+        server.dispatch(held_write("post", "cedar", &person)),
+        Err(ROOMS_FULL.into())
+    );
+    assert!(server.settle_confirmations().is_empty());
+    assert!(asked.lock().unwrap().is_empty(), "no alert was shown");
+    server.dispatch(approve_request(&id)).unwrap();
+    assert_eq!(server.settle_confirmations(), [Err(ROOMS_FULL.to_owned())]);
+    assert_eq!(held_list(&mut server).len(), 1, "it can be approved later");
+    assert!(messages(&server, "cedar").is_empty());
+}
+
+#[test]
+fn a_write_for_another_home_waits_for_space_here() {
+    let (fixture, mut server, outside, _) = held_fixture();
+    cache_hearth(&fixture, &outside, Vec::new());
+    let id = held_id(
+        server
+            .dispatch(held_write("post", "hearth", &wren()))
+            .unwrap(),
+    );
+    // Any room of the network fills it.
+    take_all_space(&fixture, "cedar");
+    let juniper = serde_json::json!({"kind":"helper","name":"juniper"});
+    for op in ["post", "status_set"] {
+        assert_eq!(
+            server.dispatch(held_write(op, "hearth", &juniper)),
+            Err(ROOMS_FULL.into()),
+            "{op}"
+        );
+    }
+    server.dispatch(approve_request(&id)).unwrap();
+    assert_eq!(server.settle_confirmations(), [Err(ROOMS_FULL.to_owned())]);
+    assert_eq!(held_list(&mut server).len(), 1);
+    assert!(server.store.outbox("hearth").unwrap().is_empty());
+    // A clear takes a line away, there and here.
+    let cleared = server.dispatch(held_write("status_clear", "hearth", &juniper));
+    assert_eq!(cleared.unwrap().queued, Some(true));
 }

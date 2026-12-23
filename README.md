@@ -416,7 +416,13 @@ can't change another computer's line, and the person at the room's home can chan
 
 One computer may post 20 times a minute and 600 times a day into such a network's rooms at one home, and change status lines as
 often. Past that, a post at the room's home answers `too many writes into that network; try again later`;
-one from another computer waits in its outbox and is tried again for up to 24 hours.
+one from another computer waits in its outbox and is tried again for up to 24 hours. A day's posts may hold
+1 MiB of text, and a day's status messages as much; a write that would pass that is refused the same way.
+
+The rooms of one network take at most about 1 GiB on this computer. Once they do, Radio stores no new message
+of that network: `network_list` shows it with `rooms_full: true`, and a write into its rooms answers
+`that network's rooms are full on this computer`. Messages from other computers wait there and arrive when there is
+space again. Cached messages leave after thirty days; leaving the network and forgetting it (`network_forget`) deletes its rooms at once.
 
 ### This computer and its network
 

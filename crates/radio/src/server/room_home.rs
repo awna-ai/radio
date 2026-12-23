@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_store_fault_or_a_reached_rate_is_retried() {
+    fn only_a_store_fault_or_a_reached_bound_is_retried() {
         for (error, wire) in [
             ("no such room", NO_ROOM),
             (HOMED_ELSEWHERE, NO_ROOM),
@@ -335,6 +335,7 @@ mod tests {
             ("not a time", BAD_POST),
             ("the room store could not be written", ROOM_STORE),
             (radio_rooms::RATE_REACHED, ROOM_STORE),
+            (radio_rooms::ROOMS_FULL, ROOM_STORE),
         ] {
             assert_eq!(refusal(error), wire, "{error}");
         }
