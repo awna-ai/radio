@@ -737,6 +737,7 @@ impl RoomStore {
             }
             let previous = numbered_post(conn, room, sender, id)?;
             if previous.is_none() && opener.is_some() {
+                cache::not_ahead(sent_at, now)?;
                 let at = finite(sent_at)?.max(finite(now)?);
                 rates::require_rate(conn, network, Some(sender), Counted::Post, at)?;
             }

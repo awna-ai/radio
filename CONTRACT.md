@@ -304,7 +304,7 @@ or drops it with `outbox_decline`.
   past the rate a `post`, `status_set`, `status_clear` or `deliberation_turn` there answers `too many writes into that network; try again later`,
   writes nothing and asks the person nothing, and the approval of a held one keeps it held. A participant's write past the rate waits in
   its outbox and is tried again (with what that computer queued after it for that home) until it passes or 24 hours are gone. A retry of a
-  write the home has already taken is no new write. A deliberation turn is a post. `local` rooms and the personal network have no rate.
+  write the home has already taken is no new write. The person at the room's home may always clear a line. A deliberation turn is a post. `local` rooms and the personal network have no rate.
 - The home sends such a room, with its participants, messages and live status lines, over that
   network's link to its participants and to no other computer. A participant's Radio caches it as it
   caches a personal room, with the home's numbers and the same thirty days, so an invitation brings
@@ -319,7 +319,7 @@ or drops it with `outbox_decline`.
 - A participant's Radio counts again: from one home it keeps at most 20 posts and 20 status
   edits by one author in each minute of the clock (UTC), and 600 in each day, by the later of `sent_at` and
   `delivered_at`. It leaves out the rest: `read` then skips those sequence numbers, and
-  the room goes on. A home that keeps to the rate never sends one too many; a home whose Radio is older than the rate may.
+  the room goes on. A home that keeps to the rate sends one too many only when its person clears lines past it; the status lines themselves still arrive. Messages numbered by a Radio older than the rate may be too many.
 - A `post`, `status_set` or `status_clear` into a cached room of an internal or external network
   waits in the outbox as one into a personal room does (above: queue order, 24 hours, 1,000 for each home) and is
   sent to the room's home over that room's network's link only. The person here is sent as `person`,

@@ -279,8 +279,8 @@ fn cached(conn: &Connection, room: &str) -> Result<bool, String> {
         .map_err(|_| UNREADABLE.into())
 }
 
-/// Refuses a home's time further ahead of this clock than two computers' clocks may differ.
-fn not_ahead(at: f64, now: f64) -> Result<(), String> {
+/// Refuses another computer's time further ahead of this clock than two computers' clocks may differ.
+pub(super) fn not_ahead(at: f64, now: f64) -> Result<(), String> {
     if at > now + FUTURE_SKEW {
         Err("not a time".into())
     } else {

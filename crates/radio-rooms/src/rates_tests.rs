@@ -164,6 +164,28 @@ fn a_clock_that_was_wrong_once_does_not_silence_anyone() {
 }
 
 #[test]
+fn a_home_whose_clock_is_set_back_still_keeps_to_a_receivers_day() {
+    let fixture = Store::new("rate-set-back");
+    let mut store = home(&fixture);
+    for id in 0..600 {
+        post(&mut store, id, NOW + f64::from(id) * 10.0).unwrap();
+    }
+    refused(post(&mut store, 600, NOW - 3.0 * 3600.0));
+    assert!(post(&mut store, 600, NOW - DAY).is_ok(), "another day");
+}
+
+#[test]
+fn a_post_dated_past_the_clock_skew_is_refused_for_good() {
+    let fixture = Store::new("rate-dated-ahead");
+    let mut store = home(&fixture);
+    assert_eq!(
+        post_as(&mut store, "garden", 'b', 0, NOW + 301.0, NOW),
+        Err("not a time".into())
+    );
+    assert!(post_as(&mut store, "garden", 'b', 0, NOW + 300.0, NOW).is_ok());
+}
+
+#[test]
 fn status_edits_have_a_rate_of_their_own_and_empty_clears_count() {
     let fixture = Store::new("rate-status");
     let mut store = home(&fixture);

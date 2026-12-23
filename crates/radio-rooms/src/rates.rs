@@ -47,11 +47,18 @@ const SENT_BY_HOME: &str = sent!(
 const EDITS: &str = "SELECT COUNT(*) FROM remote_edits
     WHERE sender = ?1 AND received_at >= ?2 AND received_at < ?3";
 
+/// When the clock's own minute or day that holds `at` began.
+fn start_of(at: f64, span: f64) -> f64 {
+    (at / span).floor() * span
+}
+
 /// Refuses one more write at `at` when `count` finds the rate reached in the minute or the day before
-/// it. Writes a little ahead count too, as clocks differ; one far ahead is an old clock's mistake.
+/// it. Writes a little ahead count too, as clocks differ, and so does the rest of the clock's minute or
+/// day, as a receiver counts it; one further ahead is an old clock's mistake.
 fn require(at: f64, count: impl Fn(f64, f64) -> rusqlite::Result<i64>) -> Result<(), String> {
     for (span, most) in RATE {
-        let sent = count((at - span).next_up(), at + cache::FUTURE_SKEW).map_err(|_| UNREADABLE)?;
+        let to = (at + cache::FUTURE_SKEW).max(start_of(at, span) + span);
+        let sent = count((at - span).next_up(), to).map_err(|_| UNREADABLE)?;
         if sent >= most {
             return Err(RATE_REACHED.into());
         }
@@ -98,7 +105,7 @@ pub(super) fn within_rate(
         .delivered_at
         .map_or(message.sent_at, |numbered| numbered.max(message.sent_at));
     for (span, most) in RATE {
-        let start = (at / span).floor() * span;
+        let start = start_of(at, span);
         let sent: i64 = conn
             .prepare_cached(SENT_BY_HOME)
             .and_then(|mut stmt| {

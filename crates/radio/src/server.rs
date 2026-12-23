@@ -1798,7 +1798,10 @@ impl Server {
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;
-                    self.require_own_rate(&room, Counted::Status, now)?;
+                    // The person can always take a line away; there are no more clears than sets.
+                    if !author.is_human() {
+                        self.require_own_rate(&room, Counted::Status, now)?;
+                    }
                     let seq = self
                         .store
                         .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
