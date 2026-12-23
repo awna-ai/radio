@@ -716,6 +716,37 @@ fn marking_a_network_external_holds_what_an_unbound_member_had_queued_for_it() {
 }
 
 #[test]
+fn a_mark_that_fails_leaves_the_queued_writes_held_and_one_that_cannot_hold_them_is_not_made() {
+    for (table, held) in [("held", 0), ("work_together", 2), ("networks", 2)] {
+        let (fixture, mut server, network, _) = marks_fixture(Answer::Confirmed);
+        let [(together, _), _, (external, _), _] = mark_requests(&network);
+        marked(&mut server, together).unwrap();
+        cached_garden(&mut server, &network);
+        queue_writes(&mut server, &network);
+        let store = match table {
+            "held" => fixture.db(),
+            "networks" => server.fleet_db_path.clone().unwrap(),
+            _ => server.network_store_file(&network).unwrap(),
+        };
+        let conn = rusqlite::Connection::open(store).unwrap();
+        for change in ["INSERT", "UPDATE"] {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER no_{change} BEFORE {change} ON {table}
+                     BEGIN SELECT RAISE(ABORT, 'refused here'); END;"
+            ))
+            .unwrap();
+        }
+        assert!(marked(&mut server, external).is_err(), "{table}");
+        assert_eq!(server.require_network(&network).unwrap().scope, "internal");
+        assert_eq!(
+            server.store.held_list(None).unwrap().len(),
+            held,
+            "{table}: held before anyone is told and before the mark"
+        );
+    }
+}
+
+#[test]
 fn the_command_line_asks_nothing_over_stores_an_older_radio_keeps() {
     let (fixture, server, network, _) = marks_fixture(Answer::Confirmed);
     let stopped = stopped(&fixture, server);

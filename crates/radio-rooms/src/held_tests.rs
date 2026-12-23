@@ -756,7 +756,7 @@ fn waiting(store: &RoomStore, network: &str) -> Vec<String> {
 }
 
 #[test]
-fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
+fn only_waiting_writes_by_members_not_bound_to_the_network_are_held() {
     let fixture = Store::new("held-queued");
     let mut store = fixture.open();
     cached(&mut store, "square", OUTSIDE);
@@ -767,7 +767,12 @@ fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
         (bound.clone(), Some(OUTSIDE.to_owned())),
         // The same name under another kind is another member.
         (Author::member("tool", "juniper"), Some(OUTSIDE.to_owned())),
+        // Bound since to another network, or to both: neither may write here any more.
+        (Author::member("helper", "ash"), Some(OTHER.to_owned())),
+        (Author::member("helper", "rowan"), Some(OUTSIDE.to_owned())),
     ];
+    let both = [(Author::member("helper", "rowan"), Some(OTHER.to_owned()))];
+    store.register_bound("kettle", "1.0", &both, NOW).unwrap();
     store
         .register_bound("lantern", "1.0", &members, NOW)
         .unwrap();
@@ -793,11 +798,22 @@ fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
             .queue_status_clear("square", "member-computer", &helper(), key, &id(n), NOW)
             .unwrap();
     }
+    for (n, name) in [(11, "ash"), (12, "rowan"), (13, "juniper")] {
+        queued(
+            &mut store,
+            n,
+            "square",
+            &Author::member("helper", name),
+            NOW,
+        );
+    }
+    // Numbered by its home, and not in the cache yet.
+    store.delivered(&id(13), 9, NOW).unwrap();
     store.refuse_queued(&id(2), NOW).unwrap();
     // Last, since queueing gives up what is too old by then: the mark must not hold it either.
     queued(&mut store, 1, "square", &helper(), NOW - 90_000.0);
 
-    assert_eq!(store.hold_queued(OUTSIDE, NOW + 9.0), Ok(2));
+    assert_eq!(store.hold_queued(OUTSIDE, NOW + 9.0), Ok(4));
     let held = store.held_list(None).unwrap();
     assert_eq!(
         held,
@@ -825,6 +841,16 @@ fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
                 expires_at: Some(NOW + 60.0),
                 ..held[0].clone()
             },
+            Held {
+                id: id(11),
+                author: Author::member("helper", "ash"),
+                ..held[0].clone()
+            },
+            Held {
+                id: id(12),
+                author: Author::member("helper", "rowan"),
+                ..held[0].clone()
+            },
         ]
     );
     assert_eq!(waiting(&store, OUTSIDE), [id(4), id(5), id(8)]);
@@ -837,6 +863,8 @@ fn only_an_unbound_members_waiting_writes_for_the_network_are_held() {
         .map(|row| row.post_id)
         .collect();
     assert_eq!(failed, [id(2), id(1)], "refused before, and too old");
+    let numbered = store.outbox("square").unwrap();
+    assert!(numbered.iter().any(|row| row.seq == Some(9)));
     assert_eq!(store.hold_queued(OUTSIDE, NOW + 9.0), Ok(0), "held once");
 }
 

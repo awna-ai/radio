@@ -248,15 +248,17 @@ impl RoomStore {
         Ok(())
     }
 
-    /// Holds what members no app binds have queued for `network`'s rooms, so that it waits for the
-    /// person instead of its room's home, answering how many it held. A held write keeps its queued
-    /// id. Past [`HELD_MAX`] a write is given up as unreachable, and a clear stays queued only for a
+    /// Holds what members not bound to `network`, and to it alone, have queued for its rooms, so
+    /// that it waits for the person instead of its room's home, answering how many it held. A held
+    /// write keeps its queued id. Past [`HELD_MAX`] a write is given up as unreachable, and a clear stays queued only for a
     /// line its room shows, since any other key would carry the member's own text unseen.
     pub fn hold_queued(&mut self, network: &str, now: f64) -> Result<usize, String> {
-        const UNBOUND: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
+        const NOT_BOUND_HERE: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
             AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)
-            AND NOT EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
-                AND m.name = outbox.author AND m.network IS NOT NULL)";
+            AND (NOT EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
+                    AND m.name = outbox.author AND m.network = ?1)
+                OR EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
+                    AND m.name = outbox.author AND m.network <> ?1))";
         let now = finite(now)?;
         let tx = self
             .conn
@@ -269,7 +271,7 @@ impl RoomStore {
         };
         write(
             &format!(
-                "DELETE FROM outbox WHERE {UNBOUND} AND kind = 'status_clear'
+                "DELETE FROM outbox WHERE {NOT_BOUND_HERE} AND kind = 'status_clear'
                  AND NOT EXISTS(SELECT 1 FROM room_status s WHERE s.room = outbox.room
                      AND s.key = outbox.status_key AND (s.expires_at IS NULL OR s.expires_at > ?2))"
             ),
@@ -280,16 +282,20 @@ impl RoomStore {
                 "INSERT INTO held (id, room, author_host, author_kind, author, body, kind, status_key, expires_at, leak_check, held_at)
                  SELECT post_id, room, author_host, author_kind, author, body,
                      CASE kind WHEN 'post' THEN 'post' ELSE 'status' END, status_key, expires_at, 'not_run', ?2
-                 FROM outbox WHERE {UNBOUND} AND kind <> 'status_clear' ORDER BY id LIMIT ?3"
+                 FROM outbox WHERE {NOT_BOUND_HERE} AND kind <> 'status_clear' ORDER BY id LIMIT ?3"
             ),
             &[&network, &now, &left.max(0)],
         )?;
         write(
-            "DELETE FROM outbox WHERE post_id IN (SELECT id FROM held)",
-            &[],
+            &format!(
+                "DELETE FROM outbox WHERE {NOT_BOUND_HERE} AND post_id IN (SELECT id FROM held)"
+            ),
+            &[&network],
         )?;
         write(
-            &format!("UPDATE outbox SET failed_at = ?2 WHERE {UNBOUND} AND kind <> 'status_clear'"),
+            &format!(
+                "UPDATE outbox SET failed_at = ?2 WHERE {NOT_BOUND_HERE} AND kind <> 'status_clear'"
+            ),
             &[&network, &now],
         )?;
         tx.commit().map_err(|_| UNWRITABLE)?;

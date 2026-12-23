@@ -228,16 +228,17 @@ impl Server {
             Request::NetworkScopeSet { network, scope } => {
                 self.require_member_network(&network)?;
                 let scope = Scope::parse(&scope)?;
+                // First: telling the others below can take minutes, and a mark that then fails
+                // leaves writes held, never one let out.
+                if scope == Scope::External {
+                    self.store.hold_queued(&network, now)?;
+                }
                 if scope == Scope::External
                     && self
                         .agreement(&network)?
                         .is_some_and(|record| record.body.on)
                 {
                     told(self.set_network_work_together(&network, false, now, None))?;
-                }
-                // Before the mark: a mark that then fails leaves writes held, never one let out.
-                if scope == Scope::External {
-                    self.store.hold_queued(&network, now)?;
                 }
                 let row = self.fleet_db()?.set_network_scope(&network, scope)?;
                 Ok(Response {
