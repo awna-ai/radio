@@ -284,7 +284,7 @@ fn what_is_counted_is_what_the_file_takes() {
                 params![long("h"), "\u{10348}".repeat(120), network(), rooms],
             ).unwrap();
             store.conn.execute(
-                "INSERT INTO room_participants SELECT printf('%064d', 1 + n % 100), printf('%064x', n), n FROM n",
+                "INSERT INTO room_participants (room, key, position) SELECT printf('%064d', 1 + n % 100), printf('%064x', n), n FROM n",
                 [],
             ).unwrap();
             store.conn.execute(

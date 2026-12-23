@@ -780,13 +780,20 @@ fn a_participant_let_back_in_keeps_only_the_last_thirty_days() {
         }
         // The home goes on from where the copy stood, whatever the age; a copy let go starts again.
         assert_eq!(sent, if ran { vec![2, 1] } else { vec![2] });
-        let bodies: Vec<_> = cache
-            .tail("garden", 10)
-            .unwrap()
-            .into_iter()
-            .map(|message| message.body)
-            .collect();
-        assert_eq!(bodies, ["lately"], "ran: {ran}");
+        let bodies = |cache: &RoomStore| -> Vec<String> {
+            cache
+                .tail("garden", 10)
+                .unwrap()
+                .into_iter()
+                .map(|message| message.body)
+                .collect()
+        };
+        // A push stores nothing past thirty days; what the copy already held leaves at the hourly prune.
+        let held = if ran { vec!["lately"] } else { vec!["before", "lately"] };
+        assert_eq!(bodies(&cache), held, "ran: {ran}");
+        // The room stays, so the prune removes no room, only the message past thirty days.
+        assert_eq!(cache.prune_cache(later), Ok(0));
+        assert_eq!(bodies(&cache), ["lately"], "ran: {ran}");
     }
 }
 
