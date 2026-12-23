@@ -341,6 +341,10 @@ fn a_write_for_another_home_waits_for_space_here() {
         );
     }
     assert_eq!(server.settle_confirmations(), [Err(ROOMS_FULL.to_owned())]);
+    assert_eq!(
+        server.dispatch(approve_request(&id)),
+        Err(ROOMS_FULL.into())
+    );
     assert_eq!(held_list(&mut server).len(), 1);
     assert!(server.store.outbox("hearth").unwrap().is_empty());
     // A clear takes a line away, there and here.

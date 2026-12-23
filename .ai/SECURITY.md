@@ -716,7 +716,7 @@ when applying it.
   already taken is answered as before. Past the rate it answers `room_store`, which the sender's outbox
   tries again, so nothing honest is lost to a busy minute. A participant's clear that removes nothing counts
   too. A post dated more than 300 s ahead is refused. The home's own writes are refused on the socket with a phrase,
-  before any alert, but the person there may always clear a line. The sent time may be two minutes ahead (the link's
+  before any alert (the approval of a held write past the rate after its alert), but the person there may always clear a line. The sent time may be two minutes ahead (the link's
   bound), so three minutes' worth can arrive in one.
   The receiver counts each author's messages from one home in the clock's own minutes and days, so
   the order rooms arrive in changes nothing. The home counts that same minute and day whole, so what it numbers
