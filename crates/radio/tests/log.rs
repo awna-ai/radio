@@ -4,6 +4,7 @@ use std::{
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt},
         net::UnixStream,
+        process::CommandExt,
     },
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -136,13 +137,20 @@ impl Home {
             .mode(0o600)
             .open(self.0.join("events"))
             .unwrap();
-        let mut daemon = Daemon(
-            self.command(&["serve", "--name", "test-host"])
-                .stdout(Stdio::null())
-                .stderr(file)
-                .spawn()
-                .unwrap(),
-        );
+        let mut serve = self.command(&["serve", "--name", "test-host"]);
+        serve.stdout(Stdio::null()).stderr(file);
+        // A shell without job control starts a background child with SIGINT ignored, and every
+        // process below it inherits that, so a daemon started from there never sees SIGINT.
+        // SAFETY: signal is async-signal-safe and is all the closure calls between fork and exec.
+        unsafe {
+            serve.pre_exec(|| {
+                if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut daemon = Daemon(serve.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.command(&["hello"]).output().unwrap().status.success() {
             assert!(
