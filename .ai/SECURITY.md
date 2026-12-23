@@ -700,11 +700,11 @@ when applying it.
   tries again, so nothing honest is lost to a busy minute. A participant's clear that removes nothing counts
   too. A post dated more than 300 s ahead is refused. The home's own writes are refused on the socket with a phrase,
   before any alert, but the person there may always clear a line. The sent time may be two minutes ahead (the link's
-  bound), so two minutes' worth can arrive in one.
+  bound), so three minutes' worth can arrive in one.
   The receiver counts each author's messages from one home in the clock's own minutes and days, so
   the order rooms arrive in changes nothing. The home counts that same minute and day whole, so what it numbers
-  always fits, even after its clock is set back; only a line the person clears past the rate, and messages numbered by a Radio older than
-  the rate, may not. It leaves out
+  always fits, even after its clock is set back; only when the person there clears lines past the rate may some of that computer's
+  status messages not fit, nor may messages numbered by a Radio older than the rate. It leaves out
   what is past the rate and moves on, because refusing the push would let one flooded message stop
   the room for good. It counts by home because posts are not signed yet (N12): a home can put words
   under a participant's key, and those must not use up what that participant may write elsewhere. A home can't hide a
@@ -904,7 +904,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | The alert does not name a room's participants, who are sent what is approved | in a room homed here nobody joins while a write into it waits (N12), so they are those there at the ask; a room homed on another computer may gain a participant at any time, before the approval or after it, because its home does not know of the held write and a newcomer gets the last thirty days either way, so the alert says that its home chooses who gets it, now and later (`crates/radio/src/server_tests.rs`: `the_alert_says_when_a_network_rooms_home_is_another_computer`) | N15, minor 41 | when the alert names the participants |
 | One participant can fill a network room's status caps with its own lines, so another participant's new line is refused | the caps bound what the room holds; the person at the home can clear any line; every edit names its computer in the room's messages, and its edits are rated | N14 | when a participant has a share of the caps |
 | The rate bounds one author at one home, not a network: an author in the rooms of several homes has the rate at each, and a home that breaks the rules can send a receiver the full rate under every key it names, made-up ones included (1,000 to a room), for each of the last thirty days at once | counting an author over all homes would let one home use up another's rate by putting words under a key (N12); a key the receiver does not know may be a member whose record has not arrived | N14 | the disk cap; signed posts |
-| A message left out by a receiver leaves only a missing number in `read`: nothing says why | a home that keeps to the rate sends none but its person's own clears, whose effect the status lines carry; messages numbered by a Radio older than the rate may be left out | N14 | when Radio says what it does not keep |
+| A message left out by a receiver leaves only a missing number in `read`: nothing says why | a home that keeps to the rate sends none, unless its person clears lines past the rate (the status lines still arrive); messages numbered by a Radio older than the rate may be left out | N14 | when Radio says what it does not keep |
 | A computer that has reached its rate at a home holds back its own later writes to that home, a status clear included, while its outbox tries again (30 to 300 seconds apart), and past the day's rate its writes expire unreachable after 24 hours | the outbox keeps queue order; only that computer's writes wait | N14 | when a refusal says how long to wait |
 | A participant's own check can't tell two computers' members of the same kind and name apart, so it can queue a status edit the home refuses | the home decides, by key; the entry shows as unreachable and nothing changes | N12 | when a pushed status line carries its author's key |
 | A room home whose Radio is older resets a participant's status edit, and what that computer queued after it for that home waits | another home's writes are not held back; the wait ends when that Radio is updated or after 24 hours, and the entry then shows as unreachable | N12 | when no such Radio is left |

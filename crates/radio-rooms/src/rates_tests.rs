@@ -175,6 +175,18 @@ fn a_home_whose_clock_is_set_back_still_keeps_to_a_receivers_day() {
 }
 
 #[test]
+fn a_clock_that_ran_days_ahead_and_back_gives_no_second_rate_of_edits() {
+    let fixture = Store::new("rate-edits-jump");
+    let mut store = home(&fixture);
+    for id in 0..20 {
+        edit(&mut store, 'b', id, Some("on it"), NOW).unwrap();
+    }
+    // Far enough ahead that the edits remembered for retries are dropped.
+    edit(&mut store, 'b', 20, Some("on it"), NOW + 3.0 * DAY).unwrap();
+    refused(edit(&mut store, 'b', 21, Some("on it"), NOW));
+}
+
+#[test]
 fn a_post_dated_past_the_clock_skew_is_refused_for_good() {
     let fixture = Store::new("rate-dated-ahead");
     let mut store = home(&fixture);

@@ -1,9 +1,9 @@
 //! How much one participant may write into the rooms of a network that is not the person's own.
 //!
 //! A write counts at the later of the time its author gave and the time its home numbered it. The
-//! home looks back from each new write, so no stretch of a minute or a day ever holds more than the
-//! rate. A receiver counts by the clock's own minutes and days: the same totals whatever order the
-//! rooms come in, and never less than an honest home let through.
+//! home counts the minute and the day before each new write and the clock's own, so none of them ever
+//! holds more than the rate. A receiver counts by the clock's own minutes and days: the same totals
+//! whatever order the rooms come in, and never less than an honest home let through.
 use super::*;
 
 /// The refusal for a write past the rate; the same write may pass later.

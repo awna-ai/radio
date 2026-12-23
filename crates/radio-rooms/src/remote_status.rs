@@ -129,7 +129,10 @@ impl RoomStore {
             }
             let previous = applied_edit(conn, room, sender, id)?;
             if previous.is_none() && opener.is_some() {
-                rates::require_edit_rate(conn, sender, finite(now)?)?;
+                let at = finite(now)?;
+                rates::require_edit_rate(conn, sender, at)?;
+                // The edits remembered are dropped by age; the messages they left are kept.
+                rates::require_rate(conn, network, Some(sender), Counted::Status, at)?;
             }
             Ok::<_, String>(previous)
         };

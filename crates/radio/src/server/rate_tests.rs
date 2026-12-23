@@ -45,9 +45,9 @@ fn this_computers_own_writes_into_another_network_are_rated() {
         1
     );
     let person = serde_json::json!({"kind":"human","name":"ash"});
-    let cleared = server
-        .dispatch(held_write("status_clear", "birch", &person))
-        .unwrap();
+    let mut clear = held_write("status_clear", "birch", &person);
+    clear["key"] = serde_json::json!("busy-wren");
+    let cleared = server.dispatch(clear).unwrap();
     assert_eq!(cleared.removed, Some(true), "the person can always clear");
 }
 
