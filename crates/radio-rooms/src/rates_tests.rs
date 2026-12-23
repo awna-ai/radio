@@ -699,3 +699,22 @@ fn a_receiver_keeps_every_text_an_honest_home_let_through_in_any_order() {
     assert!(text(&store) > TEXT - 2_048, "the day is full");
     assert_eq!(text(&cache), text(&store));
 }
+
+#[test]
+fn a_room_stays_when_a_push_leaves_no_message_in_it() {
+    let fixture = Store::new("rates-empty-room");
+    let mut store = fixture.open();
+    let minute = (1..=20)
+        .map(|seq| message(seq, MessageKind::Post, NOW, None))
+        .collect();
+    apply(&mut store, 'd', &push("garden", 'd', 0, minute));
+    // All of its messages are past the rate; then one that brings only participants.
+    let past = vec![message(1, MessageKind::Post, NOW, None)];
+    let held = apply(&mut store, 'd', &push("orchard", 'd', 0, past));
+    assert_eq!(held.through, 1);
+    apply(&mut store, 'd', &push("meadow", 'd', 0, Vec::new()));
+    for room in ["orchard", "meadow"] {
+        assert!(store.tail(room, 32).unwrap().is_empty());
+        assert!(store.room(room).unwrap().is_some(), "{room}");
+    }
+}

@@ -75,6 +75,14 @@ fn a_room_is_as_big_as_what_it_holds() {
     }
     assert_eq!(size(&store, "orchard"), empty, "another room's are its own");
     assert_eq!(space(&store, &network()), size(&store, "garden") + empty);
+    store
+        .conn
+        .execute(
+            "DELETE FROM room_participants WHERE room = 'orchard' AND position = 2",
+            [],
+        )
+        .unwrap();
+    assert_eq!(size(&store, "orchard"), empty - 512);
 }
 
 #[test]
