@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 48
+Protocol minor: 49
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -362,7 +362,7 @@ A `network` object is `{id, name, scope, state, work_together}`, with optional `
 present while this computer allows direct connections for that internal membership, and always for a shared computer's later personal membership,
 and optional `rooms_full`, `true` while the network's rooms take all the space they may on this computer (§ *Rooms*), absent otherwise; only `network_list` says it, and another op's answer leaves it out. `network_init` and `network_join` also
 include the record's `version` and `founder`. The two admitter ops include `version` and
-`admitters` (the list of computer keys), leaving `admitters` out of every other answer. Its id is 64 lowercase hex characters. `scope` is
+`admitters` (the list of computer keys), and the two moderator ops `version` and `moderators`; every other answer leaves both lists out. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
 other network; `external` marks a network the person does not trust. `state` is `member` or `left`; a
 client treats an unknown state as not a member. `work_together` is true only while this computer
@@ -388,6 +388,7 @@ non-personal member network in the index. A left network remains listed until fo
 The code ops also serve non-personal networks through their own stores and keys, without
 starting an endpoint or making network traffic. The ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add`, `network_admitter_remove`,
+`network_moderator_add`, `network_moderator_remove`,
 `network_relay_add`, `network_relay_remove`, `network_relay_weight`, `network_rate` with numbers and `network_work_together_set`
 load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
@@ -396,7 +397,7 @@ load the network key and may answer `the link folder is not usable`, `the link k
 A network whose store is missing or is not a regular file answers `no such network`, without creating a store,
 except that leaving still succeeds when its store or key cannot be opened or its leave cannot be signed.
 `network_scope_set`, `network_code_create`, `network_code_revoke`, `network_admitter_add`,
-`network_admitter_remove`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
+`network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
 `network_work_together_set`, `network_direct_set` and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 `network_relay_known` lists or changes marks on this computer without network membership.
@@ -450,6 +451,9 @@ Both admitter ops answer `the personal network has no admitters yet` on the pers
 `no such network` on an unknown id. Other refusals are `only the founder changes the network's record`,
 `not a computer key`, `the founder already admits`, `already an admitter`,
 `too many admitters; at most 64` and `not an admitter`. A refusal leaves the stored record unchanged.
+The moderator ops refuse in the same order: `no such network`, `the personal network has no moderators`,
+`only the founder changes the network's record`, `not a computer key`, `the founder already moderates`,
+`already a moderator`, `too many moderators; at most 64` and `not a moderator`.
 
 The `network_*` twins keep their old ops' behavior and other answer shapes, replacing `fleet` with
 `network` for init and join and adding `network` to the other answers.
@@ -497,6 +501,8 @@ Other phrases and refusal markings stay the same.
 | `network_code_revoke` | `network`, `id` | `network`, `removed` | Closes an open code in the named network's own store. An unknown id answers `no such network` |
 | `network_admitter_add` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key adds a computer's 64-lowercase-hex network public key to its signed admitter list, appending it and advancing the record's version. At most 64 admitters; neither the founder nor recovery key may be added |
 | `network_admitter_remove` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key removes a listed admitter and advances the signed record's version. An empty list is returned as `[]` |
+| `network_moderator_add` | `network`, `computer` | `network` (also `version`, `moderators`) | Minor 49. The founder's network key adds a computer's 64-lowercase-hex network public key to the record's signed moderator list, under the admitter ops' rules: at most 64, never the founder or the recovery key, and the record's version one higher. The new record goes to the members as every record change does. The list is all there is so far: a moderator can't yet remove a participant, hide a message or mute anyone |
+| `network_moderator_remove` | `network`, `computer` | `network` (also `version`, `moderators`) | Minor 49. The founder's network key takes a computer off that list and advances the record's version. An empty list is returned as `[]` |
 | `network_relay_add` | `network`, `url`, `token`, optional `weight` (1 to 100, default 1) | `network` (also `version`, `relays`, `relay_weights`) | The founder adds an HTTPS relay to a non-personal network, appending its URL and advancing the signed record's version only once registration succeeds. The token is sent once to the relay and never stored. Read it from standard input with the CLI, never argv. A URL already listed answers `that relay is already in the network's record`; a ninth relay answers `a network names at most 8 relays`. The record reaches other members once networks have endpoints. |
 | `network_relay_remove` | `network`, `url` | `network` (also `version`, `relays`, `relay_weights`), `relay_told` | The founder removes a listed URL and stores the next signed record before telling the relay. For a valid URL not listed, it signs and stores the current body with its version advanced by two, leaving relays unchanged, then sends that newly signed record to unregister the network there. `relay_told` is true when the relay confirms it is unregistered or answers 404, false when it cannot be reached or refuses; the stored change is kept either way. The record reaches other members once networks have endpoints. |
 | `network_relay_list` | `network` | `network` (also `relays`, `relay_weights`) | Any member reads the stored relay list; an empty list is `[]`. |
@@ -548,7 +554,7 @@ The signed network body has optional `rate: {"now": {"minute", "day"}, "highest"
 
 A member's home relay uses integer scores: for each URL `u` of weight `w` and each `k` in `0..w`, take the first 8 bytes as a big-endian `u64` of SHA-256 of `b"radio relay home 1\n" || member's 32 public-key bytes || (u.len() as u32).to_be_bytes() || u's UTF-8 bytes || (k as u16).to_be_bytes()`. A relay's score is its highest entry score; rank scores descending, breaking an exact tie by URL bytes ascending, independently of record order. The first relay is home, the second fallback; zero relays gives neither and one gives no fallback.
 
-While a relay change is running, another relay change, admitter change, non-personal leave or
+While a relay change is running, another relay change, admitter or moderator change, non-personal leave or
 forget for that network answers `a relay change for this network is still running`, after the
 op's existing network-row checks. At most 4 relay workers run across all networks; a fifth add or
 remove answers `too many relay changes at once; try again` before any store change.
@@ -719,4 +725,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 46 adds `rooms_full` to the networks of `network_list`: `true` while a network's rooms take all the space they may on this computer, absent otherwise (§ *Rooms*). New refusal: `that network's rooms are full on this computer`. In `radio-client`, `NetworkInfo` gains `rooms_full: Option<bool>`, so a Rust app that builds one by hand adds `None`.
 - Minor 47 adds `network_rate`, with which a network's founder sets how often one participant may write into its rooms and any member reads it, optional `network.rate` in its answer, and optional `rate` in the signed network body, which an older Radio or relay refuses. A member now answers a pushed network record only once it holds one at least as new, and a room's home sends a participant such a record before its rooms; both use link minor 9's request. In `radio-client`, `NetworkInfo` gains `rate: Option<NetworkRate>`, so a Rust app that builds it adds `None`.
 - Minor 48 adds optional `personal_only` to `delivery_folder_set`: an app takes files from the person's own computers only, so a computer of an internal network cannot fill its folder or take a name in it (§ *Files*, above). No link minor changes: the sender reads the refusal it already knows. In `radio-client`, `Request::DeliveryFolderSet` gains `personal_only`, an `Option`, so a Rust app that builds it adds `None`.
+- Minor 49 adds `network_moderator_add` and `network_moderator_remove`, with which a network's founder names its moderators, and `network.moderators` in their answers. Nothing else reads the list yet: what a moderator signs is not built. The signed record has had the list since minor 15, so an older Radio from there on takes the new record. In `radio-client`, `Request::NetworkModeratorAdd` and `Request::NetworkModeratorRemove` are new and `NetworkInfo` gains `moderators`, so a Rust app that builds one by hand adds `None`.
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

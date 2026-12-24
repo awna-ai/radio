@@ -15,6 +15,7 @@ use radio_client::{
     Computer, Delivery, Fleet, HeldConvene, JoinCodeInfo, Member, Message, OPS, PROTOCOL_MAJOR,
     PROTOCOL_MINOR, Protocol, REQUEST_MAX_BYTES, Request, Response, Room, StatusLine,
 };
+use radio_link::fleet_db::Role;
 use radio_panels::TimeBox;
 use radio_rooms::{
     Author, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore,
@@ -962,6 +963,8 @@ impl Server {
             | Request::NetworkCodeRevoke { .. }
             | Request::NetworkAdmitterAdd { .. }
             | Request::NetworkAdmitterRemove { .. }
+            | Request::NetworkModeratorAdd { .. }
+            | Request::NetworkModeratorRemove { .. }
             | Request::NetworkRelayAdd { .. }
             | Request::NetworkRelayWeight { .. }
             | Request::NetworkRelayRemove { .. }
@@ -995,6 +998,8 @@ impl Server {
                         | Request::NetworkInit { .. }
                         | Request::NetworkAdmitterAdd { .. }
                         | Request::NetworkAdmitterRemove { .. }
+                        | Request::NetworkModeratorAdd { .. }
+                        | Request::NetworkModeratorRemove { .. }
                         | Request::NetworkComputerAccept { .. }
                         | Request::NetworkComputerBlock { .. }
                         | Request::NetworkComputerTrust { .. }
@@ -1995,6 +2000,7 @@ impl Server {
             version: None,
             founder: None,
             admitters: None,
+            moderators: None,
             relays: None,
             relay_weights: None,
             rooms_full: rooms_full.then_some(true),
@@ -2207,10 +2213,16 @@ impl Server {
                 (Some(network), Request::CodeRevoke { id })
             }
             Request::NetworkAdmitterAdd { network, computer } => {
-                return self.network_admitter_change(&network, &computer, true);
+                return self.network_role_change(&network, &computer, Role::Admitter, true);
             }
             Request::NetworkAdmitterRemove { network, computer } => {
-                return self.network_admitter_change(&network, &computer, false);
+                return self.network_role_change(&network, &computer, Role::Admitter, false);
+            }
+            Request::NetworkModeratorAdd { network, computer } => {
+                return self.network_role_change(&network, &computer, Role::Moderator, true);
+            }
+            Request::NetworkModeratorRemove { network, computer } => {
+                return self.network_role_change(&network, &computer, Role::Moderator, false);
             }
             Request::NetworkRelayAdd {
                 network,
@@ -2454,29 +2466,33 @@ impl Server {
         Ok(path)
     }
 
-    fn network_admitter_change(
+    fn network_role_change(
         &mut self,
         id: &str,
         computer: &str,
+        role: Role,
         add: bool,
     ) -> Result<Response, String> {
         let mut network = self.require_member_network(id)?;
         if network.scope == "personal" {
-            return Err("the personal network has no admitters yet".into());
+            return Err(match role {
+                Role::Admitter => "the personal network has no admitters yet",
+                Role::Moderator => "the personal network has no moderators",
+            }
+            .into());
         }
         let _guard = self.relay_guard(id, false)?;
         let (mut db, key) = self.network_store_and_key(id)?;
-        let record = if add {
-            db.add_admitter(&key, computer)?
-        } else {
-            db.remove_admitter(&key, computer)?
-        };
+        let record = db.change_role(&key, computer, role, add)?;
         drop(db);
         if let Ok(sync) = self.network_sync() {
             network_links::start_network_push(&sync, id, &record);
         }
         network.version = Some(record.body.version);
-        network.admitters = Some(record.body.admitters);
+        match role {
+            Role::Admitter => network.admitters = Some(record.body.admitters),
+            Role::Moderator => network.moderators = Some(record.body.moderators),
+        }
         Ok(Response {
             network: Some(network),
             ..success()
@@ -2603,6 +2619,7 @@ impl Server {
                 version: None,
                 founder: None,
                 admitters: None,
+                moderators: None,
                 relays: None,
                 relay_weights: None,
                 rooms_full: None,
@@ -2628,6 +2645,7 @@ impl Server {
             version: Some(record.body.version),
             founder: Some(record.body.founder),
             admitters: None,
+            moderators: None,
             relays: None,
             relay_weights: None,
             rooms_full: None,
@@ -4048,6 +4066,7 @@ fn twin_answer(
                         version: None,
                         founder: None,
                         admitters: None,
+                        moderators: None,
                         relays: None,
                         relay_weights: None,
                         rooms_full: None,

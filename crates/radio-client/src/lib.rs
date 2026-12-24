@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 48;
+pub const PROTOCOL_MINOR: u32 = 49;
 
-/// The ops major 1, minor 48 serves, in this order.
+/// The ops major 1, minor 49 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -84,6 +84,8 @@ pub const OPS: &[&str] = &[
     "room_invite",
     "room_remove",
     "network_rate",
+    "network_moderator_add",
+    "network_moderator_remove",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -440,6 +442,11 @@ pub enum Request {
     NetworkAdmitterAdd { network: String, computer: String },
     /// Removes a computer's network key from a non-personal network's admitter list.
     NetworkAdmitterRemove { network: String, computer: String },
+    /// Adds a computer's network key to a non-personal network's founder-signed moderator list
+    /// (protocol minor 49).
+    NetworkModeratorAdd { network: String, computer: String },
+    /// Removes a computer's network key from a non-personal network's moderator list.
+    NetworkModeratorRemove { network: String, computer: String },
     /// Registers the network on one relay using a token read from standard input by the CLI.
     /// The daemon registers a verified network chain and membership entries tagged by that chain.
     NetworkRelayAdd {
@@ -1129,7 +1136,7 @@ pub struct NetworkInfo {
     /// This computer's fixed direct port, present only while the switch is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_port: Option<u16>,
-    /// The signed record's version, present for init, join, admitter changes and relay changes.
+    /// The signed record's version, present for init, join, admitter and moderator changes and relay changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
     /// The founding computer's public link id, present only for init and join.
@@ -1138,6 +1145,9 @@ pub struct NetworkInfo {
     /// The current admitters' network keys, present only after an admitter add or remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitters: Option<Vec<String>>,
+    /// The current moderators' network keys, present only after a moderator add or remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moderators: Option<Vec<String>>,
     /// The current relays, present after a relay add, remove, weight change or list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relays: Option<Vec<String>>,
@@ -1245,12 +1255,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1283,7 +1293,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1292,13 +1302,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1314,8 +1324,17 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 48);
-        assert_eq!(&OPS[69..], &["network_rate"]);
+        assert_eq!(PROTOCOL_MINOR, 49);
+        assert_eq!(&OPS[69..70], &["network_rate"]);
+    }
+
+    #[test]
+    fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
+        assert_eq!(PROTOCOL_MINOR, 49);
+        assert_eq!(
+            &OPS[70..],
+            &["network_moderator_add", "network_moderator_remove"]
+        );
     }
 
     #[test]
@@ -1410,7 +1429,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1447,7 +1466,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1475,7 +1494,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 48);
+        assert_eq!(PROTOCOL_MINOR, 49);
         assert_eq!(
             &OPS[20..23],
             &[

@@ -443,6 +443,53 @@ pub struct Arrival {
     pub at: f64,
 }
 
+/// The most computers one role's list in a network's record names.
+const ROLE_MAX: usize = 64;
+
+/// What a founder names other computers to in a network's record, each role with a list of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Admitter,
+    Moderator,
+}
+
+impl Role {
+    fn list(self, body: &mut fleet::FleetBody) -> &mut Vec<String> {
+        match self {
+            Self::Admitter => &mut body.admitters,
+            Self::Moderator => &mut body.moderators,
+        }
+    }
+
+    fn founder_has_it(self) -> &'static str {
+        match self {
+            Self::Admitter => "the founder already admits",
+            Self::Moderator => "the founder already moderates",
+        }
+    }
+
+    fn already(self) -> &'static str {
+        match self {
+            Self::Admitter => "already an admitter",
+            Self::Moderator => "already a moderator",
+        }
+    }
+
+    fn full(self) -> &'static str {
+        match self {
+            Self::Admitter => "too many admitters; at most 64",
+            Self::Moderator => "too many moderators; at most 64",
+        }
+    }
+
+    fn missing(self) -> &'static str {
+        match self {
+            Self::Admitter => "not an admitter",
+            Self::Moderator => "not a moderator",
+        }
+    }
+}
+
 pub struct FleetDb {
     conn: Connection,
     folder: PathBuf,
@@ -2836,7 +2883,7 @@ impl FleetDb {
         key: &iroh::SecretKey,
         computer: &str,
     ) -> Result<FleetRecord, &'static str> {
-        self.change_admitter(key, computer, true)
+        self.change_role(key, computer, Role::Admitter, true)
     }
 
     pub fn remove_admitter(
@@ -2844,7 +2891,7 @@ impl FleetDb {
         key: &iroh::SecretKey,
         computer: &str,
     ) -> Result<FleetRecord, &'static str> {
-        self.change_admitter(key, computer, false)
+        self.change_role(key, computer, Role::Admitter, false)
     }
 
     /// Signs the next relay list without storing the record.
@@ -2924,10 +2971,12 @@ impl FleetDb {
         tx.commit().map_err(|_| WRITE)
     }
 
-    fn change_admitter(
+    /// Signs and stores the record with a computer added to, or taken out of, one of its two lists.
+    pub fn change_role(
         &mut self,
         key: &iroh::SecretKey,
         computer: &str,
+        role: Role,
         add: bool,
     ) -> Result<FleetRecord, &'static str> {
         let tx = self
@@ -2938,24 +2987,18 @@ impl FleetDb {
             if fleet::public_key(computer).is_none() || computer == body.recovery {
                 return Err("not a computer key");
             }
-            if add {
-                if computer == body.founder {
-                    return Err("the founder already admits");
+            let founder = computer == body.founder;
+            let list = role.list(body);
+            let at = list.iter().position(|value| value == computer);
+            match (add, at) {
+                (true, _) if founder => return Err(role.founder_has_it()),
+                (true, Some(_)) => return Err(role.already()),
+                (true, None) if list.len() >= ROLE_MAX => return Err(role.full()),
+                (true, None) => list.push(computer.to_owned()),
+                (false, Some(index)) => {
+                    list.remove(index);
                 }
-                if body.admitters.iter().any(|value| value == computer) {
-                    return Err("already an admitter");
-                }
-                if body.admitters.len() >= 64 {
-                    return Err("too many admitters; at most 64");
-                }
-                body.admitters.push(computer.to_owned());
-            } else {
-                let index = body
-                    .admitters
-                    .iter()
-                    .position(|value| value == computer)
-                    .ok_or("not an admitter")?;
-                body.admitters.remove(index);
+                (false, None) => return Err(role.missing()),
             }
             Ok(())
         })?;

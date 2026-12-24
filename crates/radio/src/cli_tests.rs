@@ -763,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 48);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 49);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1736,7 +1736,7 @@ fn network_init_scope_is_optional() {
 }
 
 #[test]
-fn network_code_uses_and_admitter_commands_parse() {
+fn network_code_uses_and_role_commands_parse() {
     for (words, expected) in [
         (
             vec!["network", "code", "create", "garden", "--uses", "3"],
@@ -1750,11 +1750,26 @@ fn network_code_uses_and_admitter_commands_parse() {
             vec!["network", "admitter", "remove", "garden", "birch"],
             serde_json::json!({"op":"network_admitter_remove","network":"garden","computer":"birch"}),
         ),
+        (
+            vec!["network", "moderator", "add", "garden", "birch"],
+            serde_json::json!({"op":"network_moderator_add","network":"garden","computer":"birch"}),
+        ),
+        (
+            vec!["network", "moderator", "remove", "garden", "birch"],
+            serde_json::json!({"op":"network_moderator_remove","network":"garden","computer":"birch"}),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
             expected
         );
+    }
+    for words in [
+        vec!["network", "moderator", "add", "garden"],
+        vec!["network", "moderator", "remove", "garden", "birch", "cedar"],
+        vec!["network", "moderator", "garden", "birch"],
+    ] {
+        assert!(parse(&args(&words)).is_err(), "{words:?}");
     }
     for uses in ["-1", "1.5", "many", "4294967296"] {
         assert!(

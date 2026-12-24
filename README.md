@@ -63,6 +63,7 @@ A computer can now start an internal or external network. A computer with no per
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
+The founder can also name moderators; what a moderator may do is still being built.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
 ### How your apps work together across them
@@ -433,6 +434,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints carry the network record's relays, which the founder sets with the relay ops. |
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
+| **`network_moderator_add`**, **`network_moderator_remove`** | The founder names or removes a computer's network key as a moderator in a non-personal network. The answer includes the new `version` and `moderators` list (protocol minor 49). Being named does nothing more yet. |
 | **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body (protocol minor 19). Optional `weight` is an integer from 1 to 100, default 1. The answer includes the new `version`, `relays` and `relay_weights` (weight in protocol minor 20). |
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
@@ -452,16 +454,16 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks
-another change, an admitter change, leave and forget for that network with
+another change, an admitter or moderator change, leave and forget for that network with
 `a relay change for this network is still running`, after their network-row checks.
 Leaving or forgetting tells no relay; remove its relays first.
 Registration sends the network record chain as `records` and membership `history` entries as
 `{under, record}`. Each `under` names the chain link current when that entry was applied, in
 non-decreasing order, so demoting an admitter or changing the founder keeps earlier admissions.
-The chain ends with the new record being registered and holds at most 1,024 links.
+The chain ends with the new record being registered and holds at most 1,024 links and 1 MiB.
 Membership changes and newer network records reach the network's relays from the founder's
 computer in the background, retried with backoff until taken. While a background push for a
-network runs, a relay add or remove, an admitter change, leave or forget on that network answers
+network runs, a relay add or remove, an admitter or moderator change, leave or forget on that network answers
 `a relay change for this network is still running` (try again). The cap of 4 counts only relay
 adds and removes. A relay that answers that it does not hold the network has its queued changes
 dropped.
@@ -488,15 +490,15 @@ addresses at a chosen fixed UDP port, plus its network's relays (protocol minor 
 re-marking external or leaving clears it, and answers include `direct_port` only while it is on.
 Block, trust and remove still take only the personal network's id; another id answers `no such network`.
 Leaving a non-personal network marks it `left`; forget it before joining again. Code creation,
-code revocation, accept, admitter changes, all three relay ops and scope changes refuse a left
+code revocation, accept, admitter and moderator changes, all three relay ops and scope changes refuse a left
 network, while listing networks, computers and codes still works.
 Each answer carries a `network` object with its id, name, scope, state (`member` or `left`) and
 `work_together`. That flag is true only for an internal member network while every accepted member,
 this computer included, has its newest record on over today's member list. A member admitted since
 then keeps it false until each member signs again with it on the list; a list that returns to one
 every member signed over counts those records again. It is always false for personal and external networks, and
-protocol minor 25 uses it to gate incoming app messages, app sections and files. Init and join also include its version and founder, and the two
-admitter ops include its version and admitters.
+protocol minor 25 uses it to gate incoming app messages, app sections and files. Init and join also include its version and founder, the two
+admitter ops include its version and admitters, and the two moderator ops its version and moderators.
 
 The `network_computer_*` ops take a computer's name or id.
 
@@ -964,6 +966,8 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network code revoke <network> <id>` | `network_code_revoke` |
 | `radio network admitter add <network> <computer>` | `network_admitter_add` |
 | `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
+| `radio network moderator add <network> <computer>` | `network_moderator_add` (protocol minor 49) |
+| `radio network moderator remove <network> <computer>` | `network_moderator_remove` (protocol minor 49) |
 | `radio network relay add <network> <url> [--weight <n>]` (reads one token line on standard input) | `network_relay_add` (weights in protocol minor 20) |
 | `radio network relay remove <network> <url>` | `network_relay_remove` (protocol minor 19) |
 | `radio network relay list <network>` | `network_relay_list` (protocol minor 19; weights in protocol minor 20) |

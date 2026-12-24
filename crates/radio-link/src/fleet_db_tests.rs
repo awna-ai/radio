@@ -5135,74 +5135,108 @@ fn network_code_consumption_and_admitter_authority() {
 }
 
 #[test]
-fn network_admitter_refusals_preserve_record_bytes() {
-    let temp = Temp::new();
-    let (mut db, founder) = network_store(&temp);
-    let other = iroh::SecretKey::generate();
-    let bytes = |db: &FleetDb| {
-        db.conn
-            .query_row("SELECT record FROM fleet", [], |r| r.get::<_, String>(0))
-            .unwrap()
-    };
-    let before = bytes(&db);
-    for remove in [false, true] {
-        let result = if remove {
-            db.remove_admitter(&other, &other.public().to_string())
-        } else {
-            db.add_admitter(&other, &other.public().to_string())
-        };
-        assert_eq!(
-            result.err(),
-            Some("only the founder changes the network's record")
-        );
-        assert_eq!(bytes(&db), before);
-    }
-    let recovery = db.fleet().unwrap().unwrap().body.recovery;
-    for (computer, expected) in [
-        ("invalid".to_owned(), "not a computer key"),
-        (recovery, "not a computer key"),
-        (founder.public().to_string(), "the founder already admits"),
+fn network_role_refusals_preserve_record_bytes() {
+    for (role, founder_has_it, already, full, missing) in [
+        (
+            Role::Admitter,
+            "the founder already admits",
+            "already an admitter",
+            "too many admitters; at most 64",
+            "not an admitter",
+        ),
+        (
+            Role::Moderator,
+            "the founder already moderates",
+            "already a moderator",
+            "too many moderators; at most 64",
+            "not a moderator",
+        ),
     ] {
-        assert_eq!(db.add_admitter(&founder, &computer).err(), Some(expected));
-        assert_eq!(bytes(&db), before);
-        if expected == "not a computer key" {
+        let temp = Temp::new();
+        let (mut db, founder) = network_store(&temp);
+        let other = iroh::SecretKey::generate();
+        let bytes = |db: &FleetDb| {
+            db.conn
+                .query_row("SELECT record FROM fleet", [], |r| r.get::<_, String>(0))
+                .unwrap()
+        };
+        let before = bytes(&db);
+        for add in [true, false] {
             assert_eq!(
-                db.remove_admitter(&founder, &computer).err(),
-                Some(expected)
+                db.change_role(&other, &other.public().to_string(), role, add)
+                    .err(),
+                Some("only the founder changes the network's record")
             );
             assert_eq!(bytes(&db), before);
         }
-    }
-    assert_eq!(
-        db.remove_admitter(&founder, &other.public().to_string())
-            .err(),
-        Some("not an admitter")
-    );
-    assert_eq!(bytes(&db), before);
-    db.add_admitter(&founder, &other.public().to_string())
-        .unwrap();
-    let before = bytes(&db);
-    assert_eq!(
-        db.add_admitter(&founder, &other.public().to_string()).err(),
-        Some("already an admitter")
-    );
-    assert_eq!(bytes(&db), before);
-    for _ in 1..64 {
-        let previous = db.fleet().unwrap().unwrap();
-        let new = db
-            .add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
+        let recovery = db.fleet().unwrap().unwrap().body.recovery;
+        for (computer, add_error, remove_error) in [
+            ("invalid".to_owned(), "not a computer key", "not a computer key"),
+            (recovery, "not a computer key", "not a computer key"),
+            (founder.public().to_string(), founder_has_it, missing),
+        ] {
+            for (add, expected) in [(true, add_error), (false, remove_error)] {
+                assert_eq!(
+                    db.change_role(&founder, &computer, role, add).err(),
+                    Some(expected)
+                );
+                assert_eq!(bytes(&db), before);
+            }
+        }
+        assert_eq!(
+            db.change_role(&founder, &other.public().to_string(), role, false)
+                .err(),
+            Some(missing)
+        );
+        assert_eq!(bytes(&db), before);
+        db.change_role(&founder, &other.public().to_string(), role, true)
             .unwrap();
-        assert_eq!(new.body.version, previous.body.version + 1);
-        fleet::accept(Some(&previous), &new).unwrap();
-        assert_eq!(db.fleet().unwrap(), Some(new));
+        let before = bytes(&db);
+        assert_eq!(
+            db.change_role(&founder, &other.public().to_string(), role, true)
+                .err(),
+            Some(already)
+        );
+        assert_eq!(bytes(&db), before);
+        let newcomer = || iroh::SecretKey::generate().public().to_string();
+        for _ in 1..64 {
+            let previous = db.fleet().unwrap().unwrap();
+            let new = db.change_role(&founder, &newcomer(), role, true).unwrap();
+            assert_eq!(new.body.version, previous.body.version + 1);
+            fleet::accept(Some(&previous), &new).unwrap();
+            assert_eq!(db.fleet().unwrap(), Some(new));
+        }
+        let before = bytes(&db);
+        assert_eq!(
+            db.change_role(&founder, &newcomer(), role, true).err(),
+            Some(full)
+        );
+        assert_eq!(bytes(&db), before);
     }
-    let before = bytes(&db);
-    assert_eq!(
-        db.add_admitter(&founder, &iroh::SecretKey::generate().public().to_string())
-            .err(),
-        Some("too many admitters; at most 64")
-    );
-    assert_eq!(bytes(&db), before);
+}
+
+#[test]
+fn each_network_role_keeps_its_own_list() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let computer = iroh::SecretKey::generate().public().to_string();
+    let lists = |db: &FleetDb| {
+        let body = db.fleet().unwrap().unwrap().body;
+        (body.admitters, body.moderators)
+    };
+    let named = vec![computer.clone()];
+    for (role, add, expected) in [
+        (Role::Moderator, true, (vec![], named.clone())),
+        (Role::Admitter, true, (named.clone(), named.clone())),
+        (Role::Moderator, false, (named.clone(), vec![])),
+        (Role::Admitter, false, (vec![], vec![])),
+    ] {
+        let previous = db.fleet().unwrap().unwrap();
+        let record = db.change_role(&founder, &computer, role, add).unwrap();
+        fleet::accept(Some(&previous), &record).unwrap();
+        assert_eq!(record.body.version, previous.body.version + 1);
+        assert_eq!(lists(&db), expected);
+    }
 }
 
 #[test]

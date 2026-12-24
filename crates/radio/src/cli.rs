@@ -124,6 +124,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "code", "revoke", rest @ ..] => ("network_code_revoke", 2, rest, &[]),
         ["network", "admitter", "add", rest @ ..] => ("network_admitter_add", 2, rest, &[]),
         ["network", "admitter", "remove", rest @ ..] => ("network_admitter_remove", 2, rest, &[]),
+        ["network", "moderator", "add", rest @ ..] => ("network_moderator_add", 2, rest, &[]),
+        ["network", "moderator", "remove", rest @ ..] => ("network_moderator_remove", 2, rest, &[]),
         ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &["--weight"]),
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
@@ -389,6 +391,14 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             computer: positionals[1].into(),
         },
         "network_admitter_remove" => Request::NetworkAdmitterRemove {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+        },
+        "network_moderator_add" => Request::NetworkModeratorAdd {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+        },
+        "network_moderator_remove" => Request::NetworkModeratorRemove {
             network: positionals[0].into(),
             computer: positionals[1].into(),
         },

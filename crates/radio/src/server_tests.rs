@@ -567,7 +567,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":48},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":49},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4736,6 +4736,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         version: None,
         founder: None,
         admitters: None,
+        moderators: None,
         relays: None,
         relay_weights: None,
         rooms_full: None,
@@ -4869,6 +4870,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 version: Some(7),
                 founder: Some("c".repeat(64)),
                 admitters: None,
+                moderators: None,
                 relays: None,
                 relay_weights: None,
                 rooms_full: None,
@@ -5366,9 +5368,11 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
     let computer = radio_link::SecretKey::from_bytes(&[82; 32])
         .public()
         .to_string();
-    for (op, version, admitters) in [
-        ("network_admitter_add", 2, vec![computer.clone()]),
-        ("network_admitter_remove", 3, vec![]),
+    for (op, version, list, computers) in [
+        ("network_admitter_add", 2, "admitters", vec![&computer]),
+        ("network_moderator_add", 3, "moderators", vec![&computer]),
+        ("network_admitter_remove", 4, "admitters", vec![]),
+        ("network_moderator_remove", 5, "moderators", vec![]),
     ] {
         let answer = serde_json::to_value(
             server
@@ -5378,7 +5382,14 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
         .unwrap();
         assert_eq!(answer["network"]["id"], network);
         assert_eq!(answer["network"]["version"], version);
-        assert_eq!(answer["network"]["admitters"], serde_json::json!(admitters));
+        for other in ["admitters", "moderators"] {
+            let expected = if other == list {
+                serde_json::json!(computers)
+            } else {
+                serde_json::Value::Null
+            };
+            assert_eq!(answer["network"][other], expected, "{op} {other}");
+        }
     }
     assert!(server.link.is_none());
     for uses in [None, Some(1)] {
@@ -5397,12 +5408,29 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
             .unwrap_err(),
         "a personal network's codes have one use"
     );
-    for op in ["network_admitter_add", "network_admitter_remove"] {
+    for (op, expected) in [
+        (
+            "network_admitter_add",
+            "the personal network has no admitters yet",
+        ),
+        (
+            "network_admitter_remove",
+            "the personal network has no admitters yet",
+        ),
+        (
+            "network_moderator_add",
+            "the personal network has no moderators",
+        ),
+        (
+            "network_moderator_remove",
+            "the personal network has no moderators",
+        ),
+    ] {
         assert_eq!(
             server
                 .dispatch(serde_json::json!({"v":1,"op":op,"network":personal,"computer":computer}))
                 .unwrap_err(),
-            "the personal network has no admitters yet"
+            expected
         );
     }
     assert_eq!(fs::read(link.join("node.key")).unwrap(), node_before);
@@ -5425,8 +5453,13 @@ fn scoped_network_codes_and_admitters_use_their_own_store() {
     );
 }
 
+/// The ops that name or un-name a computer in the network's record.
+fn names_a_computer(op: &str) -> bool {
+    op.starts_with("network_admitter_") || op.starts_with("network_moderator_")
+}
+
 #[test]
-fn network_codes_and_admitters_refuse_unknown_networks() {
+fn network_codes_and_roles_refuse_unknown_networks() {
     let fixture = Fixture::new();
     let mut server = fixture
         .bind()
@@ -5438,6 +5471,8 @@ fn network_codes_and_admitters_refuse_unknown_networks() {
         "network_code_revoke",
         "network_admitter_add",
         "network_admitter_remove",
+        "network_moderator_add",
+        "network_moderator_remove",
     ] {
         let mut request = serde_json::json!({"v":1,"op":op,"network":"unknown"});
         if op == "network_code_create" {
@@ -5446,7 +5481,7 @@ fn network_codes_and_admitters_refuse_unknown_networks() {
         if op == "network_code_revoke" {
             request["id"] = "missing".into();
         }
-        if op.starts_with("network_admitter_") {
+        if names_a_computer(op) {
             request["computer"] = "a".repeat(64).into();
         }
         assert_eq!(
@@ -5484,12 +5519,14 @@ fn scoped_network_code_ops_refuse_missing_store_or_key() {
             "network_code_revoke",
             "network_admitter_add",
             "network_admitter_remove",
+            "network_moderator_add",
+            "network_moderator_remove",
         ] {
             let mut request = serde_json::json!({"v":1,"op":op,"network":network});
             if op == "network_code_revoke" {
                 request["id"] = "bad".into();
             }
-            if op.starts_with("network_admitter_") {
+            if names_a_computer(op) {
                 request["computer"] = radio_link::SecretKey::generate()
                     .public()
                     .to_string()
@@ -6250,6 +6287,8 @@ fn left_network_refuses_each_index_and_store_write_but_lists_codes() {
         serde_json::json!({"v":1,"op":"network_code_revoke","network":network,"id":"unknown"}),
         serde_json::json!({"v":1,"op":"network_admitter_add","network":network,"computer":"ab".repeat(32)}),
         serde_json::json!({"v":1,"op":"network_admitter_remove","network":network,"computer":"ab".repeat(32)}),
+        serde_json::json!({"v":1,"op":"network_moderator_add","network":network,"computer":"ab".repeat(32)}),
+        serde_json::json!({"v":1,"op":"network_moderator_remove","network":network,"computer":"ab".repeat(32)}),
         serde_json::json!({"v":1,"op":"network_leave","network":network}),
     ] {
         assert_eq!(
@@ -7088,6 +7127,8 @@ fn relay_worker_guards_only_its_network_and_never_logs_the_token() {
         serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"}),
         serde_json::json!({"v":1,"op":"network_admitter_add","network":network,"computer":computer}),
         serde_json::json!({"v":1,"op":"network_admitter_remove","network":network,"computer":computer}),
+        serde_json::json!({"v":1,"op":"network_moderator_add","network":network,"computer":computer}),
+        serde_json::json!({"v":1,"op":"network_moderator_remove","network":network,"computer":computer}),
     ] {
         assert_eq!(
             server.dispatch(value).unwrap_err(),
@@ -7817,13 +7858,14 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
         "network_forget",
         "network_admitter_add",
         "network_admitter_remove",
+        "network_moderator_add",
+        "network_moderator_remove",
     ] {
         let (fixture, mut server, network) = relay_fixture();
         let computer = radio_link::SecretKey::generate().public().to_string();
-        if op == "network_admitter_remove" {
-            server
-                .network_admitter_change(&network, &computer, true)
-                .unwrap();
+        if let Some(role) = op.strip_suffix("_remove") {
+            let named = serde_json::json!({"v":1,"op":format!("{role}_add"),"network":network,"computer":computer});
+            server.dispatch(named).unwrap();
         }
         let path = if op == "network_forget" {
             server.fleet_db().unwrap().leave_network(&network).unwrap();
@@ -7843,7 +7885,7 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
         let worker = thread::spawn(move || {
             started.send(()).unwrap();
             let mut request = serde_json::json!({"v":1,"op":op,"network":network});
-            if op.starts_with("network_admitter_") {
+            if names_a_computer(op) {
                 request["computer"] = computer.into();
             }
             server.dispatch(request)
@@ -11261,6 +11303,34 @@ fn pushed_admitter_changes_reach_the_members_store() {
             .admitters
             .contains(&fixture.member_key.public().to_string())
     });
+}
+
+#[test]
+fn pushed_moderator_changes_reach_the_members_store() {
+    let mut fixture = RecordPushFixture::new();
+    let computer = fixture.member_key.public().to_string();
+    for (op, expected) in [
+        ("network_moderator_add", vec![computer.clone()]),
+        ("network_moderator_remove", vec![]),
+    ] {
+        let request =
+            serde_json::json!({"v":1,"op":op,"network":fixture.network,"computer":computer});
+        assert!(fixture.founder.dispatch(request).unwrap().ok);
+        fixture.wait_for(|| {
+            let (db, _) = fixture
+                .member
+                .network_store_and_key(&fixture.network)
+                .unwrap();
+            db.fleet().unwrap().unwrap().body.moderators == expected
+        });
+        // Named a moderator or not, the member is not the founder and names nobody.
+        let other = radio_link::SecretKey::generate().public().to_string();
+        let request = serde_json::json!({"v":1,"op":"network_moderator_add","network":fixture.network,"computer":other});
+        assert_eq!(
+            fixture.member.dispatch(request).unwrap_err(),
+            "only the founder changes the network's record"
+        );
+    }
 }
 
 #[test]
