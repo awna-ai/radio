@@ -197,7 +197,7 @@ struct Pusher {
     refused: HashMap<(EndpointId, String), Failure>,
     /// When a participant last held less of a room than it had said, as one that lost its cache does.
     went_back: HashMap<(EndpointId, String), Instant>,
-    /// The network record each participant was last sent.
+    /// The network record each participant holds or could not take.
     told: HashMap<EndpointId, Told>,
     pruned: Instant,
     /// How long one participant's turn may last; the person's own computers have no such limit.
@@ -358,11 +358,11 @@ impl Pusher {
         let member = key.to_string();
         // Rooms are taken in id order; a room the member refuses is passed over, so it never holds back the rest.
         let mut after_room = String::new();
-        let mut sent = 0;
+        let (mut sent, mut told) = (0, false);
         let started = Instant::now();
         while sent < BATCHES
             && self.running()
-            && (sent == 0 || self.turn.is_none_or(|turn| started.elapsed() < turn))
+            && ((sent == 0 && !told) || self.turn.is_none_or(|turn| started.elapsed() < turn))
         {
             let Some(push) = self.next_push(&member, network, &after_room)? else {
                 break;
@@ -376,15 +376,17 @@ impl Pusher {
                 after_room = push.room;
                 continue;
             }
-            sent += 1;
             // A frame its members would reset is refused here, so it backs off that room alone.
             let valid = match self.audience {
                 Audience::Personal(_) => valid_room_push(&push),
                 Audience::Participants { .. } => valid_network_push(&push),
             };
-            if valid {
-                self.tell_record(key)?;
+            if valid && self.tell_record(key)? {
+                // The push is chosen again: its member may have been taken out of the room meanwhile.
+                told = true;
+                continue;
             }
+            sent += 1;
             let answer = if valid {
                 self.link.push(key, &push)
             } else {
@@ -409,13 +411,14 @@ impl Pusher {
     /// Sends a participant the network's record before what it allows, when a founder has set a rate:
     /// a participant that has not heard of a higher one would leave out what this home let through. The
     /// record is read after the push it goes ahead of was made, so it is never the older of the two.
-    fn tell_record(&mut self, key: EndpointId) -> Result<(), &'static str> {
+    /// Answers whether it was sent now, taken or not.
+    fn tell_record(&mut self, key: EndpointId) -> Result<bool, &'static str> {
         let Audience::Participants { members, .. } = &self.audience else {
-            return Ok(());
+            return Ok(false);
         };
         let record = members.lock().map_err(|_| ROOM_STORE)?.fleet()?;
         let Some(record) = record.filter(|record| record.body.rate.is_some()) else {
-            return Ok(());
+            return Ok(false);
         };
         let version = (record.body.epoch, record.body.version);
         let told = self.told.entry(key).or_default();
@@ -423,7 +426,7 @@ impl Pusher {
             Some((refused, turns, last)) => {
                 // It is asked again now and then, since it may be a newer Radio by now.
                 if refused == version && turns >= TELLS && last.elapsed() < MAX_BACKOFF {
-                    return Ok(());
+                    return Ok(false);
                 }
                 // One that could not take an older record has one try with this one.
                 turns.min(TELLS - 1)
@@ -431,14 +434,14 @@ impl Pusher {
             None => 0,
         };
         if told.held == Some(version) {
-            return Ok(());
+            return Ok(false);
         }
         let Err(reason) = self.link.record(key, &record) else {
             *told = Told {
                 held: Some(version),
                 refused: None,
             };
-            return Ok(());
+            return Ok(true);
         };
         if !self.link.connected(&key) {
             return Err(reason);
@@ -446,7 +449,7 @@ impl Pusher {
         // A Radio older than the rate can't read the record. It is sent the rooms all the same.
         let turns = before + 1;
         told.refused = Some((version, turns, Instant::now()));
-        if turns < TELLS { Err(reason) } else { Ok(()) }
+        if turns < TELLS { Err(reason) } else { Ok(true) }
     }
 
     /// The next push owed to `member`, from the first room after `after_room`.
@@ -678,6 +681,8 @@ mod tests {
         told: Arc<Mutex<Vec<(EndpointId, u64, usize)>>>,
         /// The participants that can't read a record.
         deaf: Arc<Mutex<Vec<EndpointId>>>,
+        /// What happens at this home while a record is answered.
+        meanwhile: Arc<Mutex<Box<dyn FnMut(EndpointId) + Send>>>,
     }
 
     impl Line for FakeLine {
@@ -697,6 +702,7 @@ mod tests {
                 .count();
             let mut told = self.told.lock().unwrap();
             told.push((key, record.body.version, sent));
+            self.meanwhile.lock().unwrap()(key);
             if self.deaf.lock().unwrap().contains(&key) {
                 return Err(BAD_REPLY);
             }
@@ -763,6 +769,7 @@ mod tests {
         let line = FakeLine {
             told: Arc::default(),
             deaf: Arc::default(),
+            meanwhile: Arc::new(Mutex::new(Box::new(|_| ()))),
             connected: Arc::default(),
             sent: Arc::default(),
             written: Arc::default(),
@@ -933,6 +940,45 @@ mod tests {
         assert_eq!(line.told.lock().unwrap().len(), 8);
         assert!(worker.told[&old].held.is_some());
         assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_participant_taken_out_while_it_answers_the_record_is_sent_nothing_more() {
+        let (folder, mut worker, line, both) = network_worker("removed", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        sign_rate(&worker, &founder, 40);
+        let (rooms, own) = (folder.join("rooms.db"), worker.own.to_string());
+        // One takes the record and the other can't, on its last try.
+        line.deaf.lock().unwrap().push(both[1]);
+        worker.told.entry(both[1]).or_default().refused = Some(((1, 1), TELLS - 1, Instant::now()));
+        *line.meanwhile.lock().unwrap() = Box::new(move |key| {
+            RoomStore::open(&rooms)
+                .unwrap()
+                .remove_participant("garden", &"ab".repeat(32), "maple", &own, &key.to_string())
+                .unwrap();
+        });
+        worker.cycle();
+        assert_eq!(line.told.lock().unwrap().len(), 2);
+        assert!(line.sent.lock().unwrap().is_empty());
+        assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_turn_the_record_used_up_still_ends_and_the_next_sends_the_rooms() {
+        let (folder, mut worker, line, both) = network_worker("used-up", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        sign_rate(&worker, &founder, 40);
+        worker.turn = Some(Duration::ZERO);
+        worker.cycle();
+        assert_eq!(line.told.lock().unwrap().len(), 2);
+        assert!(line.sent.lock().unwrap().is_empty());
+        worker.cycle();
+        assert_eq!(line.told.lock().unwrap().len(), 2);
+        assert_eq!(*line.sent.lock().unwrap(), both);
         let _ = std::fs::remove_dir_all(folder);
     }
 
