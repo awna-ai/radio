@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_moderate_undo",
+    "network": "unknown",
+    "act": {"kind": "hide", "room": "garden", "seq": 7}
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

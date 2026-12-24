@@ -423,6 +423,10 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 mod held;
 pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
 
+#[path = "numbered.rs"]
+mod numbered;
+pub use numbered::{Numbered, millis};
+
 #[path = "rates.rs"]
 mod rates;
 pub use rates::{Counted, RATE_REACHED, Rate};

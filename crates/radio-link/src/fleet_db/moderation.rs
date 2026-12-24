@@ -2,7 +2,7 @@
 //! Every record that passes is kept beside the others for its target: an undo names one record, so
 //! what holds must be the same whichever of them a computer hears first.
 use super::*;
-use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page};
+use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page, Target};
 
 /// How many hidden messages and undos by one signer this computer keeps, and as many removals and
 /// mutes counted apart, so a flood of messages to hide never costs a moderator the removal that
@@ -14,8 +14,9 @@ pub const MODERATION_SIGNERS: i64 = ROLE_MAX as i64;
 pub const MODERATION_MAX: i64 = MODERATION_SIGNERS * 2 * MODERATION_PER_SIGNER;
 
 impl FleetDb {
-    /// Signs an act with this computer's own network key and keeps it. When a record of the same
-    /// act stands that every computer takes from anyone, that one is the answer.
+    /// Signs an act with this computer's own network key and keeps it, or answers its own record of
+    /// the same act that stands. Another signer's is no answer: a computer where that signer is past
+    /// their cap holds none, and a moderator could use that to keep the others from acting.
     pub fn moderate(
         &mut self,
         key: &iroh::SecretKey,
@@ -27,10 +28,8 @@ impl FleetDb {
         if let Some(reason) = refusal(&self.conn, &fleet, &body, Some(&own))? {
             return Err(reason);
         }
-        for record in standing(&self.conn, &body.act)? {
-            if refusal(&self.conn, &fleet, &record.body, Some(&own))?.is_none() {
-                return Ok(record);
-            }
+        if let Some(record) = self.moderation_signed(&own, &body.act)? {
+            return Ok(record);
         }
         let record = moderation::sign(body, key);
         self.keep_moderation(&record, &key.public(), Some(&own))?;
@@ -42,9 +41,9 @@ impl FleetDb {
     pub fn undo_moderation(
         &mut self,
         key: &iroh::SecretKey,
-        act: &Act,
+        target: &Target,
     ) -> Result<Vec<ModerationRecord>, &'static str> {
-        if !matches!(act, Act::Hide { .. } | Act::Mute { .. }) {
+        if !matches!(target.kind, "hide" | "mute") {
             return Err("only a hidden message or a mute can be undone");
         }
         let own = self.moderation_key(key)?;
@@ -53,7 +52,7 @@ impl FleetDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         let fleet = network(&tx)?;
-        let undone = standing(&tx, act)?;
+        let undone = standing(&tx, target)?;
         let mut undos = Vec::new();
         for record in &undone {
             let act = Act::Lift {
@@ -68,6 +67,9 @@ impl FleetDb {
         let first = undos.first().ok_or("nothing to undo")?;
         if let Some(reason) = refusal(&tx, &fleet, first, Some(&own))? {
             return Err(reason);
+        }
+        if target.kind == "mute" && target.name == own {
+            return Err("nobody undoes their own mute");
         }
         undos.truncate(room_left(&tx, &fleet, first)?);
         let undos: Vec<_> = undos
@@ -162,6 +164,24 @@ impl FleetDb {
         records(&self.conn, "SELECT record FROM moderation ORDER BY seq", [])
     }
 
+    /// The record of `act` by `signer` that stands here: what `moderate` answers with in place of a
+    /// new one.
+    pub fn moderation_signed(
+        &self,
+        signer: &str,
+        act: &Act,
+    ) -> Result<Option<ModerationRecord>, &'static str> {
+        Ok(standing(&self.conn, &act.target())?
+            .into_iter()
+            // A hide made for another message under the same number hides nothing.
+            .find(|record| record.body.signer == signer && record.body.act == *act))
+    }
+
+    /// How many records of what is done to `target` stand here.
+    pub fn moderation_standing(&self, target: &Target) -> Result<usize, &'static str> {
+        standing(&self.conn, target).map(|records| records.len())
+    }
+
     /// This computer's own network key as text, when `key` is it.
     fn moderation_key(&self, key: &iroh::SecretKey) -> Result<String, &'static str> {
         let own = key.public().to_string();
@@ -248,8 +268,8 @@ fn check(
 }
 
 /// Why the signer may not do this under the network's record held now, if so. An undo is not
-/// refused for what it names, which may not be here yet: `standing` leaves an undo of a removal or
-/// of an undo out, so every computer keeps the same records whichever came first.
+/// refused for what it names, which may not be here yet: `standing` leaves an undo of a removal, of
+/// an undo or of its signer's own mute out, so every computer keeps the same records whichever came first.
 fn refusal(
     conn: &Connection,
     fleet: &FleetRecord,
@@ -281,7 +301,7 @@ fn room_left(
     let (by_signer, by_others): (i64, i64) = conn
         .query_row(
             "SELECT (SELECT COUNT(*) FROM moderation WHERE signer = ?1 AND (kind IN ('hide', 'lift')) = (?2 IN ('hide', 'lift'))), (SELECT COUNT(*) FROM moderation) - (SELECT COUNT(*) FROM moderation WHERE signer = ?3)",
-            params![body.signer, body.act.kind(), founder],
+            params![body.signer, body.act.target().kind, founder],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| READ)?;
@@ -300,35 +320,29 @@ fn room_left(
 
 fn insert(conn: &Connection, record: &ModerationRecord, id: &str) -> Result<(), &'static str> {
     let ModerationBody { signer, act, .. } = &record.body;
+    let Target { kind, room, name } = act.target();
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute(
-        "INSERT INTO moderation (id, kind, home, room, target, signer, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            id,
-            act.kind(),
-            act.home(),
-            act.room(),
-            act.target(),
-            signer,
-            text
-        ],
+        "INSERT INTO moderation (id, kind, room, target, signer, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, kind, room, name, signer, text],
     )
     .map(drop)
     .map_err(|_| WRITE)
 }
 
-/// The records of what `act` does to its target that nothing undid, in the order they were kept.
-/// Nothing undoes a removal, though an undo that names one is kept.
+/// The records of what is done to `target` that nothing undid, in the order they were kept. Nothing
+/// undoes a removal, nor a mute for the one it mutes, though an undo that tries is kept.
 pub(super) fn standing(
     conn: &Connection,
-    act: &Act,
+    target: &Target,
 ) -> Result<Vec<ModerationRecord>, &'static str> {
     records(
         conn,
-        "SELECT record FROM moderation AS acts WHERE kind = ?1 AND home = ?2 AND room = ?3 AND target = ?4
-            AND (kind = 'remove' OR NOT EXISTS (SELECT 1 FROM moderation WHERE kind = 'lift' AND home = '' AND room = '' AND target = acts.id))
+        "SELECT record FROM moderation AS acts WHERE kind = ?1 AND room = ?2 AND target = ?3
+            AND (kind = 'remove' OR NOT EXISTS (SELECT 1 FROM moderation AS undo WHERE undo.kind = 'lift' AND undo.room = '' AND undo.target = acts.id
+                AND NOT (acts.kind = 'mute' AND undo.signer = acts.target)))
             ORDER BY seq",
-        params![act.kind(), act.home(), act.room(), act.target()],
+        params![target.kind, target.room, target.name],
     )
 }
 

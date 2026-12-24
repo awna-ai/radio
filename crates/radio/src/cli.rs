@@ -1,4 +1,4 @@
-use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response};
+use radio_client::{Member, ModerationAct, REQUEST_MAX_BYTES, Request, Response};
 use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
@@ -39,6 +39,32 @@ fn digits<T: std::str::FromStr>(value: &str) -> Result<T, ()> {
         return Err(());
     }
     value.parse().map_err(|_| ())
+}
+
+/// How many words follow `network moderate`, by the act that comes first.
+fn moderation_words(words: &[&str]) -> Result<usize, ()> {
+    match words.first() {
+        Some(&"remove") => Ok(3),
+        Some(&("hide" | "mute")) => Ok(4),
+        _ => Err(()),
+    }
+}
+
+fn moderation_act(words: &[&str]) -> Result<ModerationAct, ()> {
+    match *words {
+        ["remove", _, computer] => Ok(ModerationAct::Remove {
+            computer: computer.into(),
+        }),
+        ["hide", _, room, seq] => Ok(ModerationAct::Hide {
+            room: room.into(),
+            seq: digits(seq)?,
+        }),
+        ["mute", _, room, computer] => Ok(ModerationAct::Mute {
+            room: room.into(),
+            computer: computer.into(),
+        }),
+        _ => Err(()),
+    }
 }
 
 /// Parses one operation without reading files or stdin; file paths use the current directory.
@@ -126,6 +152,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "admitter", "remove", rest @ ..] => ("network_admitter_remove", 2, rest, &[]),
         ["network", "moderator", "add", rest @ ..] => ("network_moderator_add", 2, rest, &[]),
         ["network", "moderator", "remove", rest @ ..] => ("network_moderator_remove", 2, rest, &[]),
+        ["network", "moderate", "undo", rest @ ..] => {
+            ("network_moderate_undo", moderation_words(rest)?, rest, &[])
+        }
+        ["network", "moderate", rest @ ..] => {
+            ("network_moderate", moderation_words(rest)?, rest, &[])
+        }
         ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &["--weight"]),
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
@@ -401,6 +433,14 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_moderator_remove" => Request::NetworkModeratorRemove {
             network: positionals[0].into(),
             computer: positionals[1].into(),
+        },
+        "network_moderate" => Request::NetworkModerate {
+            network: positionals[1].into(),
+            act: moderation_act(positionals)?,
+        },
+        "network_moderate_undo" => Request::NetworkModerateUndo {
+            network: positionals[1].into(),
+            act: moderation_act(positionals)?,
         },
         "network_relay_add" => {
             body = Some(BodySource::File("-".into()));

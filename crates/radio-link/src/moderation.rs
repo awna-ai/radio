@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 
 /// Separates moderation signatures from all other signed messages.
 pub const MODERATION_DOMAIN: &[u8] = b"radio moderation 1\n";
+const ROOM_DOMAIN: &[u8] = b"radio moderated room 1\n";
+const MESSAGE_DOMAIN: &[u8] = b"radio hidden message 1\n";
 const INVALID: &str = "not a moderation record";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,59 +16,98 @@ const INVALID: &str = "not a moderation record";
 pub enum Act {
     /// Takes a participant out of the network.
     Remove { subject: String },
-    /// Hides one message of one room, by the number its home gave it: the only name for it that
-    /// reaches the other computers. It says nothing about what the message holds.
+    /// Hides one message of one room, by the number its home gave it, and only while the message
+    /// under that number is the one `message` is the `SharedMessage::hash` of. `room` is a
+    /// `room_name`.
     Hide {
-        home: String,
         room: String,
         seq: u64,
+        message: String,
     },
-    /// Stops a participant's writes into one room.
-    Mute {
-        home: String,
-        room: String,
-        subject: String,
-    },
+    /// Stops a participant's writes into one room, a `room_name`.
+    Mute { room: String, subject: String },
     /// Undoes the hide or the mute whose `ModerationRecord::id` this is, and no other: the two may
     /// arrive in either order, and a later act on the same target still counts.
     Lift { record: String },
 }
 
-/// A room's id is its home's own choice, so an act on a room names the home's key too: another
-/// computer's room under the same id is another room.
-impl Act {
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Self::Remove { .. } => "remove",
-            Self::Hide { .. } => "hide",
-            Self::Mute { .. } => "mute",
-            Self::Lift { .. } => "lift",
-        }
-    }
+/// How a record names a room: a hash, so a member who is not in the room learns neither its id nor
+/// its home without guessing the id. A room's id is its home's own choice, so the home's key is part
+/// of it: another computer's room under the same id is another room.
+pub fn room_name(network: &str, home: &str, room: &str) -> String {
+    hash(ROOM_DOMAIN, &(network, home, room))
+}
 
-    /// The key of the room's home; empty for a removal, which is about the whole network, and for
-    /// an undo, which is about a record.
-    pub(crate) fn home(&self) -> &str {
-        match self {
-            Self::Remove { .. } | Self::Lift { .. } => "",
-            Self::Hide { home, .. } | Self::Mute { home, .. } => home,
-        }
-    }
+/// A message as each computer that holds its room has it.
+#[derive(Clone, Debug, Serialize)]
+pub struct SharedMessage<'a> {
+    /// The key of the room's home, and the room's id.
+    pub home: &'a str,
+    pub room: &'a str,
+    pub seq: u64,
+    /// The key of its author's computer.
+    pub author: &'a str,
+    pub kind: &'a str,
+    /// Milliseconds since the epoch, as the room's home sends it.
+    pub sent_at: u64,
+    pub body: &'a str,
+}
 
-    /// The room it is about; empty where `home` is.
-    pub(crate) fn room(&self) -> &str {
-        match self {
-            Self::Remove { .. } | Self::Lift { .. } => "",
-            Self::Hide { room, .. } | Self::Mute { room, .. } => room,
-        }
+impl SharedMessage<'_> {
+    /// Of all of it, never the text alone: everyone in the network receives a hide, and could try
+    /// short texts against a hash of one.
+    pub fn hash(&self) -> String {
+        hash(MESSAGE_DOMAIN, self)
     }
+}
 
+fn hash(domain: &[u8], value: &impl Serialize) -> String {
+    let mut bytes = domain.to_vec();
+    bytes.extend(serde_json::to_vec(value).expect("text and numbers serialize"));
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
+}
+
+/// What an act is done to. A hide's is its message's number alone, so a computer that does not hold
+/// the message can still undo it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub(crate) kind: &'static str,
+    /// A `room_name`; empty for a removal, which is about the whole network, and for an undo, which
+    /// is about a record.
+    pub(crate) room: String,
     /// The participant's key, the hidden message's number, or the undone record's id.
-    pub(crate) fn target(&self) -> String {
+    pub(crate) name: String,
+}
+
+impl Target {
+    pub fn removal(subject: &str) -> Self {
+        Self::new("remove", "", subject)
+    }
+
+    pub fn hidden(room: &str, seq: u64) -> Self {
+        Self::new("hide", room, seq)
+    }
+
+    pub fn mute(room: &str, subject: &str) -> Self {
+        Self::new("mute", room, subject)
+    }
+
+    fn new(kind: &'static str, room: &str, name: impl ToString) -> Self {
+        Self {
+            kind,
+            room: room.to_owned(),
+            name: name.to_string(),
+        }
+    }
+}
+
+impl Act {
+    pub fn target(&self) -> Target {
         match self {
-            Self::Remove { subject } | Self::Mute { subject, .. } => subject.clone(),
-            Self::Hide { seq, .. } => seq.to_string(),
-            Self::Lift { record } => record.clone(),
+            Self::Remove { subject } => Target::removal(subject),
+            Self::Hide { room, seq, .. } => Target::hidden(room, *seq),
+            Self::Mute { room, subject } => Target::mute(room, subject),
+            Self::Lift { record } => Target::new("lift", "", record),
         }
     }
 
@@ -79,18 +120,15 @@ impl Act {
     }
 
     fn valid(&self) -> bool {
+        use crate::wire::hex64;
         let is_key = |key: &str| crate::fleet::public_key(key).is_some();
         match self {
             Self::Remove { subject } => is_key(subject),
-            Self::Hide { home, room, seq } => {
-                is_key(home) && crate::wire::room_id(room) && (1..=i64::MAX as u64).contains(seq)
+            Self::Hide { room, seq, message } => {
+                hex64(room) && (1..=i64::MAX as u64).contains(seq) && hex64(message)
             }
-            Self::Mute {
-                home,
-                room,
-                subject,
-            } => is_key(home) && crate::wire::room_id(room) && is_key(subject),
-            Self::Lift { record } => crate::wire::hex64(record),
+            Self::Mute { room, subject } => hex64(room) && is_key(subject),
+            Self::Lift { record } => hex64(record),
         }
     }
 }

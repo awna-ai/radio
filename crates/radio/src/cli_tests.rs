@@ -763,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 49);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 50);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1758,6 +1758,30 @@ fn network_code_uses_and_role_commands_parse() {
             vec!["network", "moderator", "remove", "garden", "birch"],
             serde_json::json!({"op":"network_moderator_remove","network":"garden","computer":"birch"}),
         ),
+        (
+            vec!["network", "moderate", "remove", "garden", "birch"],
+            serde_json::json!({"op":"network_moderate","network":"garden","act":{"kind":"remove","computer":"birch"}}),
+        ),
+        (
+            vec!["network", "moderate", "hide", "garden", "porch", "7"],
+            serde_json::json!({"op":"network_moderate","network":"garden","act":{"kind":"hide","room":"porch","seq":7}}),
+        ),
+        (
+            vec!["network", "moderate", "mute", "garden", "porch", "birch"],
+            serde_json::json!({"op":"network_moderate","network":"garden","act":{"kind":"mute","room":"porch","computer":"birch"}}),
+        ),
+        (
+            vec![
+                "network", "moderate", "undo", "hide", "garden", "porch", "7",
+            ],
+            serde_json::json!({"op":"network_moderate_undo","network":"garden","act":{"kind":"hide","room":"porch","seq":7}}),
+        ),
+        (
+            vec![
+                "network", "moderate", "undo", "mute", "garden", "porch", "birch",
+            ],
+            serde_json::json!({"op":"network_moderate_undo","network":"garden","act":{"kind":"mute","room":"porch","computer":"birch"}}),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
@@ -1765,6 +1789,13 @@ fn network_code_uses_and_role_commands_parse() {
         );
     }
     for words in [
+        vec!["network", "moderate"],
+        vec!["network", "moderate", "undo"],
+        vec!["network", "moderate", "ban", "garden", "birch"],
+        vec!["network", "moderate", "remove", "garden"],
+        vec!["network", "moderate", "remove", "garden", "birch", "cedar"],
+        vec!["network", "moderate", "hide", "garden", "porch"],
+        vec!["network", "moderate", "hide", "garden", "porch", "-1"],
         vec!["network", "moderator", "add", "garden"],
         vec!["network", "moderator", "remove", "garden", "birch", "cedar"],
         vec!["network", "moderator", "garden", "birch"],

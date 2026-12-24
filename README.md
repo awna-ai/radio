@@ -63,7 +63,7 @@ A computer can now start an internal or external network. A computer with no per
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
-The founder can also name moderators; what a moderator may do is still being built.
+The founder can also name moderators. A moderator can sign that a computer is out of the network, that a message is hidden or that someone is muted, and undo the last two; making those take effect is still being built.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
 ### How your apps work together across them
@@ -434,7 +434,8 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_code_create`** | Makes a join code for another computer, valid for 30 minutes unless `ttl` says otherwise (24 hours at most). A non-personal network uses `rn1.` codes with relay names, never IP addresses. `uses` defaults to 1, up to 1,000 for the founder or an admitter; other computers make single-use codes, at most 3 a day. Personal codes keep `rj1.` and one use. Relay hints carry the network record's relays, which the founder sets with the relay ops. |
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
-| **`network_moderator_add`**, **`network_moderator_remove`** | The founder names or removes a computer's network key as a moderator in a non-personal network. The answer includes the new `version` and `moderators` list (protocol minor 49). Being named does nothing more yet. |
+| **`network_moderator_add`**, **`network_moderator_remove`** | The founder names or removes a computer's network key as a moderator in a non-personal network. The answer includes the new `version` and `moderators` list (protocol minor 49). |
+| **`network_moderate`**, **`network_moderate_undo`** | The founder or a moderator removes a computer from the network, hides a message of a room or mutes a computer in a room, or undoes a hide or a mute. This computer signs a record and passes it on to the network's members; `moderation.standing` says how many records of it stand here. Nothing acts on a record yet (protocol minor 50). |
 | **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body (protocol minor 19). Optional `weight` is an integer from 1 to 100, default 1. The answer includes the new `version`, `relays` and `relay_weights` (weight in protocol minor 20). |
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
@@ -587,7 +588,8 @@ section per app.
   the request, and that round is skipped.
 - Link minor 16 passes on what a network's moderators sign. A computer that was off asks the
   founder for the records it lacks, or a moderator or an admitter when the founder can't be asked,
-  and checks each one before it keeps it. No op signs one yet, and nothing acts on one.
+  and checks each one before it keeps it. Protocol minor 50 signs them, and nothing acts on one
+  yet.
 
 ### Sending files
 
@@ -971,6 +973,11 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network admitter remove <network> <computer>` | `network_admitter_remove` |
 | `radio network moderator add <network> <computer>` | `network_moderator_add` (protocol minor 49) |
 | `radio network moderator remove <network> <computer>` | `network_moderator_remove` (protocol minor 49) |
+| `radio network moderate remove <network> <computer>` | `network_moderate` (protocol minor 50) |
+| `radio network moderate hide <network> <room> <seq>` | `network_moderate` |
+| `radio network moderate mute <network> <room> <computer>` | `network_moderate` |
+| `radio network moderate undo hide <network> <room> <seq>` | `network_moderate_undo` (protocol minor 50) |
+| `radio network moderate undo mute <network> <room> <computer>` | `network_moderate_undo` |
 | `radio network relay add <network> <url> [--weight <n>]` (reads one token line on standard input) | `network_relay_add` (weights in protocol minor 20) |
 | `radio network relay remove <network> <url>` | `network_relay_remove` (protocol minor 19) |
 | `radio network relay list <network>` | `network_relay_list` (protocol minor 19; weights in protocol minor 20) |

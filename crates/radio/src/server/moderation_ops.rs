@@ -1,0 +1,109 @@
+use super::*;
+use radio_client::{Moderation, ModerationAct};
+use radio_link::moderation::{Act, SharedMessage, Target, room_name};
+
+const NO_SUCH_ROOM: &str = "no such room";
+const NO_SUCH_MESSAGE: &str = "no such message";
+const NOT_COMPUTER_KEY: &str = "not a computer key";
+
+impl Server {
+    /// Signs a moderator's act, or its undo, with this computer's key in the network, keeps it and
+    /// passes it on. It leaves the network's own record as it is, so a relay change under way does
+    /// not refuse it.
+    pub(super) fn network_moderate(
+        &mut self,
+        id: &str,
+        act: &ModerationAct,
+        undo: bool,
+    ) -> Result<Response, String> {
+        let network = self.require_member_network(id)?;
+        if network.scope == "personal" {
+            return Err("the personal network has no moderators".into());
+        }
+        let (mut db, key) = self.network_store_and_key(id)?;
+        let own = key.public().to_string();
+        let target = self.moderation_target(id, &own, act)?;
+        let records = if undo {
+            db.undo_moderation(&key, &target)?
+        } else {
+            let act = self.moderation_act(id, &own, act)?;
+            let known = db.moderation_signed(&own, &act)?;
+            let record = db.moderate(&key, act)?;
+            // Handing over again what was already signed would only use up what the members take
+            // from this computer in a minute.
+            Vec::from_iter((known.as_ref() != Some(&record)).then_some(record))
+        };
+        if !records.is_empty()
+            && let Ok(sync) = self.network_sync()
+        {
+            network_links::pass_on_moderation(&sync, id, records);
+        }
+        Ok(Response {
+            moderation: Some(Moderation {
+                standing: db.moderation_standing(&target)? as u64,
+            }),
+            ..success()
+        })
+    }
+
+    fn moderation_target(
+        &self,
+        network: &str,
+        own: &str,
+        act: &ModerationAct,
+    ) -> Result<Target, String> {
+        if let ModerationAct::Remove { computer } | ModerationAct::Mute { computer, .. } = act {
+            computer_id(computer).map_err(|_| NOT_COMPUTER_KEY)?;
+        }
+        Ok(match act {
+            ModerationAct::Remove { computer } => Target::removal(computer),
+            ModerationAct::Hide { room, seq } => {
+                Target::hidden(&self.moderated_room(network, own, room)?, *seq)
+            }
+            ModerationAct::Mute { room, computer } => {
+                Target::mute(&self.moderated_room(network, own, room)?, computer)
+            }
+        })
+    }
+
+    /// The act as it is signed. A hide needs the message itself, whose hash it carries.
+    fn moderation_act(&self, network: &str, own: &str, act: &ModerationAct) -> Result<Act, String> {
+        Ok(match act {
+            ModerationAct::Remove { computer } => Act::Remove {
+                subject: computer.clone(),
+            },
+            ModerationAct::Hide { room, seq } => {
+                let held = self
+                    .store
+                    .numbered(network, own, room, *seq)?
+                    .ok_or(NO_SUCH_MESSAGE)?;
+                let message = SharedMessage {
+                    home: &held.home,
+                    room,
+                    seq: *seq,
+                    author: &held.author,
+                    kind: held.kind,
+                    sent_at: held.sent_at,
+                    body: &held.body,
+                };
+                Act::Hide {
+                    room: room_name(network, &held.home, room),
+                    seq: *seq,
+                    message: message.hash(),
+                }
+            }
+            ModerationAct::Mute { room, computer } => Act::Mute {
+                room: self.moderated_room(network, own, room)?,
+                subject: computer.clone(),
+            },
+        })
+    }
+
+    fn moderated_room(&self, network: &str, own: &str, room: &str) -> Result<String, String> {
+        let home = self
+            .store
+            .room_home(network, own, room)?
+            .ok_or(NO_SUCH_ROOM)?;
+        Ok(room_name(network, &home, room))
+    }
+}

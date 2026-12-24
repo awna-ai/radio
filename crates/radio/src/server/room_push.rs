@@ -10,7 +10,7 @@ use radio_link::{
         valid_room_push,
     },
 };
-use radio_rooms::{Batch, Positions, RoomStore};
+use radio_rooms::{Batch, Positions, RoomStore, millis};
 use std::{
     collections::HashMap,
     path::Path,
@@ -573,10 +573,6 @@ fn frame(
         }
         push.messages.pop();
     }
-}
-
-fn millis(at: f64) -> u64 {
-    (at * 1000.0) as u64
 }
 
 /// A computer that did not take what it was sent, and when it is tried again.

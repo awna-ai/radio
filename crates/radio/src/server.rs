@@ -1,4 +1,5 @@
 mod marks;
+mod moderation_ops;
 mod network_links;
 mod rate_ops;
 mod relay_ops;
@@ -970,6 +971,8 @@ impl Server {
             | Request::NetworkRelayRemove { .. }
             | Request::NetworkRelayList { .. }
             | Request::NetworkRate { .. }
+            | Request::NetworkModerate { .. }
+            | Request::NetworkModerateUndo { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -2251,6 +2254,12 @@ impl Server {
                 day,
             } => {
                 return self.network_rate(&network, minute, day);
+            }
+            Request::NetworkModerate { network, act } => {
+                return self.network_moderate(&network, &act, false);
+            }
+            Request::NetworkModerateUndo { network, act } => {
+                return self.network_moderate(&network, &act, true);
             }
             // With a `url` it changes a mark, which `apply` asks the person for.
             Request::NetworkRelayKnown { known, .. } => {

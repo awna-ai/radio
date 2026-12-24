@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 49
+Protocol minor: 50
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -388,7 +388,7 @@ non-personal member network in the index. A left network remains listed until fo
 The code ops also serve non-personal networks through their own stores and keys, without
 starting an endpoint or making network traffic. The ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add`, `network_admitter_remove`,
-`network_moderator_add`, `network_moderator_remove`,
+`network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`,
 `network_relay_add`, `network_relay_remove`, `network_relay_weight`, `network_rate` with numbers and `network_work_together_set`
 load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
@@ -397,7 +397,7 @@ load the network key and may answer `the link folder is not usable`, `the link k
 A network whose store is missing or is not a regular file answers `no such network`, without creating a store,
 except that leaving still succeeds when its store or key cannot be opened or its leave cannot be signed.
 `network_scope_set`, `network_code_create`, `network_code_revoke`, `network_admitter_add`,
-`network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
+`network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
 `network_work_together_set`, `network_direct_set` and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 `network_relay_known` lists or changes marks on this computer without network membership.
@@ -454,6 +454,12 @@ Both admitter ops answer `the personal network has no admitters yet` on the pers
 The moderator ops refuse in the same order: `no such network`, `the personal network has no moderators`,
 `only the founder changes the network's record`, `not a computer key`, `the founder already moderates`,
 `already a moderator`, `too many moderators; at most 64` and `not a moderator`.
+`network_moderate` and `network_moderate_undo` refuse with `no such network`, `the personal network has no moderators`,
+`not a computer key`, `no such room` (this computer holds no room of that id on that network), `no such message` (a hide
+of a message it does not hold), `only a moderator does that`, `the founder can't be moderated`,
+`only the founder does that to a moderator`, `too many moderation records from that computer` and
+`too many moderation records`. An undo also refuses with `only a hidden message or a mute can be undone`,
+`nothing to undo` and `nobody undoes their own mute`. A refusal signs nothing. A relay change under way refuses neither.
 
 The `network_*` twins keep their old ops' behavior and other answer shapes, replacing `fleet` with
 `network` for init and join and adding `network` to the other answers.
@@ -501,8 +507,10 @@ Other phrases and refusal markings stay the same.
 | `network_code_revoke` | `network`, `id` | `network`, `removed` | Closes an open code in the named network's own store. An unknown id answers `no such network` |
 | `network_admitter_add` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key adds a computer's 64-lowercase-hex network public key to its signed admitter list, appending it and advancing the record's version. At most 64 admitters; neither the founder nor recovery key may be added |
 | `network_admitter_remove` | `network`, `computer` | `network` (also `version`, `admitters`) | The founder's network key removes a listed admitter and advances the signed record's version. An empty list is returned as `[]` |
-| `network_moderator_add` | `network`, `computer` | `network` (also `version`, `moderators`) | Minor 49. The founder's network key adds a computer's 64-lowercase-hex network public key to the record's signed moderator list, under the admitter ops' rules: at most 64, never the founder or the recovery key, and the record's version one higher. The new record goes to the members as every record change does. The list is all there is so far: a moderator can't yet remove a participant, hide a message or mute anyone |
+| `network_moderator_add` | `network`, `computer` | `network` (also `version`, `moderators`) | Minor 49. The founder's network key adds a computer's 64-lowercase-hex network public key to the record's signed moderator list, under the admitter ops' rules: at most 64, never the founder or the recovery key, and the record's version one higher. The new record goes to the members as every record change does. What a moderator does is `network_moderate` |
 | `network_moderator_remove` | `network`, `computer` | `network` (also `version`, `moderators`) | Minor 49. The founder's network key takes a computer off that list and advances the record's version. An empty list is returned as `[]` |
+| `network_moderate` | `network`, `act`: `{"kind":"remove","computer"}`, `{"kind":"hide","room","seq"}` or `{"kind":"mute","room","computer"}` | `moderation`: `{standing}` | Minor 50. The founder or a named moderator takes a participant out of the network, hides one message of a room or mutes a participant in a room. `computer` is a network public key, `seq` the message's number. This computer signs a record of it with its own network key, keeps it and hands it to every member it can reach in the background; the others read it later. Done again while this computer's own record of it stands, it signs nothing new. `standing` is how many signed records of the act stand on this computer, whoever signed them; for a hide, every one of that number, even one made for another message under it. The record names the room by a hash and carries a hash of the hidden message, never the id or the text themselves; someone who knows or guesses them can recognise them. **A record has no effect yet:** the participant, the message and the writes go on as before |
+| `network_moderate_undo` | `network`, `act` (`hide` or `mute`) | `moderation`: `{standing}` | Minor 50. The founder or a named moderator undoes every record of that hide or mute that stands on this computer, whoever signed it, with one signed undo for each. A hide is undone by its number, so the message need not be held here. `standing` is above 0 when this computer may sign no more undos: the act may still hold, and another moderator can undo the rest. A removal can't be undone, and nobody undoes their own mute |
 | `network_relay_add` | `network`, `url`, `token`, optional `weight` (1 to 100, default 1) | `network` (also `version`, `relays`, `relay_weights`) | The founder adds an HTTPS relay to a non-personal network, appending its URL and advancing the signed record's version only once registration succeeds. The token is sent once to the relay and never stored. Read it from standard input with the CLI, never argv. A URL already listed answers `that relay is already in the network's record`; a ninth relay answers `a network names at most 8 relays`. The record reaches other members once networks have endpoints. |
 | `network_relay_remove` | `network`, `url` | `network` (also `version`, `relays`, `relay_weights`), `relay_told` | The founder removes a listed URL and stores the next signed record before telling the relay. For a valid URL not listed, it signs and stores the current body with its version advanced by two, leaving relays unchanged, then sends that newly signed record to unregister the network there. `relay_told` is true when the relay confirms it is unregistered or answers 404, false when it cannot be reached or refuses; the stored change is kept either way. The record reaches other members once networks have endpoints. |
 | `network_relay_list` | `network` | `network` (also `relays`, `relay_weights`) | Any member reads the stored relay list; an empty list is `[]`. |
@@ -726,5 +734,6 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 47 adds `network_rate`, with which a network's founder sets how often one participant may write into its rooms and any member reads it, optional `network.rate` in its answer, and optional `rate` in the signed network body, which an older Radio or relay refuses. A member now answers a pushed network record only once it holds one at least as new, and a room's home sends a participant such a record before its rooms; both use link minor 9's request. In `radio-client`, `NetworkInfo` gains `rate: Option<NetworkRate>`, so a Rust app that builds it adds `None`.
 - Minor 48 adds optional `personal_only` to `delivery_folder_set`: an app takes files from the person's own computers only, so a computer of an internal network cannot fill its folder or take a name in it (§ *Files*, above). No link minor changes: the sender reads the refusal it already knows. In `radio-client`, `Request::DeliveryFolderSet` gains `personal_only`, an `Option`, so a Rust app that builds it adds `None`.
 - Minor 49 adds `network_moderator_add` and `network_moderator_remove`, with which a network's founder names its moderators, and `network.moderators` in their answers. Nothing else reads the list yet: what a moderator signs is not built. The signed record has had the list since minor 15, so an older Radio from there on takes the new record. In `radio-client`, `Request::NetworkModeratorAdd` and `Request::NetworkModeratorRemove` are new and `NetworkInfo` gains `moderators`, so a Rust app that builds one by hand adds `None`.
+- Minor 50 adds `network_moderate` and `network_moderate_undo`, with which a network's founder and moderators sign what they do, and optional `moderation` in their answers. Nothing acts on a record yet. In `radio-client`, `Request::NetworkModerate` and `Request::NetworkModerateUndo` are new, `ModerationAct` and `Moderation` with them, and `Response` gains `moderation`, so a Rust app that builds one by hand adds `None`.
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
-- Link minor 16 needs no new socket minor: the computers of a network pass on the signed records of its moderators, and one that was off reads the ones it lacks from the founder, or from a moderator or an admitter when the founder can't be asked. No op signs a record yet and none has an effect. An older computer resets both requests, so it holds none until it upgrades.
+- Link minor 16 needs no new socket minor: the computers of a network pass on the signed records of its moderators, and one that was off reads the ones it lacks from the founder, or from a moderator or an admitter when the founder can't be asked. Minor 50's ops sign them, and none has an effect yet. An older computer resets both requests, so it holds none until it upgrades.

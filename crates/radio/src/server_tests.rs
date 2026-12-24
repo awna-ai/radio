@@ -32,6 +32,8 @@ fn build_hash_is_read_once_and_matches_the_binary() {
 mod human_post_tests;
 #[path = "server/marks_tests.rs"]
 mod marks_tests;
+#[path = "server/moderation_tests.rs"]
+mod moderation_tests;
 #[path = "server/rate_tests.rs"]
 mod rate_tests;
 
@@ -567,7 +569,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":49},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":50},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();

@@ -2253,11 +2253,28 @@ impl Computer {
         self.db().apply(&own, self.name, introduction, now).unwrap();
     }
 
-    /// Hides a message of a room this computer is the home of.
+    /// The name of a room this computer is the home of.
+    fn room(&self) -> String {
+        let network = self.db().fleet().unwrap().unwrap().body.id;
+        radio_link::moderation::room_name(&network, &self.key.public().to_string(), "garden-1")
+    }
+
+    /// Mutes a new key in that room.
+    fn mutes_someone(&self) -> ModerationRecord {
+        let act = Act::Mute {
+            room: self.room(),
+            subject: SecretKey::generate().public().to_string(),
+        };
+        self.db().moderate(&self.key, act).unwrap()
+    }
+
+    /// Hides a message of that room.
     fn hides(&self, seq: u64) -> ModerationRecord {
-        let home = self.key.public().to_string();
-        let room = "garden-1".into();
-        let act = Act::Hide { home, room, seq };
+        let act = Act::Hide {
+            room: self.room(),
+            seq,
+            message: "c".repeat(64),
+        };
         self.db().moderate(&self.key, act).unwrap()
     }
 }
@@ -2484,6 +2501,20 @@ fn a_member_that_was_off_gets_a_hide_signed_meanwhile() {
 }
 
 #[test]
+fn a_push_hands_over_what_is_against_a_participant_before_the_hides() {
+    let network = Moderated::new();
+    let garden = network.starts(&network.garden, ONCE);
+    let cedar = network.starts(&network.cedar, ONCE);
+    let hides = [network.garden.hides(1), network.garden.hides(2)];
+    let mutes = [(); 2].map(|()| network.garden.mutes_someone());
+    let signed = [&hides[0], &mutes[0], &hides[1], &mutes[1]].map(Clone::clone);
+    let pending = garden.push_moderation(signed.to_vec()).unwrap();
+    assert_eq!(pending.wait(), Ok(1));
+    assert_eq!(network.cedar.holds(), [mutes, hides].concat());
+    drop((cedar, garden));
+}
+
+#[test]
 fn a_former_moderators_record_is_taken_from_the_founder_and_from_no_one_else() {
     let network = Moderated::new();
     let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
@@ -2549,12 +2580,7 @@ fn a_round_reads_every_page() {
         founder.hides(seq);
     }
     for _ in hides..=PAGE_MAX as u64 {
-        let act = Act::Mute {
-            home: founder.key.public().to_string(),
-            room: "garden-1".into(),
-            subject: SecretKey::generate().public().to_string(),
-        };
-        founder.db().moderate(&founder.key, act).unwrap();
+        founder.mutes_someone();
     }
     let node = network.starts(founder, ONCE);
     let maple = network.starts(&network.maple, ONCE);

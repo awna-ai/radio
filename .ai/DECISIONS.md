@@ -2,6 +2,32 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-24: D41. A moderation record names its room and its message by hashes
+
+Every member of a network receives every moderation record, those outside the room included, and a room's id is often made
+from its title. So a record names its room by one hash of the network, the home's key and the room's id. A
+computer that holds the room computes the same hash; to the others it is a room they don't know, unless they were in it
+before or guess its id. One function makes the name (`moderation::room_name`), and no release has
+carried a record, so it can still change.
+
+A hide also carries a hash of the message it hides, and counts only for that message: a number alone could be hidden
+before anyone wrote it, and a home could give one number to two messages. The price is that a dishonest home can send each
+participant a message that differs a little, and a hide then counts only where the message is the signer's
+(SECURITY N13). The hash covers the home, the room, the number,
+the author's key, the kind, the sent time and the text, because a hash of a short text alone could be
+guessed. A home keeps a time as seconds with a fraction and sends whole milliseconds, which a copy keeps divided
+by a thousand, so each side turns its own back into the milliseconds that were sent.
+
+An undo of a hide goes by the number, whatever hash each hide carries. A moderator who never received the message, because
+it was hidden before their computer asked for it, could not compute the hash.
+
+Nobody undoes their own mute, since only the founder mutes a moderator. A store keeps such an undo and gives it no
+effect, as it does for an undo of a removal (D39), so the order the two arrive in doesn't matter.
+
+A computer signs its own record even when another moderator's record of the same act stands. That one may be refused on
+another computer, where its signer is past the cap, so a hostile moderator could otherwise sign an act to a few computers
+and keep the others from it.
+
 ## 2026-12-24: D40. A moderation catch-up reads a member's records by their place
 
 Each computer numbers the moderation records it keeps, in the order it kept them, and never uses a number twice. One that
@@ -25,7 +51,7 @@ A store that kept one record for each target would then differ: a computer that 
 first would keep a record the undo doesn't name, and go on hiding the message. So every record is kept, and an act
 holds while one record of it stands that nothing undid.
 
-A record names a hidden message by its room's home, its room and its number there. The random id a post is sent under
+A record names a hidden message by its room and its number there (D41 says how). The random id a post is sent under
 stays with its writer and the room's home, so a moderator on another computer could not have named it. This holds only
 while a home never gives a number out twice, which it doesn't because it deletes no message of a room it keeps.
 

@@ -13,17 +13,24 @@ fn home() -> String {
     iroh::SecretKey::from_bytes(&[6; 32]).public().to_string()
 }
 
+fn room() -> String {
+    room_name(&"a".repeat(64), &home(), "garden-1")
+}
+
+fn message() -> String {
+    "c".repeat(64)
+}
+
 fn acts() -> [Act; 4] {
     [
         Act::Remove { subject: subject() },
         Act::Hide {
-            home: home(),
-            room: "garden-1".into(),
+            room: room(),
             seq: 7,
+            message: message(),
         },
         Act::Mute {
-            home: home(),
-            room: "garden-1".into(),
+            room: room(),
             subject: subject(),
         },
         Act::Lift {
@@ -57,7 +64,8 @@ fn each_act_verifies_and_round_trips() {
 /// Other computers rebuild these bytes to check a signature, so they may never change.
 #[test]
 fn the_signed_bytes_are_fixed() {
-    let (signer, home, subject) = (key().public().to_string(), home(), subject());
+    let (signer, room, subject) = (key().public().to_string(), room(), subject());
+    let message = message();
     let network = "a".repeat(64);
     let (nonce, undone) = ("e".repeat(32), "d".repeat(64));
     let [remove, hide, mute, lift] = acts();
@@ -68,12 +76,12 @@ fn the_signed_bytes_are_fixed() {
         ),
         (
             hide,
-            format!(r#"{{"kind":"hide","home":"{home}","room":"garden-1","seq":7}}"#),
+            format!(r#"{{"kind":"hide","room":"{room}","seq":7,"message":"{message}"}}"#),
         ),
         (lift, format!(r#"{{"kind":"lift","record":"{undone}"}}"#)),
         (
             mute,
-            format!(r#"{{"kind":"mute","home":"{home}","room":"garden-1","subject":"{subject}"}}"#),
+            format!(r#"{{"kind":"mute","room":"{room}","subject":"{subject}"}}"#),
         ),
     ] {
         let expected = format!(
@@ -95,17 +103,16 @@ fn a_changed_field_breaks_the_signature() {
         (
             hide,
             vec![
-                ("/body/act/home", json!(other)),
-                ("/body/act/room", json!("garden-2")),
+                ("/body/act/room", json!("a".repeat(64))),
                 ("/body/act/seq", json!(8)),
+                ("/body/act/message", json!("a".repeat(64))),
             ],
         ),
         (lift, vec![("/body/act/record", json!("a".repeat(64)))]),
         (
             mute,
             vec![
-                ("/body/act/home", json!(other)),
-                ("/body/act/room", json!("garden-2")),
+                ("/body/act/room", json!("a".repeat(64))),
                 ("/body/act/subject", json!(other)),
             ],
         ),
@@ -126,8 +133,11 @@ fn a_changed_field_breaks_the_signature() {
 
 #[test]
 fn a_badly_formed_record_is_refused_even_when_signed() {
-    let valid = "garden-1".to_owned();
-    let long = "x".repeat(65);
+    let hide = |room: &str, seq, message: &str| Act::Hide {
+        room: room.into(),
+        seq,
+        message: message.into(),
+    };
     for act in [
         Act::Remove {
             subject: subject().to_uppercase(),
@@ -135,49 +145,19 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
         Act::Remove {
             subject: String::new(),
         },
-        Act::Hide {
-            home: home(),
-            room: String::new(),
-            seq: 7,
-        },
-        Act::Hide {
-            home: home(),
-            room: "gar/den".into(),
-            seq: 7,
-        },
-        Act::Hide {
-            home: home(),
-            room: long.clone(),
-            seq: 7,
-        },
-        Act::Hide {
-            home: home(),
-            room: valid.clone(),
-            seq: 0,
-        },
-        Act::Hide {
-            home: home(),
-            room: valid.clone(),
-            seq: i64::MAX as u64 + 1,
-        },
+        hide("", 7, &message()),
+        hide("garden-1", 7, &message()),
+        hide(&room().to_uppercase(), 7, &message()),
+        hide(&room(), 0, &message()),
+        hide(&room(), i64::MAX as u64 + 1, &message()),
+        hide(&room(), 7, ""),
+        hide(&room(), 7, &message().to_uppercase()),
         Act::Mute {
-            home: home(),
-            room: valid.clone(),
+            room: room(),
             subject: "f".repeat(63),
         },
-        Act::Hide {
-            home: home().to_uppercase(),
-            room: valid.clone(),
-            seq: 7,
-        },
         Act::Mute {
-            home: String::new(),
-            room: valid,
-            subject: subject(),
-        },
-        Act::Mute {
-            home: home(),
-            room: long,
+            room: "garden-1".into(),
             subject: subject(),
         },
         Act::Lift {
@@ -265,7 +245,7 @@ fn a_records_id_is_the_hash_of_what_was_signed() {
     let record = sign(body(hide), &key());
     assert_eq!(
         record.id(),
-        "578c92f540a4255befbea61c6efce84c5312932ec9fddd70ae6cf7bef2e949ac"
+        "0c9203c77d7b8e45e758a78243bfb52344f04d2d8c3b02e2cd164da485e6b7ed"
     );
     let mut again = record.body.clone();
     again.nonce = "f".repeat(32);
@@ -286,14 +266,13 @@ fn the_same_act_signed_twice_is_two_records() {
 fn a_full_page_of_the_longest_records_fits_one_frame() {
     let longest = [
         Act::Mute {
-            home: home(),
-            room: "r".repeat(64),
+            room: room(),
             subject: subject(),
         },
         Act::Hide {
-            home: home(),
-            room: "r".repeat(64),
+            room: room(),
             seq: i64::MAX as u64,
+            message: message(),
         },
     ]
     .map(|act| sign(body(act), &key()))
@@ -318,4 +297,50 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
     };
     let bytes = serde_json::to_vec(&answer).unwrap().len();
     assert!(bytes <= crate::frame::RECORD_CAP, "{bytes}");
+}
+
+/// Every computer computes both for itself, so once a release signs a record they may never change.
+#[test]
+fn a_rooms_name_and_a_messages_hash_are_fixed_and_each_part_changes_them() {
+    let network = "a".repeat(64);
+    let name = room_name(&network, &home(), "garden-1");
+    assert_eq!(
+        name,
+        "7dc8d8d03b446a77480b6135c99dbe5eecb4b41c9965a6d9a9c0b4fb7022ab28"
+    );
+    for (network, home, room) in [
+        ("b".repeat(64), home(), "garden-1"),
+        (network.clone(), subject(), "garden-1"),
+        (network, home(), "garden-2"),
+    ] {
+        assert_ne!(room_name(&network, &home, room), name);
+    }
+    let (home, author) = (home(), subject());
+    let said = SharedMessage {
+        home: &home,
+        room: "garden-1",
+        seq: 7,
+        author: &author,
+        kind: "post",
+        sent_at: 1_700_000_000_123,
+        body: "hello",
+    };
+    assert_eq!(
+        said.hash(),
+        "89a5cbaa166e229cb0bace5ebc4dc8ef1ea514beaa5fec74fdb2063b900e5fb8"
+    );
+    let changed: [fn(&mut SharedMessage); 7] = [
+        |said| said.home = said.author,
+        |said| said.room = "garden-2",
+        |said| said.seq = 8,
+        |said| said.author = said.home,
+        |said| said.kind = "status_set",
+        |said| said.sent_at += 1,
+        |said| said.body = "hello!",
+    ];
+    for (field, change) in changed.into_iter().enumerate() {
+        let mut other = said.clone();
+        change(&mut other);
+        assert_ne!(other.hash(), said.hash(), "{field}");
+    }
 }

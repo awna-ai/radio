@@ -244,9 +244,9 @@ mod tests {
                 signer: key.clone(),
                 nonce: "cd".repeat(16),
                 act: Act::Hide {
-                    home: key,
-                    room: "lobby".into(),
+                    room: moderation::room_name(&"ab".repeat(32), &key, "lobby"),
                     seq: 1,
+                    message: "ef".repeat(32),
                 },
             },
             &node(),

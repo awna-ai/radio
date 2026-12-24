@@ -971,3 +971,121 @@ fn a_store_from_before_removals_keeps_every_participant() {
     assert_eq!(store.is_participant("garden", &key('b')), Ok(true));
     assert_eq!(remove(&mut store, &key('b')), Ok(vec![home_key()]));
 }
+
+/// Message `seq` of `garden`, as `own`'s computer has it.
+fn numbered(store: &RoomStore, own: &str, seq: u64) -> Option<Numbered> {
+    store.numbered(&network(), own, "garden", seq).unwrap()
+}
+
+#[test]
+fn a_message_is_the_same_at_its_home_and_in_a_copy() {
+    let (home_dir, member_dir) = (Store::new("same-home"), Store::new("same-member"));
+    let mut store = home(&home_dir);
+    let wren = Author::human("wren");
+    say(&mut store, "  a\u{200b}b\tc  ", NOW - 3.000_4);
+    post_from(&mut store, &key('b'), '1', NOW - 2.000_7);
+    store
+        .set_status(
+            "garden",
+            "maple",
+            "goal",
+            " two\nlines ",
+            &wren,
+            None,
+            NOW - 1.5,
+        )
+        .unwrap();
+    store
+        .clear_status("garden", "maple", "goal", &wren, NOW - 1.000_3)
+        .unwrap();
+    let mut cache = member_dir.open();
+    // Over the link a time is whole milliseconds, which the copy keeps as seconds.
+    while let Some(mut push) = batch(&store, &key('b')) {
+        for message in &mut push.batch.messages {
+            message.sent_at = millis(message.sent_at) as f64 / 1000.0;
+        }
+        let held = apply(&mut cache, &push).unwrap();
+        store.participant_pushed(&key('b'), "garden", held).unwrap();
+    }
+    let read = |seq| {
+        let (home, copy) = (
+            numbered(&store, &home_key(), seq),
+            numbered(&cache, &key('b'), seq),
+        );
+        assert_eq!(home, copy, "{seq}");
+        home
+    };
+    let expected = |author: &str, kind, sent_at, body: &str| {
+        Some(Numbered {
+            home: home_key(),
+            author: author.into(),
+            kind,
+            sent_at,
+            body: body.into(),
+        })
+    };
+    let post = expected(&home_key(), "post", 3_999_996_999, "a b\tc");
+    assert_eq!(read(1), post);
+    let post = expected(&key('b'), "post", 3_999_997_999, "from afar");
+    assert_eq!(read(2), post);
+    for (seq, kind) in [(3, "status_set"), (4, "status_clear")] {
+        assert_eq!(read(seq).unwrap().kind, kind);
+    }
+    for seq in [0, 5, u64::MAX] {
+        assert_eq!(read(seq), None);
+    }
+}
+
+/// A home sends whole milliseconds, which a copy keeps as seconds, so neither may lose one.
+#[test]
+fn a_copy_reads_back_every_millisecond_its_home_sent() {
+    let (home_dir, member_dir) = (Store::new("times-home"), Store::new("times-member"));
+    let mut store = home(&home_dir);
+    say(&mut store, "hello", NOW);
+    let mut cache = member_dir.open();
+    deliver(&mut store, &mut cache, &key('b'));
+    let sent = |store: &RoomStore, own: &str, at: f64| {
+        let sql = "UPDATE messages SET sent_at = ?1";
+        store.conn.execute(sql, [at]).unwrap();
+        numbered(store, own, 1).unwrap().sent_at
+    };
+    // Divided and multiplied again, a quarter of the times in 2038 come out just below what was sent,
+    // and none of today's do.
+    for start in [1_798_000_000.0, 2_150_000_000.0] {
+        for step in 0..500 {
+            let at = start + f64::from(step) * 0.000_737;
+            let pushed = millis(at);
+            assert_eq!(sent(&store, &home_key(), at), pushed);
+            assert_eq!(sent(&cache, &key('b'), pushed as f64 / 1000.0), pushed);
+        }
+    }
+}
+
+#[test]
+fn a_room_and_its_messages_are_found_on_their_own_network_only() {
+    let (home_dir, member_dir) = (Store::new("found-home"), Store::new("found-member"));
+    let mut store = home(&home_dir);
+    say(&mut store, "hello", NOW);
+    let mut cache = member_dir.open();
+    deliver(&mut store, &mut cache, &key('b'));
+    for (store, own) in [(&store, home_key()), (&cache, key('b'))] {
+        let home = |network: &str, room| store.room_home(network, &own, room).unwrap();
+        assert_eq!(home(&network(), "garden"), Some(home_key()));
+        assert_eq!(home(&network(), "orchard"), None);
+        for other in [key('f'), "local".into()] {
+            assert_eq!(home(&other, "garden"), None);
+            assert_eq!(store.numbered(&other, &own, "garden", 1), Ok(None));
+        }
+    }
+    // A copy leaves out a message past its author's rate, and the next is not taken for it.
+    say(&mut store, "again", NOW);
+    deliver(&mut store, &mut cache, &key('b'));
+    let sql = "DELETE FROM messages WHERE seq = 1";
+    cache.conn.execute(sql, []).unwrap();
+    assert_eq!(numbered(&cache, &key('b'), 1), None);
+    assert_eq!(numbered(&cache, &key('b'), 2).unwrap().body, "again");
+    // A copy from a Radio that kept no author keys can't say whose message it is.
+    let sql = "UPDATE messages SET author_key = NULL";
+    cache.conn.execute(sql, []).unwrap();
+    assert_eq!(numbered(&cache, &key('b'), 2), None);
+}

@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 49
+      "minor": 50
     },
     "majors": [
       1
@@ -85,7 +85,9 @@
       "room_remove",
       "network_rate",
       "network_moderator_add",
-      "network_moderator_remove"
+      "network_moderator_remove",
+      "network_moderate",
+      "network_moderate_undo"
     ]
   },
   "exact": false

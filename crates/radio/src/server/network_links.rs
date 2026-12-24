@@ -1,5 +1,5 @@
 use super::*;
-use radio_link::{fleet::FleetRecord, fleet_db::Network, node::Node};
+use radio_link::{fleet::FleetRecord, fleet_db::Network, moderation::ModerationRecord, node::Node};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
@@ -29,6 +29,8 @@ pub(super) struct NetworkLinks {
     pushing: HashMap<String, usize>,
     // Networks whose record changed while their push was in flight.
     owed: HashSet<String>,
+    // Networks a moderation push runs for, each with the records that came in meanwhile.
+    moderating: HashMap<String, Vec<ModerationRecord>>,
 }
 
 impl NetworkLinks {
@@ -49,6 +51,17 @@ impl NetworkLinks {
     #[cfg(test)]
     pub(super) fn push_count_for_test(&self, id: &str) -> usize {
         self.pushing.get(id).copied().unwrap_or(0)
+    }
+
+    /// As if a moderation push for the network were in flight.
+    #[cfg(test)]
+    pub(super) fn hold_moderation_for_test(&mut self, id: &str) {
+        self.moderating.insert(id.into(), Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(super) fn waiting_for_test(&self, id: &str) -> Option<Vec<ModerationRecord>> {
+        self.moderating.get(id).cloned()
     }
 
     #[cfg(test)]
@@ -704,6 +717,81 @@ fn push_held(sync: &NetworkSync, id: &str, record: &FleetRecord) {
         );
         finish_network_push(sync, id);
     }
+}
+
+/// Hands a moderator's records to the network's other members in the background; one that is off, or
+/// any while this computer's own link is, reads them later, in a catch-up. One thread does it for a
+/// network, and what comes in meanwhile goes with its next push.
+pub(super) fn pass_on_moderation(sync: &NetworkSync, id: &str, records: Vec<ModerationRecord>) {
+    {
+        let mut links = sync
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(waiting) = links.moderating.get_mut(id) {
+            waiting.extend(records);
+            return;
+        }
+        if links.node(id).is_none() {
+            return;
+        }
+        links.moderating.insert(id.into(), records);
+    }
+    let (worker_sync, worker_id) = (sync.clone(), id.to_owned());
+    if std::thread::Builder::new()
+        .name("radio-moderation-push".into())
+        .spawn(move || while hand_over_waiting(&worker_sync, &worker_id) {})
+        .is_err()
+    {
+        sync.links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .moderating
+            .remove(id);
+        log_moderation_push(sync, id, 0, Err("the push could not be started"));
+    }
+}
+
+/// Hands over what is waiting; false once nothing is, which ends the network's push.
+pub(super) fn hand_over_waiting(sync: &NetworkSync, id: &str) -> bool {
+    let (count, pending) = {
+        let mut links = sync
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let records = links
+            .moderating
+            .get_mut(id)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        if records.is_empty() {
+            links.moderating.remove(id);
+            return false;
+        }
+        let pending = links
+            .node(id)
+            .ok_or("the network's link is not running")
+            .and_then(|node| node.push_moderation(records.clone()));
+        (records.len(), pending)
+    };
+    let result = pending.and_then(|pending| pending.wait());
+    log_moderation_push(sync, id, count, result);
+    true
+}
+
+fn log_moderation_push(
+    sync: &NetworkSync,
+    id: &str,
+    records: usize,
+    result: Result<usize, &'static str>,
+) {
+    let outcome = match result {
+        Ok(delivered) => ("delivered", Field::Number(delivered as u64)),
+        Err(error) => ("error", Field::Text(error)),
+    };
+    let records = ("records", Field::Number(records as u64));
+    let fields = [("network", Field::Text(id)), records, outcome];
+    sync.log.event("network", "moderation_push", &fields);
 }
 
 /// Release one push of the network. When it was the last and a change came in meanwhile, the

@@ -350,15 +350,17 @@ impl Node {
         })
     }
 
-    /// Hands records this computer keeps to every other member; waiting counts the members that
-    /// hold them all. One that is off reads them later, in a catch-up round.
+    /// Hands records this computer keeps to every other member, what is against a participant first,
+    /// so a long list of messages never holds up a removal; waiting counts the members that hold them
+    /// all. One that is off reads them later, in a catch-up round.
     pub fn push_moderation(
         &self,
-        records: Vec<crate::moderation::ModerationRecord>,
+        mut records: Vec<crate::moderation::ModerationRecord>,
     ) -> Result<PendingModeration, &'static str> {
         if !self.running() {
             return Err("the link stopped");
         }
+        records.sort_by_key(|record| record.body.act.subject().is_none());
         let to = self
             .db
             .lock()
