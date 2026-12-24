@@ -35,6 +35,11 @@ describe('Radio’s screen', () => {
     // The Rooms view also reads through the transport.
     expect(fake.calls).toEqual(expect.arrayContaining([{ op: 'about', request: undefined }, { op: 'computer_list', request: undefined }]))
   })
+  it('says this computer only while it is in no network', async () => {
+    const wrapper = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }))
+    await flushPromises()
+    expect(detail(wrapper)).toBe('Version 0.0.0 · this computer only')
+  })
   it('shows checking until both reads settle', async () => {
     let finish!: (answer: unknown) => void
     const fake = fixtureTransport()

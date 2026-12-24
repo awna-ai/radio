@@ -60,6 +60,14 @@ describe('the transport', () => {
   it('maps the recorded empty computer list', async () => {
     expect(await readComputers(fixtureTransport())).toEqual([])
   })
+  it('reads a computer in no network yet as one with no other computers', async () => {
+    expect(await readComputers(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }))).toEqual([])
+  })
+  it.each([
+    [{ ok: false, error: 'not in a fleet yet' }, 'refused'], [{ ok: false }, 'refused'], ['unreachable', 'unreachable'], [{ ok: true }, 'unreadable'],
+  ] as const)('still fails on another answer %j', async (answer, kind) => {
+    await expect(readComputers(fixtureTransport({ computer_list: answer }))).rejects.toMatchObject({ op: 'computer_list', kind })
+  })
   it('maps computers and defaults missing names and trust', async () => {
     expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null, lastSeen: null }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null, lastSeen: null }])
   })

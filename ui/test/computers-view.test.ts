@@ -30,6 +30,11 @@ it('loads computers then shows this computer and the empty row', async () => {
   expect(w.get('tbody tr .status').classes()).toContain('status-green')
   expect(w.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.')
 })
+it('shows this computer alone, and no alert, while it is in no network', async () => {
+  const w = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } })); await flushPromises()
+  expect(w.find('.alert').exists()).toBe(false)
+  expect(w.findAll('tbody tr').map(row => row.text())).toEqual(['0.0.0 this computerOnlinenow', 'No other computers yet. Add one with a code.'])
+})
 it.each([
   ['accepted', true, 'Trusted', 'green', ['Block', 'Remove']], ['accepted', false, 'Accepted', 'green', ['Trust', 'Block', 'Remove']],
   ['pending', false, 'Asking to join', 'yellow', ['Accept', 'Refuse']], ['blocked', false, 'Blocked', 'red', ['Accept']],

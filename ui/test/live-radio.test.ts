@@ -4,6 +4,13 @@ import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { screenOps } from './screen-ops'
 
+it('refuses a strict run that has no daemon, instead of skipping the test below', async () => {
+  vi.resetModules()
+  vi.stubEnv('RADIO_UI_DAEMON', '')
+  vi.stubEnv('RADIO_STRICT', '1')
+  try { await expect(import('./live-radio')).rejects.toThrow('does not name a built radio') } finally { vi.unstubAllEnvs() }
+})
+
 // Every other test replays recorded answers. Here the screen talks to the daemon the gate just built, over
 // its socket, as in an app: through a transport that forwards only the ops the README lists.
 describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () => {
