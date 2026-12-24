@@ -81,7 +81,7 @@ export async function readAbout(transport: RadioTransport): Promise<About> {
   const apps = about.apps.map((entry): AboutApp => {
     if (!isObject(entry) || typeof entry.app !== 'string'
       || (entry.app_version !== undefined && !isNullableString(entry.app_version))
-      || (entry.members !== undefined && entry.members !== null && !(Number.isSafeInteger(entry.members) && entry.members >= 0))) {
+      || (entry.members !== undefined && entry.members !== null && !(typeof entry.members === 'number' && Number.isSafeInteger(entry.members) && entry.members >= 0))) {
       throw new RadioError('about', 'unreadable', unreadableMessage)
     }
     return { app: entry.app, appVersion: entry.app_version ?? null, members: entry.members ?? null }

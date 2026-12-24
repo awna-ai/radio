@@ -81,7 +81,7 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
   let last = 1
   for (const round of counted.values()) last = Math.max(last, round)
   for (const message of [...messages].sort((a, b) => a.seq - b.seq)) {
-    while (cursor < turns.length && turns[cursor][0] < message.seq) latest = turns[cursor++][1]
+    while (cursor < turns.length && turns[cursor]![0] < message.seq) latest = turns[cursor++]![1]
     const round = counted.get(message.seq)
     const turn = round === undefined ? null : parseTurn(message.body)
     const current = latest > panel.round ? latest : latest + 1

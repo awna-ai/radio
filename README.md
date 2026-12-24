@@ -718,22 +718,25 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
 
 If your app's window is a web page built with Vue 3 (a Tauri app, say), it can show Radio's own
 screen: rooms, deliberations, the person's computers, and Radio's status and log. The screen is
-`radio-ui`, a Vue package in this repo's [`ui/`](ui/) folder. `v0.4.0` is the first tag that has it.
+`radio-ui`, a Vue package in this repo's [`ui/`](ui/) folder.
 
-**1. Install it from this repo's tag.** With pnpm 11 or later, in your `package.json`:
+**1. Install it from this repo.** With pnpm 11 or later, in your `package.json`:
 
 ```json
 "dependencies": {
   "@tabler/core": "^1.6.1",
   "@tabler/icons-vue": "^3.0.0",
   "awna-app-ui": "github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui",
-  "radio-ui": "github:awna-ai/radio#v0.4.0&path:ui",
+  "radio-ui": "github:awna-ai/radio#<commit>&path:ui",
   "tabler-vue": "github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue",
   "vue": "^3.5.0"
 }
 ```
 
-and in your `pnpm-workspace.yaml`, because `tabler-vue` builds itself when it is installed:
+Put the full 40-character hash of a commit on `main` in place of `<commit>`, or a release tag after
+`v0.4.0`. `v0.4.0` has the screen too, but its types fail a strict `vue-tsc` check.
+
+Then, in your `pnpm-workspace.yaml`, because `tabler-vue` builds itself when it is installed:
 
 ```yaml
 allowBuilds:
@@ -743,7 +746,7 @@ allowBuilds:
 > [!WARNING]
 > Always use the `github:` lines above. On the npm registry, the name `radio-ui` belongs to someone
 > else, so `pnpm add radio-ui` installs a stranger's code. Commit your lock file: it holds the exact
-> commits you reviewed, and a tag can be moved.
+> commits you reviewed. A tag can be moved; a full commit hash can't.
 
 **2. Mount it.** The screen brings no styles of its own, so load Tabler's and use your own theme:
 

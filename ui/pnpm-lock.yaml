@@ -13,25 +13,28 @@ importers:
         version: 1.6.1
       '@tabler/icons-vue':
         specifier: 3.48.0
-        version: 3.48.0(vue@3.5.43)
+        version: 3.48.0(vue@3.5.43(typescript@5.9.3))
       '@tauri-apps/api':
         specifier: 2.12.0
         version: 2.12.0
       '@vitejs/plugin-vue':
         specifier: 6.0.9
-        version: 6.0.9(vite@8.3.1(@types/node@26.6.11))(vue@3.5.43)
+        version: 6.0.9(vite@8.3.1(@types/node@26.6.11))(vue@3.5.43(typescript@5.9.3))
       '@vue/test-utils':
         specifier: 2.5.1
-        version: 2.5.1(@vue/compiler-dom@3.5.43)(@vue/server-renderer@3.5.43)(vue@3.5.43)
+        version: 2.5.1(@vue/compiler-dom@3.5.43)(@vue/server-renderer@3.5.43)(vue@3.5.43(typescript@5.9.3))
       awna-app-ui:
         specifier: github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui
-        version: https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui(@tauri-apps/api@2.12.0)(tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43))(vue@3.5.43)
+        version: https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui(@tauri-apps/api@2.12.0)(tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43(typescript@5.9.3)))(vue@3.5.43(typescript@5.9.3))
       happy-dom:
         specifier: 20.14.5
         version: 20.14.5
       tabler-vue:
         specifier: github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue
-        version: https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43)
+        version: https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43(typescript@5.9.3))
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
       vite:
         specifier: 8.3.1
         version: 8.3.1(@types/node@26.6.11)
@@ -40,7 +43,10 @@ importers:
         version: 5.0.2(@types/node@26.6.11)(happy-dom@20.14.5)(vite@8.3.1(@types/node@26.6.11))
       vue:
         specifier: 3.5.43
-        version: 3.5.43
+        version: 3.5.43(typescript@5.9.3)
+      vue-tsc:
+        specifier: 3.3.11
+        version: 3.3.11(typescript@5.9.3)
 
 packages:
 
@@ -296,6 +302,20 @@ packages:
   '@vitest/spy@5.0.2':
     resolution: {integrity: sha512-Ijc7T1nT9efNb5LxvjaBrEqw3f/QwUv5EE0nKqZxgqsaV/FxAAZ8baGylA8X/Z2oS4Lp+K74Jr6dTJsDKxJDeg==}
 
+  '@volar/language-core@2.4.28':
+    resolution: {integrity: sha512-w4qhIJ8ZSitgLAkVay6AbcnC7gP3glYM3fYwKV3srj8m494E3xtrCv6E+bWviiK/8hs6e6t1ij1s2Endql7vzQ==}
+
+  '@volar/source-map@2.4.28':
+    resolution: {integrity: sha512-yX2BDBqJkRXfKw8my8VarTyjv48QwxdJtvRgUpNE5erCsgEUdI2DsLbpa+rOQVAJYshY99szEcRDmyHbF10ggQ==}
+
+  '@volar/typescript@2.4.28':
+    resolution: {integrity: sha512-Ja6yvWrbis2QtN4ClAKreeUZPVYMARDYZl9LMEv1iQ1QdepB6wn0jTRxA9MftYmYa4DQ4k/DaSZpFPUfxl8giw==}
+    peerDependencies:
+      typescript: '*'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   '@vue/compiler-core@3.5.43':
     resolution: {integrity: sha512-zdiLhnbe1QQqgDT8xZMpNmyqZ3qlI+/Q/FHQco57Kwl/b05HhCzN6eVGN9QU9rbga4CrS0H5SYY8VGHZCt/1Hg==}
 
@@ -307,6 +327,9 @@ packages:
 
   '@vue/compiler-ssr@3.5.43':
     resolution: {integrity: sha512-GF62orf7KiJX9RqrHNGrYBudsQGD0OhJ5nDs90O8UiDuS40+YMYomiXu6w6EuvtXuRDc3MSNis3EaaSKAVSWpg==}
+
+  '@vue/language-core@3.3.11':
+    resolution: {integrity: sha512-QJmpliwAVpC/OxubIByPAhNzsQPRc8/gxlN2qnVzVfIMjMDz/9RnXRFoetjz5yEgXVXyp4LqhXq3V53PjmNzFw==}
 
   '@vue/reactivity@3.5.43':
     resolution: {integrity: sha512-G/c9GyOZNI2jVaaS6OX1EF1SSFSv7H0ERqNTl4+DTFMlZmB5eVAB53aLQNam/7NL2NPtaDD7RdVrzf8uJzMuOA==}
@@ -349,6 +372,9 @@ packages:
   abbrev@5.0.0:
     resolution: {integrity: sha512-/XrFJgzQQQHpti1raDJC6m4ws6aNktmjBlhk8Fdlk7LwCEuDoieEJJY9OFHjfiFJFFRM2tK+Ky/IsfbbmlMu1w==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
+
+  alien-signals@3.2.1:
+    resolution: {integrity: sha512-I8FjmltrfnDFoZedi5CG8DghVYNhzb/Ijluz7tCSJH0xpd0484Kowhbb1XDYOxfJpU1p5wnM2X54dA+IfGyD1g==}
 
   aria-hidden@1.2.6:
     resolution: {integrity: sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA==}
@@ -549,6 +575,9 @@ packages:
     resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
     engines: {node: '>=16 || 14 >=14.17'}
 
+  muggle-string@0.4.1:
+    resolution: {integrity: sha512-VNTrAak/KhO2i8dqqnqnAHOa3cYBwXEZe9h+D5h/1ZqFSTEFHdM65lR7RoIqq3tBBYavsOXV84NoHXZ0AkPyqQ==}
+
   nanoid@3.3.20:
     resolution: {integrity: sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==}
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
@@ -565,6 +594,9 @@ packages:
 
   ohash@2.0.12:
     resolution: {integrity: sha512-65S/5gk9YSsaRjcyf7Nfa6h/d3E8/1gslpXfI4W7Dxn/oap8IKRuNT5VXkLQ1YFKIEg4apRY4Pj6aiwFzrDdmw==}
+
+  path-browserify@1.0.1:
+    resolution: {integrity: sha512-b7uo2UCUOYZcnF/3ID0lulOJi/bafxa1xPe7ZPsammBSpjSWQkjNxlt635YGS2MiR9GjvuXCtz2emr3jbsz98g==}
 
   path-scurry@2.0.2:
     resolution: {integrity: sha512-3O/iVVsJAPsOnpwWIeD+d6z/7PmqApyQePUtCndjatj/9I5LylHvt5qluFaBT3I5h3r1ejfR056c+FCv+NnNXg==}
@@ -637,6 +669,11 @@ packages:
 
   tslib@2.9.1:
     resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
+
+  typescript@5.9.3:
+    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
 
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
@@ -725,8 +762,17 @@ packages:
       jsdom:
         optional: true
 
+  vscode-uri@3.2.0:
+    resolution: {integrity: sha512-m2gXo3bn0G1kT9InzMf07fTbqMbGtyckj3bH5ktLO+1Ssv+yiATZ4dhwaQv9UZWxJh6E9IFGnQyjgWVDWVBDrg==}
+
   vue-component-type-helpers@3.4.0:
     resolution: {integrity: sha512-fhLDKk6EdiN0xDr8XBsA2ttK/hNjAGy7J7evAWF68/eWqDhYDuoqdnt3hZd6CCG7LWMfqElW2F3Qoqi7ZwAwyQ==}
+
+  vue-tsc@3.3.11:
+    resolution: {integrity: sha512-gOb0B9rtU2+f1dszwPqSH5kAieIF9ReeLhD3kSRNHv5WZZUQz/JdVXW0RTdqhNTMlQkqKzrTTviqKr/4FYZraQ==}
+    hasBin: true
+    peerDependencies:
+      typescript: '>=5.0.0'
 
   vue@3.5.43:
     resolution: {integrity: sha512-o5qZoksdnjIKvW1srZ3ab7pcDNYAerBjRe54D0LBLfRdCYFrSgBHVXokMas35czQc0//lmx4/tuY4ZNQ+Rf2Ng==}
@@ -799,11 +845,11 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@floating-ui/vue@2.0.1(vue@3.5.43)':
+  '@floating-ui/vue@2.0.1(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   '@internationalized/date@3.12.4':
     dependencies:
@@ -895,19 +941,19 @@ snapshots:
     dependencies:
       '@popperjs/core': 2.11.8
 
-  '@tabler/icons-vue@3.48.0(vue@3.5.43)':
+  '@tabler/icons-vue@3.48.0(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@tabler/icons': 3.48.0
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   '@tabler/icons@3.48.0': {}
 
   '@tanstack/virtual-core@3.19.17': {}
 
-  '@tanstack/vue-virtual@3.13.58(vue@3.5.43)':
+  '@tanstack/vue-virtual@3.13.58(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@tanstack/virtual-core': 3.19.17
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   '@tauri-apps/api@2.12.0': {}
 
@@ -937,11 +983,11 @@ snapshots:
     dependencies:
       '@types/node': 26.6.11
 
-  '@vitejs/plugin-vue@6.0.9(vite@8.3.1(@types/node@26.6.11))(vue@3.5.43)':
+  '@vitejs/plugin-vue@6.0.9(vite@8.3.1(@types/node@26.6.11))(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
       vite: 8.3.1(@types/node@26.6.11)
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   '@vitest/mocker@5.0.2(vite@8.3.1(@types/node@26.6.11))':
     dependencies:
@@ -953,6 +999,20 @@ snapshots:
       vite: 8.3.1(@types/node@26.6.11)
 
   '@vitest/spy@5.0.2': {}
+
+  '@volar/language-core@2.4.28':
+    dependencies:
+      '@volar/source-map': 2.4.28
+
+  '@volar/source-map@2.4.28': {}
+
+  '@volar/typescript@2.4.28(typescript@5.9.3)':
+    dependencies:
+      '@volar/language-core': 2.4.28
+      path-browserify: 1.0.1
+      vscode-uri: 3.2.0
+    optionalDependencies:
+      typescript: 5.9.3
 
   '@vue/compiler-core@3.5.43':
     dependencies:
@@ -984,6 +1044,16 @@ snapshots:
       '@vue/compiler-dom': 3.5.43
       '@vue/shared': 3.5.43
 
+  '@vue/language-core@3.3.11':
+    dependencies:
+      '@volar/language-core': 2.4.28
+      '@vue/compiler-dom': 3.5.43
+      '@vue/shared': 3.5.43
+      alien-signals: 3.2.1
+      muggle-string: 0.4.1
+      path-browserify: 1.0.1
+      picomatch: 4.0.7
+
   '@vue/reactivity@3.5.43':
     dependencies:
       '@vue/shared': 3.5.43
@@ -1008,29 +1078,31 @@ snapshots:
 
   '@vue/shared@3.5.43': {}
 
-  '@vue/test-utils@2.5.1(@vue/compiler-dom@3.5.43)(@vue/server-renderer@3.5.43)(vue@3.5.43)':
+  '@vue/test-utils@2.5.1(@vue/compiler-dom@3.5.43)(@vue/server-renderer@3.5.43)(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@vue/compiler-dom': 3.5.43
       js-beautify: 2.0.3
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
       vue-component-type-helpers: 3.4.0
     optionalDependencies:
       '@vue/server-renderer': 3.5.43
 
-  '@vueuse/core@14.4.0(vue@3.5.43)':
+  '@vueuse/core@14.4.0(vue@3.5.43(typescript@5.9.3))':
     dependencies:
       '@types/web-bluetooth': 0.0.21
       '@vueuse/metadata': 14.4.0
-      '@vueuse/shared': 14.4.0(vue@3.5.43)
-      vue: 3.5.43
+      '@vueuse/shared': 14.4.0(vue@3.5.43(typescript@5.9.3))
+      vue: 3.5.43(typescript@5.9.3)
 
   '@vueuse/metadata@14.4.0': {}
 
-  '@vueuse/shared@14.4.0(vue@3.5.43)':
+  '@vueuse/shared@14.4.0(vue@3.5.43(typescript@5.9.3))':
     dependencies:
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   abbrev@5.0.0: {}
+
+  alien-signals@3.2.1: {}
 
   aria-hidden@1.2.6:
     dependencies:
@@ -1038,12 +1110,12 @@ snapshots:
 
   assertion-error@2.0.1: {}
 
-  awna-app-ui@https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui(@tauri-apps/api@2.12.0)(tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43))(vue@3.5.43):
+  awna-app-ui@https://codeload.github.com/awna-ai/kit/tar.gz/d09b30304c86ca083ecbed6ac6d09bc1b84cd2f7#path:ui(@tauri-apps/api@2.12.0)(tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43(typescript@5.9.3)))(vue@3.5.43(typescript@5.9.3)):
     dependencies:
       '@tauri-apps/api': 2.12.0
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
     optionalDependencies:
-      tabler-vue: https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43)
+      tabler-vue: https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43(typescript@5.9.3))
 
   balanced-match@4.0.4: {}
 
@@ -1192,6 +1264,8 @@ snapshots:
 
   minipass@7.1.3: {}
 
+  muggle-string@0.4.1: {}
+
   nanoid@3.3.20: {}
 
   nopt@10.0.1:
@@ -1201,6 +1275,8 @@ snapshots:
   obug@2.2.1: {}
 
   ohash@2.0.12: {}
+
+  path-browserify@1.0.1: {}
 
   path-scurry@2.0.2:
     dependencies:
@@ -1219,18 +1295,18 @@ snapshots:
 
   proto-list@1.2.4: {}
 
-  reka-ui@2.12.0(vue@3.5.43):
+  reka-ui@2.12.0(vue@3.5.43(typescript@5.9.3)):
     dependencies:
-      '@floating-ui/vue': 2.0.1(vue@3.5.43)
+      '@floating-ui/vue': 2.0.1(vue@3.5.43(typescript@5.9.3))
       '@internationalized/date': 3.12.4
       '@internationalized/number': 3.6.10
-      '@tanstack/vue-virtual': 3.13.58(vue@3.5.43)
-      '@vueuse/core': 14.4.0(vue@3.5.43)
-      '@vueuse/shared': 14.4.0(vue@3.5.43)
+      '@tanstack/vue-virtual': 3.13.58(vue@3.5.43(typescript@5.9.3))
+      '@vueuse/core': 14.4.0(vue@3.5.43(typescript@5.9.3))
+      '@vueuse/shared': 14.4.0(vue@3.5.43(typescript@5.9.3))
       aria-hidden: 1.2.6
       defu: 6.1.7
       ohash: 2.0.12
-      vue: 3.5.43
+      vue: 3.5.43(typescript@5.9.3)
 
   rolldown@1.2.19:
     dependencies:
@@ -1260,12 +1336,12 @@ snapshots:
 
   std-env@4.3.0: {}
 
-  tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43):
+  tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue(@tabler/core@1.6.1)(vue@3.5.43(typescript@5.9.3)):
     dependencies:
-      '@floating-ui/vue': 2.0.1(vue@3.5.43)
+      '@floating-ui/vue': 2.0.1(vue@3.5.43(typescript@5.9.3))
       '@tabler/core': 1.6.1
-      reka-ui: 2.12.0(vue@3.5.43)
-      vue: 3.5.43
+      reka-ui: 2.12.0(vue@3.5.43(typescript@5.9.3))
+      vue: 3.5.43(typescript@5.9.3)
 
   tinybench@6.2.5: {}
 
@@ -1277,6 +1353,8 @@ snapshots:
       picomatch: 4.0.7
 
   tslib@2.9.1: {}
+
+  typescript@5.9.3: {}
 
   undici-types@8.9.0: {}
 
@@ -1313,15 +1391,25 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
+  vscode-uri@3.2.0: {}
+
   vue-component-type-helpers@3.4.0: {}
 
-  vue@3.5.43:
+  vue-tsc@3.3.11(typescript@5.9.3):
+    dependencies:
+      '@volar/typescript': 2.4.28(typescript@5.9.3)
+      '@vue/language-core': 3.3.11
+      typescript: 5.9.3
+
+  vue@3.5.43(typescript@5.9.3):
     dependencies:
       '@vue/compiler-dom': 3.5.43
       '@vue/compiler-sfc': 3.5.43
       '@vue/runtime-dom': 3.5.43
       '@vue/server-renderer': 3.5.43
       '@vue/shared': 3.5.43
+    optionalDependencies:
+      typescript: 5.9.3
 
   whatwg-mimetype@3.0.0: {}
 

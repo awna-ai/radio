@@ -120,7 +120,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     let index = 0
     await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, async () => {
       while (index < tasks.length && !stopped) {
-        const task = tasks[index++]
+        const task = tasks[index++]!
         try { await task() } catch { /* Retry unknown kinds and missing previews on the next poll. */ }
       }
     }))
@@ -157,7 +157,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       } else {
         if (pendingOpen !== null && number >= pendingFrom) pendingOpen = null
         if (!selected.value || !ids.has(selected.value)) {
-          if (listed.value.length) await select(listed.value[0].id)
+          if (listed.value.length) await select(listed.value[0]!.id)
           else {
             generation++
             selected.value = null

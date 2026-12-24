@@ -34,7 +34,7 @@ export async function readRooms(transport: RadioTransport): Promise<Room[]> {
       rooms.push({ id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq })
     }
     if (answer.rooms.length !== 500) break
-    after = rooms[rooms.length - 1].id
+    after = rooms[rooms.length - 1]!.id
   }
   return rooms
 }

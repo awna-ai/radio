@@ -341,6 +341,8 @@ if [ "$ui" -eq 1 ]; then
         fi
         if [[ "$ui_pnpm_major" =~ ^[0-9]+$ ]] && [ "$ui_pnpm_major" -ge 11 ]; then
             run pnpm --dir ui install --frozen-lockfile
+            # An app's own type check reads these sources, so an error here fails that app's build.
+            run pnpm --dir ui exec vue-tsc --noEmit
             # The smoke test runs the screen on this daemon; with no cargo (never a strict run) it is skipped.
             if command -v cargo > /dev/null 2>&1; then
                 run cargo build --locked -p radio

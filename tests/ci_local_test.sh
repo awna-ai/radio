@@ -11,6 +11,8 @@ export STUB_ROOT="$tmp"
 STUB_CARGO=$(command -v cargo)
 export STUB_CARGO
 export PATH="$tmp/bin:$PATH"
+# The gate names the daemon itself; one named here would hide it if it stopped.
+unset RADIO_UI_DAEMON
 failed=0
 
 # --list runs nothing: every tool but cargo's dependency queries records its call and fails.
@@ -125,6 +127,7 @@ always() {
 fuzz_test='cargo test --manifest-path fuzz/Cargo.toml --locked'
 relay_build='cargo build --locked -p radio-relay'
 ui_install='pnpm --dir ui install --frozen-lockfile'
+ui_types='pnpm --dir ui exec vue-tsc --noEmit'
 ui_test='pnpm --dir ui test'
 daemon_build='cargo build --locked -p radio'
 
@@ -144,7 +147,7 @@ lacks rooms "$fuzz_test"
 lacks rooms 'bash tests/release_test.sh'
 lacks rooms 'bash tests/term_check_test.sh'
 # The screen's smoke test runs the daemon, so any change to the daemon runs the screen's tests.
-has rooms "$ui_install"
+before rooms "$ui_install" "$ui_types"
 before rooms "$daemon_build" "$ui_test"
 
 # The radio tests start the relay program, so it is built before them, and not for any other tests.
@@ -255,7 +258,8 @@ printf 'x\n' > "$repo/ui/src/touched.ts"
 list --tier touched --list || fail "ui: exit $?"
 [ ! -s "$tmp/calls/pnpm-version" ] || fail 'ui --list: asked pnpm its version'
 always ui
-has ui "$ui_install"
+before ui "$ui_install" "$ui_types"
+before ui "$ui_types" "$ui_test"
 before ui "$daemon_build" "$ui_test"
 lacks ui 'cargo test'
 lacks ui 'cargo clippy'
@@ -326,7 +330,7 @@ has full 'cargo test --locked -p radio-link --features relay'
 has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'
 has full 'bash tests/verify_main_test.sh'
-has full "$ui_install"
+before full "$ui_install" "$ui_types"
 before full "$daemon_build" "$ui_test"
 
 # The resolved feature graph is checked even when only documentation changed.
@@ -385,6 +389,7 @@ grep -F -q 'pnpm is missing, skipping the screen package tests' "$tmp/out" || fa
 ui_run 11.1.1 1
 [ "$status" -eq 0 ] || fail "pnpm 11: exit $status, want 0"
 grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
+grep -F -x -q "$ui_types" "$tmp/calls/pnpm" || fail 'pnpm 11: no type check'
 grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
 [[ "$(cat "$tmp/calls/daemon")" == /*/debug/radio ]] || fail 'pnpm 11: the tests are not told where the daemon is'
 [ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail 'pnpm 11: did not ask its version once'

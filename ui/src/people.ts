@@ -9,7 +9,7 @@ export function authorTone(member: Member, person: string): string {
   const key = `${member.kind}:${member.name}`
   let hash = 0
   for (let index = 0; index < key.length; index++) hash += key.charCodeAt(index)
-  return tones[hash % tones.length]
+  return tones[hash % tones.length]!
 }
 export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body'>, person: string): string {
   const who = authorName(message.author, person)

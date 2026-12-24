@@ -30,8 +30,10 @@
     "awna-app-ui": "github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui",
     "happy-dom": "20.14.5",
     "tabler-vue": "github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue",
+    "typescript": "5.9.3",
     "vite": "8.3.1",
     "vitest": "5.0.2",
-    "vue": "3.5.43"
+    "vue": "3.5.43",
+    "vue-tsc": "3.3.11"
   }
 }

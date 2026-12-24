@@ -33,7 +33,7 @@ export function usePanelList(transport: RadioTransport) {
       let index = 0
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
         while (index < pending.length && current()) {
-          const room = pending[index++]
+          const room = pending[index++]!
           try {
             const panel = await readPanel(transport, room.id)
             if (current()) { panels.value.set(room.id, panel); panelSeq.set(room.id, room.lastSeq) }

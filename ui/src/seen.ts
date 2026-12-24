@@ -25,7 +25,7 @@ export function createSeen(store: SeenStore) {
   let map = store.load()
   let rooms: SeenRoom[] = []
   function numberFor(id: string): number {
-    return map !== null && Object.hasOwn(map, id) ? map[id] : 0
+    return map !== null && Object.hasOwn(map, id) ? map[id]! : 0
   }
   function save() {
     const entries = rooms.slice(0, 1000).map(room => [room.id, numberFor(room.id)] as const)
