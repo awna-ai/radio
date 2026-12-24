@@ -9,8 +9,8 @@ was off asks another for what it kept after a place, and remembers how far it re
 personal network's catch-up compares, would never settle: two honest computers may hold different records, because one
 refused what the other took in time, or because a signer passed the caps in another order.
 
-The place is held in memory only. A restart reads each list again, which costs a few reads for each known record, no
-signature check, and finds any that was missed. A place an answerer has not reached is read as the start, since its store was put
+The place is held in memory only. A restart reads each list again, which costs a few reads and one check of the
+network record's signature for each known record, and finds any that was missed. A place an answerer has not reached is read as the start, since its store was put
 back from an older copy. If that store has grown past the place again before it is asked, the records between are missed
 until the asker's next start.
 

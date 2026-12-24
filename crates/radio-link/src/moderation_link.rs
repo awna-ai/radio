@@ -34,7 +34,7 @@ const BUSY: &str = "the fleet store is busy";
 pub(crate) struct Allowances {
     /// Hides and undos.
     pub(crate) messages: Allowance,
-    /// Removals and mutes: hiding a flood of messages never delays the removal that ends it.
+    /// Removals and mutes, so the hides handed over before never use up a removal's place.
     pub(crate) people: Allowance,
     pub(crate) pages: Allowance,
 }

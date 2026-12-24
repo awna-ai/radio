@@ -745,11 +745,13 @@ when applying it.
   computer's own, so a moderator who signs more than the cap leaves computers that heard the records in
   different orders with different ones for good. A moderator or an admitter that answers in the founder's place can leave records
   out, and so can a founder; an asker can't tell, and reads from another only when that one fails. A record the founder
-  lacks reaches a member that was off only when the founder reads it from its signer, or when that member's round happens to stop at a computer that has it.
+  lacks reaches a member that was off only when the founder reads it from its signer or another moderator that holds it, or when that member's round happens to stop at a computer that has it.
   A computer reads from one member after another, up to 120 s each, so 64 hostile moderators could make the founder's round take
   two hours, and slow admitters twice that for a member whose founder is off. It delays these records only: the ask for a newer network
   record runs apart. The founder can take a moderator or an admitter off its list.
-  Past 120 records handed over at once (an undo can sign 1,000), each member gets the rest from the founder, once the founder has read them.
+  Past 120 records handed over at once (an undo can sign 1,000), each member gets the rest from the founder, once the founder has read them; hand a
+  removal over on its own, or first.
+  With the founder off, a member can read a list just before it learns of a new moderator, and then takes that moderator's records a round later.
   `room_remove` is not held for the person's own step: it only narrows who is sent the room, but any app of this user
   may call it, and may undo it with `room_invite`, which is not held either.
   Tests: `crates/radio-rooms/src/participants_tests.rs` (`a_removed_*`, `a_removal_*`, `only_a_participant_*`,
@@ -761,7 +763,7 @@ when applying it.
   `crates/radio-link/src/moderation_tests.rs`; `crates/radio-link/src/fleet_db_moderation_tests.rs`;
   `crates/radio-link/src/moderation_link_tests.rs`; `crates/radio-link/tests/network_node.rs`
   (`a_member_that_was_off_gets_a_hide_signed_meanwhile`, `a_former_moderators_record_is_taken_from_the_founder_and_from_no_one_else`,
-  `a_computer_outside_the_network_is_sent_no_record_and_answered_none`, `the_founder_reads_from_every_moderator`,
+  `a_computer_outside_the_network_is_sent_no_record_and_answered_none`, `a_round_reads_every_page`, `the_founder_reads_from_every_moderator`,
   `a_record_refused_before_its_signer_was_known_is_read_again`, `a_member_hands_over_and_asks_only_so_often`).
 - **N14. Rates are capped per participant, under a ceiling of this computer's own.** 20 posts a
   minute and 600 a day per participant per network by default, which the founder may change in the

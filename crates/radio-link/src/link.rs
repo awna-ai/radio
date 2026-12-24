@@ -1244,7 +1244,7 @@ async fn serve_stream(
                     return gate.refuse(&connection);
                 }
                 // Counted before the record is looked at: a refused or a known one costs work too.
-                // The store checks the signature, after what is cheaper to check.
+                // The store checks the record's signature, after whether it is known and who may sign it.
                 let allowance = match record.body.act.subject() {
                     Some(_) => &catch_up.moderation.people,
                     None => &catch_up.moderation.messages,
