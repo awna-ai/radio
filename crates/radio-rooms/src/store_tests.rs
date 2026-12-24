@@ -5,6 +5,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+/// The rate of a network whose founder set none.
+pub(super) const RATE: Rate = Rate {
+    minute: 20,
+    day: 600,
+};
+
 pub(super) struct Store(PathBuf);
 
 impl Store {
@@ -3835,6 +3841,7 @@ fn participant_posts_require_the_opener_or_an_invitation_before_numbering() {
             2.0,
             3.0,
             opener,
+            RATE,
         )
     };
     assert_eq!(post(&mut store, NET_B, NET_A), Err("no such room".into()));

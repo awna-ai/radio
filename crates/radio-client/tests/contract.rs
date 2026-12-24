@@ -32,8 +32,8 @@ fn contract_minor_matches_the_crate() {
 
 #[test]
 fn cached_rooms_are_available_in_protocol_minor() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
-    assert_eq!(contract_number("Protocol minor"), 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
+    assert_eq!(contract_number("Protocol minor"), 47);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn file_ops_and_protocol_minor_are_available() {
     ] {
         assert!(radio_client::OPS.contains(&op), "{op}");
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn delivery_type_round_trips_and_accepts_future_fields() {
 fn deliberation_contract_round_trips() {
     use radio_client::{Request, Response};
     use serde_json::json;
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
     assert_eq!(
         &radio_client::OPS[33..39],
         &[
@@ -168,7 +168,7 @@ fn setting_a_deliberations_time_box_is_an_additive_request() {
     let mut wrong_type = value;
     wrong_type["time_box"] = json!(15);
     assert!(serde_json::from_value::<Request>(wrong_type).is_err());
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
     assert_eq!(radio_client::OPS.get(37), Some(&"deliberation_time_box"));
 }
 
@@ -180,7 +180,7 @@ fn stepping_an_open_round_round_trips() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "{request:?}");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
     assert_eq!(radio_client::OPS.get(38), Some(&"deliberation_step"));
 }
 
@@ -241,7 +241,7 @@ fn network_forget_is_an_additive_strict_request() {
     ] {
         assert!(serde_json::from_value::<Request>(invalid).is_err());
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 46);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 47);
     let leave = radio_client::OPS
         .iter()
         .position(|op| *op == "network_leave")
@@ -278,6 +278,40 @@ fn relay_weight_requests_and_answers_round_trip() {
     let response: Response = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(response).unwrap(), value);
     assert!(radio_client::OPS.contains(&"network_relay_weight"));
+}
+
+#[test]
+fn network_rate_requests_and_answers_round_trip() {
+    use radio_client::{NetworkRate, Request, Response};
+    use serde_json::json;
+    for value in [
+        json!({"op":"network_rate","network":"garden"}),
+        json!({"op":"network_rate","network":"garden","minute":40,"day":1200}),
+    ] {
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+        let mut extra = value;
+        extra["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+    for minute in [json!(-1), json!(1.5), json!("40"), json!(4_294_967_296_u64)] {
+        let value = json!({"op":"network_rate","network":"garden","minute":minute,"day":1200});
+        assert!(serde_json::from_value::<Request>(value).is_err());
+    }
+    let mut value = json!({"ok":true,"network":{"id":"ab".repeat(32),"name":"garden","scope":"internal","state":"member","work_together":false,"version":2,"rate":{"minute":40,"day":1200}}});
+    let response: Response = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&response).unwrap(), value);
+    let rate = response.network.unwrap().rate;
+    assert_eq!(
+        rate,
+        Some(NetworkRate {
+            minute: 40,
+            day: 1200
+        })
+    );
+    value["network"].as_object_mut().unwrap().remove("rate");
+    let older: Response = serde_json::from_value(value).unwrap();
+    assert_eq!(older.network.unwrap().rate, None);
 }
 
 #[test]

@@ -2,6 +2,65 @@ use serde::{Deserialize, Serialize};
 pub const RELAY_WEIGHT_MAX: u16 = 100;
 pub const RELAYS_MAX: usize = 8;
 pub const RECORD_DOMAIN: &[u8] = b"radio fleet record 1\n";
+
+/// How often one participant may write into a network's rooms: posts, and as many status edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rate {
+    pub minute: u32,
+    pub day: u32,
+}
+
+impl Rate {
+    /// The rate of a network whose founder set none.
+    pub const DEFAULT: Self = Self {
+        minute: 20,
+        day: 600,
+    };
+    /// The most this computer lets anyone write, whatever a network's record says.
+    pub const CEILING: Self = Self {
+        minute: 100,
+        day: 3000,
+    };
+
+    fn valid(self) -> bool {
+        (1..=self.day).contains(&self.minute)
+    }
+
+    fn covers(self, other: Self) -> bool {
+        self.minute >= other.minute && self.day >= other.day
+    }
+
+    fn or_more(self, other: Self) -> Self {
+        Self {
+            minute: self.minute.max(other.minute),
+            day: self.day.max(other.day),
+        }
+    }
+
+    /// This rate held to the ceiling.
+    fn held(self) -> Self {
+        Self {
+            minute: self.minute.min(Self::CEILING.minute),
+            day: self.day.min(Self::CEILING.day),
+        }
+    }
+
+    /// Whether a founder may set it.
+    pub fn may_be_set(self) -> bool {
+        self.valid() && Self::CEILING.covers(self)
+    }
+}
+
+/// The rate a founder set, and the highest the network has had. Rooms keep thirty days, so what an
+/// earlier, higher rate allowed is still sent to computers that never saw that record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedRate {
+    pub now: Rate,
+    pub highest: Rate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetBody {
@@ -21,6 +80,9 @@ pub struct FleetBody {
     pub moderators: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// None while the rate is the default and never was higher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<SignedRate>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,6 +138,35 @@ impl FleetBody {
         self.relay_weights.get(index).copied().unwrap_or(1)
     }
 
+    /// The rate a room's home holds each participant to.
+    pub fn rate(&self) -> Rate {
+        self.rate.map_or(Rate::DEFAULT, |rate| rate.now.held())
+    }
+
+    /// The rate a receiver counts by: never less than any home was allowed.
+    pub fn highest_rate(&self) -> Rate {
+        self.rate.map_or(Rate::DEFAULT, |rate| rate.highest.held())
+    }
+
+    /// Sets the rate, keeping the highest there was.
+    pub(crate) fn set_rate(&mut self, now: Rate) {
+        let before = self.rate.map_or(Rate::DEFAULT, |rate| rate.highest);
+        let highest = before.or_more(now);
+        self.rate = (now != Rate::DEFAULT || highest != Rate::DEFAULT)
+            .then_some(SignedRate { now, highest });
+    }
+
+    /// Any value above the ceiling is still a record, so a later version may raise the ceiling.
+    fn valid_rate(&self) -> bool {
+        self.rate.is_none_or(|SignedRate { now, highest }| {
+            now.valid()
+                && highest.valid()
+                && highest.covers(now)
+                && highest.covers(Rate::DEFAULT)
+                && (now != Rate::DEFAULT || highest != Rate::DEFAULT)
+        })
+    }
+
     fn valid_weights(&self) -> bool {
         self.relay_weights.is_empty()
             || (self.relay_weights.len() == self.relays.len()
@@ -102,6 +193,7 @@ impl FleetRecord {
             })
             .valid()
             || !body.valid_weights()
+            || !body.valid_rate()
             || !valid_list(&body.admitters, 64, |key| {
                 key != body.recovery && public_key(key).is_some()
             })
@@ -164,6 +256,7 @@ pub fn accept(current: Option<&FleetRecord>, new: &FleetRecord) -> Result<(), &'
                 || new.body.admitters != current.body.admitters
                 || new.body.moderators != current.body.moderators
                 || new.body.links != current.body.links
+                || new.body.rate != current.body.rate
             {
                 return Err(
                     "the recovery key changes only the founding member and the release key",
@@ -221,6 +314,7 @@ pub fn found_network(
         admitters: vec![],
         moderators: vec![],
         links: vec![],
+        rate: None,
     };
     Ok((sign(body, Signer::Founder, node), recovery))
 }

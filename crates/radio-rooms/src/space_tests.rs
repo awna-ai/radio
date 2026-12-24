@@ -2,7 +2,7 @@ use super::*;
 use crate::store::{
     participants::{ParticipantPush, Positions},
     rates::tests::{DAWN, DAY, NOW, apply, helper, home, key, message, network, post_as, push},
-    tests::Store,
+    tests::{RATE, Store},
 };
 
 /// Takes the sizes away, as a store from before them.
@@ -45,7 +45,16 @@ fn receive(
     network: &str,
     push: &ParticipantPush,
 ) -> Result<Positions, String> {
-    store.cache_participant_push(network, &key('b'), "oak", &key('d'), push, |_| None, NOW)
+    store.cache_participant_push(
+        network,
+        &key('b'),
+        "oak",
+        &key('d'),
+        push,
+        |_| None,
+        RATE,
+        NOW,
+    )
 }
 fn posts(from: u64, to: u64) -> Vec<Message> {
     (from..=to)
@@ -183,6 +192,7 @@ fn a_home_that_is_full_asks_its_participants_to_try_again() {
             },
             NOW,
             &key('a'),
+            RATE,
         )
     };
     post_as(&mut store, "garden", 'b', 1, NOW, NOW).unwrap();

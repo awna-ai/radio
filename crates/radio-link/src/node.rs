@@ -632,6 +632,20 @@ impl RoomPusher {
         })
     }
 
+    /// Sends a room's participant the network's record, answered once that computer holds one at
+    /// least as new.
+    pub fn record(
+        &self,
+        key: EndpointId,
+        record: &crate::fleet::FleetRecord,
+    ) -> Result<(), &'static str> {
+        let record = record.clone();
+        self.request(
+            key,
+            move |peer| async move { peer.send_network(&record).await },
+        )
+    }
+
     /// Dials an accepted computer at its stored addresses and waits, bounded, for one room answer.
     fn request<T, F, Fut>(&self, key: EndpointId, send: F) -> Result<T, &'static str>
     where
@@ -941,8 +955,10 @@ async fn drive(
                     let _ = join::apply_computer(&link, &db, &record);
                     link.refresh_together_from(&db);
                 }
-                Some(Event::Network { record, .. }) => {
-                    if store_network_record(&link, &db, &record) && let Some(hook) = &on_record {
+                Some(Event::Network { record, held, .. }) => {
+                    let stored = store_network_record(&link, &db, &record);
+                    let _ = held.send(stored || !newer_than_held(&db, &record));
+                    if stored && let Some(hook) = &on_record {
                         hook();
                     }
                 }
@@ -1001,6 +1017,15 @@ fn store_network_record(
     }
     link.refresh_together(&db);
     true
+}
+
+/// Whether `record` is this network's and newer than the one held, or that can't be told.
+fn newer_than_held(db: &Mutex<FleetDb>, record: &crate::fleet::FleetRecord) -> bool {
+    let held = db.lock().ok().and_then(|db| db.fleet().ok().flatten());
+    held.is_none_or(|held| {
+        held.body.id == record.body.id
+            && (held.body.epoch, held.body.version) < (record.body.epoch, record.body.version)
+    })
 }
 
 /// Sends this computer's stored working-together choice to each other member once, as the link

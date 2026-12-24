@@ -1,6 +1,6 @@
 use super::*;
 use crate::store::space::tests::UNSIZED;
-use crate::store::tests::Store;
+use crate::store::tests::{RATE, Store};
 
 const NOW: f64 = 4_000_000.0;
 fn network() -> String {
@@ -293,6 +293,7 @@ fn from_participant(
         edit,
         NOW,
         &"f".repeat(64),
+        RATE,
     )
 }
 

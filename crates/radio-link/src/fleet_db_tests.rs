@@ -7867,3 +7867,51 @@ fn joining_drops_the_holds_on_the_computers_it_names_and_keeps_the_rest() {
         assert_eq!(rows("SELECT 0, subject FROM held"), [(0, stranger)]);
     }
 }
+
+#[test]
+fn the_founder_sets_the_rate_and_later_changes_keep_it() {
+    use crate::fleet::Rate;
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    let before = db.fleet().unwrap().unwrap().body.version;
+    let quick = Rate {
+        minute: 60,
+        day: 2000,
+    };
+    let record = db.set_rate(&founder, quick).unwrap();
+    assert_eq!(record.body.version, before + 1);
+    assert_eq!(record.body.rate(), quick);
+    assert_eq!(db.fleet().unwrap(), Some(record.clone()));
+    assert_eq!(db.set_rate(&founder, quick), Ok(record.clone()), "no new version");
+    for (minute, day) in [(0, 10), (11, 10), (101, 3000), (100, 3001)] {
+        assert_eq!(
+            db.set_rate(&founder, Rate { minute, day }),
+            Err(NOT_A_RATE),
+            "{minute} {day}"
+        );
+    }
+    let other = iroh::SecretKey::generate();
+    assert_eq!(
+        db.set_rate(&other, Rate::DEFAULT),
+        Err("only the founder changes the network's record")
+    );
+    let member = iroh::SecretKey::generate().public().to_string();
+    let added = db.add_admitter(&founder, &member).unwrap();
+    assert_eq!(added.body.rate, record.body.rate);
+    let lowered = db.set_rate(&founder, Rate::DEFAULT).unwrap();
+    assert_eq!(lowered.body.rate(), Rate::DEFAULT);
+    assert_eq!(lowered.body.highest_rate(), quick);
+    let again = db.set_rate(&founder, quick).unwrap();
+    assert_eq!(again.body.version, lowered.body.version + 1);
+    // Held to the ceiling is not the same as signed at it.
+    let mut above = again.body;
+    above.version += 1;
+    above.set_rate(Rate {
+        minute: 5000,
+        day: 90_000,
+    });
+    let above = fleet::sign(above, fleet::Signer::Founder, &founder);
+    db.store_record(&above).unwrap();
+    let ceiling = db.set_rate(&founder, Rate::CEILING).unwrap();
+    assert_eq!(ceiling.body.version, above.body.version + 1);
+}

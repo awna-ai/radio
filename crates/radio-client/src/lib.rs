@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 46;
+pub const PROTOCOL_MINOR: u32 = 47;
 
-/// The ops major 1, minor 46 serves, in this order.
+/// The ops major 1, minor 47 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -83,6 +83,7 @@ pub const OPS: &[&str] = &[
     "log_read",
     "room_invite",
     "room_remove",
+    "network_rate",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -450,6 +451,15 @@ pub enum Request {
         network: String,
         url: String,
         weight: u16,
+    },
+    /// Answers how often one participant may write into the network's rooms, or, with `minute` and
+    /// `day`, sets it with the founder's next signed record.
+    NetworkRate {
+        network: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        minute: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<u32>,
     },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },
@@ -1131,6 +1141,16 @@ pub struct NetworkInfo {
     /// new message of theirs; absent otherwise. `network_list` always says it; another answer may leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms_full: Option<bool>,
+    /// How often one participant may write, present only after `network_rate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<NetworkRate>,
+}
+
+/// How often one participant may write into a network's rooms: posts, and as many status edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRate {
+    pub minute: u32,
+    pub day: u32,
 }
 
 /// An open join code returned without its secret.
@@ -1218,12 +1238,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1256,7 +1276,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1265,25 +1285,30 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
     #[test]
     fn room_remove_is_the_last_op_in_minor_forty_five() {
-        assert_eq!(PROTOCOL_MINOR, 46);
-        assert_eq!(&OPS[68..], &["room_remove"]);
+        assert_eq!(&OPS[68..69], &["room_remove"]);
         let sent = serde_json::json!({
             "op":"room_remove","room":"garden","computer":"a".repeat(64),"networks":true
         });
         let typed: Request = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(serde_json::to_value(typed).unwrap(), sent);
+    }
+
+    #[test]
+    fn network_rate_is_the_last_op_in_minor_forty_seven() {
+        assert_eq!(PROTOCOL_MINOR, 47);
+        assert_eq!(&OPS[69..], &["network_rate"]);
     }
 
     #[test]
@@ -1378,7 +1403,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1415,7 +1440,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1443,7 +1468,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 46);
+        assert_eq!(PROTOCOL_MINOR, 47);
         assert_eq!(
             &OPS[20..23],
             &[

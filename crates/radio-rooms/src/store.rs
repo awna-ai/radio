@@ -425,7 +425,7 @@ pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakChe
 
 #[path = "rates.rs"]
 mod rates;
-pub use rates::{Counted, RATE_REACHED};
+pub use rates::{Counted, RATE_REACHED, Rate};
 
 #[path = "space.rs"]
 mod space;
@@ -645,7 +645,8 @@ impl RoomStore {
     }
 
     /// [`Self::post_from_member`] for a room with participants: the sender must be one of them,
-    /// or, while none is stored, the room's opener. Anything else answers `no such room`.
+    /// or, while none is stored, the room's opener. Anything else answers `no such room`, and a post
+    /// past `rate` answers [`RATE_REACHED`].
     #[allow(clippy::too_many_arguments)]
     pub fn post_from_participant(
         &mut self,
@@ -660,6 +661,7 @@ impl RoomStore {
         sent_at: f64,
         now: f64,
         opener: &str,
+        rate: Rate,
     ) -> Result<u64, String> {
         self.post_from_remote(
             room,
@@ -672,7 +674,7 @@ impl RoomStore {
             body,
             sent_at,
             now,
-            Some(opener),
+            Some((opener, rate)),
         )
     }
 
@@ -767,24 +769,34 @@ impl RoomStore {
         body: &str,
         sent_at: f64,
         now: f64,
-        opener: Option<&str>,
+        people: Option<(&str, Rate)>,
     ) -> Result<u64, String> {
         let numbered = |conn: &Connection| {
             require_member_room(conn, room, network, home)?;
-            if let Some(opener) = opener {
+            if let Some((opener, _)) = people {
                 require_participant(conn, room, network, home, sender, opener)?;
             }
             let previous = numbered_post(conn, room, sender, id)?;
-            if previous.is_none() && opener.is_some() {
+            if previous.is_none()
+                && let Some((_, rate)) = people
+            {
                 cache::not_ahead(sent_at, now)?;
                 let at = finite(sent_at)?.max(finite(now)?);
-                rates::require_rate(conn, network, Some(sender), Counted::Post, body.len(), at)?;
+                rates::require_rate(
+                    conn,
+                    network,
+                    Some(sender),
+                    Counted::Post,
+                    body.len(),
+                    rate,
+                    at,
+                )?;
                 space::require_space(conn, network)?;
             }
             Ok::<_, String>(previous)
         };
         // A plain read first, so a sender who may not post now never waits for the write lock.
-        if opener.is_some()
+        if people.is_some()
             && let Some(seq) = numbered(&self.conn)?
         {
             return Ok(seq);
@@ -809,7 +821,7 @@ impl RoomStore {
             sent_at,
             Some(now),
         )?;
-        keep_author_key(&tx, room, seq, opener.map(|_| sender))?;
+        keep_author_key(&tx, room, seq, people.map(|_| sender))?;
         tx.prepare_cached("INSERT INTO remote_posts (sender, id, room, seq, received_at) VALUES (?1, ?2, ?3, ?4, ?5)")
             .and_then(|mut stmt| stmt.execute(params![sender, id, room, seq as i64, now]))
             .map_err(|_| UNWRITABLE)?;

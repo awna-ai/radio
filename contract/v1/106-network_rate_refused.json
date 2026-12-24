@@ -1,0 +1,14 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_rate",
+    "network": "unknown",
+    "minute": 40,
+    "day": 1200
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

@@ -17,6 +17,7 @@ fn body(node: &iroh::SecretKey, recovery: &iroh::SecretKey) -> FleetBody {
         admitters: vec![],
         moderators: vec![],
         links: vec![],
+        rate: None,
     }
 }
 fn invalid_point() -> String {
@@ -622,6 +623,94 @@ fn recovery_cannot_change_only_relay_weights() {
     assert_eq!(next.verify(), Ok(()));
     assert_eq!(
         accept(Some(&current), &next),
+        Err("the recovery key changes only the founding member and the release key")
+    );
+}
+
+const fn rate(minute: u32, day: u32) -> Rate {
+    Rate { minute, day }
+}
+
+#[test]
+fn a_body_without_a_rate_has_the_default_and_the_same_bytes() {
+    let (node, recovery) = keys();
+    let b = body(&node, &recovery);
+    assert!(serde_json::to_value(&b).unwrap().get("rate").is_none());
+    assert_eq!((b.rate(), b.highest_rate()), (Rate::DEFAULT, Rate::DEFAULT));
+    assert_eq!(Rate::DEFAULT, rate(20, 600));
+}
+
+#[test]
+fn a_rate_is_signed_and_the_highest_is_kept() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    for (set, highest) in [
+        (rate(5, 100), rate(20, 600)),
+        (rate(40, 500), rate(40, 600)),
+        (rate(30, 900), rate(40, 900)),
+        (rate(20, 600), rate(40, 900)),
+    ] {
+        b.set_rate(set);
+        assert_eq!((b.rate(), b.highest_rate()), (set, highest));
+        assert_eq!(sign(b.clone(), Signer::Founder, &node).verify(), Ok(()));
+    }
+    let mut lowered = body(&node, &recovery);
+    lowered.set_rate(rate(5, 100));
+    lowered.set_rate(Rate::DEFAULT);
+    assert_eq!(lowered.rate, None, "one spelling for a rate never raised");
+}
+
+#[test]
+fn a_record_above_the_ceiling_is_held_to_it() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    for (now, held) in [
+        (rate(101, 3001), Rate::CEILING),
+        (rate(10, 4000), rate(10, 3000)),
+        (rate(u32::MAX, u32::MAX), Rate::CEILING),
+    ] {
+        let highest = rate(now.minute.max(20), now.day);
+        b.rate = Some(SignedRate { now, highest });
+        assert_eq!(sign(b.clone(), Signer::Founder, &node).verify(), Ok(()));
+        assert_eq!(b.rate(), held);
+        assert!(b.highest_rate().minute <= 100 && b.highest_rate().day == 3000);
+        assert!(!now.may_be_set());
+    }
+    assert!(Rate::CEILING.may_be_set() && rate(1, 1).may_be_set());
+}
+
+#[test]
+fn a_rate_that_means_nothing_is_not_a_record() {
+    let (node, recovery) = keys();
+    for (now, highest) in [
+        (rate(0, 600), rate(20, 600)),
+        (rate(30, 29), rate(30, 600)),
+        (rate(30, 600), rate(20, 600)),
+        (rate(20, 700), rate(20, 600)),
+        (rate(5, 100), rate(19, 600)),
+        (rate(5, 100), rate(20, 599)),
+        (rate(20, 600), rate(20, 600)),
+        (rate(5, 100), rate(700, 600)),
+    ] {
+        let mut b = body(&node, &recovery);
+        b.rate = Some(SignedRate { now, highest });
+        assert_eq!(
+            sign(b, Signer::Founder, &node).verify(),
+            Err("not a fleet record"),
+            "{now:?} {highest:?}"
+        );
+    }
+}
+
+#[test]
+fn recovery_cannot_change_only_the_rate() {
+    let (node, recovery) = keys();
+    let mut b = body(&node, &recovery);
+    let current = sign(b.clone(), Signer::Founder, &node);
+    b.epoch += 1;
+    b.set_rate(rate(40, 900));
+    assert_eq!(
+        accept(Some(&current), &sign(b, Signer::Recovery, &recovery)),
         Err("the recovery key changes only the founding member and the release key")
     );
 }

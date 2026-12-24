@@ -1,6 +1,6 @@
 use super::*;
 use crate::store::space::tests::UNSIZED;
-use crate::store::tests::Store;
+use crate::store::tests::{RATE, Store};
 
 /// The first second of a clock minute and of a clock day.
 pub(in crate::store) const DAWN: f64 = 40.0 * DAY;
@@ -40,6 +40,18 @@ pub(in crate::store) fn post_as(
     sent: f64,
     at: f64,
 ) -> Result<u64, String> {
+    post_at_rate(store, room, sender, id, sent, at, RATE)
+}
+#[allow(clippy::too_many_arguments)]
+fn post_at_rate(
+    store: &mut RoomStore,
+    room: &str,
+    sender: char,
+    id: u32,
+    sent: f64,
+    at: f64,
+    rate: Rate,
+) -> Result<u64, String> {
     store.post_from_participant(
         room,
         &network(),
@@ -52,6 +64,7 @@ pub(in crate::store) fn post_as(
         sent,
         at,
         &key('a'),
+        rate,
     )
 }
 fn post(store: &mut RoomStore, id: u32, at: f64) -> Result<u64, String> {
@@ -63,6 +76,16 @@ fn edit(
     id: u32,
     line: Option<&str>,
     at: f64,
+) -> Result<Option<u64>, String> {
+    edit_at_rate(store, sender, id, line, at, RATE)
+}
+fn edit_at_rate(
+    store: &mut RoomStore,
+    sender: char,
+    id: u32,
+    line: Option<&str>,
+    at: f64,
+    rate: Rate,
 ) -> Result<Option<u64>, String> {
     let key_of = "plan".to_owned();
     store.status_from_participant(
@@ -83,6 +106,7 @@ fn edit(
         },
         at,
         &key('a'),
+        rate,
     )
 }
 fn refused<T: std::fmt::Debug + PartialEq>(answer: Result<T, String>) {
@@ -240,7 +264,7 @@ fn this_computers_own_writes_are_counted_by_network() {
         post(&mut store, id as u32, NOW).unwrap();
     }
     let own = |store: &RoomStore, network: &str, counted| {
-        store.require_own_rate(network, counted, 5, NOW)
+        store.require_own_rate(network, counted, 5, RATE, NOW)
     };
     assert_eq!(own(&store, &network(), Counted::Post), Ok(()));
     store.post("garden", "maple", &wren, "hello", NOW).unwrap();
@@ -258,7 +282,7 @@ fn this_computers_own_writes_are_counted_by_network() {
     }
     refused(own(&store, &network(), Counted::Status));
     assert_eq!(
-        store.require_own_rate(&network(), Counted::Status, 5, NOW + MINUTE),
+        store.require_own_rate(&network(), Counted::Status, 5, RATE, NOW + MINUTE),
         Ok(())
     );
 }
@@ -309,6 +333,14 @@ pub(in crate::store) fn apply(
     home: char,
     push: &ParticipantPush,
 ) -> Positions {
+    apply_at_rate(store, home, push, RATE)
+}
+fn apply_at_rate(
+    store: &mut RoomStore,
+    home: char,
+    push: &ParticipantPush,
+    rate: Rate,
+) -> Positions {
     store
         .cache_participant_push(
             &network(),
@@ -317,6 +349,7 @@ pub(in crate::store) fn apply(
             &key(home),
             push,
             |_| None,
+            rate,
             NOW,
         )
         .unwrap()
@@ -430,6 +463,7 @@ fn a_receiver_keeps_everything_an_honest_home_numbered() {
                         &key('a'),
                         &push,
                         |_| None,
+                        RATE,
                         now,
                     )
                     .unwrap();
@@ -531,6 +565,16 @@ fn post_text(
     bytes: usize,
     at: f64,
 ) -> Result<u64, String> {
+    post_text_at_rate(store, room, id, bytes, at, RATE)
+}
+fn post_text_at_rate(
+    store: &mut RoomStore,
+    room: &str,
+    id: u32,
+    bytes: usize,
+    at: f64,
+    rate: Rate,
+) -> Result<u64, String> {
     store.post_from_participant(
         room,
         &network(),
@@ -543,6 +587,7 @@ fn post_text(
         at,
         at,
         &key('a'),
+        rate,
     )
 }
 
@@ -613,12 +658,12 @@ fn this_computers_own_text_is_counted_by_network() {
             .post("garden", "maple", &wren, &text, NOW - 3_600.0)
             .unwrap();
     }
-    let own = |text| store.require_own_rate(&network(), Counted::Post, text, NOW);
+    let own = |text| store.require_own_rate(&network(), Counted::Post, text, RATE, NOW);
     // The day's 600 is not reached, nor this minute's 20.
     assert_eq!(own(BODY_MAX_BYTES), Ok(()));
     refused(own(BODY_MAX_BYTES + 1));
     assert_eq!(
-        store.require_own_rate(&network(), Counted::Status, BODY_MAX_BYTES + 1, NOW),
+        store.require_own_rate(&network(), Counted::Status, BODY_MAX_BYTES + 1, RATE, NOW),
         Ok(())
     );
 }
@@ -682,6 +727,7 @@ fn a_receiver_keeps_every_text_an_honest_home_let_through_in_any_order() {
                     &key('a'),
                     &push,
                     |_| None,
+                    RATE,
                     NOW,
                 )
                 .unwrap();
@@ -717,4 +763,98 @@ fn a_room_stays_when_a_push_leaves_no_message_in_it() {
         assert!(store.tail(room, 32).unwrap().is_empty());
         assert!(store.room(room).unwrap().is_some(), "{room}");
     }
+}
+
+#[test]
+fn the_rate_given_bounds_the_home_and_this_computer() {
+    let fixture = Store::new("rate-set");
+    let mut store = home(&fixture);
+    let slow = Rate { minute: 2, day: 3 };
+    let quick = Rate {
+        minute: 30,
+        day: 600,
+    };
+    let at_rate = |store: &mut RoomStore, sender, id, at, rate| {
+        post_at_rate(store, "garden", sender, id, at, at, rate)
+    };
+    for id in 0..2 {
+        at_rate(&mut store, 'b', id, NOW, slow).unwrap();
+    }
+    refused(at_rate(&mut store, 'b', 2, NOW, slow));
+    at_rate(&mut store, 'b', 2, NOW + MINUTE, slow).unwrap();
+    refused(at_rate(&mut store, 'b', 3, NOW + 2.0 * MINUTE, slow));
+    for id in 0..30 {
+        at_rate(&mut store, 'c', id, NOW, quick).unwrap();
+    }
+    refused(at_rate(&mut store, 'c', 30, NOW, quick));
+    for _ in 0..2 {
+        let wren = Author::member("helper", "wren");
+        store.post("garden", "maple", &wren, "hello", NOW).unwrap();
+    }
+    refused(store.require_own_rate(&network(), Counted::Post, 5, slow, NOW));
+    let own = store.require_own_rate(&network(), Counted::Post, 5, quick, NOW);
+    assert_eq!(own, Ok(()));
+}
+
+#[test]
+fn status_edits_follow_the_rate_given() {
+    let fixture = Store::new("rate-set-edits");
+    let mut store = home(&fixture);
+    let slow = Rate { minute: 2, day: 3 };
+    for id in 0..2 {
+        edit_at_rate(&mut store, 'b', id, Some("on it"), NOW, slow).unwrap();
+    }
+    refused(edit_at_rate(&mut store, 'b', 2, Some("on it"), NOW, slow));
+    edit(&mut store, 'b', 2, Some("on it"), NOW).unwrap();
+}
+
+#[test]
+fn a_receiver_keeps_what_the_rate_given_allows() {
+    let messages = || {
+        (1..=30)
+            .map(|seq| message(seq, MessageKind::Post, NOW, None))
+            .collect()
+    };
+    for (most, kept) in [(2, 2), (25, 25), (30, 30), (100, 30)] {
+        let fixture = Store::new("rate-set-receiver");
+        let mut store = fixture.open();
+        let rate = Rate {
+            minute: most,
+            day: 600,
+        };
+        let push = push("garden", 'd', 0, messages());
+        let held = apply_at_rate(&mut store, 'd', &push, rate);
+        assert_eq!(held.through, 30);
+        assert_eq!(store.since("garden", 0, 500).unwrap().len(), kept, "{most}");
+    }
+}
+
+#[test]
+fn a_higher_rate_does_not_raise_the_days_text() {
+    let fixture = Store::new("rate-set-text");
+    let mut store = home(&fixture);
+    let quick = Rate {
+        minute: 100,
+        day: 3_000,
+    };
+    for id in 0..256 {
+        let at = DAWN + f64::from(id);
+        post_text_at_rate(&mut store, "garden", id, BODY_MAX_BYTES, at, quick).unwrap();
+    }
+    let last = DAWN + 600.0;
+    refused(post_text_at_rate(&mut store, "garden", 256, 1, last, quick));
+    let cached = Store::new("rate-set-text-cache");
+    let mut cache = cached.open();
+    let mut all: Vec<Message> = (1..=257)
+        .map(|seq| Message {
+            body: "x".repeat(BODY_MAX_BYTES),
+            ..message(seq, MessageKind::Post, DAWN + seq as f64, None)
+        })
+        .collect();
+    all[256].body = "x".into();
+    for (n, chunk) in all.chunks(32).enumerate() {
+        let push = push("garden", 'd', n as u64 * 32, chunk.to_vec());
+        apply_at_rate(&mut cache, 'd', &push, quick);
+    }
+    assert_eq!(cache.since("garden", 0, 500).unwrap().len(), 256);
 }

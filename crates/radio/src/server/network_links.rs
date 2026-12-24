@@ -227,6 +227,7 @@ impl NetworkSync {
                 id.to_owned(),
                 own.to_string(),
                 wake.clone(),
+                db.clone(),
             )) as Arc<dyn radio_link::room::RoomHome>
         });
         let cache = path.map(|path| {
@@ -242,7 +243,7 @@ impl NetworkSync {
             key,
             relays,
             direct,
-            db,
+            db.clone(),
             self.host.clone(),
             self.sha.clone(),
             radio_link::admit::Limits::default(),
@@ -260,7 +261,10 @@ impl NetworkSync {
                 id,
                 super::room_push::Worker::start(
                     path,
-                    super::room_push::Audience::Participants(id.to_owned()),
+                    super::room_push::Audience::Participants {
+                        network: id.to_owned(),
+                        members: db,
+                    },
                     self.host.clone(),
                     own,
                     node.room_pusher(),

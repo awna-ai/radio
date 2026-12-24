@@ -146,6 +146,7 @@ fn a_participant_past_its_rate_is_asked_to_try_again() {
         network.clone(),
         opener,
         wake,
+        members(&server, &network),
     );
     let mut post = member_room_post();
     post.room = "garden".into();
@@ -368,4 +369,258 @@ fn a_held_room_may_be_opened_in_a_full_network() {
     server.dispatch(approve_request(&id)).unwrap();
     assert!(matches!(server.settle_confirmations()[..], [Ok(_)]));
     assert!(server.store.room("aspen").unwrap().is_some());
+}
+
+fn network_rate(server: &mut Server, network: &str, rate: Option<(u32, u32)>) -> serde_json::Value {
+    let mut request = serde_json::json!({"v":1,"op":"network_rate","network":network});
+    if let Some((minute, day)) = rate {
+        request["minute"] = minute.into();
+        request["day"] = day.into();
+    }
+    serde_json::to_value(server.dispatch(request).unwrap()).unwrap()["network"].clone()
+}
+
+#[test]
+fn the_founder_sets_a_networks_rate_and_any_member_reads_it() {
+    let (fixture, mut server, network) = relay_fixture();
+    let default = network_rate(&mut server, &network, None);
+    assert_eq!(default["rate"], serde_json::json!({"minute":20,"day":600}));
+    let version = default["version"].as_u64().unwrap();
+    let set = network_rate(&mut server, &network, Some((50, 1000)));
+    assert_eq!(set["rate"], serde_json::json!({"minute":50,"day":1000}));
+    assert_eq!(set["version"], version + 1);
+    let same = network_rate(&mut server, &network, Some((50, 1000)));
+    assert_eq!(same, set, "the same rate signs nothing");
+    fs::write(
+        fixture
+            .0
+            .join("link/networks")
+            .join(format!("{network}.key")),
+        radio_link::SecretKey::generate().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(network_rate(&mut server, &network, None), set);
+    let request = serde_json::json!({
+        "v":1,"op":"network_rate","network":network,"minute":50,"day":1000
+    });
+    let mut not_a_rate = request.clone();
+    not_a_rate["minute"] = 0.into();
+    for request in [request, not_a_rate] {
+        assert_eq!(
+            server.dispatch(request).unwrap_err(),
+            "only the founder changes the network's record"
+        );
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_read_never_gives_this_computer_a_higher_rate() {
+    let (_fixture, mut server, network) = relay_fixture();
+    assert_eq!(server.network_own_rate(&network), Ok(RATE));
+    network_rate(&mut server, &network, Some((5, 600)));
+    assert_eq!(server.network_own_rate(&network).unwrap().minute, 5);
+    let path = server.network_store_file(&network).unwrap();
+    fs::write(path, "not a store").unwrap();
+    assert!(server.network_own_rate(&network).is_err());
+    assert_eq!(server.network_own_rate(&"ab".repeat(32)), Ok(RATE));
+}
+
+#[test]
+fn a_rate_waits_for_a_relay_change_that_is_running() {
+    let (_fixture, mut server, network) = relay_fixture();
+    let before = relay_stored(&server, &network);
+    let guard = server.relay_guard(&network, false).unwrap();
+    let request = serde_json::json!({
+        "v":1,"op":"network_rate","network":network,"minute":50,"day":1000
+    });
+    assert_eq!(
+        server.dispatch(request).unwrap_err(),
+        "a relay change for this network is still running"
+    );
+    assert_eq!(relay_stored(&server, &network), before);
+    drop(guard);
+}
+
+#[test]
+fn a_rate_that_is_not_one_changes_nothing() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let mut init = |name: &str, scope: &str| {
+        let request = serde_json::json!({"v":1,"op":"network_init","name":name,"scope":scope});
+        server.dispatch(request).unwrap().network.unwrap().id
+    };
+    let network = init("orchard", "internal");
+    let left = init("meadow", "external");
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_init","name":"home"}))
+        .unwrap()
+        .network
+        .unwrap()
+        .id;
+    leave_index(&fixture, &left);
+    let before = relay_stored(&server, &network);
+    let not_a_rate = radio_link::fleet_db::NOT_A_RATE;
+    let both = "a rate needs both minute and day";
+    let unknown = "ab".repeat(32);
+    for (id, minute, day, error) in [
+        (&network, Some(0), Some(600), not_a_rate),
+        (&network, Some(20), Some(19), not_a_rate),
+        (&network, Some(101), Some(3000), not_a_rate),
+        (&network, Some(100), Some(3001), not_a_rate),
+        (&network, Some(20), None, both),
+        (&network, None, Some(600), both),
+        (
+            &personal,
+            Some(20),
+            Some(600),
+            "the personal network has no rate",
+        ),
+        (&personal, None, None, "the personal network has no rate"),
+        (&left, None, None, "that network was left"),
+        (&unknown, None, None, "no such network"),
+    ] {
+        let mut request = serde_json::json!({"v":1,"op":"network_rate","network":id});
+        for (field, value) in [("minute", minute), ("day", day)] {
+            if let Some(value) = value {
+                request[field] = value.into();
+            }
+        }
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            error,
+            "{request}"
+        );
+        assert_eq!(relay_stored(&server, &network), before);
+    }
+}
+
+#[test]
+fn this_computers_own_writes_follow_the_rate_the_founder_set() {
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"lantern","app_version":"1.0",
+            "members":[{"kind":"helper","name":"wren"}]
+        }))
+        .unwrap();
+    let mut post = || server.dispatch(held_write("post", "garden", &wren()));
+    for _ in 0..20 {
+        post().unwrap();
+    }
+    assert_eq!(post(), Err(RATE_REACHED.into()));
+    network_rate(&mut server, &network, Some((22, 600)));
+    let mut post = || server.dispatch(held_write("post", "garden", &wren()));
+    post().unwrap();
+    post().unwrap();
+    assert_eq!(post(), Err(RATE_REACHED.into()));
+}
+
+/// Has the member `cedar` post into `garden` until its home here asks it to try again.
+fn posts_taken(
+    home: &dyn radio_link::room::RoomHome,
+    network: &str,
+    cedar: &radio_link::SecretKey,
+    from: u64,
+) -> u64 {
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    for taken in 0.. {
+        post.id = format!("{:032x}", from + taken);
+        let incoming = radio_link::room::Incoming {
+            from: cedar.public(),
+            from_name: "cedar",
+            network,
+            post: &post,
+        };
+        if home.post(&incoming).is_err() {
+            return taken;
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_home_takes_what_the_founders_rate_allows_and_no_record_goes_past_the_ceiling() {
+    let (fixture, mut server, network, opener, cedar) = invite_fixture();
+    room_invite(&mut server, "garden", &cedar.public().to_string(), true).unwrap();
+    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let home = room_home::NetworkHome::open(
+        room_home::LinkStore::new(&fixture.db(), None),
+        "test-host".into(),
+        network.clone(),
+        opener,
+        wake,
+        members(&server, &network),
+    );
+    assert_eq!(posts_taken(&home, &network, &cedar, 0), 20);
+    network_rate(&mut server, &network, Some((25, 600)));
+    assert_eq!(posts_taken(&home, &network, &cedar, 1000), 5, "at once");
+    // A founder whose own program would sign any rate.
+    let (mut db, key) = server.network_store_and_key(&network).unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.version += 1;
+    let any = radio_link::fleet::Rate {
+        minute: 5000,
+        day: 90_000,
+    };
+    body.rate = Some(radio_link::fleet::SignedRate {
+        now: any,
+        highest: any,
+    });
+    db.store_record(&radio_link::fleet::sign(
+        body,
+        radio_link::fleet::Signer::Founder,
+        &key,
+    ))
+    .unwrap();
+    assert_eq!(
+        posts_taken(&home, &network, &cedar, 2000),
+        75,
+        "the ceiling"
+    );
+    let shown = network_rate(&mut server, &network, None);
+    assert_eq!(shown["rate"], serde_json::json!({"minute":100,"day":3000}));
+}
+
+#[test]
+fn a_receiver_keeps_what_the_highest_rate_ever_set_allowed() {
+    use radio_link::room::{IncomingPush, RoomCache};
+    let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    let cache = room_cache::NetworkCache::open(
+        &fixture.db(),
+        server.network_sync().unwrap().deliveries,
+        members(&server, &network),
+        network.clone(),
+        (own.clone(), "test-host".into()),
+    );
+    let kept = |room: &str| {
+        let mut push = participant_push(&cedar_id, &own);
+        push.room = room.into();
+        push.messages = (1..=30)
+            .map(|seq| radio_link::wire::PushedMessage {
+                seq,
+                ..push.messages[0].clone()
+            })
+            .collect();
+        cache
+            .push(&IncomingPush {
+                from: cedar.public(),
+                from_name: "cedar",
+                network: &network,
+                push: &push,
+            })
+            .unwrap();
+        fixture.reader().since(room, 0, 500).unwrap().len()
+    };
+    network_rate(&mut server, &network, Some((25, 600)));
+    network_rate(&mut server, &network, Some((10, 600)));
+    assert_eq!(
+        kept("meadow"),
+        25,
+        "history from before it was lowered stays"
+    );
 }

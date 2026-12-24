@@ -1,5 +1,6 @@
 mod marks;
 mod network_links;
+mod rate_ops;
 mod relay_ops;
 mod relay_push;
 mod room_cache;
@@ -965,6 +966,7 @@ impl Server {
             | Request::NetworkRelayWeight { .. }
             | Request::NetworkRelayRemove { .. }
             | Request::NetworkRelayList { .. }
+            | Request::NetworkRate { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -1992,6 +1994,7 @@ impl Server {
             relays: None,
             relay_weights: None,
             rooms_full: rooms_full.then_some(true),
+            rate: None,
         }
     }
 
@@ -2225,6 +2228,13 @@ impl Server {
             }
             Request::NetworkRelayList { network } => {
                 return self.network_relay_list(&network);
+            }
+            Request::NetworkRate {
+                network,
+                minute,
+                day,
+            } => {
+                return self.network_rate(&network, minute, day);
             }
             // With a `url` it changes a mark, which `apply` asks the person for.
             Request::NetworkRelayKnown { known, .. } => {
@@ -2592,6 +2602,7 @@ impl Server {
                 relays: None,
                 relay_weights: None,
                 rooms_full: None,
+                rate: None,
             })
     }
 
@@ -2616,6 +2627,7 @@ impl Server {
             relays: None,
             relay_weights: None,
             rooms_full: None,
+            rate: None,
         })
     }
 
@@ -3207,7 +3219,9 @@ impl Server {
         let Some(network) = self.others_network(room)? else {
             return Ok(());
         };
-        self.store.require_own_rate(&network, counted, text, now)?;
+        let rate = self.network_own_rate(&network)?;
+        self.store
+            .require_own_rate(&network, counted, text, rate, now)?;
         self.store.require_space(&network)
     }
 
@@ -4033,6 +4047,7 @@ fn twin_answer(
                         relays: None,
                         relay_weights: None,
                         rooms_full: None,
+                        rate: None,
                     })
             })
             .ok_or("no such network")?

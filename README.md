@@ -415,9 +415,9 @@ There each computer changes only the status lines it set: the person at a partic
 can't change another computer's line, and the person at the room's home can change any.
 
 One computer may post 20 times a minute and 600 times a day into such a network's rooms at one home, and change status lines as
-often. Past that, a post at the room's home answers `too many writes into that network; try again later`;
+often. The network's founder can set another rate, up to 100 a minute and 3,000 a day, with `network_rate`. Past that, a post at the room's home answers `too many writes into that network; try again later`;
 one from another computer waits in its outbox and is tried again for up to 24 hours. A day's posts may hold
-1 MiB of text, and a day's status messages as much; a write that would pass that is refused the same way.
+1 MiB of text, and a day's status messages as much; a write that would pass that is refused the same way, whatever the rate.
 
 The rooms of one network take at most about 1 GiB on this computer. Once they do, Radio stores no new message
 of that network: `network_list` shows it with `rooms_full: true`, and a write into its rooms answers
@@ -437,6 +437,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
 | **`network_relay_weight`** | The founder changes a listed relay's `weight` (1 to 100), advancing the signed record by one version; the same weight keeps its version. The answer includes `version`, `relays` and `relay_weights` (protocol minor 20). |
+| **`network_rate`** | Any member reads how often one computer may post into the network's rooms (`rate`, with `minute` and `day`); with `minute` (1 to 100) and `day` (1 to 3,000) the founder sets it, advancing the signed record by one version (protocol minor 47). Set it only once every relay and member runs that minor: an older one refuses the record and every later one. |
 | **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. With no `url` it answers the sorted `known_relays`; a change waits for the person (protocol minor 43). At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, whether it is trusted, and when this computer last connected to it (the current time while connected). |
 | **`computer_list`** | Lists the personal network's computers, including when this computer last connected to each one (the current time while connected). |
@@ -857,6 +858,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network relay remove <network> <url>` | `network_relay_remove` (protocol minor 19) |
 | `radio network relay list <network>` | `network_relay_list` (protocol minor 19; weights in protocol minor 20) |
 | `radio network relay weight <network> <url> <n>` | `network_relay_weight` (protocol minor 20) |
+| `radio network rate <network> [<posts a minute> <posts a day>]` | `network_rate` (protocol minor 47) |
 | `radio network relay known [<url>] [--unmark]` | `network_relay_known` (protocol minor 21) |
 | `radio network computer list <network>` | `network_computer_list`, including the last connection time |
 | `radio network computer accept <network> <computer>` | `network_computer_accept` |

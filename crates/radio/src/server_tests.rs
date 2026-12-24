@@ -567,7 +567,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":46},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":47},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4720,6 +4720,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         relays: None,
         relay_weights: None,
         rooms_full: None,
+        rate: None,
     }
 }
 
@@ -4852,6 +4853,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 relays: None,
                 relay_weights: None,
                 rooms_full: None,
+                rate: None,
             }),
             ..response
         }
@@ -14717,6 +14719,17 @@ fn invite_fixture() -> (Fixture, Server, String, String, radio_link::SecretKey) 
     (fixture, server, network, opener, cedar)
 }
 
+/// The rate a network has when its founder has set none.
+const RATE: radio_rooms::Rate = radio_rooms::Rate {
+    minute: 20,
+    day: 600,
+};
+
+/// The network's own store, as its link holds it.
+fn members(server: &Server, network: &str) -> Arc<Mutex<radio_link::fleet_db::FleetDb>> {
+    Arc::new(Mutex::new(server.network_store_and_key(network).unwrap().0))
+}
+
 fn room_invite(
     server: &mut Server,
     room: &str,
@@ -14987,6 +15000,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         network.clone(),
         opener,
         wake,
+        members(&server, &network),
     );
     let mut post = member_room_post();
     post.author_kind = "helper".into();
@@ -15083,6 +15097,7 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
         network.clone(),
         opener,
         wake,
+        members(&server, &network),
     );
     let stranger = radio_link::SecretKey::generate().public();
     let time = (now().unwrap() * 1000.0) as u64;
@@ -15178,12 +15193,14 @@ fn a_network_home_whose_store_does_not_open_asks_for_a_retry() {
     let (wake, _woken) = std::sync::mpsc::sync_channel(1);
     let network = "ab".repeat(32);
     let own = radio_link::SecretKey::generate().public();
+    let members = radio_link::fleet_db::FleetDb::open(&fixture.0.join("members.db")).unwrap();
     let home = room_home::NetworkHome::open(
         room_home::LinkStore::new(&path, None),
         "test-host".into(),
         network.clone(),
         own.to_string(),
         wake,
+        Arc::new(Mutex::new(members)),
     );
     let mut post = member_room_post();
     post.author_kind = "helper".into();
@@ -15220,7 +15237,7 @@ fn cache_hearth(fixture: &Fixture, network: &str, status: Vec<radio_rooms::Statu
     };
     radio_rooms::RoomStore::open(&fixture.db())
         .unwrap()
-        .cache_participant_push(network, &own, "maple", &home, &push, |_| None, time)
+        .cache_participant_push(network, &own, "maple", &home, &push, |_| None, RATE, time)
         .unwrap();
 }
 
@@ -15473,6 +15490,43 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
     cached(&fixture, 4);
 }
 
+#[test]
+fn a_participant_that_never_heard_of_a_rate_keeps_every_message_it_allows() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    // Straight into the store, so nothing but the room's own worker can tell the member.
+    let (mut db, key) = fixture.founder.network_store_and_key(&network).unwrap();
+    let rate = radio_link::fleet::Rate {
+        minute: 40,
+        day: 1200,
+    };
+    let version = db.set_rate(&key, rate).unwrap().body.version;
+    let host = fixture.founder.host.clone();
+    let author = radio_rooms::Author::member("helper", "wren");
+    let time = now().unwrap();
+    for _ in 0..30 {
+        fixture
+            .founder
+            .store
+            .post("garden", &host, &author, "hello", time)
+            .unwrap();
+    }
+    let member = fixture.member_key.public().to_string();
+    room_invite(&mut fixture.founder, "garden", &member, true).unwrap();
+    fixture.wait_for(|| {
+        let room = fixture.member.store.room("garden");
+        room.is_ok_and(|room| room.is_some_and(|room| room.last_seq == 30))
+    });
+    let kept = fixture.member.store.since("garden", 0, 100).unwrap();
+    assert_eq!(kept.len(), 30, "none was left out");
+    let (held, _) = fixture.member.network_store_and_key(&network).unwrap();
+    assert_eq!(held.fleet().unwrap().unwrap().body.version, version);
+}
+
 /// Says `op` with `rest` at `server`, into a room it holds a copy of, and answers the write's id.
 fn queued(server: &mut Server, op: &str, rest: serde_json::Value) -> String {
     let mut request = serde_json::json!({"v":1,"op":op,"room":"garden","networks":true});
@@ -15591,7 +15645,16 @@ fn a_computer_with_no_personal_link_still_drops_what_its_caches_keep_no_longer()
         keys: vec![cedar_id.clone(), own.clone()],
     };
     store
-        .cache_participant_push(&network, &own, "cedar", &cedar_id, &push, |_| None, old)
+        .cache_participant_push(
+            &network,
+            &own,
+            "cedar",
+            &cedar_id,
+            &push,
+            |_| None,
+            RATE,
+            old,
+        )
         .unwrap();
     assert!(server.link.is_none(), "no personal link runs here");
     let (mut client, stream) = UnixStream::pair().unwrap();

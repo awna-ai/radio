@@ -11,8 +11,21 @@ pub const RATE_REACHED: &str = "too many writes into that network; try again lat
 
 const MINUTE: f64 = 60.0;
 const DAY: f64 = 86_400.0;
-/// The most posts one participant may make in a minute and in a day, and the most status edits.
-const RATE: [(f64, i64); 2] = [(MINUTE, 20), (DAY, 600)];
+
+/// The most posts one participant may make in a minute and in a day, and the most status edits. The
+/// caller says it: a network's founder sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rate {
+    pub minute: u32,
+    pub day: u32,
+}
+
+impl Rate {
+    /// Each span a write is counted in, and the most of them it may hold.
+    fn spans(self) -> [(f64, i64); 2] {
+        [(MINUTE, self.minute.into()), (DAY, self.day.into())]
+    }
+}
 
 /// The most text, in bytes, one participant's posts may hold in a day, and its status messages.
 const TEXT: i64 = 1024 * 1024;
@@ -60,11 +73,12 @@ fn start_of(at: f64, span: f64) -> f64 {
 /// count too, as clocks differ, and so does the rest of the clock's minute or day, as a receiver
 /// counts it; one further ahead is an old clock's mistake.
 fn require(
+    rate: Rate,
     at: f64,
     text: usize,
     sent: impl Fn(f64, f64) -> rusqlite::Result<(i64, i64)>,
 ) -> Result<(), String> {
-    for (span, most) in RATE {
+    for (span, most) in rate.spans() {
         let to = (at + cache::FUTURE_SKEW).max(start_of(at, span) + span);
         let (count, bytes) = sent((at - span).next_up(), to).map_err(|_| UNREADABLE)?;
         if count >= most || bytes + text as i64 > TEXT {
@@ -82,9 +96,10 @@ pub(super) fn require_rate(
     author: Option<&str>,
     counted: Counted,
     text: usize,
+    rate: Rate,
     at: f64,
 ) -> Result<(), String> {
-    require(at, text, |from, to| {
+    require(rate, at, text, |from, to| {
         conn.prepare_cached(SENT_HERE)?.query_row(
             params![author, from, to, counted == Counted::Post, network],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -93,8 +108,13 @@ pub(super) fn require_rate(
 }
 
 /// Refuses a status edit past its sender's rate at this home.
-pub(super) fn require_edit_rate(conn: &Connection, sender: &str, at: f64) -> Result<(), String> {
-    require(at, 0, |from, to| {
+pub(super) fn require_edit_rate(
+    conn: &Connection,
+    sender: &str,
+    rate: Rate,
+    at: f64,
+) -> Result<(), String> {
+    require(rate, at, 0, |from, to| {
         conn.prepare_cached(EDITS)?
             .query_row(params![sender, from, to], |row| {
                 Ok((row.get(0)?, row.get(1)?))
@@ -111,11 +131,12 @@ pub(super) fn within_rate(
     home_key: &str,
     author: &str,
     message: &Message,
+    rate: Rate,
 ) -> Result<bool, String> {
     let at = message
         .delivered_at
         .map_or(message.sent_at, |numbered| numbered.max(message.sent_at));
-    for (span, most) in RATE {
+    for (span, most) in rate.spans() {
         let start = start_of(at, span);
         let (count, bytes): (i64, i64) = conn
             .prepare_cached(SENT_BY_HOME)
@@ -142,15 +163,16 @@ pub(super) fn within_rate(
 
 impl RoomStore {
     /// Refuses one more write of `text` bytes by this computer into the rooms homed here on `network`
-    /// once it would pass the rate every participant has.
+    /// once it would pass `rate`, as every participant's would be.
     pub fn require_own_rate(
         &self,
         network: &str,
         counted: Counted,
         text: usize,
+        rate: Rate,
         now: f64,
     ) -> Result<(), String> {
-        require_rate(&self.conn, network, None, counted, text, finite(now)?)
+        require_rate(&self.conn, network, None, counted, text, rate, finite(now)?)
     }
 }
 

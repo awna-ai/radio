@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 46
+      "minor": 47
     },
     "majors": [
       1
@@ -82,7 +82,8 @@
       "about",
       "log_read",
       "room_invite",
-      "room_remove"
+      "room_remove",
+      "network_rate"
     ]
   },
   "exact": false

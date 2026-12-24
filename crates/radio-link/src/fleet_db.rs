@@ -54,6 +54,9 @@ const WRITE: &str = "fleet.db could not be written";
 const OPEN: &str = "fleet.db could not be opened";
 const RECOVERY_WRITE: &str = "the recovery key could not be written";
 const NOT_LIVE: &str = "not a live join code";
+/// The refusal for a rate no founder may set.
+pub const NOT_A_RATE: &str =
+    "not a rate; 1 to 100 a minute and 1 to 3000 a day, and no more a minute than a day";
 const SCHEMA_1: &str = "
 CREATE TABLE fleet (
     one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -2848,6 +2851,37 @@ impl FleetDb {
             };
             Ok(())
         })
+    }
+
+    /// Signs and stores how often one participant may write into the network's rooms. The same rate
+    /// answers the stored record unchanged.
+    pub fn set_rate(
+        &mut self,
+        key: &iroh::SecretKey,
+        rate: fleet::Rate,
+    ) -> Result<FleetRecord, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
+        let now = current
+            .body
+            .rate
+            .map_or(fleet::Rate::DEFAULT, |rate| rate.now);
+        if current.body.founder == key.public().to_string() && now == rate {
+            return Ok(current);
+        }
+        let record = next_founder_record(&tx, key, 1, |body| {
+            if !rate.may_be_set() {
+                return Err(NOT_A_RATE);
+            }
+            body.set_rate(rate);
+            Ok(())
+        })?;
+        write_fleet_record(&tx, &record)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(record)
     }
 
     /// Signs the current body with its version advanced, without storing it.

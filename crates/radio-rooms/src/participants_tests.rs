@@ -1,6 +1,6 @@
 use super::*;
 use crate::store::space::tests::UNSIZED;
-use crate::store::tests::Store;
+use crate::store::tests::{RATE, Store};
 
 const NOW: f64 = 4_000_000.0;
 const DAY: f64 = 86_400.0;
@@ -60,6 +60,7 @@ fn post_from(store: &mut RoomStore, sender: &str, id: char, at: f64) -> u64 {
             at,
             at,
             &home_key(),
+            RATE,
         )
         .unwrap()
 }
@@ -84,6 +85,7 @@ fn apply(store: &mut RoomStore, push: &ParticipantPush) -> Result<Positions, Str
         &home_key(),
         push,
         names,
+        RATE,
         NOW,
     )
 }
@@ -404,7 +406,16 @@ fn only_the_same_home_on_the_same_network_fills_a_cached_room() {
     other.keys[0] = key('c');
     other.batch.messages[0].author_host = key('c');
     assert_eq!(
-        cache.cache_participant_push(&network(), &key('b'), "oak", &key('c'), &other, names, NOW),
+        cache.cache_participant_push(
+            &network(),
+            &key('b'),
+            "oak",
+            &key('c'),
+            &other,
+            names,
+            RATE,
+            NOW
+        ),
         Err(ROOM_HELD.into())
     );
     assert_eq!(
@@ -415,12 +426,22 @@ fn only_the_same_home_on_the_same_network_fills_a_cached_room() {
             &home_key(),
             &push,
             names,
+            RATE,
             NOW
         ),
         Err(ROOM_HELD.into())
     );
     assert_eq!(
-        store.cache_participant_push(&network(), &key('b'), "oak", &key('c'), &other, names, NOW),
+        store.cache_participant_push(
+            &network(),
+            &key('b'),
+            "oak",
+            &key('c'),
+            &other,
+            names,
+            RATE,
+            NOW
+        ),
         Err(ROOM_HELD.into()),
         "a room homed here is never replaced"
     );
@@ -594,6 +615,7 @@ fn messages_come_only_to_a_participant() {
             &home_key(),
             &push,
             names,
+            RATE,
             NOW
         ),
         Err(MESSAGE_INVALID.into())
@@ -617,6 +639,7 @@ fn try_post(store: &mut RoomStore, sender: &str, id: char) -> Result<u64, String
         NOW,
         NOW,
         &home_key(),
+        RATE,
     )
 }
 fn try_line(store: &mut RoomStore, sender: &str, id: char) -> Result<Option<u64>, String> {
@@ -635,6 +658,7 @@ fn try_line(store: &mut RoomStore, sender: &str, id: char) -> Result<Option<u64>
         },
         NOW,
         &home_key(),
+        RATE,
     )
 }
 
@@ -697,6 +721,7 @@ fn a_removed_participants_messages_stay_and_reach_the_others() {
             &home_key(),
             &push,
             names,
+            RATE,
             NOW
         ),
         Ok(held(2, 4))
@@ -771,6 +796,7 @@ fn a_participant_let_back_in_keeps_only_the_last_thirty_days() {
                     &home_key(),
                     &push,
                     names,
+                    RATE,
                     later,
                 )
                 .unwrap();

@@ -123,6 +123,9 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
         ["network", "relay", "list", rest @ ..] => ("network_relay_list", 1, rest, &[]),
+        ["network", "rate", rest @ ..] if matches!(rest.len(), 1 | 3) => {
+            ("network_rate", rest.len(), rest, &[])
+        }
         ["network", "relay", "known", rest @ ..] => {
             let urls = match rest {
                 [] => rest,
@@ -398,6 +401,11 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_relay_remove" => Request::NetworkRelayRemove {
             network: positionals[0].into(),
             url: positionals[1].into(),
+        },
+        "network_rate" => Request::NetworkRate {
+            network: positionals[0].into(),
+            minute: positionals.get(1).map(|value| digits(value)).transpose()?,
+            day: positionals.get(2).map(|value| digits(value)).transpose()?,
         },
         "network_relay_known" => Request::NetworkRelayKnown {
             url: positionals.first().map(|url| (*url).into()),

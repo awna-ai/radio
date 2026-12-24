@@ -137,6 +137,8 @@ pub enum Event {
     Network {
         from: EndpointId,
         record: crate::fleet::FleetRecord,
+        /// Told whether this computer now holds a record at least as new.
+        held: tokio::sync::oneshot::Sender<bool>,
     },
     WorkTogether {
         from: EndpointId,
@@ -1155,7 +1157,13 @@ async fn serve_stream(
                     drop(permit);
                     return gate.refuse(&connection);
                 }
-                permit.send(Event::Network { from, record });
+                let (held, stored) = tokio::sync::oneshot::channel();
+                permit.send(Event::Network { from, record, held });
+                // A room's home sends its record before what that record allows, so the answer
+                // waits until the record counts here.
+                if !stored.await.unwrap_or(false) {
+                    return Err(UNANSWERED);
+                }
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }

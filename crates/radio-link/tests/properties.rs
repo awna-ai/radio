@@ -3,7 +3,7 @@ use radio_link::{
     computer_record::{
         self, APPS_MAX, COMPUTER_RECORD_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX,
     },
-    fleet::{self, FleetBody, FleetRecord, Signer},
+    fleet::{self, FleetBody, FleetRecord, Rate, SignedRate, Signer},
     frame::{self, CONTROL_CAP, RECORD_CAP},
     membership::{self, JoinAnswer, RecordBody, SignedRecord},
     wire::{Answer, Hello, JoinRequest, Protocol, Request},
@@ -266,6 +266,14 @@ fn fleet_record(
             admitters: vec![],
             moderators: vec![],
             links: vec![],
+            rate: g.chance(50).then(|| {
+                let (now, more) = (rate(g), rate(g));
+                let highest = Rate {
+                    minute: now.minute.max(more.minute).max(21),
+                    day: now.day.max(more.day).max(600),
+                };
+                SignedRate { now, highest }
+            }),
         },
         signer,
         match signer {
@@ -273,6 +281,13 @@ fn fleet_record(
             Signer::Recovery => recovery,
         },
     )
+}
+fn rate(g: &mut Gen) -> Rate {
+    let minute = 1 + g.below(200) as u32;
+    Rate {
+        minute,
+        day: minute + g.below(5000) as u32,
+    }
 }
 fn hello(g: &mut Gen) -> Hello {
     Hello {
@@ -1252,6 +1267,7 @@ fn fleet_accept_keeps_its_promises() {
                 admitters: vec![],
                 moderators: vec![],
                 links: vec![],
+                rate: None,
             };
             let right = match signer {
                 Signer::Founder => founder,
@@ -1321,6 +1337,7 @@ fn fleet_accept_keeps_its_promises() {
                     assert_eq!(new.body.admitters, current.body.admitters);
                     assert_eq!(new.body.moderators, current.body.moderators);
                     assert_eq!(new.body.links, current.body.links);
+                    assert_eq!(new.body.rate, current.body.rate);
                 }
             }
             assert!(fleet::accept(Some(&new), &current).is_err());

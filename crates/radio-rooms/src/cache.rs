@@ -196,7 +196,8 @@ impl RoomStore {
             let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
             // One past the rate is left out and the room goes on, so its home can't stop it.
             if let Some(author) = author_key
-                && !rates::within_rate(&tx, &push.room, home_key, author, message)?
+                && let Some(people) = &people
+                && !rates::within_rate(&tx, &push.room, home_key, author, message, people.rate)?
             {
                 continue;
             }

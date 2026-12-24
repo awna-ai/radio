@@ -1,4 +1,6 @@
+use super::rate_ops::stored_rate;
 use radio_link::{
+    fleet::FleetBody,
     fleet_db::FleetDb,
     room::{Incoming, IncomingStatus, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
@@ -180,6 +182,8 @@ pub(super) struct NetworkHome {
     opener: String,
     /// Wakes the worker that pushes this network's rooms to their participants.
     wake: SyncSender<()>,
+    /// The network's own store, for the rate its founder set.
+    members: Arc<Mutex<FleetDb>>,
 }
 
 impl NetworkHome {
@@ -189,6 +193,7 @@ impl NetworkHome {
         network: String,
         opener: String,
         wake: SyncSender<()>,
+        members: Arc<Mutex<FleetDb>>,
     ) -> Self {
         Self {
             store: Mutex::new(store),
@@ -196,6 +201,7 @@ impl NetworkHome {
             network,
             opener,
             wake,
+            members,
         }
     }
 
@@ -215,6 +221,7 @@ impl RoomHome for NetworkHome {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let post = incoming.post;
         self.admit(incoming.network, &post.author_kind)?;
+        let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let seq = self
@@ -234,6 +241,7 @@ impl RoomHome for NetworkHome {
                 post.sent as f64 / 1000.0,
                 now,
                 &self.opener,
+                rate,
             )
             .map_err(|error| refusal(&error))?;
         let _ = self.wake.try_send(());
@@ -243,6 +251,7 @@ impl RoomHome for NetworkHome {
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
         let edit = incoming.edit;
         self.admit(incoming.network, &edit.author_kind)?;
+        let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&edit.author_kind, &edit.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let seq = self
@@ -261,6 +270,7 @@ impl RoomHome for NetworkHome {
                 change(edit),
                 now,
                 &self.opener,
+                rate,
             )
             .map_err(|error| refusal(&error))?;
         let _ = self.wake.try_send(());

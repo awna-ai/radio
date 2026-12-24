@@ -33,6 +33,8 @@ pub(super) struct Incoming<'a> {
     /// This computer's own key: messages come only to a participant.
     pub(super) own: &'a str,
     pub(super) name_of: &'a dyn Fn(&str) -> Option<String>,
+    /// The most each author may have written.
+    pub(super) rate: Rate,
 }
 
 impl Incoming<'_> {
@@ -248,7 +250,7 @@ impl RoomStore {
 
     /// Applies a home's push to this participant's cache, or answers the positions already held.
     /// `own` is this computer's key in the network, and `name_of` gives the name a member goes by on this
-    /// computer; a key without one stands for itself.
+    /// computer; a key without one stands for itself. What is past `rate` is left out.
     #[allow(clippy::too_many_arguments)]
     pub fn cache_participant_push(
         &mut self,
@@ -258,6 +260,7 @@ impl RoomStore {
         home_key: &str,
         push: &ParticipantPush,
         name_of: impl Fn(&str) -> Option<String>,
+        rate: Rate,
         now: f64,
     ) -> Result<Positions, String> {
         let people = Incoming {
@@ -265,6 +268,7 @@ impl RoomStore {
             keys: &push.keys,
             own,
             name_of: &name_of,
+            rate,
         };
         self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
     }

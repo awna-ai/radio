@@ -1596,6 +1596,14 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         let mut forged = changed.clone();
         forged.body.version += 1;
         assert!(bounded(peer.send_network(&forged)).await.is_err());
+        // Signed by the founder, but only the recovery key starts a new epoch.
+        let mut epoch = changed.body.clone();
+        epoch.epoch += 1;
+        let epoch = fleet::sign(epoch, fleet::Signer::Founder, &founder);
+        assert!(
+            bounded(peer.send_network(&epoch)).await.is_err(),
+            "a newer record that was not stored is not answered as held"
+        );
         // Allow queued equal/foreign records to reach the driver before checking no hook ran.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(

@@ -1,11 +1,13 @@
 use radio_link::{
     EndpointId,
+    fleet::FleetRecord,
     fleet_db::{FleetDb, State},
     node::RoomPusher,
     room::Cached,
     wire::{
-        BAD_POST, BAD_REPLY, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD, Request,
-        RoomPost, RoomPush, RoomStatusEdit, valid_network_push, valid_room_push,
+        BAD_POST, BAD_REPLY, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD,
+        ROOM_STORE, Request, RoomPost, RoomPush, RoomStatusEdit, valid_network_push,
+        valid_room_push,
     },
 };
 use radio_rooms::{Batch, Positions, RoomStore};
@@ -30,6 +32,9 @@ const FRAME_MAX: usize = 48 * 1024;
 /// How long one participant's turn may last before the next has theirs.
 const TURN: Duration = Duration::from_secs(10);
 const FRAME_FAILED: &str = "the room push could not be framed";
+/// How many turns in a row a connected participant may fail to take the network's record before it is
+/// sent the rooms without it.
+const TELLS: u32 = 3;
 const START_FAILED: &str = "the room push worker could not start";
 
 /// Who a worker sends this computer's rooms to.
@@ -37,13 +42,18 @@ pub(super) enum Audience {
     /// Every accepted computer of the personal network.
     Personal(Arc<Mutex<FleetDb>>),
     /// The participants of each room on this one network, and nobody else.
-    Participants(String),
+    Participants {
+        network: String,
+        /// The network's own store, for its record.
+        members: Arc<Mutex<FleetDb>>,
+    },
 }
 
 /// What a worker asks of its link.
 trait Line: Send {
     fn running(&self) -> bool;
     fn connected(&self, key: &EndpointId) -> bool;
+    fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str>;
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str>;
     fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str>;
     fn status(&self, key: EndpointId, edit: &RoomStatusEdit) -> Result<Option<u64>, &'static str>;
@@ -55,6 +65,9 @@ impl Line for RoomPusher {
     }
     fn connected(&self, key: &EndpointId) -> bool {
         self.connected(key)
+    }
+    fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str> {
+        self.record(key, record)
     }
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
         self.push(key, push)
@@ -84,7 +97,7 @@ impl Worker {
         receiver: Receiver<()>,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
-        let turn = matches!(audience, Audience::Participants(_)).then_some(TURN);
+        let turn = matches!(audience, Audience::Participants { .. }).then_some(TURN);
         // A network's link stays up when the room store will not open, so its worker waits for it.
         let store = match (RoomStore::open(path), turn) {
             (Err(error), None) => return Err(error),
@@ -110,6 +123,7 @@ impl Worker {
                 outbox: super::room_outbox::Outbox::default(),
                 refused: HashMap::new(),
                 went_back: HashMap::new(),
+                told: HashMap::new(),
                 pruned: Instant::now(),
                 turn,
             };
@@ -158,6 +172,17 @@ fn opened(
     store
 }
 
+/// A record's epoch and version.
+type Version = (u64, u64);
+
+#[derive(Default)]
+struct Told {
+    /// The newest record the participant has said it holds.
+    held: Option<Version>,
+    /// The record it did not take although it was connected, how many turns in a row, and when last.
+    refused: Option<(Version, u32, Instant)>,
+}
+
 struct Pusher {
     store: RoomStore,
     audience: Audience,
@@ -172,6 +197,8 @@ struct Pusher {
     refused: HashMap<(EndpointId, String), Failure>,
     /// When a participant last held less of a room than it had said, as one that lost its cache does.
     went_back: HashMap<(EndpointId, String), Instant>,
+    /// The network record each participant was last sent.
+    told: HashMap<EndpointId, Told>,
     pruned: Instant,
     /// How long one participant's turn may last; the person's own computers have no such limit.
     turn: Option<Duration>,
@@ -197,7 +224,7 @@ impl Pusher {
     /// Sends what is owed, answering whether another cycle must follow at once.
     fn cycle(&mut self) -> bool {
         let fleet = match &self.audience {
-            Audience::Participants(network) => {
+            Audience::Participants { network, .. } => {
                 let network = network.clone();
                 let more = self.participant_cycle(&network);
                 return self.running() && (self.outbox_step(&network) || more);
@@ -353,8 +380,11 @@ impl Pusher {
             // A frame its members would reset is refused here, so it backs off that room alone.
             let valid = match self.audience {
                 Audience::Personal(_) => valid_room_push(&push),
-                Audience::Participants(_) => valid_network_push(&push),
+                Audience::Participants { .. } => valid_network_push(&push),
             };
+            if valid {
+                self.tell_record(key)?;
+            }
             let answer = if valid {
                 self.link.push(key, &push)
             } else {
@@ -376,6 +406,49 @@ impl Pusher {
         Ok(())
     }
 
+    /// Sends a participant the network's record before what it allows, when a founder has set a rate:
+    /// a participant that has not heard of a higher one would leave out what this home let through. The
+    /// record is read after the push it goes ahead of was made, so it is never the older of the two.
+    fn tell_record(&mut self, key: EndpointId) -> Result<(), &'static str> {
+        let Audience::Participants { members, .. } = &self.audience else {
+            return Ok(());
+        };
+        let record = members.lock().map_err(|_| ROOM_STORE)?.fleet()?;
+        let Some(record) = record.filter(|record| record.body.rate.is_some()) else {
+            return Ok(());
+        };
+        let version = (record.body.epoch, record.body.version);
+        let told = self.told.entry(key).or_default();
+        let before = match told.refused {
+            Some((refused, turns, last)) => {
+                // It is asked again now and then, since it may be a newer Radio by now.
+                if refused == version && turns >= TELLS && last.elapsed() < MAX_BACKOFF {
+                    return Ok(());
+                }
+                // One that could not take an older record has one try with this one.
+                turns.min(TELLS - 1)
+            }
+            None => 0,
+        };
+        if told.held == Some(version) {
+            return Ok(());
+        }
+        let Err(reason) = self.link.record(key, &record) else {
+            *told = Told {
+                held: Some(version),
+                refused: None,
+            };
+            return Ok(());
+        };
+        if !self.link.connected(&key) {
+            return Err(reason);
+        }
+        // A Radio older than the rate can't read the record. It is sent the rooms all the same.
+        let turns = before + 1;
+        told.refused = Some((version, turns, Instant::now()));
+        if turns < TELLS { Err(reason) } else { Ok(()) }
+    }
+
     /// The next push owed to `member`, from the first room after `after_room`.
     fn next_push(
         &self,
@@ -384,12 +457,12 @@ impl Pusher {
         after_room: &str,
     ) -> Result<Option<RoomPush>, String> {
         let now = super::now()?;
-        match self.audience {
+        match &self.audience {
             Audience::Personal(_) => self
                 .store
                 .push_batch(member, network, &self.host, now, 32, after_room)?
                 .map(|batch| frame(batch, None, millis(now))),
-            Audience::Participants(_) => self
+            Audience::Participants { .. } => self
                 .store
                 .participant_batch(member, network, &self.host, now, 32, after_room)?
                 .map(|push| {
@@ -432,6 +505,10 @@ impl Pusher {
                 return Err(BAD_REPLY.into());
             }
             self.went_back.insert(room, now);
+            // What it lost may hold the network's record too.
+            if let Some(told) = self.told.get_mut(&key) {
+                told.held = None;
+            }
         }
         Ok(())
     }
@@ -583,6 +660,11 @@ mod tests {
         assert_eq!(push.messages[0].delivered_at, Some(2_000));
     }
 
+    const RATE: radio_rooms::Rate = radio_rooms::Rate {
+        minute: 20,
+        day: 600,
+    };
+
     type Answers = dyn FnMut(EndpointId, &RoomPush) -> Result<Cached, &'static str> + Send;
     /// A link that records every push and answers as told.
     #[derive(Clone)]
@@ -592,6 +674,10 @@ mod tests {
         /// The writes sent to a room's home, by what they say.
         written: Arc<Mutex<Vec<(EndpointId, String)>>>,
         answers: Arc<Mutex<Box<Answers>>>,
+        /// The records sent, by version, and how many pushes had gone out before each.
+        told: Arc<Mutex<Vec<(EndpointId, u64, usize)>>>,
+        /// The participants that can't read a record.
+        deaf: Arc<Mutex<Vec<EndpointId>>>,
     }
 
     impl Line for FakeLine {
@@ -600,6 +686,21 @@ mod tests {
         }
         fn connected(&self, key: &EndpointId) -> bool {
             self.connected.lock().unwrap().contains(key)
+        }
+        fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str> {
+            let sent = self
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|to| **to == key)
+                .count();
+            let mut told = self.told.lock().unwrap();
+            told.push((key, record.body.version, sent));
+            if self.deaf.lock().unwrap().contains(&key) {
+                return Err(BAD_REPLY);
+            }
+            Ok(())
         }
         fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
             self.sent.lock().unwrap().push(key);
@@ -656,7 +757,12 @@ mod tests {
         store
             .post("garden", "maple", &Author::human("wren"), "hello", now)
             .unwrap();
+        let members = Arc::new(Mutex::new(
+            FleetDb::open(&folder.join("members.db")).unwrap(),
+        ));
         let line = FakeLine {
+            told: Arc::default(),
+            deaf: Arc::default(),
             connected: Arc::default(),
             sent: Arc::default(),
             written: Arc::default(),
@@ -664,7 +770,7 @@ mod tests {
         };
         let pusher = Pusher {
             store,
-            audience: Audience::Participants(network),
+            audience: Audience::Participants { network, members },
             host: "maple".into(),
             own,
             link: Box::new(line.clone()),
@@ -674,6 +780,7 @@ mod tests {
             outbox: super::super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
             went_back: HashMap::new(),
+            told: HashMap::new(),
             pruned: Instant::now(),
             turn: Some(TURN),
         };
@@ -718,11 +825,139 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    fn members_of(worker: &Pusher) -> std::sync::MutexGuard<'_, FleetDb> {
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        members.lock().unwrap()
+    }
+
+    /// Gives the worker's network its first record, and answers its founder's key.
+    fn found(worker: &Pusher, folder: &Path) -> radio_link::SecretKey {
+        let key = radio_link::SecretKey::generate();
+        members_of(worker)
+            .found_network(&key, &"ab".repeat(32), "orchard", &folder.join("key"))
+            .unwrap();
+        key
+    }
+
+    /// Signs a record with `minute` writes a minute, and answers its version.
+    fn sign_rate(worker: &Pusher, key: &radio_link::SecretKey, minute: u32) -> u64 {
+        let rate = radio_link::fleet::Rate { minute, day: 600 };
+        let record = members_of(worker).set_rate(key, rate).unwrap();
+        record.body.version
+    }
+
+    /// Posts once more in the worker's room, so that every participant is owed a push.
+    fn say_more(worker: &mut Pusher) {
+        let now = crate::server::now().unwrap();
+        worker
+            .store
+            .post("garden", "maple", &Author::human("wren"), "more", now)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_participant_is_sent_a_record_with_a_rate_before_its_next_rooms() {
+        let (folder, mut worker, line, both) = network_worker("rate", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        worker.cycle();
+        assert_eq!(line.sent.lock().unwrap().len(), 2);
+        assert!(
+            line.told.lock().unwrap().is_empty(),
+            "no rate was set, so there is nothing to say first"
+        );
+        let mut expected = Vec::new();
+        for (sent, minute) in [(1, 40), (3, 30)] {
+            let version = sign_rate(&worker, &founder, minute);
+            for _ in 0..2 {
+                say_more(&mut worker);
+                worker.cycle();
+            }
+            expected.extend(both.map(|key| (key, version, sent)));
+            assert_eq!(
+                *line.told.lock().unwrap(),
+                expected,
+                "each participant once for each record, before the rooms that follow it"
+            );
+        }
+        assert_eq!(line.sent.lock().unwrap().len(), 10);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_participant_that_cannot_read_the_record_still_gets_its_rooms() {
+        let (folder, mut worker, line, [old, new]) =
+            network_worker("older", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([old, new]);
+        line.deaf.lock().unwrap().push(old);
+        let founder = found(&worker, &folder);
+        sign_rate(&worker, &founder, 40);
+        let sent = || {
+            let sent = line.sent.lock().unwrap();
+            [old, new].map(|key| sent.iter().filter(|to| **to == key).count())
+        };
+        for turn in 1..=3 {
+            // A new record each time starts nothing over.
+            sign_rate(&worker, &founder, 40 + turn);
+            worker.cycle();
+            assert_eq!(sent(), [usize::from(turn == 3), 1], "turn {turn}");
+            // Its wait is over.
+            if let Some(failure) = worker.failures.get_mut(&old) {
+                failure.next = Instant::now();
+            }
+        }
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(sent(), [2, 2], "it waits no more for that record");
+        assert_eq!(
+            line.told.lock().unwrap().len(),
+            5,
+            "nor is it sent it each time"
+        );
+        sign_rate(&worker, &founder, 41);
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(
+            sent(),
+            [3, 3],
+            "nor does each new record hold its rooms back"
+        );
+        // Five minutes on it runs a newer Radio.
+        line.deaf.lock().unwrap().clear();
+        let refused = &mut worker.told.get_mut(&old).unwrap().refused;
+        refused.as_mut().unwrap().2 = Instant::now().checked_sub(MAX_BACKOFF).unwrap();
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(line.told.lock().unwrap().len(), 8);
+        assert!(worker.told[&old].held.is_some());
+        assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_participant_that_is_off_is_not_counted_as_unable_to_read_the_record() {
+        let (folder, mut worker, line, both) = network_worker("away", |_, push| Ok(all(push)));
+        line.deaf.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        sign_rate(&worker, &founder, 40);
+        for _ in 0..10 {
+            for failure in worker.failures.values_mut() {
+                failure.next = Instant::now();
+            }
+            worker.cycle();
+        }
+        assert!(line.told.lock().unwrap().len() >= 6);
+        assert!(line.sent.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn a_networks_worker_sends_what_waits_for_the_homes_of_its_rooms() {
         let (folder, mut worker, line, [home, _]) =
             network_worker("outbox", |_, push| Ok(all(push)));
-        let Audience::Participants(network) = &worker.audience else {
+        let Audience::Participants { network, .. } = &worker.audience else {
             unreachable!()
         };
         let (network, own) = (network.clone(), worker.own.to_string());
@@ -750,6 +985,7 @@ mod tests {
                     &home.to_string(),
                     &push,
                     |_| None,
+                    RATE,
                     now,
                 )
                 .unwrap();
@@ -802,6 +1038,7 @@ mod tests {
                 &home.to_string(),
                 &push,
                 |_| None,
+                RATE,
                 old,
             )
             .unwrap();
@@ -931,7 +1168,7 @@ mod tests {
             }
             Ok(*held)
         });
-        let Audience::Participants(network) = &worker.audience else {
+        let Audience::Participants { network, .. } = &worker.audience else {
             unreachable!()
         };
         let (network, own) = (network.clone(), worker.own.to_string());
@@ -951,6 +1188,8 @@ mod tests {
             store.post(room, "maple", &wren, "hello", now).unwrap();
         }
         line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        let version = sign_rate(&worker, &founder, 40);
         worker.cycle();
         let whole = cache.lock().unwrap().clone();
         assert_eq!(whole.len(), rooms.len() * both.len());
@@ -961,7 +1200,11 @@ mod tests {
                 .post(room, "maple", &wren, "again", now)
                 .unwrap();
         }
+        line.told.lock().unwrap().clear();
         worker.cycle();
+        // Its record may be gone with its cache, so it is sent that again before each room it lost.
+        let told = [1, 3, 5, 7].map(|sent| (both[0], version, rooms.len() + sent));
+        assert_eq!(*line.told.lock().unwrap(), told);
         let held = cache.lock().unwrap();
         for room in rooms {
             for key in both {
@@ -974,6 +1217,26 @@ mod tests {
         }
         assert!(worker.failures.is_empty());
         drop(held);
+        // One that can't read the record, as was found before, gets them all back as fast.
+        line.deaf.lock().unwrap().push(both[0]);
+        let told = worker.told.get_mut(&both[0]).unwrap();
+        *told = Told {
+            held: None,
+            refused: Some((told.held.unwrap(), TELLS, Instant::now())),
+        };
+        worker.went_back.clear();
+        cache.lock().unwrap().retain(|(key, _), _| *key != both[0]);
+        for room in rooms {
+            let store = &mut worker.store;
+            store.post(room, "maple", &wren, "once more", now).unwrap();
+        }
+        worker.cycle();
+        let held = cache.lock().unwrap();
+        for room in rooms {
+            let held = held.get(&(both[0], room.to_owned()));
+            assert_eq!(held.map(|held| held.through), Some(3), "{room}");
+        }
+        drop(held);
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -981,7 +1244,7 @@ mod tests {
     fn a_slow_participant_keeps_only_its_turn() {
         let (folder, mut worker, line, [first, other]) =
             network_worker("slow", |_, push| Ok(all(push)));
-        let Audience::Participants(network) = &worker.audience else {
+        let Audience::Participants { network, .. } = &worker.audience else {
             unreachable!()
         };
         let (network, own) = (network.clone(), worker.own.to_string());

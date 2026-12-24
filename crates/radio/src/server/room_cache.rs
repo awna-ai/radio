@@ -1,4 +1,6 @@
+use super::rate_ops::stored_rate;
 use radio_link::{
+    fleet::FleetBody,
     fleet_db::FleetDb,
     room::{Cached, IncomingPush, RoomCache},
     wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE, RoomPush},
@@ -64,7 +66,7 @@ pub(super) struct NetworkCache {
     store: Mutex<super::room_home::LinkStore>,
     /// The index of this computer's networks.
     index: Arc<Mutex<FleetDb>>,
-    /// The network's own store, for the names its members go by.
+    /// The network's own store, for its rate and the names its members go by.
     members: Arc<Mutex<FleetDb>>,
     network: String,
     /// This computer's key in the network, and its name.
@@ -122,6 +124,7 @@ impl RoomCache for NetworkCache {
             keys: people.keys.clone(),
         };
         let names = self.names(incoming.push)?;
+        let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
@@ -133,6 +136,7 @@ impl RoomCache for NetworkCache {
                 &incoming.from.to_string(),
                 &push,
                 |key| names.get(key).cloned(),
+                rate,
                 super::now().map_err(|_| ROOM_STORE)?,
             )
             .map(|held| Cached {

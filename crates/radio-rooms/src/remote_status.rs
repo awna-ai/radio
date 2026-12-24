@@ -79,7 +79,7 @@ impl RoomStore {
     /// [`Self::status_from_member`] for a room with participants: the sender must be one of them,
     /// or, while none is stored, the room's opener. Anything else answers `no such room`. A line
     /// belongs to the computer that set it as well as to the member, so another computer's member
-    /// of the same kind and name changes nothing of it.
+    /// of the same kind and name changes nothing of it. An edit past `rate` answers [`RATE_REACHED`].
     #[allow(clippy::too_many_arguments)]
     pub fn status_from_participant(
         &mut self,
@@ -93,6 +93,7 @@ impl RoomStore {
         edit: StatusEdit,
         now: f64,
         opener: &str,
+        rate: Rate,
     ) -> Result<Option<u64>, String> {
         self.status_from_remote(
             room,
@@ -104,7 +105,7 @@ impl RoomStore {
             by,
             edit,
             now,
-            Some(opener),
+            Some((opener, rate)),
         )
     }
 
@@ -120,7 +121,7 @@ impl RoomStore {
         by: &Author,
         edit: StatusEdit,
         now: f64,
-        opener: Option<&str>,
+        people: Option<(&str, Rate)>,
     ) -> Result<Option<u64>, String> {
         // The text its message will hold, before cleaning, which never makes it longer.
         let text = match &edit {
@@ -129,21 +130,23 @@ impl RoomStore {
         };
         let applied = |conn: &Connection| {
             require_member_room(conn, room, network, home)?;
-            if let Some(opener) = opener {
+            if let Some((opener, _)) = people {
                 require_participant(conn, room, network, home, sender, opener)?;
             }
             let previous = applied_edit(conn, room, sender, id)?;
-            if previous.is_none() && opener.is_some() {
+            if previous.is_none()
+                && let Some((_, rate)) = people
+            {
                 let at = finite(now)?;
-                rates::require_edit_rate(conn, sender, at)?;
+                rates::require_edit_rate(conn, sender, rate, at)?;
                 // The edits remembered are dropped by age; the messages they left are kept.
-                rates::require_rate(conn, network, Some(sender), Counted::Status, text, at)?;
+                rates::require_rate(conn, network, Some(sender), Counted::Status, text, rate, at)?;
                 space::require_space(conn, network)?;
             }
             Ok::<_, String>(previous)
         };
         // A plain read first, so a sender who may not write now never waits for the write lock.
-        if opener.is_some()
+        if people.is_some()
             && let Some(answer) = applied(&self.conn)?
         {
             return Ok(answer);
@@ -155,7 +158,7 @@ impl RoomStore {
         if let Some(answer) = applied(&tx)? {
             return Ok(answer);
         }
-        let from = opener.map(|_| sender);
+        let from = people.map(|_| sender);
         let seq = match edit {
             StatusEdit::Set {
                 key,
