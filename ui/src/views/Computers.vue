@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { TStatus } from 'tabler-vue'
 import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
@@ -18,6 +18,8 @@ const pairing = ref(false)
 const pairingBusy = ref(false)
 const pairingKey = ref(0)
 function add(): void { pairing.value = true; pairingBusy.value = true; pairingKey.value++ }
+// Radio forgets its codes with the network, and the header counts these computers too.
+watch(alone, () => { if (alone.value) { pairing.value = false; pairingBusy.value = false } emit('changed') })
 const statuses = {
   pending: { color: 'yellow', text: 'Asking to join', actions: ['Accept', 'Refuse'] },
   blocked: { color: 'red', text: 'Blocked', actions: ['Accept'] },

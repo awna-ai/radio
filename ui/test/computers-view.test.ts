@@ -46,6 +46,12 @@ it('says so when another computer removes this one, and recovers', async () => {
   expect(w.text()).toContain('No other computers yet. Add one with a code.')
   expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
 })
+it('puts away an open code when this computer is removed', async () => {
+  let answer: Record<string, unknown> = { ok: true, computers: [] }
+  const { w } = await pairing({ computer_list: () => answer, code_revoke: { ok: true, removed: true } })
+  expect(w.text()).toContain('Works once.'); answer = { ok: false, error: 'not in a fleet' }; await tick()
+  expect(w.text()).not.toContain('Works once.'); expect(w.text()).toContain(alone); expect(w.emitted('changed')).toHaveLength(1)
+})
 it('keeps the list and shows an alert on any other refusal', async () => {
   let answer: Record<string, unknown> = { ok: true, computers: [computer('accepted')] }
   const w = screen(fixtureTransport({ computer_list: () => answer })); await flushPromises()

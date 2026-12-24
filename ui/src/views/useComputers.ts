@@ -64,6 +64,7 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
       })
       if (!stopped) {
         alone.value = answer === null
+        if (alone.value) actionError.value = null
         computers.value = answer ?? []
         error.value = null
         if (!computers.value.some(computer => computer.id === confirming.value && computer.state === 'accepted')) confirming.value = null

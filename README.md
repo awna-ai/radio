@@ -771,7 +771,7 @@ app.mount('#app')
 ```
 
 `myBackend` stands for however your page calls your app's own code. A page can't open Radio's socket,
-so your code does it: `call(op, request)` sends the request with `"v": 1` and the `op` added
+so your code does it: `call(op, request)` sends the request (`{}` when there is none) with `"v": 1` and the `op` added
 ([Talk to it](#3-talk-to-it)), and gives back Radio's answer as an object, even when it says
 `"ok": false`. It throws only when Radio can't be reached; the screen then says that Radio isn't running.
 

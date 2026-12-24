@@ -40,6 +40,17 @@ describe('Radio’s screen', () => {
     await flushPromises()
     expect(detail(wrapper)).toBe('Version 0.0.0')
   })
+  it('drops the other computers from the header once this one is removed', async () => {
+    let answer: Record<string, unknown> = { ok: true, computers: [{ id: 'a', name: 'birch', state: 'accepted' }] }
+    const wrapper = screen(fixtureTransport({ computer_list: () => answer, computer_block: { ok: false, error: 'not in a fleet' } }))
+    await flushPromises()
+    await tabs(wrapper)[2]!.trigger('click'); await flushPromises()
+    expect(detail(wrapper)).toBe('Version 0.0.0 · this computer and 1 other computer')
+    answer = { ok: false, error: 'not in a fleet' }
+    await wrapper.findAll('tbody button').find((item) => item.text() === 'Block')!.trigger('click'); await flushPromises()
+    expect(detail(wrapper)).toBe('Version 0.0.0')
+    expect(wrapper.find('.alert').exists()).toBe(false)
+  })
   it('shows checking until both reads settle', async () => {
     let finish!: (answer: unknown) => void
     const fake = fixtureTransport()

@@ -2,7 +2,8 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { screenOps, screenSection } from './screen-ops'
+import { fixtureTransport, refused } from './fake-transport'
+import { screenFields, screenOps, screenSection } from './screen-ops'
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
 
@@ -16,6 +17,23 @@ describe('the README’s section for an app that mounts the screen', () => {
     const called = known.filter((op) => sources.includes(`'${op}'`))
     expect(called).toContain('computer_trust')
     expect([...screenOps].sort()).toEqual(called.sort())
+  })
+
+  it('lets an app forward these fields and no other: a wider list is a decision, not a slip', () => {
+    expect(Object.entries(screenFields).map(([op, fields]) => [op, ...fields].join(' ')).sort()).toEqual([
+      'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
+      'computer_remove computer', 'computer_trust computer', 'create_room room title', 'deliberation_result room',
+      'deliberation_state room', 'deliveries app after limit', 'list_rooms limit after', 'log_read after limit',
+      'post room author body', 'read room since limit', 'status room',
+    ])
+  })
+
+  it('is what every test holds the screen to', async () => {
+    const fake = fixtureTransport()
+    await fake.call('read', { room: 'garden', networks: true })
+    await fake.call('hello')
+    expect(refused.splice(0)).toEqual(['read with networks', 'hello'])
+    expect(read('vitest.config.ts')).toContain("setupFiles: ['test/allowlist.ts']")
   })
 
   it('pins the git packages where this package’s own tests do', () => {

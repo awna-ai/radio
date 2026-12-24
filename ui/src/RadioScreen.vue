@@ -5,7 +5,7 @@ import Rooms from './views/Rooms.vue'
 import Panels from './views/Panels.vue'
 import Computers from './views/Computers.vue'
 import Status from './views/Status.vue'
-import { radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
+import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
 import type { HeaderState, RadioTab } from './tabs'
 
@@ -36,6 +36,7 @@ async function readHeader(): Promise<void> {
       ? 'not-running' : 'unknown'
   }
   if (computersResult.status === 'fulfilled') computers.value = computersResult.value
+  else if ((computersResult.reason as RadioError).message === noNetwork) computers.value = null
 }
 onMounted(readHeader)
 </script>
