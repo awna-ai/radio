@@ -108,6 +108,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await until(() => {
       expect(wrapper.get('tbody tr').text()).toContain('test-host')
       expect(wrapper.get('td[colspan="4"]').text()).toContain('in no network of yours')
+      expect(wrapper.get('td[colspan="4"] code').text()).toBe('radio network init <name>')
     })
     expect(wrapper.find('.alert').exists()).toBe(false)
   })

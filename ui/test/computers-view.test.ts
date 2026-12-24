@@ -2,15 +2,15 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Computers from '../src/views/Computers.vue'
 import { radioTransport } from '../src/transport'
-import { radioWordsKey } from '../src/words'
+import { radioWordsKey, type RadioWords } from '../src/words'
 import { formatWhen } from '../src/when'
 import { fixture, fixtureTransport } from './fake-transport'
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const mounted: ReturnType<typeof mount>[] = []
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(new Date(2000000)) })
 afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
-function screen(fake = fixtureTransport(), props = {}) {
-  const w = mount(Computers, { props: { apps: [], ...props }, global: { provide: { [radioTransport.key as symbol]: fake, [radioWordsKey as symbol]: words } } }); mounted.push(w); return w
+function screen(fake = fixtureTransport(), props = {}, hostWords: RadioWords = words) {
+  const w = mount(Computers, { props: { apps: [], ...props }, global: { provide: { [radioTransport.key as symbol]: fake, [radioWordsKey as symbol]: hostWords } } }); mounted.push(w); return w
 }
 function button(w: ReturnType<typeof screen>, text: string) { return w.findAll('button').find(b => b.text() === text)! }
 function computer(state = 'pending', extra = {}) { return { id: 'a'.repeat(64), name: 'birch', state, trusted: false, ...extra } }
@@ -31,11 +31,24 @@ it('loads computers then shows this computer and the empty row', async () => {
   expect(w.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.')
 })
 const alone = 'This computer is in no network of yours, so no other computer can be added here.'
+const recovery = 'Radio then writes a recovery key to a file named recovery.key: move the key into a password manager, then delete the file.'
+function emptyRow(w: ReturnType<typeof screen>) { return w.get('td[colspan="4"]').findAll('div').map(line => line.text()) }
 it('says so while this computer is in no network, and offers no code', async () => {
   const w = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } })); await flushPromises()
   expect(w.find('.alert').exists()).toBe(false)
-  expect(w.findAll('tbody tr').map(row => row.text())).toEqual(['0.0.0 this computerOnlinenow', alone])
+  expect(w.findAll('tbody tr')).toHaveLength(2)
+  expect(w.get('tbody tr').text()).toBe('0.0.0 this computerOnlinenow')
   expect(button(w, 'Add a computer').attributes('disabled')).toBeDefined()
+})
+it('says how to start a first network with Radio’s own command when the host names no place', async () => {
+  const w = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } })); await flushPromises()
+  expect(emptyRow(w)).toEqual([alone, `To start your first network, run radio network init <name> in a terminal, with a short lowercase name such as home. ${recovery}`])
+  expect(w.findAll('td[colspan="4"] code').map(code => code.text())).toEqual(['radio network init <name>', 'recovery.key'])
+})
+it('says to start a first network in the place the host names, and not with the command', async () => {
+  const w = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }), {}, { ...words, networkStart: 'Networks in the app' }); await flushPromises()
+  expect(emptyRow(w)).toEqual([alone, `To start your first network, use Networks in the app. ${recovery}`])
+  expect(w.findAll('td[colspan="4"] code').map(code => code.text())).toEqual(['recovery.key'])
 })
 it('says so when another computer removes this one, and recovers', async () => {
   let answer: Record<string, unknown> = { ok: true, computers: [computer('accepted')] }

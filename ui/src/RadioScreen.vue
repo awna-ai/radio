@@ -17,6 +17,7 @@ provideRadioWords(reactive({
   get person() { return props.words.person },
   get thisComputer() { return props.words.thisComputer },
   get offSwitch() { return props.words.offSwitch },
+  get networkStart() { return props.words.networkStart },
 }))
 const transport = radioTransport.useBackend()
 const panel = ref<string | null>(null)

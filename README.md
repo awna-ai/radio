@@ -822,6 +822,7 @@ In your code:
 | `onStartRadio` | shows **Start Radio** while Radio isn't running. Running your `radio install` command again starts it. |
 | `onOpenLog` | shows **Open the file** beside the log |
 | `offSwitch`, in `words` | says where the person turns Radio off, as words that follow "use" |
+| `networkStart`, in `words` | says where the person starts their first network, as words that follow "use". Without it the screen shows `radio network init <name>`, which needs `radio` on the person's `PATH`, so give it if your app bundles Radio. This advice goes away once the network starts, so tell the person again, in the place you name, to move the recovery key into a password manager and delete its file. |
 
 ### Using Radio from the command line
 

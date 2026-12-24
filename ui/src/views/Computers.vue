@@ -70,7 +70,17 @@ function action(computer: Computer, label: string): void {
                 <template v-else><button v-for="label in status(computer).actions" :key="label" type="button" :class="computer.state === 'pending' && label === 'Accept' ? 'btn btn-primary btn-sm' : 'btn btn-sm'" :disabled="busy" @click="action(computer, label)">{{ label }}</button></template>
               </div></td>
             </tr>
-            <tr v-if="!computers.length"><td colspan="4" class="text-secondary">{{ alone ? 'This computer is in no network of yours, so no other computer can be added here.' : 'No other computers yet. Add one with a code.' }}</td></tr>
+            <tr v-if="!computers.length"><td colspan="4" class="text-secondary">
+              <template v-if="alone">
+                <div>This computer is in no network of yours, so no other computer can be added here.</div>
+                <div class="mt-1">
+                  <template v-if="words.networkStart">To start your first network, use {{ words.networkStart }}.</template>
+                  <template v-else>To start your first network, run <code>radio network init &lt;name&gt;</code> in a terminal, with a short lowercase name such as home.</template>
+                  Radio then writes a recovery key to a file named <code>recovery.key</code>: move the key into a password manager, then delete the file.
+                </div>
+              </template>
+              <template v-else>No other computers yet. Add one with a code.</template>
+            </td></tr>
           </tbody>
         </table></div>
       </div>
