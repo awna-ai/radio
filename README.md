@@ -714,6 +714,99 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
 > Show the result as a proposal for the person, never as a decision. `CONTRACT.md` has the exact
 > rules.
 
+### A screen for your app
+
+If your app's window is a web page built with Vue 3 (a Tauri app, say), it can show Radio's own
+screen: rooms, deliberations, the person's computers, and Radio's status and log. The screen is
+`radio-ui`, a Vue package in this repo's [`ui/`](ui/) folder. `v0.4.0` is the first tag that has it.
+
+**1. Install it from this repo's tag.** With pnpm 11 or later, in your `package.json`:
+
+```json
+"dependencies": {
+  "@tabler/core": "^1.6.1",
+  "@tabler/icons-vue": "^3.0.0",
+  "awna-app-ui": "github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui",
+  "radio-ui": "github:awna-ai/radio#v0.4.0&path:ui",
+  "tabler-vue": "github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue",
+  "vue": "^3.5.0"
+}
+```
+
+and in your `pnpm-workspace.yaml`, because `tabler-vue` builds itself when it is installed:
+
+```yaml
+allowBuilds:
+  tabler-vue@https://codeload.github.com/awna-ai/tabler-vue/tar.gz/41a17ee9396a343edf9ca4cf247a47f387edc4c3#path:packages/tabler-vue: true
+```
+
+> [!WARNING]
+> Always use the `github:` lines above. On the npm registry, the name `radio-ui` belongs to someone
+> else, so `pnpm add radio-ui` installs a stranger's code. Commit your lock file: it holds the exact
+> commits you reviewed, and a tag can be moved.
+
+**2. Mount it.** The screen brings no styles of its own, so load Tabler's and use your own theme:
+
+```ts
+import '@tabler/core/dist/css/tabler.min.css'
+import { createApp, h } from 'vue'
+import { RadioScreen, radioTransport } from 'radio-ui'
+
+const words = {
+  deliberations: 'Panels', // your names for deliberations
+  deliberation: 'Panel',
+  thisComputer: 'this computer',
+  person: 'sam', // the name the person's posts carry
+}
+const app = createApp({
+  render: () => h(RadioScreen, { words, onRestartRadio: () => myBackend('restart_radio') }),
+})
+radioTransport.provideBackend({ call: (op, request) => myBackend('radio_call', { op, request }) }, app)
+app.mount('#app')
+```
+
+`myBackend` stands for however your page calls your app's own code. A page can't open Radio's socket,
+so your code does it: `call(op, request)` sends the request with `"v": 1` and the `op` added
+([Talk to it](#3-talk-to-it)), and gives back Radio's answer as it came, even when it says
+`"ok": false`. It throws only when Radio can't be reached; the screen then says that Radio isn't running.
+
+**3. Forward only what the screen needs.** Your code, not the page, must refuse every other op, with an
+answer like `{"ok": false, "error": "not allowed"}`. Otherwise any script that gets into your page can do
+everything that Radio can:
+
+| Op | What the screen does with it |
+| --- | --- |
+| `about` | shows whether Radio runs, its version and the apps that use it |
+| `list_rooms` | lists the rooms and the deliberations |
+| `read` | shows a room's messages |
+| `status` | shows a room's status lines |
+| `create_room` | opens a room, from **New room** |
+| `post` | posts as the person |
+| `deliberation_state` | shows a deliberation's seats, rounds and time box |
+| `deliberation_result` | shows what the seats agreed on |
+| `computer_list` | lists the person's other computers |
+| `computer_accept` | lets a computer in |
+| `computer_block` | refuses or blocks a computer |
+| `computer_trust` | trusts a computer |
+| `computer_remove` | removes a computer |
+| `code_create` | makes a one-time code that adds a computer |
+| `code_revoke` | cancels that code |
+| `deliveries` | lists the files that arrived |
+| `log_read` | shows Radio's log |
+
+The screen posts only as the person, so refuse a `post` whose author isn't
+`{"kind": "human", "name": <the person>}`. The ops from `computer_accept` to `code_create` decide which
+computers can join the person's own, so if your window ever shows a page from the web, don't forward them.
+
+**4. Add what your app can do for it.** Each of these is optional:
+
+| Give it | And the screen |
+| --- | --- |
+| `onRestartRadio` | shows **Restart**. Your code runs `radio restart` ([Install it](#2-install-it-from-your-installer)); throw if it fails. |
+| `onStartRadio` | shows **Start Radio** while Radio isn't running. Running your `radio install` command again starts it. |
+| `onOpenLog` | shows **Open the file** beside the log |
+| `offSwitch`, in `words` | says where the person turns Radio off, as words that follow "use" |
+
 ### Using Radio from the command line
 
 Every op is also a `radio` command, so a shell script, a quick test or an app in any language can
