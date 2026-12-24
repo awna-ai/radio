@@ -3,7 +3,7 @@ mod common;
 use common::{SHA, bounded};
 use radio_link::{
     SecretKey,
-    admit::Limits,
+    admit::{Gate, Limits, Standing},
     code::{Hints, JoinCode},
     fleet_db::{FleetDb, State},
     link::{Local, REFUSED},
@@ -972,24 +972,65 @@ fn the_topic_is_joined_again_after_its_connections_close() {
     });
 }
 
+/// The topic dials this computer has started, once no new one starts for a moment.
+fn settled_dials(computer: &Computer) -> u64 {
+    let mut dials = computer.node.link().topic_dials();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = computer.node.link().topic_dials();
+        if now == dials {
+            return dials;
+        }
+        dials = now;
+    }
+}
+
 #[test]
 fn an_accepted_computer_is_dialed_though_an_earlier_dial_to_it_failed() {
     let (a, b) = joined();
-    let dials = b.node.link().topic_dials();
+    // birch's own dial to garden can still be starting, and it must not count as the one to cedar.
+    let dials = settled_dials(&b);
     let c = Computer::new("cedar");
     c.node.join(a.code(), now()).unwrap();
     wait(|| b.state(&c) == Some(State::Pending));
     // The topic names cedar to birch, whose own gate refuses the dial while cedar waits there.
     wait(|| b.node.link().topic_dials() > dials);
+    // cedar would dial birch too, and gossip tells her birch's address whatever her store holds.
+    // So a bare endpoint that never dials takes her key and address: birch must open this one.
+    let c = c.sleep();
+    let book = common::Book::new();
+    book.set(b.node.id(), Standing::Accepted);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = runtime
+        .block_on(bounded(radio_link::endpoint::bind(
+            c.key.clone(),
+            &c.addrs,
+            Arc::new(Gate::new(book, Limits::default())),
+        )))
+        .unwrap();
     b.node.accept("cedar").unwrap();
-    within(
-        Duration::from_secs(20),
-        "the accepted computer was never dialed",
-        || {
-            b.node.link().topic_neighbors().contains(&c.node.id())
-                && c.node.link().topic_neighbors().contains(&b.node.id())
-        },
-    );
+    runtime.block_on(async {
+        let dialed = async {
+            loop {
+                let incoming = listener.accept().await.unwrap();
+                // garden still knows cedar and may dial her; the listener's gate refuses it.
+                if let Ok(accepting) = incoming.accept()
+                    && let Ok(connection) = accepting.await
+                {
+                    break connection;
+                }
+            }
+        };
+        let connection = tokio::time::timeout(Duration::from_secs(20), dialed)
+            .await
+            .expect("the accepted computer was never dialed");
+        assert_eq!(connection.remote_id(), b.node.id());
+        assert_eq!(connection.alpn(), radio_link::endpoint::GOSSIP_ALPN);
+        listener.close().await;
+    });
 }
 
 #[test]
