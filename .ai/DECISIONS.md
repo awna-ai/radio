@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-24: D40. A moderation catch-up reads a member's records by their place
+
+Each computer numbers the moderation records it keeps, in the order it kept them, and never uses a number twice. One that
+was off asks another for what it kept after a place, and remembers how far it read from each. A digest, as the
+personal network's catch-up compares, would never settle: two honest computers may hold different records, because one
+refused what the other took in time, or because a signer passed the caps in another order.
+
+The place is held in memory only. A restart reads each list again, which costs one lookup for each known record
+and finds any that was missed. A place an answerer has not reached is read as the start, since its store was put
+back from an older copy. If that store has grown past the place again before it is asked, the records between are missed
+until the asker's next start.
+
 ## 2026-12-24: D39. An undo names one record, so every record is kept
 
 A hidden message or a mute can be undone, by the founder or any current moderator; a removal can't. An undo is a

@@ -70,12 +70,13 @@ impl Together {
     }
 }
 
-/// When this computer last answered each member's network version ask, and the personal
-/// network's catch-up turns.
+/// When this computer last answered each member's network version ask, the personal network's
+/// catch-up turns, and what each member may still ask about moderation records.
 #[derive(Default)]
 pub(crate) struct CatchUpWindow {
     answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
     turns: crate::catch_up_link::Turns,
+    moderation: crate::moderation_link::Allowances,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
 }
 
@@ -143,6 +144,12 @@ pub enum Event {
     WorkTogether {
         from: EndpointId,
         record: crate::work_together::WorkTogetherRecord,
+    },
+    Moderation {
+        from: EndpointId,
+        record: crate::moderation::ModerationRecord,
+        /// Told whether this computer now holds the record.
+        held: tokio::sync::oneshot::Sender<bool>,
     },
     Record {
         from: EndpointId,
@@ -1229,6 +1236,67 @@ async fn serve_stream(
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::Moderation { record } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                // Counted before the record is looked at: a refused or a known one costs work too.
+                // The store checks the signature, after what is cheaper to check.
+                let answer = if !catch_up.moderation.pushes.take(
+                    from,
+                    Instant::now(),
+                    crate::moderation_link::PUSH_WINDOW,
+                    crate::moderation_link::PUSHES,
+                ) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else {
+                    let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
+                    if !gate.serving(&connection) {
+                        drop(permit);
+                        return gate.refuse(&connection);
+                    }
+                    let (held, kept) = tokio::sync::oneshot::channel();
+                    permit.send(Event::Moderation { from, record, held });
+                    if kept.await.unwrap_or(false) {
+                        Answer::Ok
+                    } else {
+                        Answer::Refused {
+                            reason: wire::NOT_KEPT.into(),
+                        }
+                    }
+                };
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::ModerationAfter { after } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                let answer = if !catch_up.moderation.pages.take(
+                    from,
+                    Instant::now(),
+                    gate.limits.catch_up,
+                    crate::moderation_link::PAGES,
+                ) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else {
+                    Answer::Moderation {
+                        page: gate.admission.moderation_page(after).ok_or(UNANSWERED)?,
+                    }
+                };
+                frame::write(&mut send, &answer, RECORD_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::Computer { record } => {
                 if record.verify().is_err()
                     || !sections_allowed(local.rooms_only, together.as_deref(), &record)
@@ -1902,6 +1970,37 @@ impl Peer {
         }
     }
 
+    /// Hands over one moderation record: `NOT_KEPT` when the other computer refused it.
+    pub async fn send_moderation(
+        &self,
+        record: &crate::moderation::ModerationRecord,
+    ) -> Result<(), &'static str> {
+        match self
+            .request(&Request::Moderation {
+                record: record.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            Answer::Refused { reason } if reason == wire::NOT_KEPT => Err(wire::NOT_KEPT),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// The moderation records the other computer kept after place `after`. They are not checked yet.
+    pub async fn moderation_after(
+        &self,
+        after: u64,
+    ) -> Result<crate::moderation::Page, &'static str> {
+        match self
+            .exchange(&Request::ModerationAfter { after }, RECORD_CAP)
+            .await?
+        {
+            Answer::Moderation { page } => Ok(page),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
     pub async fn fetch(&self, key: &EndpointId) -> Result<ComputerRecord, &'static str> {
         match self
             .request(&Request::Fetch {
@@ -1955,7 +2054,8 @@ fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
         | Request::RoomPush { .. }
         | Request::CatchUp { .. }
         | Request::CatchUpEntries { .. }
-        | Request::CatchUpRecords { .. } => limits.frame * 3,
+        | Request::CatchUpRecords { .. }
+        | Request::ModerationAfter { .. } => limits.frame * 3,
         _ => limits.frame,
     }
 }

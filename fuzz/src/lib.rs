@@ -57,6 +57,8 @@ pub fn frame(data: &[u8]) -> u32 {
                 // The link resets ids other than 64 lowercase hex digits.
                 // wire::hex64 is crate-private, so count any decoded network id.
                 Request::NetworkVersion { .. } => true,
+                Request::Moderation { record } => record.verify().is_ok(),
+                Request::ModerationAfter { .. } => true,
                 Request::CatchUp { .. } => true,
                 Request::CatchUpEntries { buckets, .. } => {
                     radio_link::catch_up::valid_buckets(&buckets)
@@ -88,6 +90,9 @@ pub fn frame(data: &[u8]) -> u32 {
                         .iter()
                         .all(|record| record.verify().is_ok())
                         && reply.computers.iter().all(|record| record.verify().is_ok())
+                }
+                Answer::Moderation { page } => {
+                    page.records.iter().all(|record| record.verify().is_ok())
                 }
                 Answer::Reply { .. }
                 | Answer::Refused { .. }
@@ -183,6 +188,7 @@ mod tests {
         computer_record::{self, ComputerBody},
         fleet,
         membership::{self, JoinAnswer, RecordBody},
+        moderation::{self, Act, ModerationBody},
         wire::{Answer, Hello, JoinRequest, Protocol, Request, RoomPost},
         work_together::{self, WorkTogetherBody},
     };
@@ -226,6 +232,22 @@ mod tests {
                 version: 1,
                 on: true,
                 members: "cd".repeat(32),
+            },
+            &node(),
+        )
+    }
+    fn hide() -> moderation::ModerationRecord {
+        let key = node().public().to_string();
+        moderation::sign(
+            ModerationBody {
+                network: "ab".repeat(32),
+                signer: key.clone(),
+                nonce: "cd".repeat(16),
+                act: Act::Hide {
+                    home: key,
+                    room: "lobby".into(),
+                    seq: 1,
+                },
             },
             &node(),
         )
@@ -325,6 +347,16 @@ mod tests {
                 reply: catch_up::Reply {
                     membership: vec![],
                     computers: vec![computer()],
+                },
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::Moderation { record: hide() }).unwrap(),
+            serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Answer::Moderation {
+                page: moderation::Page {
+                    records: vec![hide()],
+                    through: 7,
+                    more: true,
                 },
             })
             .unwrap(),

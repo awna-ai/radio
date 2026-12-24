@@ -32,7 +32,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 15 adds `Request::CatchUp`, `CatchUpEntries` and `CatchUpRecords` on the personal link:
 /// a computer compares what it holds with a topic neighbour and pulls the signed records it lacks.
 /// An older computer resets the stream, which the asker reads as a skipped round.
-pub const LINK_MINOR: u32 = 15;
+/// Minor 16 adds `Request::Moderation` and `Request::ModerationAfter` on network links: a moderator
+/// hands a member one signed record, and a member that was off reads the ones it lacks. An older
+/// computer resets either, so it holds no moderation record until it upgrades.
+pub const LINK_MINOR: u32 = 16;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -52,6 +55,7 @@ pub const BAD_POST: &str = "bad_post";
 pub const ROOM_STORE: &str = "room_store";
 pub const ROOM_HELD: &str = "room_held";
 pub const TOO_OLD: &str = "too_old";
+pub const NOT_KEPT: &str = "not_kept";
 pub const FOLDER_FILES: usize = 64;
 pub const FOLDER_BYTES: u64 = 1 << 30;
 pub const FREE_FLOOR: u64 = 256 << 20;
@@ -143,6 +147,13 @@ pub enum Request {
     WorkTogether {
         record: crate::work_together::WorkTogetherRecord,
     },
+    Moderation {
+        record: crate::moderation::ModerationRecord,
+    },
+    ModerationAfter {
+        /// The `through` of the page before; 0 for the first.
+        after: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +198,9 @@ pub enum Answer {
     CatchUpRecords {
         reply: crate::catch_up::Reply,
     },
+    Moderation {
+        page: crate::moderation::Page,
+    },
     Ok,
 }
 
@@ -226,6 +240,9 @@ enum AnswerFields {
     CatchUpRecords {
         reply: crate::catch_up::Reply,
     },
+    Moderation {
+        page: crate::moderation::Page,
+    },
     Ok {},
 }
 
@@ -248,6 +265,7 @@ impl From<AnswerFields> for Answer {
             AnswerFields::CatchUp { differing } => Self::CatchUp { differing },
             AnswerFields::CatchUpEntries { entries } => Self::CatchUpEntries { entries },
             AnswerFields::CatchUpRecords { reply } => Self::CatchUpRecords { reply },
+            AnswerFields::Moderation { page } => Self::Moderation { page },
             AnswerFields::Ok {} => Self::Ok,
         }
     }

@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 15);
+    assert_eq!(LINK_MINOR, 16);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 15);
+    assert_eq!(LINK_MINOR, 16);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 15);
+    assert_eq!(LINK_MINOR, 16);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 15);
+    assert_eq!(LINK_MINOR, 16);
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 15);
+    assert_eq!(LINK_MINOR, 16);
 }
 
 #[test]
@@ -670,4 +670,68 @@ fn room_status_debug_hides_the_line_and_the_author() {
     assert!(!debug.contains("a member"));
     assert!(debug.contains("garden"));
     assert!(debug.contains("line_len"));
+}
+
+#[test]
+fn moderation_frames_round_trip_and_refuse_unknown_fields() {
+    use crate::moderation::{Act, ModerationBody, Page, sign};
+    let key = crate::SecretKey::from_bytes(&[7; 32]);
+    let record = sign(
+        ModerationBody {
+            network: "a".repeat(64),
+            signer: key.public().to_string(),
+            nonce: "e".repeat(32),
+            act: Act::Lift {
+                record: "d".repeat(64),
+            },
+        },
+        &key,
+    );
+    for (request, shape) in [
+        (
+            Request::Moderation {
+                record: record.clone(),
+            },
+            json!({"type":"moderation","record":record}),
+        ),
+        (
+            Request::ModerationAfter { after: 7 },
+            json!({"type":"moderation_after","after":7}),
+        ),
+    ] {
+        let mut value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value, shape);
+        assert_eq!(
+            serde_json::from_value::<Request>(value.clone()).unwrap(),
+            request
+        );
+        value["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(value).is_err());
+    }
+    let answer = Answer::Moderation {
+        page: Page {
+            records: vec![record.clone()],
+            through: 9,
+            more: true,
+        },
+    };
+    let value = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        value,
+        json!({"type":"moderation","page":{"records":[record],"through":9,"more":true}})
+    );
+    assert_eq!(
+        serde_json::from_value::<Answer>(value.clone()).unwrap(),
+        answer
+    );
+    for place in ["", "page"] {
+        let mut extra = value.clone();
+        let object = if place.is_empty() {
+            &mut extra
+        } else {
+            &mut extra[place]
+        };
+        object["extra"] = json!(true);
+        assert!(serde_json::from_value::<Answer>(extra).is_err(), "{place}");
+    }
 }

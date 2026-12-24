@@ -492,7 +492,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 15));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 16));
 }
 
 #[tokio::test]

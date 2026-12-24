@@ -81,6 +81,10 @@ pub trait Admission: Send + Sync + 'static {
     ) -> Option<crate::catch_up::Reply> {
         None
     }
+    /// The moderation records this computer kept after place `after`, for another member.
+    fn moderation_page(&self, _after: u64) -> Option<crate::moderation::Page> {
+        None
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -119,6 +123,10 @@ impl Admission for Mutex<FleetDb> {
         wanted: &[crate::catch_up::Wanted],
     ) -> Option<crate::catch_up::Reply> {
         self.lock().ok()?.catch_up_reply(own, wanted).ok()
+    }
+
+    fn moderation_page(&self, after: u64) -> Option<crate::moderation::Page> {
+        self.lock().ok()?.moderation_page(after).ok()
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

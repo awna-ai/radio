@@ -17,6 +17,7 @@ pub mod key;
 pub mod link;
 pub mod membership;
 pub mod moderation;
+pub mod moderation_link;
 pub mod network_rule;
 pub mod node;
 mod peers;

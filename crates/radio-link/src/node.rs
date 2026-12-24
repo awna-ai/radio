@@ -350,6 +350,28 @@ impl Node {
         })
     }
 
+    /// Hands records this computer keeps to every other member; waiting counts the members that
+    /// hold them all. One that is off reads them later, in a catch-up round.
+    pub fn push_moderation(
+        &self,
+        records: Vec<crate::moderation::ModerationRecord>,
+    ) -> Result<PendingModeration, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_peers(&self.link.id())?;
+        Ok(PendingModeration {
+            records: records.into(),
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            to,
+        })
+    }
+
     /// Signs, stores and sends this computer's choice. With `asked`, only while those are
     /// exactly the network's members.
     pub fn set_work_together(
@@ -752,31 +774,69 @@ impl PendingNetworkRecord {
     pub fn wait(self) -> Result<usize, &'static str> {
         let (sender, receiver) = sync_channel(1);
         self.runtime.spawn(async move {
-            let mut sends = JoinSet::new();
-            let mut delivered = 0;
-            for (key, addrs) in self.to {
-                // Drain before spawning so no more than eight sends (or tasks) are live.
-                if sends.len() == 8 && matches!(sends.join_next().await, Some(Ok(true))) {
-                    delivered += 1;
-                }
-                let link = self.link.clone();
-                let record = self.record.clone();
-                sends.spawn(async move {
-                    match link.peer(key, &addrs).await {
-                        Ok(peer) => peer.send_network(&record).await.is_ok(),
-                        Err(_) => false,
-                    }
-                });
-            }
-            while let Some(result) = sends.join_next().await {
-                if matches!(result, Ok(true)) {
-                    delivered += 1;
-                }
-            }
+            let sent = self.record;
+            let delivered = tell_each(&self.link, self.to, move |peer| {
+                let record = sent.clone();
+                async move { peer.send_network(&record).await.is_ok() }
+            })
+            .await;
             let _ = sender.send(delivered);
         });
         wait(receiver, WAIT, STILL_TELLING)
     }
+}
+
+pub struct PendingModeration {
+    records: Arc<[crate::moderation::ModerationRecord]>,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingModeration {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let sent = self.records;
+            let delivered = tell_each(&self.link, self.to, move |peer| {
+                let records = sent.clone();
+                async move { crate::moderation_link::hand_over(&peer, &records).await }
+            })
+            .await;
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
+/// Runs `tell` with each member it can reach, eight at once, and counts those it was true for.
+async fn tell_each<F>(
+    link: &Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+    tell: impl Fn(crate::link::Peer) -> F + Clone + Send + 'static,
+) -> usize
+where
+    F: Future<Output = bool> + Send + 'static,
+{
+    let mut sends = JoinSet::new();
+    let mut told = 0;
+    for (key, addrs) in to {
+        // Drain before spawning so no more than eight sends (or tasks) are live.
+        if sends.len() == 8 && matches!(sends.join_next().await, Some(Ok(true))) {
+            told += 1;
+        }
+        let (link, tell) = (link.clone(), tell.clone());
+        sends.spawn(async move {
+            match link.peer(key, &addrs).await {
+                Ok(peer) => tell(peer).await,
+                Err(_) => false,
+            }
+        });
+    }
+    while let Some(result) = sends.join_next().await {
+        told += usize::from(matches!(result, Ok(true)));
+    }
+    told
 }
 
 pub struct PendingWorkTogether {
@@ -925,8 +985,13 @@ async fn drive(
         joins.spawn(async move { tell_work_together(&teller_link, &teller_db).await });
         let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
         joins.spawn(async move {
+            let reading = crate::moderation_link::Reading::default();
             catch_up_loop(
-                || catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()),
+                || async {
+                    catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()).await;
+                    // Checked against the network record the line above may have brought.
+                    crate::moderation_link::round(&asker_link, &asker_db, &reading).await;
+                },
                 catch_up_pause(catch_up),
             )
             .await;
@@ -970,6 +1035,12 @@ async fn drive(
                         link.refresh_together(&db);
                     }
                     link.refresh_together_from(&db);
+                }
+                Some(Event::Moderation { from, record, held }) => {
+                    let kept = db
+                        .lock()
+                        .is_ok_and(|mut db| db.apply_moderation(&record, &from).is_ok());
+                    let _ = held.send(kept);
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     let key = from.to_string();
@@ -1055,15 +1126,15 @@ async fn tell_work_together(link: &Link, db: &Mutex<FleetDb>) {
     }
 }
 
-/// The members to ask for a newer network record: the founder, then each admitter, once each,
-/// leaving out this computer and any key that is not an accepted computer here.
-fn catch_up_order(
-    body: &crate::fleet::FleetBody,
+/// The members to ask, in the order of `keys` and once each, leaving out this computer and any key
+/// that is not an accepted computer here.
+pub(crate) fn ask_order<'a>(
+    keys: impl IntoIterator<Item = &'a String>,
     own: &EndpointId,
     peers: &[crate::fleet_db::Recipient],
 ) -> Vec<crate::fleet_db::Recipient> {
     let mut order: Vec<crate::fleet_db::Recipient> = Vec::new();
-    for key in std::iter::once(&body.founder).chain(&body.admitters) {
+    for key in keys {
         let Some(key) = crate::fleet::public_key(key) else {
             continue;
         };
@@ -1088,7 +1159,9 @@ async fn catch_up_round(
     let Some((record, order)) = db.lock().ok().and_then(|db| {
         let record = db.fleet().ok().flatten()?;
         let peers = db.network_peers(&own).ok()?;
-        let order = catch_up_order(&record.body, &own, &peers);
+        let body = &record.body;
+        let keys = std::iter::once(&body.founder).chain(&body.admitters);
+        let order = ask_order(keys, &own, &peers);
         Some((record, order))
     }) else {
         return;
@@ -1426,15 +1499,11 @@ mod tests {
     }
 
     #[test]
-    fn the_catch_up_asks_the_founder_then_each_admitter_it_can_reach() {
+    fn a_catch_up_asks_each_key_it_can_reach_once_and_in_order() {
         let [own, founder, first, second, stranger] =
             std::array::from_fn(|_| SecretKey::generate().public());
-        let (mut record, _) = crate::fleet::found(&SecretKey::generate(), "garden").unwrap();
-        record.body.founder = founder.to_string();
-        record.body.admitters = [second, own, first, founder, stranger, second]
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let keys =
+            [founder, second, own, first, founder, stranger, second].map(|key| key.to_string());
         let near: Vec<SocketAddr> = vec!["127.0.0.1:7000".parse().unwrap()];
         let peers = vec![
             (first, near.clone()),
@@ -1443,10 +1512,10 @@ mod tests {
             (founder, near.clone()),
         ];
         assert_eq!(
-            catch_up_order(&record.body, &own, &peers),
+            ask_order(&keys, &own, &peers),
             vec![(founder, near.clone()), (second, vec![]), (first, near)]
         );
-        assert!(catch_up_order(&record.body, &own, &[]).is_empty());
+        assert!(ask_order(&keys, &own, &[]).is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]

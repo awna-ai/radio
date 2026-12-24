@@ -5,14 +5,15 @@ use common::{SHA, bounded};
 use radio_link::{
     SecretKey,
     admit::Limits,
-    fleet_db::{FleetDb, State},
+    fleet_db::{FleetDb, Role, State},
+    moderation::{Act, ModerationRecord},
     node::Node,
 };
 use std::{
     fs,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 struct Store {
@@ -1856,12 +1857,7 @@ fn found_with_member(
     founder: &SecretKey,
     member: &SecretKey,
 ) -> (String, radio_link::fleet::FleetRecord) {
-    use radio_link::membership::{self, NetworkJoinAnswer};
     let network = radio_link::fleet::new_network_id().unwrap();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64();
     let mut db = founder_store.db.lock().unwrap();
     db.found_network(
         founder,
@@ -1874,50 +1870,55 @@ fn found_with_member(
         .relay_record(founder, vec!["https://relay.example/".into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
+    let_in(&mut db, founder, member_store, member, "orchard");
+    (network, record)
+}
+
+/// Lets a computer into the founder's network, whose store is `db`; its own store then holds what
+/// the network was at that time. Answers the introduction the other members are sent.
+fn let_in(
+    db: &mut FleetDb,
+    founder: &SecretKey,
+    store: &Store,
+    member: &SecretKey,
+    name: &str,
+) -> radio_link::membership::SignedRecord {
+    use radio_link::membership::{self, NetworkJoinAnswer};
+    let network = db.fleet().unwrap().unwrap().body.id;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
     let (code, _) = db
         .create_network_code(founder, None, None, None, now)
         .unwrap();
-    let consent = membership::consent(
-        member,
-        &network,
-        &founder.public().to_string(),
-        "orchard",
-        &[],
-    );
-    db.admit_network(
-        founder,
-        "garden",
-        &code,
-        &member.public(),
-        "orchard",
-        &[],
-        &consent,
-        now,
-    )
-    .unwrap();
-    db.admit_accept(founder, "orchard", now).unwrap();
-    let NetworkJoinAnswer::Admitted { view } = db
-        .admit_network(
+    let founder_key = founder.public().to_string();
+    let consent = membership::consent(member, &network, &founder_key, name, &[]);
+    let ask = |db: &mut FleetDb| {
+        db.admit_network(
             founder,
             "garden",
             &code,
             &member.public(),
-            "orchard",
+            name,
             &[],
             &consent,
             now,
         )
         .unwrap()
-    else {
-        panic!("member was not admitted")
     };
-    member_store
+    ask(db);
+    let (_, introduction) = db.admit_accept(founder, name, now).unwrap();
+    let NetworkJoinAnswer::Admitted { view } = ask(db) else {
+        panic!("the member was not admitted")
+    };
+    store
         .db
         .lock()
         .unwrap()
         .joined_network(&member.public(), &code, &view, now)
         .unwrap();
-    (network, record)
+    introduction
 }
 
 #[test]
@@ -2213,6 +2214,437 @@ fn personal_links_reset_a_network_version_ask() {
             bounded(peer.ask_network_version(common::FLEET, 0)).await,
             Err("the computer did not answer")
         );
+        common::empty(&mut right_events).await;
+        left.close().await;
+        right.close().await;
+    });
+}
+
+/// A computer of a test network, with the store its link uses.
+struct Computer {
+    name: &'static str,
+    key: SecretKey,
+    store: Store,
+}
+
+impl Computer {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            key: SecretKey::generate(),
+            store: Store::new(),
+        }
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, FleetDb> {
+        self.store.db.lock().unwrap()
+    }
+
+    fn holds(&self) -> Vec<ModerationRecord> {
+        self.db().moderation().unwrap()
+    }
+
+    fn hears_of(&self, introduction: &radio_link::membership::SignedRecord) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let own = self.key.public();
+        self.db().apply(&own, self.name, introduction, now).unwrap();
+    }
+
+    /// Hides a message of a room this computer is the home of.
+    fn hides(&self, seq: u64) -> ModerationRecord {
+        let home = self.key.public().to_string();
+        let room = "garden-1".into();
+        let act = Act::Hide { home, room, seq };
+        self.db().moderate(&self.key, act).unwrap()
+    }
+}
+
+/// A network that garden founded and let cedar and then maple into, cedar as a moderator: maple
+/// knows cedar, and cedar has not heard of maple.
+struct Moderated {
+    /// Runs the links with no driver, and only while a test waits on one.
+    runtime: tokio::runtime::Runtime,
+    relay_server: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::thread::JoinHandle<()>,
+    )>,
+    relay: String,
+    network: String,
+    garden: Computer,
+    cedar: Computer,
+    maple: Computer,
+    /// What tells cedar about maple.
+    introduction: Option<radio_link::membership::SignedRecord>,
+}
+
+impl Moderated {
+    fn new() -> Self {
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        // On a thread of its own, so it carries what the nodes send while a test blocks.
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (started, relay) = std::sync::mpsc::channel();
+        let server_runtime = runtime();
+        let server = std::thread::spawn(move || {
+            server_runtime.block_on(async {
+                let server = common::test_relay().await;
+                started.send(common::test_relay_url(&server)).unwrap();
+                let _ = stopped.await;
+                let _ = bounded(server.shutdown()).await;
+            });
+        });
+        let relay = relay.recv().unwrap().to_string();
+        let [garden, cedar, maple] = ["garden", "cedar", "maple"].map(Computer::new);
+        let network = radio_link::fleet::new_network_id().unwrap();
+        let recovery = garden.store.dir.join("recovery.key");
+        garden
+            .db()
+            .found_network(&garden.key, &network, "garden", &recovery)
+            .unwrap();
+        let_in(
+            &mut garden.db(),
+            &garden.key,
+            &cedar.store,
+            &cedar.key,
+            "cedar",
+        );
+        let mut moderated = Self {
+            runtime: runtime(),
+            relay_server: Some((stop, server)),
+            relay,
+            network,
+            garden,
+            cedar,
+            maple,
+            introduction: None,
+        };
+        moderated.changes(Role::Moderator, &moderated.cedar, true, &[&moderated.cedar]);
+        let (garden, maple) = (&moderated.garden, &moderated.maple);
+        let introduction = let_in(
+            &mut garden.db(),
+            &garden.key,
+            &maple.store,
+            &maple.key,
+            "maple",
+        );
+        moderated.introduction = Some(introduction);
+        moderated
+    }
+
+    fn cedar_hears_of_maple(&self) {
+        self.cedar.hears_of(self.introduction.as_ref().unwrap());
+    }
+
+    /// The founder changes a computer's role, and only `told` learn of it.
+    fn changes(&self, role: Role, computer: &Computer, add: bool, told: &[&Computer]) {
+        let key = computer.key.public().to_string();
+        let founder = &self.garden.key;
+        let record = self
+            .garden
+            .db()
+            .change_role(founder, &key, role, add)
+            .unwrap();
+        for computer in told {
+            computer.db().store_record(&record).unwrap();
+        }
+    }
+
+    fn together(&self) -> Arc<radio_link::link::Together> {
+        Arc::new(radio_link::link::Together::new(self.network.clone(), true))
+    }
+
+    fn relays(&self) -> radio_link::endpoint::NetworkRelays {
+        radio_link::endpoint::NetworkRelays::new(std::slice::from_ref(&self.relay), &[]).unwrap()
+    }
+
+    /// Starts a computer's link; its catch-up runs at once, then every `catch_up`.
+    fn starts(&self, computer: &Computer, catch_up: Duration) -> Node {
+        let node = Node::start_network(
+            computer.key.clone(),
+            self.relays(),
+            None,
+            computer.store.db.clone(),
+            computer.name.into(),
+            SHA.into(),
+            Limits {
+                catch_up,
+                ..Limits::default()
+            },
+            self.together(),
+            Arc::new(radio_link::handler::NoHandlers),
+            None,
+            None,
+            Arc::default(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        self.waits(node.link().endpoint().online());
+        node
+    }
+
+    /// A computer's link with no driver: it asks and hands over only what the test has it do.
+    fn dials(&self, computer: &Computer) -> radio_link::link::Link {
+        let link = self.waits(radio_link::link::Link::bind_network(
+            computer.key.clone(),
+            self.relays(),
+            None,
+            computer.store.db.clone(),
+            Limits::default(),
+            radio_link::link::Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: computer.name.into(),
+                sha: SHA.into(),
+                clients: None,
+            },
+            Arc::new(radio_link::handler::NoHandlers),
+            self.together(),
+        ));
+        let link = link.unwrap();
+        self.waits(link.endpoint().online());
+        link
+    }
+
+    fn waits<T>(&self, future: impl Future<Output = T>) -> T {
+        self.runtime.block_on(bounded(future))
+    }
+
+    /// Waits until `computer` holds exactly `records`, in any order.
+    fn until_holds(&self, computer: &Computer, records: &[&ModerationRecord]) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let holds = computer.holds();
+            if holds.len() == records.len() && records.iter().all(|record| holds.contains(record)) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} holds {holds:?}",
+                computer.name
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Moderated {
+    fn drop(&mut self) {
+        if let Some((stop, server)) = self.relay_server.take() {
+            let _ = stop.send(());
+            let _ = server.join();
+        }
+    }
+}
+
+/// Longer than any test: a node with it catches up once, as it starts.
+const ONCE: Duration = Duration::from_secs(600);
+
+#[test]
+fn a_member_that_was_off_gets_a_hide_signed_meanwhile() {
+    let network = Moderated::new();
+    let garden = network.starts(&network.garden, ONCE);
+    let cedar = network.starts(&network.cedar, ONCE);
+    let hides = [network.cedar.hides(1), network.cedar.hides(2)];
+    assert!(network.garden.holds().is_empty());
+    let pending = cedar.push_moderation(hides.to_vec()).unwrap();
+    assert_eq!(
+        pending.wait(),
+        Ok(1),
+        "the founder, the one member cedar knows"
+    );
+    assert_eq!(network.garden.holds(), hides);
+    // The founder has them, so it is asked first and cedar need not be on.
+    drop(cedar);
+    let maple = network.starts(&network.maple, ONCE);
+    network.until_holds(&network.maple, &[&hides[0], &hides[1]]);
+    // Known records are held already, so handing them over again counts as well.
+    let pending = garden.push_moderation(hides.to_vec()).unwrap();
+    assert_eq!(pending.wait(), Ok(1), "maple; cedar is off");
+    assert_eq!(network.maple.holds(), hides);
+    drop((maple, garden));
+}
+
+#[test]
+fn a_former_moderators_record_is_taken_from_the_founder_and_from_no_one_else() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let hide = cedar.hides(1);
+    network.changes(Role::Moderator, cedar, false, &[maple]);
+    let node = network.starts(maple, ONCE);
+    let [cedar_link, founder_link] = [cedar, founder].map(|computer| network.dials(computer));
+    let hands = |link: &radio_link::link::Link| {
+        let peer = network.waits(link.peer(maple.key.public(), &[])).unwrap();
+        network.waits(peer.send_moderation(&hide))
+    };
+    assert_eq!(hands(&cedar_link), Err(radio_link::wire::NOT_KEPT));
+    assert!(maple.holds().is_empty());
+    assert_eq!(hands(&founder_link), Ok(()));
+    assert_eq!(maple.holds(), std::slice::from_ref(&hide));
+    // Held now, so whoever hands it over is told so.
+    assert_eq!(hands(&cedar_link), Ok(()));
+    network.waits(async {
+        cedar_link.close().await;
+        founder_link.close().await;
+    });
+    drop(node);
+}
+
+#[test]
+fn a_computer_outside_the_network_is_sent_no_record_and_answered_none() {
+    let network = Moderated::new();
+    let (founder, maple) = (&network.garden, &network.maple);
+    network.cedar_hears_of_maple();
+    let node = network.starts(founder, ONCE);
+    let cedar = network.starts(&network.cedar, ONCE);
+    founder.db().block("maple").unwrap();
+    let hide = founder.hides(1);
+    // Maple's own link would take the record if one came.
+    let outside = network.starts(maple, ONCE);
+    let pending = node.push_moderation(vec![hide.clone()]).unwrap();
+    assert_eq!(pending.wait(), Ok(1), "cedar alone");
+    assert_eq!(network.cedar.holds(), std::slice::from_ref(&hide));
+    drop(outside);
+    let link = network.dials(maple);
+    network.waits(async {
+        // The founder may take the connection before it looks at who opened it.
+        if let Ok(peer) = link.dial(founder.key.public(), &[]).await {
+            assert!(peer.moderation_after(0).await.is_err());
+        }
+        if let Ok(peer) = link.dial(founder.key.public(), &[]).await {
+            assert!(peer.send_moderation(&hide).await.is_err());
+        }
+        link.close().await;
+    });
+    drop((cedar, node));
+}
+
+#[test]
+fn the_founder_reads_from_every_moderator() {
+    let network = Moderated::new();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    network.changes(Role::Moderator, maple, true, &[maple]);
+    let nodes = [cedar, maple].map(|computer| network.starts(computer, ONCE));
+    // Signed while the founder was off, and neither has the other's.
+    let hides = [cedar.hides(1), maple.hides(2)];
+    let founder = network.starts(&network.garden, ONCE);
+    network.until_holds(&network.garden, &[&hides[0], &hides[1]]);
+    drop((founder, nodes));
+}
+
+#[test]
+fn a_record_refused_before_its_signer_was_known_is_read_again() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    // Birch joins and is named a moderator, and maple does not hear of the second.
+    let birch = Computer::new("birch");
+    let introduction = let_in(
+        &mut founder.db(),
+        &founder.key,
+        &birch.store,
+        &birch.key,
+        "birch",
+    );
+    network.cedar_hears_of_maple();
+    cedar.hears_of(&introduction);
+    maple.hears_of(&introduction);
+    network.changes(Role::Moderator, &birch, true, &[&birch, cedar]);
+    let hide = birch.hides(1);
+    let taken = cedar.db().apply_moderation(&hide, &birch.key.public());
+    assert_eq!(taken, Ok(true));
+    // The founder is off. Maple's store counts it out, so that maple asks cedar at once.
+    maple.db().block("garden").unwrap();
+    let every = Duration::from_secs(1);
+    let nodes = [cedar, maple].map(|computer| network.starts(computer, every));
+    std::thread::sleep(every * 3);
+    assert!(
+        maple.holds().is_empty(),
+        "birch is no moderator maple knows"
+    );
+    let named = founder.db().fleet().unwrap().unwrap();
+    maple.db().store_record(&named).unwrap();
+    network.until_holds(maple, &[&hide]);
+    drop(nodes);
+}
+
+#[test]
+fn a_member_hands_over_and_asks_only_so_often() {
+    use radio_link::{
+        moderation_link::{PAGES, PUSHES},
+        wire::{BUSY, NOT_KEPT},
+    };
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let hide = founder.hides(1);
+    let refused = {
+        // Cedar's own store takes it; the founder has un-named cedar since.
+        let hide = cedar.hides(2);
+        network.changes(Role::Moderator, cedar, false, &[]);
+        hide
+    };
+    let node = network.starts(founder, ONCE);
+    let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
+    network.waits(async {
+        let [cedar, maple] =
+            [&cedar_link, &maple_link].map(|link| link.peer(founder.key.public(), &[]));
+        let (cedar, maple) = (cedar.await.unwrap(), maple.await.unwrap());
+        for sent in 0..PUSHES {
+            // Refused ones count, and known ones.
+            let (record, answer) = if sent % 2 == 0 {
+                (&refused, Err(NOT_KEPT))
+            } else {
+                (&hide, Ok(()))
+            };
+            assert_eq!(cedar.send_moderation(record).await, answer, "{sent}");
+        }
+        assert_eq!(cedar.send_moderation(&hide).await, Err(BUSY));
+        assert_eq!(maple.send_moderation(&hide).await, Ok(()), "maple's own");
+        for asked in 0..PAGES {
+            let page = maple.moderation_after(0).await.unwrap();
+            assert_eq!(page.records, std::slice::from_ref(&hide), "{asked}");
+        }
+        assert_eq!(maple.moderation_after(0).await, Err(BUSY));
+        assert!(cedar.moderation_after(0).await.is_ok(), "cedar's own");
+        cedar_link.close().await;
+        maple_link.close().await;
+    });
+    drop(node);
+}
+
+#[test]
+fn personal_links_reset_both_moderation_requests() {
+    use radio_link::admit::Standing;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let hide = Moderated::new().cedar.hides(1);
+    runtime.block_on(async {
+        let left_book = common::Book::new();
+        let right_book = common::Book::new();
+        let (left, _left_events) = common::bind(left_book.clone(), Limits::default()).await;
+        let (right, mut right_events) = common::bind(right_book.clone(), Limits::default()).await;
+        left_book.set(right.id(), Standing::Accepted);
+        right_book.set(left.id(), Standing::Accepted);
+        let peer = bounded(left.peer(right.id(), &right.addrs()))
+            .await
+            .unwrap();
+        while right_events.try_recv().is_ok() {}
+        let reset = "the computer did not answer";
+        assert_eq!(bounded(peer.send_moderation(&hide)).await, Err(reset));
+        assert_eq!(bounded(peer.moderation_after(0)).await, Err(reset));
         common::empty(&mut right_events).await;
         left.close().await;
         right.close().await;

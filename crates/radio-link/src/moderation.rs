@@ -127,6 +127,20 @@ pub struct ModerationRecord {
     pub signature: String,
 }
 
+/// The most records in one `Page`, so it fits a 1 MiB frame.
+pub const PAGE_MAX: usize = 1024;
+
+/// Records in the order one computer kept them. The order is that computer's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub records: Vec<ModerationRecord>,
+    /// What to ask for the next page with: the place of the last record here.
+    pub through: u64,
+    /// Whether that computer kept more after it.
+    pub more: bool,
+}
+
 fn signed_bytes(body: &ModerationBody) -> Vec<u8> {
     let mut bytes = MODERATION_DOMAIN.to_vec();
     bytes.extend(serde_json::to_vec(body).expect("moderation body serializes"));

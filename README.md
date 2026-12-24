@@ -585,6 +585,9 @@ section per app.
   introductions, removals and computer records it lacks. It checks each one as if its signer had
   sent it, so at most three introductions by one computer apply in a day. An older computer resets
   the request, and that round is skipped.
+- Link minor 16 passes on what a network's moderators sign. A computer that was off asks the
+  founder for the records it lacks, then a moderator or an admitter, and checks each one before it
+  keeps it. No op signs one yet, and nothing acts on one.
 
 ### Sending files
 

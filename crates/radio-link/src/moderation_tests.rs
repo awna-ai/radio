@@ -281,3 +281,33 @@ fn the_same_act_signed_twice_is_two_records() {
     assert_eq!((first.verify(), second.verify()), (Ok(()), Ok(())));
     assert_ne!(first.id(), second.id());
 }
+
+#[test]
+fn a_full_page_of_the_longest_records_fits_one_frame() {
+    let longest = [
+        Act::Mute {
+            home: home(),
+            room: "r".repeat(64),
+            subject: subject(),
+        },
+        Act::Hide {
+            home: home(),
+            room: "r".repeat(64),
+            seq: i64::MAX as u64,
+        },
+    ]
+    .map(|act| sign(body(act), &key()))
+    .into_iter()
+    .max_by_key(|record| serde_json::to_string(record).unwrap().len())
+    .unwrap();
+    longest.verify().unwrap();
+    let answer = crate::wire::Answer::Moderation {
+        page: Page {
+            records: vec![longest; PAGE_MAX],
+            through: u64::MAX,
+            more: false,
+        },
+    };
+    let bytes = serde_json::to_vec(&answer).unwrap().len();
+    assert!(bytes <= crate::frame::RECORD_CAP, "{bytes}");
+}

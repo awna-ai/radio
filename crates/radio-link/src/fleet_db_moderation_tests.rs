@@ -1,5 +1,5 @@
 use super::*;
-use crate::moderation::{self, Act, ModerationBody, ModerationRecord};
+use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page};
 
 const NOT_A_MODERATOR: &str = "only a moderator does that";
 const ONLY_THE_FOUNDER: &str = "only the founder does that to a moderator";
@@ -811,4 +811,97 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
         assert_eq!(db.fleet().unwrap(), record);
         db.moderate(&founder, hide(1)).unwrap();
     }
+}
+
+#[test]
+fn a_page_reads_on_from_a_place_and_says_when_there_is_more() {
+    let mut garden = Garden::new();
+    assert_eq!(
+        garden.db.moderation_page(0).unwrap(),
+        Page::default(),
+        "nothing kept"
+    );
+    let founder = garden.founder.clone();
+    garden.db.moderate(&founder, hide(1)).unwrap();
+    let first = garden.db.moderation_page(0).unwrap();
+    assert_eq!(first.records, garden.db.moderation().unwrap());
+    assert_eq!((first.through, first.more), (1, false));
+    // The same record many times over, each in a place of its own, up to one past a page.
+    garden
+        .db
+        .conn
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i <= ?1)
+             INSERT INTO moderation (id, kind, home, room, target, signer, record)
+             SELECT 'copy ' || i, kind, home, room, target, signer, record FROM moderation, n",
+            [PAGE_MAX as i64],
+        )
+        .unwrap();
+    let page = garden.db.moderation_page(0).unwrap();
+    assert_eq!(page.records.len(), PAGE_MAX);
+    assert_eq!((page.through, page.more), (PAGE_MAX as u64, true));
+    let last = garden.db.moderation_page(page.through).unwrap();
+    assert_eq!(last.records.len(), 1);
+    assert_eq!((last.through, last.more), (PAGE_MAX as u64 + 1, false));
+    let none = garden.db.moderation_page(last.through).unwrap();
+    assert_eq!((none.records.len(), none.through, none.more), (0, last.through, false));
+    let full = garden.db.moderation_page(1).unwrap();
+    assert_eq!((full.records.len(), full.more), (PAGE_MAX, false));
+}
+
+#[test]
+fn a_place_this_store_has_not_reached_reads_from_the_start() {
+    let mut garden = Garden::new();
+    // An empty store must not answer the place it was asked with: its first records come below it.
+    assert_eq!(garden.db.moderation_page(5).unwrap(), Page::default());
+    let founder = garden.founder.clone();
+    garden.db.moderate(&founder, hide(1)).unwrap();
+    let whole = garden.db.moderation_page(0).unwrap();
+    for after in [2, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+        assert_eq!(garden.db.moderation_page(after).unwrap(), whole, "{after}");
+    }
+}
+
+#[test]
+fn a_page_keeps_what_it_can_and_stops_only_for_a_store_that_fails() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let mut forged = garden.signed(hide(1), &founder);
+    forged.signature = garden.signed(hide(2), &founder).signature;
+    let page = [
+        garden.signed(hide(3), &maple),
+        forged,
+        garden.signed(hide(4), &cedar),
+        garden.signed(Act::Remove { subject: public(&founder) }, &cedar),
+        garden.signed(hide(5), &founder),
+    ];
+    let kept = [page[2].clone(), page[4].clone()];
+    for _ in 0..2 {
+        let from = maple.public();
+        assert_eq!(garden.db.apply_moderation_page(&page, &from), Ok(()));
+        assert_eq!(garden.db.moderation().unwrap(), kept);
+    }
+    garden.db.conn.execute_batch("DROP TABLE moderation").unwrap();
+    assert_eq!(
+        garden.db.apply_moderation_page(&page, &maple.public()),
+        Err(READ)
+    );
+}
+
+#[test]
+fn who_may_sign_changes_with_the_moderators_and_their_standing() {
+    let mut garden = Garden::new();
+    let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
+    let signers = |garden: &Garden| garden.db.moderation_signers(&founder.public()).unwrap();
+    assert_eq!(signers(&garden), [(public(&founder), true)]);
+    garden.name(&cedar, true);
+    let named = [(public(&founder), true), (public(&cedar), true)];
+    assert_eq!(signers(&garden), named);
+    garden.set_state(&cedar, "pending");
+    assert_eq!(signers(&garden)[1], (public(&cedar), false));
 }

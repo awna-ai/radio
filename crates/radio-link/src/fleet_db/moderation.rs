@@ -2,7 +2,7 @@
 //! Every record that passes is kept beside the others for its target: an undo names one record, so
 //! what holds must be the same whichever of them a computer hears first.
 use super::*;
-use crate::moderation::{self, Act, ModerationBody, ModerationRecord};
+use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page};
 
 /// How many hidden messages and undos by one signer this computer keeps, and as many removals and
 /// mutes counted apart, so a flood of messages to hide never costs a moderator the removal that
@@ -92,6 +92,69 @@ impl FleetDb {
     ) -> Result<bool, &'static str> {
         let own = stored_own_key(&self.conn)?;
         self.keep_moderation(record, from, own.as_deref())
+    }
+
+    /// Checks and keeps what it can of the records `from` answered a catch-up with. A refused one is
+    /// left out, since two honest computers may hold different records; only a store that fails stops it.
+    pub fn apply_moderation_page(
+        &mut self,
+        records: &[ModerationRecord],
+        from: &iroh::EndpointId,
+    ) -> Result<(), &'static str> {
+        for record in records {
+            if let Err(error @ (READ | WRITE)) = self.apply_moderation(record, from) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// The records kept after place `after`, at most `PAGE_MAX`. A place this store has not reached
+    /// is read as 0: the asker knew it before it was put back from a copy.
+    pub fn moderation_page(&self, after: u64) -> Result<Page, &'static str> {
+        let newest: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM moderation", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| READ)?;
+        let after = i64::try_from(after)
+            .ok()
+            .filter(|after| *after <= newest)
+            .unwrap_or(0);
+        let mut kept: Vec<(i64, String)> = self
+            .conn
+            .prepare("SELECT seq, record FROM moderation WHERE seq > ?1 ORDER BY seq LIMIT ?2")
+            .and_then(|mut stmt| {
+                stmt.query_map(params![after, PAGE_MAX as i64 + 1], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect()
+            })
+            .map_err(|_| READ)?;
+        let more = kept.len() > PAGE_MAX;
+        kept.truncate(PAGE_MAX);
+        Ok(Page {
+            through: kept.last().map_or(after, |(seq, _)| *seq) as u64,
+            records: kept
+                .iter()
+                .map(|(_, text)| serde_json::from_str(text).map_err(|_| READ))
+                .collect::<Result<_, _>>()?,
+            more,
+        })
+    }
+
+    /// Who may sign, as the check here sees it: the founder and each moderator, and whether each is
+    /// an accepted computer. A record refused before this changed may be taken after.
+    pub(crate) fn moderation_signers(
+        &self,
+        own: &iroh::EndpointId,
+    ) -> Result<Vec<(String, bool)>, &'static str> {
+        let (own, body) = (own.to_string(), network(&self.conn)?.body);
+        std::iter::once(body.founder)
+            .chain(body.moderators)
+            .map(|key| Ok((key.clone(), accepted(&self.conn, &key, Some(&own))?)))
+            .collect()
     }
 
     /// The records kept, in the order this computer kept them.
