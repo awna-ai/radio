@@ -2473,6 +2473,13 @@ fn a_member_that_was_off_gets_a_hide_signed_meanwhile() {
     let pending = garden.push_moderation(hides.to_vec()).unwrap();
     assert_eq!(pending.wait(), Ok(1), "maple; cedar is off");
     assert_eq!(network.maple.holds(), hides);
+    // A member that refused one record does not count, but still takes the next.
+    let later = network.garden.hides(3);
+    let mut broken = network.garden.hides(4);
+    broken.signature = later.signature.clone();
+    let pending = garden.push_moderation(vec![broken, later.clone()]).unwrap();
+    assert_eq!(pending.wait(), Ok(0));
+    assert_eq!(network.maple.holds()[2..], [later]);
     drop((maple, garden));
 }
 
@@ -2509,26 +2516,55 @@ fn a_computer_outside_the_network_is_sent_no_record_and_answered_none() {
     network.cedar_hears_of_maple();
     let node = network.starts(founder, ONCE);
     let cedar = network.starts(&network.cedar, ONCE);
-    founder.db().block("maple").unwrap();
     let hide = founder.hides(1);
+    let link = network.dials(maple);
+    network.waits(async {
+        // Connections maple opened while it was in: a refusal closes the one it came on.
+        let asks = link.dial(founder.key.public(), &[]).await.unwrap();
+        let sends = link.dial(founder.key.public(), &[]).await.unwrap();
+        assert!(asks.moderation_after(0).await.is_ok());
+        assert_eq!(sends.send_moderation(&hide).await, Ok(()));
+        founder.db().block("maple").unwrap();
+        assert!(asks.moderation_after(0).await.is_err());
+        assert!(sends.send_moderation(&hide).await.is_err());
+        link.close().await;
+    });
     // Maple's own link would take the record if one came.
     let outside = network.starts(maple, ONCE);
     let pending = node.push_moderation(vec![hide.clone()]).unwrap();
     assert_eq!(pending.wait(), Ok(1), "cedar alone");
     assert_eq!(network.cedar.holds(), std::slice::from_ref(&hide));
-    drop(outside);
-    let link = network.dials(maple);
-    network.waits(async {
-        // The founder may take the connection before it looks at who opened it.
-        if let Ok(peer) = link.dial(founder.key.public(), &[]).await {
-            assert!(peer.moderation_after(0).await.is_err());
-        }
-        if let Ok(peer) = link.dial(founder.key.public(), &[]).await {
-            assert!(peer.send_moderation(&hide).await.is_err());
-        }
-        link.close().await;
-    });
-    drop((cedar, node));
+    assert!(maple.holds().is_empty());
+    drop((outside, cedar, node));
+}
+
+#[test]
+fn a_round_reads_every_page() {
+    use radio_link::moderation::PAGE_MAX;
+    let network = Moderated::new();
+    let founder = &network.garden;
+    // Hides and mutes, as one signer may not leave a page of either.
+    let hides = PAGE_MAX as u64 / 2;
+    for seq in 1..=hides {
+        founder.hides(seq);
+    }
+    for _ in hides..=PAGE_MAX as u64 {
+        let act = Act::Mute {
+            home: founder.key.public().to_string(),
+            room: "garden-1".into(),
+            subject: SecretKey::generate().public().to_string(),
+        };
+        founder.db().moderate(&founder.key, act).unwrap();
+    }
+    let node = network.starts(founder, ONCE);
+    let maple = network.starts(&network.maple, ONCE);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while network.maple.holds().len() <= PAGE_MAX && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(network.maple.holds().len(), PAGE_MAX + 1);
+    assert_eq!(network.maple.holds(), founder.holds());
+    drop((maple, node));
 }
 
 #[test]
@@ -2561,6 +2597,8 @@ fn a_record_refused_before_its_signer_was_known_is_read_again() {
     cedar.hears_of(&introduction);
     maple.hears_of(&introduction);
     network.changes(Role::Moderator, &birch, true, &[&birch, cedar]);
+    // Cedar's own comes first in its list, so maple holding it shows that maple read the list.
+    let known = cedar.hides(1);
     let hide = birch.hides(1);
     let taken = cedar.db().apply_moderation(&hide, &birch.key.public());
     assert_eq!(taken, Ok(true));
@@ -2568,14 +2606,16 @@ fn a_record_refused_before_its_signer_was_known_is_read_again() {
     maple.db().block("garden").unwrap();
     let every = Duration::from_secs(1);
     let nodes = [cedar, maple].map(|computer| network.starts(computer, every));
+    network.until_holds(maple, &[&known]);
     std::thread::sleep(every * 3);
-    assert!(
-        maple.holds().is_empty(),
-        "birch is no moderator maple knows"
+    assert_eq!(
+        maple.holds(),
+        std::slice::from_ref(&known),
+        "maple knows no moderator birch"
     );
     let named = founder.db().fleet().unwrap().unwrap();
     maple.db().store_record(&named).unwrap();
-    network.until_holds(maple, &[&hide]);
+    network.until_holds(maple, &[&known, &hide]);
     drop(nodes);
 }
 
@@ -2594,6 +2634,9 @@ fn a_member_hands_over_and_asks_only_so_often() {
         network.changes(Role::Moderator, cedar, false, &[]);
         hide
     };
+    let subject = SecretKey::generate().public().to_string();
+    let act = Act::Remove { subject };
+    let removal = founder.db().moderate(&founder.key, act).unwrap();
     let node = network.starts(founder, ONCE);
     let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
     network.waits(async {
@@ -2610,10 +2653,12 @@ fn a_member_hands_over_and_asks_only_so_often() {
             assert_eq!(cedar.send_moderation(record).await, answer, "{sent}");
         }
         assert_eq!(cedar.send_moderation(&hide).await, Err(BUSY));
+        let apart = cedar.send_moderation(&removal).await;
+        assert_eq!(apart, Ok(()), "removals are counted apart");
         assert_eq!(maple.send_moderation(&hide).await, Ok(()), "maple's own");
         for asked in 0..PAGES {
             let page = maple.moderation_after(0).await.unwrap();
-            assert_eq!(page.records, std::slice::from_ref(&hide), "{asked}");
+            assert_eq!(page.records, [hide.clone(), removal.clone()], "{asked}");
         }
         assert_eq!(maple.moderation_after(0).await, Err(BUSY));
         assert!(cedar.moderation_after(0).await.is_ok(), "cedar's own");

@@ -301,6 +301,14 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
     .max_by_key(|record| serde_json::to_string(record).unwrap().len())
     .unwrap();
     longest.verify().unwrap();
+    let page = |records, more| Page {
+        records,
+        through: 1,
+        more,
+    };
+    assert!(page(vec![longest.clone(); PAGE_MAX], true).valid());
+    assert!(!page(vec![longest.clone(); PAGE_MAX + 1], false).valid());
+    assert!(page(vec![], false).valid() && !page(vec![], true).valid());
     let answer = crate::wire::Answer::Moderation {
         page: Page {
             records: vec![longest; PAGE_MAX],

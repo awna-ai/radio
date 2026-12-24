@@ -1245,7 +1245,11 @@ async fn serve_stream(
                 }
                 // Counted before the record is looked at: a refused or a known one costs work too.
                 // The store checks the signature, after what is cheaper to check.
-                let answer = if !catch_up.moderation.pushes.take(
+                let allowance = match record.body.act.subject() {
+                    Some(_) => &catch_up.moderation.people,
+                    None => &catch_up.moderation.messages,
+                };
+                let answer = if !allowance.take(
                     from,
                     Instant::now(),
                     crate::moderation_link::PUSH_WINDOW,
@@ -1996,7 +2000,7 @@ impl Peer {
             .exchange(&Request::ModerationAfter { after }, RECORD_CAP)
             .await?
         {
-            Answer::Moderation { page } => Ok(page),
+            Answer::Moderation { page } if page.valid() => Ok(page),
             other => Err(catch_up_refusal(other)),
         }
     }

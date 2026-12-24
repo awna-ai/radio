@@ -141,6 +141,13 @@ pub struct Page {
     pub more: bool,
 }
 
+impl Page {
+    /// Whether an asker takes it: no longer than an honest page, and never empty with more to come.
+    pub(crate) fn valid(&self) -> bool {
+        self.records.len() <= PAGE_MAX && !(self.more && self.records.is_empty())
+    }
+}
+
 fn signed_bytes(body: &ModerationBody) -> Vec<u8> {
     let mut bytes = MODERATION_DOMAIN.to_vec();
     bytes.extend(serde_json::to_vec(body).expect("moderation body serializes"));

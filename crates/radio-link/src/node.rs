@@ -985,13 +985,19 @@ async fn drive(
         joins.spawn(async move { tell_work_together(&teller_link, &teller_db).await });
         let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
         joins.spawn(async move {
+            catch_up_loop(
+                || catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()),
+                catch_up_pause(catch_up),
+            )
+            .await;
+        });
+        // Apart from the one above: a member that is slow to hand over its records never delays a
+        // newer network record.
+        let (reader_link, reader_db) = (link.clone(), db.clone());
+        joins.spawn(async move {
             let reading = crate::moderation_link::Reading::default();
             catch_up_loop(
-                || async {
-                    catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()).await;
-                    // Checked against the network record the line above may have brought.
-                    crate::moderation_link::round(&asker_link, &asker_db, &reading).await;
-                },
+                || crate::moderation_link::round(&reader_link, &reader_db, &reading),
                 catch_up_pause(catch_up),
             )
             .await;

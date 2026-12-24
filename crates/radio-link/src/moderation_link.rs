@@ -16,7 +16,8 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// The most records one member may hand over in `PUSH_WINDOW`, refused and known ones counted.
+/// The most hides and undos one member may hand over in `PUSH_WINDOW`, and as many removals and
+/// mutes counted apart, as the store counts them. Refused and known ones count.
 pub const PUSHES: usize = 120;
 pub(crate) const PUSH_WINDOW: Duration = Duration::from_secs(60);
 /// The most pages one round reads from one member, and the most a member is answered in one
@@ -31,7 +32,10 @@ const BUSY: &str = "the fleet store is busy";
 /// What each member may still ask of this computer.
 #[derive(Default)]
 pub(crate) struct Allowances {
-    pub(crate) pushes: Allowance,
+    /// Hides and undos.
+    pub(crate) messages: Allowance,
+    /// Removals and mutes: hiding a flood of messages never delays the removal that ends it.
+    pub(crate) people: Allowance,
     pub(crate) pages: Allowance,
 }
 
