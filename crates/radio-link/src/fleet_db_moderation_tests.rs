@@ -2,6 +2,9 @@ use super::*;
 use crate::moderation::{self, Act, ModerationBody, ModerationRecord};
 
 const NOT_A_MODERATOR: &str = "only a moderator does that";
+const ONLY_THE_FOUNDER: &str = "only the founder does that to a moderator";
+const NOT_UNDONE: &str = "only a hidden message or a mute can be undone";
+const NOTHING_TO_UNDO: &str = "nothing to undo";
 
 fn public(key: &iroh::SecretKey) -> String {
     key.public().to_string()
@@ -43,13 +46,29 @@ impl Garden {
             .unwrap();
     }
 
+    /// The same act by the same signer is the same record here.
     fn signed(&self, act: Act, key: &iroh::SecretKey) -> ModerationRecord {
+        self.signed_again(act, key, 0)
+    }
+
+    /// Another record of the act for each `nonce`.
+    fn signed_again(&self, act: Act, key: &iroh::SecretKey, nonce: u8) -> ModerationRecord {
         let body = ModerationBody {
             network: self.db.fleet().unwrap().unwrap().body.id,
             signer: public(key),
+            nonce: format!("{nonce:032x}"),
             act,
         };
         moderation::sign(body, key)
+    }
+
+    fn apply(&mut self, record: &ModerationRecord, from: &iroh::SecretKey) -> bool {
+        self.db.apply_moderation(record, &from.public()).unwrap()
+    }
+
+    /// What stands of `act`.
+    fn stands(&self, act: &Act) -> Vec<ModerationRecord> {
+        crate::fleet_db::moderation::standing(&self.db.conn, act).unwrap()
     }
 
     /// Hands over an act `signer` signed, as `from` would.
@@ -108,39 +127,11 @@ impl Garden {
             .conn
             .execute(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
-                 INSERT INTO moderation SELECT ?2, iif(?2 = 'remove', '', 'home'), iif(?2 = 'remove', '', ?1), i, ?1, '{}' FROM n",
+                 INSERT INTO moderation (id, kind, home, room, target, signer, record)
+                 SELECT ?1 || ?2 || i, ?2, iif(?2 IN ('remove', 'lift'), '', 'home'), iif(?2 IN ('remove', 'lift'), '', 'room'), i, ?1, '{}' FROM n",
                 params![signer, kind, rows],
             )
             .unwrap();
-    }
-}
-
-#[test]
-fn a_replaced_record_is_only_the_one_for_its_own_room() {
-    let mut garden = Garden::new();
-    let (cedar, maple) = (garden.cedar.clone(), garden.maple.clone());
-    garden.name(&cedar, true);
-    garden.name(&maple, true);
-    let subject = public(&iroh::SecretKey::from_bytes(&[5; 32]));
-    let acts = [
-        (public(&cedar), "garden-1"),
-        (home(), "garden-1"),
-        (home(), "garden-2"),
-    ]
-    .map(|(home, room)| Act::Mute {
-        home,
-        room: room.into(),
-        subject: subject.clone(),
-    });
-    for act in &acts {
-        assert_eq!(garden.hand(act.clone(), &cedar, &cedar), Ok(true));
-    }
-    garden.name(&cedar, false);
-    assert_eq!(garden.hand(acts[1].clone(), &maple, &maple), Ok(true));
-    let kept = garden.db.moderation().unwrap();
-    assert_eq!(kept.len(), 3);
-    for (act, signer) in acts.into_iter().zip([&cedar, &maple, &cedar]) {
-        assert!(kept.contains(&garden.signed(act, signer)));
     }
 }
 
@@ -153,7 +144,7 @@ fn hide(n: u8) -> Act {
     Act::Hide {
         home: home(),
         room: "garden-1".into(),
-        message: format!("{n:032x}"),
+        seq: n.into(),
     }
 }
 
@@ -162,6 +153,12 @@ fn mute(subject: &iroh::SecretKey) -> Act {
         home: home(),
         room: "garden-1".into(),
         subject: public(subject),
+    }
+}
+
+fn lift(record: &ModerationRecord) -> Act {
+    Act::Lift {
+        record: record.id(),
     }
 }
 
@@ -195,11 +192,47 @@ fn only_the_founder_and_a_named_moderator_moderate() {
     assert_eq!(garden.hand(hide(2), &founder, &cedar), Ok(true));
     let expected = [
         garden.signed(hide(1), &cedar),
-        garden.signed(hide(2), &founder),
         garden.signed(mute(&maple), &cedar),
         garden.signed(remove(&maple), &cedar),
+        garden.signed(hide(2), &founder),
     ];
     assert_eq!(garden.db.moderation().unwrap(), expected);
+}
+
+#[test]
+fn only_the_founder_acts_against_a_moderator() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    garden.name(&maple, true);
+    for act in [remove(&maple), mute(&maple)] {
+        garden.refuses(act.clone(), &cedar, &cedar, ONLY_THE_FOUNDER);
+        // Nor does one act against themselves.
+        garden.refuses(act.clone(), &maple, &maple, ONLY_THE_FOUNDER);
+        assert_eq!(garden.hand(act, &founder, &cedar), Ok(true));
+    }
+    // Someone who is no longer one is as everyone else.
+    garden.name(&maple, false);
+    assert_eq!(garden.hand(remove(&maple), &cedar, &cedar), Ok(true));
+}
+
+/// The founder's computer took it before its subject was named, so every computer keeps it.
+#[test]
+fn an_act_from_before_its_subject_moderated_comes_from_the_founders_computer_only() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    garden.name(&maple, true);
+    garden.refuses(mute(&maple), &cedar, &cedar, ONLY_THE_FOUNDER);
+    assert_eq!(garden.hand(mute(&maple), &cedar, &founder), Ok(true));
 }
 
 #[test]
@@ -313,25 +346,248 @@ fn a_founder_this_computer_does_not_accept_vouches_for_nobody() {
 }
 
 #[test]
-fn the_first_record_for_a_target_is_the_one_kept() {
+fn a_record_is_kept_once_and_every_record_of_a_target_is_kept() {
     let mut garden = Garden::new();
     let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
     garden.name(&cedar, true);
-    let first = garden.db.moderate(&founder, hide(1)).unwrap();
-    assert_eq!(first, garden.signed(hide(1), &founder));
-    assert_eq!(garden.hand(hide(1), &cedar, &cedar), Ok(false));
-    assert_eq!(garden.hand(hide(1), &founder, &cedar), Ok(false));
-    assert_eq!(garden.db.moderate(&founder, hide(1)), Ok(first.clone()));
-    assert_eq!(garden.db.moderation().unwrap(), [first]);
-    // The same message id in another room is another target, and so is a room of another home.
+    let first = garden.signed(hide(1), &cedar);
+    let again = garden.signed_again(hide(1), &cedar, 1);
+    let founders = garden.signed(hide(1), &founder);
+    for record in [&first, &again, &founders] {
+        assert!(garden.apply(record, &cedar));
+        assert!(!garden.apply(record, &founder));
+    }
+    let kept = [first, again, founders];
+    assert_eq!(garden.db.moderation().unwrap(), kept);
+    assert_eq!(garden.stands(&hide(1)), kept);
+    // The same number in another room is another message, and so is one in another home's room.
     for (home, room) in [(home(), "garden-2"), (public(&cedar), "garden-1")] {
         let elsewhere = Act::Hide {
             home,
             room: room.into(),
-            message: format!("{:032x}", 1),
+            seq: 1,
         };
+        assert_eq!(garden.stands(&elsewhere), []);
         assert_eq!(garden.hand(elsewhere, &cedar, &cedar), Ok(true));
     }
+    assert_eq!(garden.stands(&hide(1)), kept);
+}
+
+/// The one held is checked, and the one handed over again is not.
+#[test]
+fn a_held_record_with_another_signature_is_not_kept_in_its_place() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    let record = garden.signed(hide(1), &founder);
+    assert!(garden.apply(&record, &founder));
+    let forged = ModerationRecord {
+        signature: "0".repeat(128),
+        ..record.clone()
+    };
+    assert!(!garden.apply(&forged, &founder));
+    assert_eq!(garden.db.moderation().unwrap(), [record]);
+}
+
+#[test]
+fn signing_again_answers_the_record_that_stands() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let theirs = garden.signed(hide(1), &cedar);
+    assert!(garden.apply(&theirs, &cedar));
+    assert_eq!(garden.db.moderate(&founder, hide(1)), Ok(theirs.clone()));
+    let own = garden.db.moderate(&founder, mute(&maple)).unwrap();
+    assert_eq!((own.verify(), &own.body.act), (Ok(()), &mute(&maple)));
+    assert_eq!(own.body.signer, public(&founder));
+    assert_eq!(garden.db.moderate(&founder, mute(&maple)), Ok(own.clone()));
+    assert_eq!(garden.db.moderation().unwrap(), [theirs.clone(), own]);
+    // Few computers may hold a former moderator's record, so theirs is no answer.
+    garden.name(&cedar, false);
+    let new = garden.db.moderate(&founder, hide(1)).unwrap();
+    assert_eq!(new.body.signer, public(&founder));
+    assert_eq!(garden.stands(&hide(1)), [theirs, new]);
+}
+
+/// The answer is theirs only where signing it would be allowed, and only one that every computer
+/// takes from anyone.
+#[test]
+fn a_standing_record_is_no_answer_to_someone_who_may_not_sign_it() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let someone = iroh::SecretKey::from_bytes(&[5; 32]);
+    let theirs = garden.signed(mute(&someone), &cedar);
+    assert!(garden.apply(&theirs, &cedar));
+    let own_key = |garden: &Garden, key: &iroh::SecretKey| {
+        let sql = "UPDATE local SET own_key = ?1";
+        garden.db.conn.execute(sql, [public(key)]).unwrap();
+    };
+    own_key(&garden, &maple);
+    let answer = garden.db.moderate(&maple, mute(&someone));
+    assert_eq!(answer, Err(NOT_A_MODERATOR));
+    let undone = garden.db.undo_moderation(&maple, &mute(&someone));
+    assert_eq!(undone, Err(NOT_A_MODERATOR));
+    garden.name(&maple, true);
+    assert_eq!(garden.db.moderate(&maple, mute(&someone)), Ok(theirs));
+    // Named a moderator since, so only the founder mutes them, with a record of their own.
+    garden.name(&someone, true);
+    let answer = garden.db.moderate(&maple, mute(&someone));
+    assert_eq!(answer, Err(ONLY_THE_FOUNDER));
+    own_key(&garden, &founder);
+    let founders = garden.db.moderate(&founder, mute(&someone)).unwrap();
+    assert_eq!(founders.body.signer, public(&founder));
+}
+
+#[test]
+fn an_undo_lifts_the_record_it_names_whichever_comes_first() {
+    for act in [hide(1), mute(&iroh::SecretKey::from_bytes(&[5; 32]))] {
+        for undo_first in [false, true] {
+            let mut garden = Garden::new();
+            let (cedar, maple) = (garden.cedar.clone(), garden.maple.clone());
+            garden.name(&cedar, true);
+            garden.name(&maple, true);
+            let record = garden.signed(act.clone(), &cedar);
+            let undo = garden.signed(lift(&record), &maple);
+            let mut arriving = [&record, &undo];
+            if undo_first {
+                arriving.reverse();
+            }
+            for record in arriving {
+                assert!(garden.apply(record, &cedar));
+            }
+            assert_eq!(garden.stands(&act), [], "{undo_first}");
+            // A later one still counts, and so does another moderator's that was not undone.
+            let later = garden.signed_again(act.clone(), &cedar, 1);
+            let theirs = garden.signed(act.clone(), &maple);
+            assert!(garden.apply(&later, &cedar));
+            assert!(garden.apply(&theirs, &maple));
+            assert_eq!(garden.stands(&act), [later, theirs], "{undo_first}");
+        }
+    }
+}
+
+#[test]
+fn a_moderator_undoes_every_record_of_an_act_and_can_do_it_again() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let undone = garden.db.undo_moderation(&founder, &mute(&maple));
+    assert_eq!(undone, Err(NOTHING_TO_UNDO));
+    let first = garden.signed(mute(&maple), &cedar);
+    let again = garden.signed_again(mute(&maple), &cedar, 1);
+    let other = garden.signed(hide(1), &cedar);
+    for record in [&first, &again, &other] {
+        assert!(garden.apply(record, &cedar));
+    }
+    // Theirs stand after they stop moderating, so they are undone like any other.
+    garden.name(&cedar, false);
+    assert!(!garden.apply(&first, &maple));
+    let undos = garden.db.undo_moderation(&founder, &mute(&maple)).unwrap();
+    let acts: Vec<_> = undos.iter().map(|undo| undo.body.act.clone()).collect();
+    assert_eq!(acts, [lift(&first), lift(&again)]);
+    for undo in &undos {
+        assert_eq!(undo.verify(), Ok(()));
+    }
+    assert_eq!(garden.stands(&mute(&maple)), []);
+    assert_eq!(garden.stands(&hide(1)), [other]);
+    let undone = garden.db.undo_moderation(&founder, &mute(&maple));
+    assert_eq!(undone, Err(NOTHING_TO_UNDO));
+    // Muted again: a new record, which the undo of the first says nothing about.
+    let later = garden.db.moderate(&founder, mute(&maple)).unwrap();
+    assert_eq!(garden.stands(&mute(&maple)), [later]);
+}
+
+/// Both orders keep both records, so what is held and counted never depends on the order.
+#[test]
+fn a_removal_is_never_undone() {
+    for undo_first in [false, true] {
+        let mut garden = Garden::new();
+        let (cedar, maple) = (garden.cedar.clone(), garden.maple.clone());
+        garden.name(&cedar, true);
+        let removal = garden.signed(remove(&maple), &cedar);
+        let undo = garden.signed(lift(&removal), &cedar);
+        let mut arriving = [&removal, &undo];
+        if undo_first {
+            arriving.reverse();
+        }
+        for record in arriving {
+            assert!(garden.apply(record, &cedar), "{undo_first}");
+            assert!(!garden.apply(record, &cedar), "{undo_first}");
+        }
+        assert_eq!(garden.stands(&remove(&maple)), [removal], "{undo_first}");
+    }
+    let mut garden = Garden::new();
+    let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+    let removal = garden.db.moderate(&founder, remove(&maple)).unwrap();
+    let undone = garden.db.undo_moderation(&founder, &remove(&maple));
+    assert_eq!(undone, Err(NOT_UNDONE));
+    assert_eq!(garden.db.moderation().unwrap(), [removal]);
+}
+
+/// A removed participant's key looks like a record's id, and a removal has no room either.
+#[test]
+fn only_an_undo_lifts() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    let hidden = garden.signed(hide(1), &founder);
+    assert!(garden.apply(&hidden, &founder));
+    garden
+        .db
+        .conn
+        .execute(
+            "INSERT INTO moderation (id, kind, home, room, target, signer, record) VALUES ('other', 'remove', '', '', ?1, 'birch', '{}')",
+            [hidden.id()],
+        )
+        .unwrap();
+    assert_eq!(garden.stands(&hide(1)), [hidden]);
+}
+
+/// It is kept and does nothing, whichever comes first.
+#[test]
+fn an_undo_of_an_undo_changes_nothing() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    let hidden = garden.signed(hide(1), &founder);
+    let undo = garden.signed(lift(&hidden), &founder);
+    let undo_of_undo = garden.signed(lift(&undo), &founder);
+    let later = garden.signed_again(lift(&undo), &founder, 1);
+    for record in [&undo_of_undo, &undo, &hidden, &later] {
+        assert!(garden.apply(record, &founder));
+    }
+    assert_eq!(garden.stands(&hide(1)), []);
+}
+
+#[test]
+fn only_a_moderator_undoes() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    let muted = garden.signed(mute(&maple), &founder);
+    assert!(garden.apply(&muted, &founder));
+    garden.refuses(lift(&muted), &maple, &maple, NOT_A_MODERATOR);
+    garden.name(&cedar, true);
+    assert_eq!(garden.hand(lift(&muted), &cedar, &cedar), Ok(true));
+    garden.name(&cedar, false);
+    // It stands after its signer stops moderating, and a new one of theirs does not come in.
+    assert_eq!(garden.stands(&mute(&maple)), []);
+    let hidden = garden.signed(hide(1), &founder);
+    garden.refuses(lift(&hidden), &cedar, &maple, NOT_A_MODERATOR);
+    assert_eq!(garden.hand(lift(&hidden), &cedar, &founder), Ok(true));
 }
 
 #[test]
@@ -352,38 +608,6 @@ fn a_record_that_is_not_this_networks_or_does_not_verify_is_refused() {
         Err("not a moderation record")
     );
     assert!(garden.db.moderation().unwrap().is_empty());
-}
-
-#[test]
-fn a_moderators_record_takes_the_place_of_a_former_ones() {
-    let mut garden = Garden::new();
-    let (founder, cedar, maple) = (
-        garden.founder.clone(),
-        garden.cedar.clone(),
-        garden.maple.clone(),
-    );
-    garden.name(&cedar, true);
-    garden.name(&maple, true);
-    for act in [hide(1), hide(2)] {
-        assert_eq!(garden.hand(act, &cedar, &cedar), Ok(true));
-    }
-    garden.name(&cedar, false);
-    assert_eq!(garden.hand(hide(1), &maple, &maple), Ok(true));
-    assert_eq!(
-        garden.db.moderate(&founder, hide(2)),
-        Ok(garden.signed(hide(2), &founder))
-    );
-    let expected = [
-        garden.signed(hide(1), &maple),
-        garden.signed(hide(2), &founder),
-    ];
-    assert_eq!(garden.db.moderation().unwrap(), expected);
-    // Not the other way round, even from the founder's computer.
-    assert_eq!(garden.hand(hide(1), &cedar, &founder), Ok(false));
-    // Nor one former moderator's record for another's.
-    garden.name(&maple, false);
-    assert_eq!(garden.hand(hide(1), &cedar, &founder), Ok(false));
-    assert_eq!(garden.db.moderation().unwrap(), expected);
 }
 
 #[test]
@@ -410,6 +634,10 @@ fn a_computer_signs_only_with_its_own_key() {
         garden.db.moderate(&cedar, hide(1)),
         Err("that is not this computer's key")
     );
+    assert_eq!(
+        garden.db.undo_moderation(&cedar, &hide(1)),
+        Err("that is not this computer's key")
+    );
     // A store from before version 14 may not know its own key.
     garden
         .db
@@ -426,6 +654,7 @@ fn each_signers_caps_leave_room_for_the_others() {
     let too_many = Err("too many moderation records from that computer");
     for (full, hides, removals) in [
         ("hide", too_many, Ok(true)),
+        ("lift", too_many, Ok(true)),
         ("mute", Ok(true), too_many),
         ("remove", Ok(true), too_many),
     ] {
@@ -434,11 +663,15 @@ fn each_signers_caps_leave_room_for_the_others() {
         garden.name(&cedar, true);
         garden.name(&maple, true);
         garden.fill(&public(&cedar), full, MODERATION_PER_SIGNER);
-        assert_eq!(garden.hand(hide(1), &cedar, &cedar), hides, "{full}");
-        for act in [mute(&maple), remove(&maple)] {
+        let someone = iroh::SecretKey::from_bytes(&[5; 32]);
+        let undo = lift(&garden.signed(hide(9), &maple));
+        for act in [hide(1), undo] {
+            assert_eq!(garden.hand(act, &cedar, &cedar), hides, "{full}");
+        }
+        for act in [mute(&someone), remove(&someone)] {
             assert_eq!(garden.hand(act, &cedar, &cedar), removals, "{full}");
         }
-        for act in [hide(2), mute(&cedar)] {
+        for act in [hide(2), mute(&someone)] {
             assert_eq!(garden.hand(act, &maple, &maple), Ok(true), "{full}");
         }
     }
@@ -460,20 +693,44 @@ fn the_last_record_under_a_signers_cap_is_kept_and_still_known_after_it() {
 }
 
 #[test]
+fn an_undo_past_its_signers_cap_leaves_the_rest_standing() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    let hidden = [0, 1, 2].map(|nonce| garden.signed_again(hide(1), &founder, nonce));
+    for record in &hidden {
+        assert!(garden.apply(record, &founder));
+    }
+    garden.fill(&public(&founder), "lift", MODERATION_PER_SIGNER - 5);
+    let undos = garden.db.undo_moderation(&founder, &hide(1)).unwrap();
+    assert_eq!(undos.len(), 2);
+    assert_eq!(garden.stands(&hide(1)), hidden[2..]);
+    assert_eq!(
+        garden.db.undo_moderation(&founder, &hide(1)),
+        Err("too many moderation records from that computer")
+    );
+}
+
+/// A signature costs less to check than the counts, so a forgery is refused before them.
+#[test]
+fn a_forged_record_is_refused_before_the_caps_are_counted() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    garden.fill(&public(&founder), "hide", MODERATION_PER_SIGNER);
+    let mut forged = garden.signed(hide(1), &founder);
+    forged.signature = "0".repeat(128);
+    assert_eq!(
+        garden.db.apply_moderation(&forged, &founder.public()),
+        Err("not a moderation record")
+    );
+}
+
+#[test]
 fn no_signer_passes_their_own_cap() {
     let mut garden = Garden::new();
-    let (founder, cedar, maple) = (
-        garden.founder.clone(),
-        garden.cedar.clone(),
-        garden.maple.clone(),
-    );
-    garden.name(&cedar, true);
+    let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
     garden.name(&maple, true);
-    assert_eq!(garden.hand(hide(1), &cedar, &cedar), Ok(true));
-    garden.name(&cedar, false);
     garden.fill(&public(&maple), "hide", MODERATION_PER_SIGNER);
     garden.fill(&public(&founder), "hide", MODERATION_PER_SIGNER);
-    // Not even to take the place of a former moderator's record.
     let too_many = "too many moderation records from that computer";
     garden.refuses_signed(hide(1), &maple, too_many);
     garden.refuses_signed(hide(2), &founder, too_many);
@@ -490,17 +747,8 @@ fn the_networks_cap_never_stops_the_founder() {
     let too_many = Err("too many moderation records");
     assert_eq!(garden.hand(hide(2), &cedar, &cedar), too_many);
     assert_eq!(garden.hand(hide(2), &founder, &founder), Ok(true));
-    // Their own records don't count against the others, and one in another's place adds none.
+    // Their own records don't count against the others.
     assert_eq!(garden.hand(hide(3), &cedar, &cedar), too_many);
-    garden
-        .db
-        .conn
-        .execute(
-            "UPDATE moderation SET home = ?1, room = 'garden-1', target = ?2 WHERE signer = 'a former moderator' AND target = '1'",
-            params![home(), format!("{:032x}", 3)],
-        )
-        .unwrap();
-    assert_eq!(garden.hand(hide(3), &cedar, &cedar), Ok(true));
     assert_eq!(count(&garden.db, "moderation"), MODERATION_MAX + 2);
 }
 
@@ -513,21 +761,33 @@ fn the_personal_network_keeps_no_moderation_record() {
 }
 
 #[test]
-fn leaving_forgets_the_records_and_a_store_from_before_them_opens_empty() {
+fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
     let mut garden = Garden::new();
     let founder = garden.founder.clone();
     garden.db.moderate(&founder, hide(1)).unwrap();
     garden.db.forget().unwrap();
     assert_eq!(count(&garden.db, "moderation"), 0);
+    // A number is never used again.
+    garden.fill("birch", "hide", 1);
+    let seq = "SELECT seq FROM moderation";
+    let seq: i64 = garden.db.conn.query_row(seq, [], |row| row.get(0)).unwrap();
+    assert_eq!(seq, 2);
 
-    let temp = Temp::new();
-    let (db, _) = network_store(&temp);
-    let record = db.fleet().unwrap();
-    db.conn
-        .execute_batch("DROP TABLE moderation; PRAGMA user_version = 22;")
-        .unwrap();
-    drop(db);
-    let db = temp.open();
-    assert_eq!(count(&db, "moderation"), 0);
-    assert_eq!(db.fleet().unwrap(), record);
+    // Version 23 kept one record for each target, in a table of another shape.
+    let kept = format!("{SCHEMA_23} INSERT INTO moderation VALUES ('hide', 'home', 'room', '1', 'birch', '{{}}');");
+    for (version, older) in [(22, ""), (23, kept.as_str())] {
+        let temp = Temp::new();
+        let (db, founder) = network_store(&temp);
+        let record = db.fleet().unwrap();
+        db.conn
+            .execute_batch(&format!(
+                "DROP TABLE moderation; {older} PRAGMA user_version = {version};"
+            ))
+            .unwrap();
+        drop(db);
+        let mut db = temp.open();
+        assert_eq!(count(&db, "moderation"), 0);
+        assert_eq!(db.fleet().unwrap(), record);
+        db.moderate(&founder, hide(1)).unwrap();
+    }
 }

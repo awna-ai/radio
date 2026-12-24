@@ -673,8 +673,10 @@ when applying it.
   `a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself`;
   `crates/radio-rooms/src/participants_tests.rs`.
 - **N13. Moderation is signed.** Moderators named in the network record sign removals of a
-  participant, hidden messages and mutes, which every Radio applies as tombstones. A moderator may
-  remove any participant but the founder; only the founder or the recovery key names or removes a
+  participant, hidden messages and mutes, which every Radio applies. A moderator may
+  remove or mute any participant but the founder and the other moderators, whom only the founder may; a
+  removal stays for good, and the founder or any current moderator may undo a hidden message or a mute (D39). Only the
+  founder or the recovery key names or removes a
   moderator, and a removed moderator's earlier records stand, while one signed after the removal
   changes nothing. A room's home may remove a participant from that room; a hidden message is never
   served. A person's block of a participant stays on their own computer and is never sent. Test: a
@@ -693,34 +695,43 @@ when applying it.
   **Built too: the founder names and removes moderators** (`network_moderator_add`, `network_moderator_remove`), at
   most 64 computers, by the checks the admitters' list has: only the founder's network key signs the change, and every
   member checks the new record against the one it holds.
-  **Built in the link library only: the signed record, its check and its store.** A record says one of three things
+  **Built in the link library only: the signed record, its check and its store.** A record says one of four things
   under a domain of its own: this participant is out of the network, this message of this room is hidden, this
-  participant is muted in this room. A room is named by its id and its home's key, since a room's id is its home's own
-  choice. A network's store takes a record only for its own network, only from an accepted computer, never a removal or
+  participant is muted in this room, or that hide or mute is undone. A room is named by its id and its home's key,
+  since a room's id is its home's own choice, and a message by its number in the room. A network's store takes a record only for its own network, only from an accepted computer, never a removal or
   a mute of the founder, and only when its signer is the founder or a named moderator and an accepted computer here.
-  Each target has one record, the first to come, and it stays when its signer stops being a moderator; one by a signer
-  who moderates now then goes in its place, so a former moderator's record that few computers hold never keeps a
-  moderator from acting on the same target for everyone. A signer who no longer moderates is believed only when the
-  founder's own computer hands the record over (D38): nothing in a record proves when it was signed.
+  A removal or a mute of a named moderator is taken only when the founder signed it. A signer who no longer moderates, or
+  a record against someone named a moderator since, is believed only when the founder's own computer hands it
+  over (D38): nothing in a record proves when it was signed. Every record that passes is kept, and stays when its signer stops being a
+  moderator. An undo names one record, by the SHA-256 of what was signed, a random number of its own included (D39), so
+  the order the two arrive in doesn't matter, and a later mute of the same person counts. An undo of a
+  removal or of another undo is kept and has no effect, so two computers that hear the same records, under the same network
+  record and below the caps, hold the same ones.
   **Not built:** signing one over the socket, passing them on, and what they do. Until then a record in the store
   changes nothing, and being named gives a computer nothing. The local block is not built either.
   **What passing them on must do:** cap the records one computer may hand over in a time, refused and known ones
   too, since each costs one signature check or more; and not take a refusal for bad conduct, since an honest computer may pass on a record of a
   moderator removed meanwhile.
   **What must be decided before a record does anything:**
-  - Nothing undoes an act: no record lifts a mute, shows a hidden message again or lets a participant back in, so a
-    mistaken or hostile moderator's stands for good. An older Radio refuses a kind of record it does not know, so an undo
-    added later reaches only newer ones.
+  - Any moderator may undo a mute, their own included, so the founder's mute of a moderator holds only as long as
+    that moderator, and every other, lets it.
+  - A participant with a record against them may be named a moderator later. What the older record then does must not
+    depend on which computer heard it, or the naming, first.
+  - A hide may name a number no message has yet, so a moderator can hide up to 1,000 messages of a room before they are
+    written, and those records stand after the moderator is removed. The number is not tied to what the message
+    holds either: a dishonest home can give one number to two messages.
   - A hide may name the founder's own message: the record names no author, so the store can't refuse it.
   - A record kept against a computer that the recovery key later names as founder must have no effect.
   - The recovery key replaces a stolen founder key, but the records that key signed, and the moderators it named, stay.
-  - A moderator whom a kept record removes from the network still moderates by the store's check, and two moderators
-    may each remove the other; which one stands must not depend on which record came first.
+  - A moderator whom a kept record removes from the network still moderates by the store's check.
   **Gaps that stay:** a computer that has not learned of a moderator's removal still takes a new record from them. A
   record the founder's computer never got stays only where it arrived before the removal. A founder named by the
-  recovery key vouches for whatever its computer took as a member, late ones included. The caps are each
-  computer's own, so a moderator who signs more than the cap, and sends different records to different computers, leaves them
-  with different ones for good.
+  recovery key vouches for whatever its computer took as a member, late ones included. Nothing lets a removed
+  participant back in, so a mistaken or hostile removal stands for good. Undoing takes one record for each record
+  undone, and undos count with hidden messages, so undoing one hostile moderator's 1,000 hides and 1,000 mutes takes
+  the whole cap of two others, who can then hide and undo nothing more. The caps are each
+  computer's own, so a moderator who signs more than the cap leaves computers that heard the records in
+  different orders with different ones for good.
   `room_remove` is not held for the person's own step: it only narrows who is sent the room, but any app of this user
   may call it, and may undo it with `room_invite`, which is not held either.
   Tests: `crates/radio-rooms/src/participants_tests.rs` (`a_removed_*`, `a_removal_*`, `only_a_participant_*`,
@@ -789,11 +800,11 @@ when applying it.
   computer's own writes answer a phrase, before any alert; and `network_list` shows `rooms_full`. A retry
   of a write already taken, and the person's own clear, still pass.
   **Moderation records** (N13) are capped where they are kept, and none is dropped, so a signer past a cap is
-  refused from then on (only a former moderator's records may give way to others'). Each signer may leave 1,000 hidden messages, and 1,000 removals and mutes counted apart, so a
+  refused from then on. Each signer may leave 1,000 hidden messages and undos, and 1,000 removals and mutes counted apart, so a
   participant who floods a room can't use up the moderator's removal. Everyone but the founder may leave 128,000 in a
   network, 64 signers at both caps, so one moderator can't keep the others' out. A former moderator's records count too: after 64
-  signers have filled both caps, current or former, only the founder's still get in. An act on a target that already has
-  a record adds none.
+  signers have filled both caps, current or former, only the founder's still get in. A moderator who signs an act that already
+  stands by someone who moderates adds none; a record from another computer that is kept always adds one.
   **Not built:** the caps on seat requests and vouch records.
   Tests: `crates/radio-rooms/src/rates_tests.rs`; `crates/radio-rooms/src/space_tests.rs`; `crates/radio/src/server/rate_tests.rs`;
   `crates/radio-link/src/fleet_tests.rs` and `fleet_db_tests.rs` (`*rate*`); `crates/radio/src/server/room_push.rs`:
@@ -1558,3 +1569,4 @@ missing objects, and reads ref names.
 - 2026-12-24: protocol minor 48 adds optional `personal_only` to `delivery_folder_set` and `fleet.db` version 22 keeps it: an app takes files from the person's own computers only, and a file from an internal network is refused with the answer an app without a folder gives, before the folder is opened or any room is held. The choice starts off, so an app must ask for it; two new gap rows say what stays shared.
 - 2026-12-24: the founder names and removes moderators (`network_moderator_add`, `network_moderator_remove`, protocol minor 49), under the checks and the cap of 64 the admitters' list has. The record already carried the list, so its format, its check and the relays are unchanged. Being named gives a computer nothing yet: the signed records of N13 are not built.
 - 2026-12-24: N13's signed moderation record is built in the link library, with its check, its store (`fleet.db` version 23, table `moderation`) and N14's cap on it. No op signs one, no frame carries one and nothing acts on one yet.
+- 2026-12-24: a hidden message and a mute can be undone, by the founder or any current moderator, with a signed record that names the one it lifts; a removal can't. Only the founder removes or mutes a moderator. A record names a hidden message by its number in its room, and carries a random number. Every record is kept, not one for each target (`fleet.db` version 24). Still no op, no frame and no effect.

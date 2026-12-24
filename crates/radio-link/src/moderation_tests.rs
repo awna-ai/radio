@@ -13,18 +13,21 @@ fn home() -> String {
     iroh::SecretKey::from_bytes(&[6; 32]).public().to_string()
 }
 
-fn acts() -> [Act; 3] {
+fn acts() -> [Act; 4] {
     [
         Act::Remove { subject: subject() },
         Act::Hide {
             home: home(),
             room: "garden-1".into(),
-            message: "c".repeat(32),
+            seq: 7,
         },
         Act::Mute {
             home: home(),
             room: "garden-1".into(),
             subject: subject(),
+        },
+        Act::Lift {
+            record: "d".repeat(64),
         },
     ]
 }
@@ -33,6 +36,7 @@ fn body(act: Act) -> ModerationBody {
     ModerationBody {
         network: "a".repeat(64),
         signer: key().public().to_string(),
+        nonce: "e".repeat(32),
         act,
     }
 }
@@ -55,8 +59,8 @@ fn each_act_verifies_and_round_trips() {
 fn the_signed_bytes_are_fixed() {
     let (signer, home, subject) = (key().public().to_string(), home(), subject());
     let network = "a".repeat(64);
-    let message = "c".repeat(32);
-    let [remove, hide, mute] = acts();
+    let (nonce, undone) = ("e".repeat(32), "d".repeat(64));
+    let [remove, hide, mute, lift] = acts();
     for (act, expected) in [
         (
             remove,
@@ -64,15 +68,16 @@ fn the_signed_bytes_are_fixed() {
         ),
         (
             hide,
-            format!(r#"{{"kind":"hide","home":"{home}","room":"garden-1","message":"{message}"}}"#),
+            format!(r#"{{"kind":"hide","home":"{home}","room":"garden-1","seq":7}}"#),
         ),
+        (lift, format!(r#"{{"kind":"lift","record":"{undone}"}}"#)),
         (
             mute,
             format!(r#"{{"kind":"mute","home":"{home}","room":"garden-1","subject":"{subject}"}}"#),
         ),
     ] {
         let expected = format!(
-            "radio moderation 1\n{{\"network\":\"{network}\",\"signer\":\"{signer}\",\"act\":{expected}}}"
+            "radio moderation 1\n{{\"network\":\"{network}\",\"signer\":\"{signer}\",\"nonce\":\"{nonce}\",\"act\":{expected}}}"
         );
         assert_eq!(
             String::from_utf8(signed_bytes(&body(act))).unwrap(),
@@ -84,7 +89,7 @@ fn the_signed_bytes_are_fixed() {
 #[test]
 fn a_changed_field_breaks_the_signature() {
     let other = iroh::SecretKey::from_bytes(&[9; 32]).public().to_string();
-    let [remove, hide, mute] = acts();
+    let [remove, hide, mute, lift] = acts();
     for (act, changes) in [
         (remove, vec![("/body/act/subject", json!(other))]),
         (
@@ -92,9 +97,10 @@ fn a_changed_field_breaks_the_signature() {
             vec![
                 ("/body/act/home", json!(other)),
                 ("/body/act/room", json!("garden-2")),
-                ("/body/act/message", json!("d".repeat(32))),
+                ("/body/act/seq", json!(8)),
             ],
         ),
+        (lift, vec![("/body/act/record", json!("a".repeat(64)))]),
         (
             mute,
             vec![
@@ -108,6 +114,7 @@ fn a_changed_field_breaks_the_signature() {
         for (path, value) in changes.into_iter().chain([
             ("/body/network", json!("b".repeat(64))),
             ("/body/signer", json!(other)),
+            ("/body/nonce", json!("a".repeat(32))),
         ]) {
             let mut changed = record.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -131,27 +138,27 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
         Act::Hide {
             home: home(),
             room: String::new(),
-            message: "c".repeat(32),
+            seq: 7,
         },
         Act::Hide {
             home: home(),
             room: "gar/den".into(),
-            message: "c".repeat(32),
+            seq: 7,
         },
         Act::Hide {
             home: home(),
             room: long.clone(),
-            message: "c".repeat(32),
+            seq: 7,
         },
         Act::Hide {
             home: home(),
             room: valid.clone(),
-            message: "C".repeat(32),
+            seq: 0,
         },
         Act::Hide {
             home: home(),
             room: valid.clone(),
-            message: "c".repeat(31),
+            seq: i64::MAX as u64 + 1,
         },
         Act::Mute {
             home: home(),
@@ -161,7 +168,7 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
         Act::Hide {
             home: home().to_uppercase(),
             room: valid.clone(),
-            message: "c".repeat(32),
+            seq: 7,
         },
         Act::Mute {
             home: String::new(),
@@ -172,6 +179,12 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
             home: home(),
             room: long,
             subject: subject(),
+        },
+        Act::Lift {
+            record: "D".repeat(64),
+        },
+        Act::Lift {
+            record: "d".repeat(63),
         },
     ] {
         assert_eq!(
@@ -184,6 +197,11 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
     let mut network = body(act.clone());
     network.network = "A".repeat(64);
     assert_eq!(sign(network, &key()).verify(), Err(INVALID));
+    for nonce in ["", &"e".repeat(31), &"E".repeat(32)] {
+        let mut changed = body(act.clone());
+        changed.nonce = nonce.into();
+        assert_eq!(sign(changed, &key()).verify(), Err(INVALID), "{nonce}");
+    }
     let mut signer = body(act.clone());
     signer.signer = signer.signer.to_uppercase();
     assert_eq!(sign(signer, &key()).verify(), Err(INVALID));
@@ -238,4 +256,28 @@ fn a_signature_for_another_kind_of_message_is_refused() {
         };
         assert_eq!(record.verify(), Err(INVALID));
     }
+}
+
+/// An undo names a record by it on every computer, so it may never change either.
+#[test]
+fn a_records_id_is_the_hash_of_what_was_signed() {
+    let [_, hide, ..] = acts();
+    let record = sign(body(hide), &key());
+    assert_eq!(
+        record.id(),
+        "578c92f540a4255befbea61c6efce84c5312932ec9fddd70ae6cf7bef2e949ac"
+    );
+    let mut again = record.body.clone();
+    again.nonce = "f".repeat(32);
+    assert_ne!(sign(again, &key()).id(), record.id());
+}
+
+#[test]
+fn the_same_act_signed_twice_is_two_records() {
+    let [act, ..] = acts();
+    let new =
+        || ModerationBody::new("a".repeat(64), key().public().to_string(), act.clone()).unwrap();
+    let (first, second) = (sign(new(), &key()), sign(new(), &key()));
+    assert_eq!((first.verify(), second.verify()), (Ok(()), Ok(())));
+    assert_ne!(first.id(), second.id());
 }

@@ -2,6 +2,27 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-24: D39. An undo names one record, so every record is kept
+
+A hidden message or a mute can be undone, by the founder or any current moderator; a removal can't. An undo is a
+signed record too, and names the one record it lifts by the hash of what was signed. Named by its target instead, it
+would lift or miss a later mute of the same person by which of the two a computer heard first. So each record carries
+a random number, which makes the same act signed again another record.
+
+A store that kept one record for each target would then differ: a computer that heard the second of two hides
+first would keep a record the undo doesn't name, and go on hiding the message. So every record is kept, and an act
+holds while one record of it stands that nothing undid.
+
+A record names a hidden message by its room's home, its room and its number there. The random id a post is sent under
+stays with its writer and the room's home, so a moderator on another computer could not have named it. This holds only
+while a home never gives a number out twice, which it doesn't because it deletes no message of a room it keeps.
+
+An undo of a removal, or of another undo, is kept and has no effect. Refused, it would still be held by a computer that
+heard it before the record it names, and two computers that heard the same records would hold and count different ones.
+
+Only the founder removes or mutes a moderator. Two moderators who removed each other would each be out wherever the
+other's record came first.
+
 ## 2026-12-24: D38. A former moderator's record is believed only from the founder's computer
 
 A moderator's records stand after they stop being one, and a new one changes nothing. A signed record can't
@@ -12,8 +33,8 @@ it. One it lacks from someone no longer named, it takes only from the founder's 
 computer has it because it took it at the time; nothing checks that. The founder gains no power from it: they may
 name anyone, and may sign the same act themselves.
 
-A former moderator's record gives way to one by a current moderator for the same target. Otherwise a record that
-reached a few computers just before its signer was removed would keep those computers from the act that reaches everyone.
+A former moderator's record doesn't stop a current moderator from signing the same act: every record is kept (D39).
+Otherwise one that reached a few computers just before its signer was removed would keep the act from the others.
 
 The founder signing the list of records that stand, each time a moderator is removed, was the other
 way. It would close the gap left when the founder's computer never got a record, at the price of a

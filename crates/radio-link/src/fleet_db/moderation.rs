@@ -1,62 +1,89 @@
 //! The moderation records this computer keeps for one network: see `crate::moderation`.
+//! Every record that passes is kept beside the others for its target: an undo names one record, so
+//! what holds must be the same whichever of them a computer hears first.
 use super::*;
 use crate::moderation::{self, Act, ModerationBody, ModerationRecord};
 
-/// How many hidden messages by one signer this computer keeps, and as many removals and mutes
-/// counted apart, so a flood of messages to hide never costs a moderator the removal that ends it.
+/// How many hidden messages and undos by one signer this computer keeps, and as many removals and
+/// mutes counted apart, so a flood of messages to hide never costs a moderator the removal that
+/// ends it.
 pub const MODERATION_PER_SIGNER: i64 = 1_000;
 /// How many signers at both caps this computer keeps records for, the founder aside.
 pub const MODERATION_SIGNERS: i64 = ROLE_MAX as i64;
 /// The most records in a network by everyone but the founder, who has their own caps only.
 pub const MODERATION_MAX: i64 = MODERATION_SIGNERS * 2 * MODERATION_PER_SIGNER;
 
-const NOT_A_MODERATOR: &str = "only a moderator does that";
-
-/// What a record that passed the check does to the store.
-enum Change {
-    /// Its target has a record that stands.
-    Known,
-    Insert,
-    /// Its target has a record by a signer who no longer moderates.
-    Replace,
-}
-
 impl FleetDb {
-    /// Signs an act with this computer's own network key and keeps it. A target with a record that
-    /// stands keeps that one, which is the answer.
+    /// Signs an act with this computer's own network key and keeps it. When a record of the same
+    /// act stands that every computer takes from anyone, that one is the answer.
     pub fn moderate(
         &mut self,
         key: &iroh::SecretKey,
         act: Act,
     ) -> Result<ModerationRecord, &'static str> {
-        let own = key.public().to_string();
-        if stored_own_key(&self.conn)?.is_some_and(|stored| stored != own) {
-            return Err("that is not this computer's key");
+        let own = self.moderation_key(key)?;
+        let fleet = network(&self.conn)?;
+        let body = ModerationBody::new(fleet.body.id.clone(), own.clone(), act)?;
+        if let Some(reason) = refusal(&self.conn, &fleet, &body, Some(&own))? {
+            return Err(reason);
         }
-        let body = ModerationBody {
-            network: self.fleet()?.ok_or("not in a fleet")?.body.id,
-            signer: own.clone(),
-            act,
-        };
+        for record in standing(&self.conn, &body.act)? {
+            if refusal(&self.conn, &fleet, &record.body, Some(&own))?.is_none() {
+                return Ok(record);
+            }
+        }
         let record = moderation::sign(body, key);
-        if self.keep_moderation(&record, &key.public(), Some(&own))? {
-            return Ok(record);
-        }
-        let act = &record.body.act;
-        let text: String = self
-            .conn
-            .query_row(
-                "SELECT record FROM moderation WHERE kind = ?1 AND home = ?2 AND room = ?3 AND target = ?4",
-                params![act.kind(), act.home(), act.room(), act.target()],
-                |row| row.get(0),
-            )
-            .map_err(|_| READ)?;
-        serde_json::from_str(&text).map_err(|_| READ)
+        self.keep_moderation(&record, &key.public(), Some(&own))?;
+        Ok(record)
     }
 
-    /// Checks a record that `from` handed over and keeps it. False when its target already has one
-    /// that stands: the record handed over is then not checked further, its signature included, so
-    /// pass on the one kept, never that one. `from` is the key the link authenticated, never one
+    /// Undoes a hide or a mute: one signed undo for each record of it that stands here, whoever
+    /// signed it, the oldest first. Past this signer's cap the rest still stand.
+    pub fn undo_moderation(
+        &mut self,
+        key: &iroh::SecretKey,
+        act: &Act,
+    ) -> Result<Vec<ModerationRecord>, &'static str> {
+        if !matches!(act, Act::Hide { .. } | Act::Mute { .. }) {
+            return Err("only a hidden message or a mute can be undone");
+        }
+        let own = self.moderation_key(key)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let fleet = network(&tx)?;
+        let undone = standing(&tx, act)?;
+        let mut undos = Vec::new();
+        for record in &undone {
+            let act = Act::Lift {
+                record: record.id(),
+            };
+            undos.push(ModerationBody::new(
+                fleet.body.id.clone(),
+                own.clone(),
+                act,
+            )?);
+        }
+        let first = undos.first().ok_or("nothing to undo")?;
+        if let Some(reason) = refusal(&tx, &fleet, first, Some(&own))? {
+            return Err(reason);
+        }
+        undos.truncate(room_left(&tx, &fleet, first)?);
+        let undos: Vec<_> = undos
+            .into_iter()
+            .map(|body| moderation::sign(body, key))
+            .collect();
+        for undo in &undos {
+            insert(&tx, undo, &undo.id())?;
+        }
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(undos)
+    }
+
+    /// Checks a record that `from`, a member, handed over and keeps it. False when this computer
+    /// holds that record: the one handed over is then not checked further, its signature included,
+    /// so pass on the one kept, never that one. `from` is the key the link authenticated, never one
     /// read from a message.
     pub fn apply_moderation(
         &mut self,
@@ -67,18 +94,18 @@ impl FleetDb {
         self.keep_moderation(record, from, own.as_deref())
     }
 
-    /// The records kept, by kind, home, room and target.
+    /// The records kept, in the order this computer kept them.
     pub fn moderation(&self) -> Result<Vec<ModerationRecord>, &'static str> {
-        self.conn
-            .prepare("SELECT record FROM moderation ORDER BY kind, home, room, target")
-            .and_then(|mut stmt| {
-                stmt.query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(|_| READ)?
-            .iter()
-            .map(|text| serde_json::from_str(text).map_err(|_| READ))
-            .collect()
+        records(&self.conn, "SELECT record FROM moderation ORDER BY seq", [])
+    }
+
+    /// This computer's own network key as text, when `key` is it.
+    fn moderation_key(&self, key: &iroh::SecretKey) -> Result<String, &'static str> {
+        let own = key.public().to_string();
+        if stored_own_key(&self.conn)?.is_some_and(|stored| stored != own) {
+            return Err("that is not this computer's key");
+        }
+        Ok(own)
     }
 
     fn keep_moderation(
@@ -87,110 +114,175 @@ impl FleetDb {
         from: &iroh::EndpointId,
         own: Option<&str>,
     ) -> Result<bool, &'static str> {
-        // Asked first on a plain read, so what is refused or known never takes the write lock.
-        if let Change::Known = check(&self.conn, record, from, own)? {
+        let id = record.id();
+        // Asked first on a plain read, so what is refused or known never takes the write lock, and
+        // the signature before the counts, which cost more on a full table.
+        let Some(fleet) = check(&self.conn, record, &id, from, own)? else {
             return Ok(false);
-        }
+        };
         record.verify()?;
+        room_left(&self.conn, &fleet, &record.body)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
-        let sql = match check(&tx, record, from, own)? {
-            Change::Known => return Ok(false),
-            Change::Insert => {
-                "INSERT INTO moderation (kind, home, room, target, signer, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-            }
-            Change::Replace => {
-                "UPDATE moderation SET signer = ?5, record = ?6 WHERE kind = ?1 AND home = ?2 AND room = ?3 AND target = ?4"
-            }
+        let Some(fleet) = check(&tx, record, &id, from, own)? else {
+            return Ok(false);
         };
-        let ModerationBody { signer, act, .. } = &record.body;
-        let text = serde_json::to_string(record).map_err(|_| WRITE)?;
-        tx.execute(
-            sql,
-            params![
-                act.kind(),
-                act.home(),
-                act.room(),
-                act.target(),
-                signer,
-                text
-            ],
-        )
-        .map_err(|_| WRITE)?;
+        room_left(&tx, &fleet, &record.body)?;
+        insert(&tx, record, &id)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(true)
     }
 }
 
-/// Everything but the signature. Keys are compared as text; `verify` takes only the one lowercase
-/// spelling of each.
-fn check(
-    conn: &Connection,
-    record: &ModerationRecord,
-    from: &iroh::EndpointId,
-    own: Option<&str>,
-) -> Result<Change, &'static str> {
+/// The record of the network this store is for.
+fn network(conn: &Connection) -> Result<FleetRecord, &'static str> {
     if !network_store(conn)? {
         return Err("not a network store");
     }
-    let fleet = load_fleet(conn)?.ok_or(READ)?;
-    let founder = fleet.body.founder.as_str();
-    let ModerationBody {
-        network,
-        signer,
-        act,
-    } = &record.body;
-    if network != &fleet.body.id {
+    load_fleet(conn)?.ok_or(READ)
+}
+
+/// Everything but the signature and the caps: the network's record when the record handed over is
+/// to be kept, none when it is held already. Keys are compared as text; `verify` takes only the one
+/// lowercase spelling of each.
+fn check(
+    conn: &Connection,
+    record: &ModerationRecord,
+    id: &str,
+    from: &iroh::EndpointId,
+    own: Option<&str>,
+) -> Result<Option<FleetRecord>, &'static str> {
+    let fleet = network(conn)?;
+    if record.body.network != fleet.body.id {
         return Err("not this network's record");
     }
     let from = from.to_string();
     if !accepted(conn, &from, own)? {
         return Err("not a member");
     }
-    if act.subject() == Some(founder) {
-        return Err("the founder can't be moderated");
-    }
-    let may_moderate = |key: &str| {
-        let named = key == founder || fleet.body.moderators.iter().any(|named| named == key);
-        Ok::<_, &'static str>(named && accepted(conn, key, own)?)
-    };
-    // The founder's own computer took the record while its signer moderated, so it is believed for
-    // a signer who no longer does. Nothing in a record proves when it was signed, so nobody else is.
-    let moderates = may_moderate(signer)?;
-    if !moderates && from != founder {
-        return Err(NOT_A_MODERATOR);
-    }
-    let kept: Option<String> = conn
+    let held: bool = conn
         .query_row(
-            "SELECT signer FROM moderation WHERE kind = ?1 AND home = ?2 AND room = ?3 AND target = ?4",
-            params![act.kind(), act.home(), act.room(), act.target()],
+            "SELECT EXISTS(SELECT 1 FROM moderation WHERE id = ?1)",
+            [id],
             |row| row.get(0),
         )
-        .optional()
         .map_err(|_| READ)?;
-    let change = match &kept {
-        None => Change::Insert,
-        // Only this computer and those that took it too may hold a former moderator's record, so
-        // one that everyone takes goes in its place.
-        Some(kept) if moderates && !may_moderate(kept)? => Change::Replace,
-        Some(_) => return Ok(Change::Known),
-    };
+    if held {
+        return Ok(None);
+    }
+    // The founder's own computer took the record under the moderators of that time, so it is
+    // believed for a signer who no longer is one and for a subject who has become one since.
+    // Nothing in a record proves when it was signed, so nobody else is.
+    let founder = fleet.body.founder.as_str();
+    if (from != founder || record.body.act.subject() == Some(founder))
+        && let Some(reason) = refusal(conn, &fleet, &record.body, own)?
+    {
+        return Err(reason);
+    }
+    Ok(Some(fleet))
+}
+
+/// Why the signer may not do this under the network's record held now, if so. An undo is not
+/// refused for what it names, which may not be here yet: `standing` leaves an undo of a removal or
+/// of an undo out, so every computer keeps the same records whichever came first.
+fn refusal(
+    conn: &Connection,
+    fleet: &FleetRecord,
+    body: &ModerationBody,
+    own: Option<&str>,
+) -> Result<Option<&'static str>, &'static str> {
+    let founder = fleet.body.founder.as_str();
+    let named = |key: &str| fleet.body.moderators.iter().any(|named| named == key);
+    let subject = body.act.subject();
+    if subject == Some(founder) {
+        return Ok(Some("the founder can't be moderated"));
+    }
+    if !(body.signer == founder || named(&body.signer)) || !accepted(conn, &body.signer, own)? {
+        return Ok(Some("only a moderator does that"));
+    }
+    if body.signer != founder && subject.is_some_and(named) {
+        return Ok(Some("only the founder does that to a moderator"));
+    }
+    Ok(None)
+}
+
+/// How many more records like this one its signer may leave here; an error when none.
+fn room_left(
+    conn: &Connection,
+    fleet: &FleetRecord,
+    body: &ModerationBody,
+) -> Result<usize, &'static str> {
+    let founder = &fleet.body.founder;
     let (by_signer, by_others): (i64, i64) = conn
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM moderation WHERE signer = ?1 AND (kind = 'hide') = (?2 = 'hide')), (SELECT COUNT(*) FROM moderation) - (SELECT COUNT(*) FROM moderation WHERE signer = ?3)",
-            params![signer, act.kind(), founder],
+            "SELECT (SELECT COUNT(*) FROM moderation WHERE signer = ?1 AND (kind IN ('hide', 'lift')) = (?2 IN ('hide', 'lift'))), (SELECT COUNT(*) FROM moderation) - (SELECT COUNT(*) FROM moderation WHERE signer = ?3)",
+            params![body.signer, body.act.kind(), founder],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| READ)?;
-    if by_signer >= MODERATION_PER_SIGNER {
+    let mut left = MODERATION_PER_SIGNER - by_signer;
+    if left <= 0 {
         return Err("too many moderation records from that computer");
     }
-    if signer != founder && kept.is_none() && by_others >= MODERATION_MAX {
-        return Err("too many moderation records");
+    if &body.signer != founder {
+        left = left.min(MODERATION_MAX - by_others);
     }
-    Ok(change)
+    usize::try_from(left)
+        .ok()
+        .filter(|left| *left > 0)
+        .ok_or("too many moderation records")
+}
+
+fn insert(conn: &Connection, record: &ModerationRecord, id: &str) -> Result<(), &'static str> {
+    let ModerationBody { signer, act, .. } = &record.body;
+    let text = serde_json::to_string(record).map_err(|_| WRITE)?;
+    conn.execute(
+        "INSERT INTO moderation (id, kind, home, room, target, signer, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            act.kind(),
+            act.home(),
+            act.room(),
+            act.target(),
+            signer,
+            text
+        ],
+    )
+    .map(drop)
+    .map_err(|_| WRITE)
+}
+
+/// The records of what `act` does to its target that nothing undid, in the order they were kept.
+/// Nothing undoes a removal, though an undo that names one is kept.
+pub(super) fn standing(
+    conn: &Connection,
+    act: &Act,
+) -> Result<Vec<ModerationRecord>, &'static str> {
+    records(
+        conn,
+        "SELECT record FROM moderation AS acts WHERE kind = ?1 AND home = ?2 AND room = ?3 AND target = ?4
+            AND (kind = 'remove' OR NOT EXISTS (SELECT 1 FROM moderation WHERE kind = 'lift' AND home = '' AND room = '' AND target = acts.id))
+            ORDER BY seq",
+        params![act.kind(), act.home(), act.room(), act.target()],
+    )
+}
+
+fn records(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<ModerationRecord>, &'static str> {
+    conn.prepare(sql)
+        .and_then(|mut stmt| {
+            stmt.query_map(params, |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| READ)?
+        .iter()
+        .map(|text| serde_json::from_str(text).map_err(|_| READ))
+        .collect()
 }
 
 /// Whether `key` is this computer or an accepted one, and not removed.
