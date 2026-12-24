@@ -38,7 +38,7 @@ impl FleetDb {
     }
 
     /// Undoes a hide or a mute: one signed undo for each record of it that stands here, whoever
-    /// signed it, the oldest first. Past this signer's cap the rest still stand.
+    /// signed it, the oldest first. Past this signer's cap, or the network's, the rest still stand.
     pub fn undo_moderation(
         &mut self,
         key: &iroh::SecretKey,

@@ -705,8 +705,8 @@ when applying it.
   over (D38): nothing in a record proves when it was signed. Every record that passes is kept, and stays when its signer stops being a
   moderator. An undo names one record, by the SHA-256 of what was signed, a random number of its own included (D39), so
   the order the two arrive in doesn't matter, and a later mute of the same person counts. An undo of a
-  removal or of another undo is kept and has no effect, so two computers that hear the same records, under the same network
-  record and below the caps, hold the same ones.
+  removal or of another undo is kept and has no effect, so below the caps the order in which a computer hears records, by itself,
+  never changes which it holds.
   **Not built:** signing one over the socket, passing them on, and what they do. Until then a record in the store
   changes nothing, and being named gives a computer nothing. The local block is not built either.
   **What passing them on must do:** cap the records one computer may hand over in a time, refused and known ones
@@ -804,7 +804,7 @@ when applying it.
   participant who floods a room can't use up the moderator's removal. Everyone but the founder may leave 128,000 in a
   network, 64 signers at both caps, so one moderator can't keep the others' out. A former moderator's records count too: after 64
   signers have filled both caps, current or former, only the founder's still get in. A moderator who signs an act that already
-  stands by someone who moderates adds none; a record from another computer that is kept always adds one.
+  stands by someone who may still sign it adds none; a record from another computer that is kept always adds one.
   **Not built:** the caps on seat requests and vouch records.
   Tests: `crates/radio-rooms/src/rates_tests.rs`; `crates/radio-rooms/src/space_tests.rs`; `crates/radio/src/server/rate_tests.rs`;
   `crates/radio-link/src/fleet_tests.rs` and `fleet_db_tests.rs` (`*rate*`); `crates/radio/src/server/room_push.rs`:

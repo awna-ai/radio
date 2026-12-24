@@ -710,6 +710,27 @@ fn an_undo_past_its_signers_cap_leaves_the_rest_standing() {
     );
 }
 
+#[test]
+fn an_undo_past_the_networks_cap_leaves_the_rest_standing() {
+    let mut garden = Garden::new();
+    let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
+    garden.name(&cedar, true);
+    let hidden = [0, 1, 2].map(|nonce| garden.signed_again(hide(1), &founder, nonce));
+    for record in &hidden {
+        assert!(garden.apply(record, &founder));
+    }
+    garden.fill("a former moderator", "hide", MODERATION_MAX - 2);
+    let sql = "UPDATE local SET own_key = ?1";
+    garden.db.conn.execute(sql, [public(&cedar)]).unwrap();
+    let undos = garden.db.undo_moderation(&cedar, &hide(1)).unwrap();
+    assert_eq!(undos.len(), 2);
+    assert_eq!(garden.stands(&hide(1)), hidden[2..]);
+    assert_eq!(
+        garden.db.undo_moderation(&cedar, &hide(1)),
+        Err("too many moderation records")
+    );
+}
+
 /// A signature costs less to check than the counts, so a forgery is refused before them.
 #[test]
 fn a_forged_record_is_refused_before_the_caps_are_counted() {
