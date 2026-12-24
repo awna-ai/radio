@@ -2063,7 +2063,7 @@ mod file_tests {
                 Some(self.0.clone())
             }
         }
-        let admission = FolderAdmission(crate::fleet_db::DeliveryFolder {
+        let mut admission = FolderAdmission(crate::fleet_db::DeliveryFolder {
             path: "network-folder".into(),
             dev: 1,
             ino: 2,
@@ -2076,6 +2076,12 @@ mod file_tests {
         assert_eq!(
             receive_file_folder(&admission, None, true, "notes"),
             Err(wire::NO_FOLDER)
+        );
+        // The person's own computers are not held to the choice.
+        admission.0.personal_only = true;
+        assert_eq!(
+            receive_file_folder(&admission, None, false, "notes"),
+            Ok(admission.0.clone())
         );
     }
 

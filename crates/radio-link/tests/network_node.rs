@@ -1602,6 +1602,11 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
         assert_eq!(from_own("letter"), Ok(5));
         assert_eq!(from_own("report"), Ok(5));
         assert_eq!(fs::read(folder.join("letter")).unwrap(), b"hello");
+        // The answer never says which names the person's own files took.
+        assert_eq!(
+            from_network("letter").await,
+            Err("that app takes no files on that computer")
+        );
 
         // Opened again, the network's files land again.
         choose(false);

@@ -2,7 +2,7 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
-## 2026-12-23: D37. An app may take files from the person's own computers only
+## 2026-12-24: D37. An app may take files from the person's own computers only
 
 An app has one delivery folder, and since protocol minor 25 an internal network that works together
 sends into it too, so one computer there could fill it, or take a name first, and the person's own
@@ -13,7 +13,8 @@ A separate share of the folder for each network was the other way. It would prot
 without asking, but only if a network's files landed under other names or in another folder: within a
 major nothing changes meaning, and an app finds its file by the name it landed as. The choice starts
 off for the same reason. An app that leaves it out keeps what it chose before, so a caller that
-does not know the field never opens a folder another version closed.
+does not know the field does not open a folder another version closed. The choice goes with the
+folder's row: when the app clears it, or when Radio starts while the app is not installed.
 
 ## 2026-12-18: D36. A deliberation's decoded values are cleaned as the room cleans a post
 
