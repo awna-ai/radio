@@ -1454,7 +1454,9 @@ fn receive_file_folder(
     } else {
         admission.delivery_folder(app)
     };
-    folder.ok_or(wire::NO_FOLDER)
+    folder
+        .filter(|folder| !(network && folder.personal_only))
+        .ok_or(wire::NO_FOLDER)
 }
 
 fn receive_file_body(
@@ -2065,6 +2067,7 @@ mod file_tests {
             path: "network-folder".into(),
             dev: 1,
             ino: 2,
+            personal_only: false,
         });
         assert_eq!(
             receive_file_folder(&admission, None, false, "notes"),
@@ -2095,6 +2098,7 @@ mod file_tests {
                 path: path.clone(),
                 dev: metadata.dev(),
                 ino: metadata.ino(),
+                personal_only: false,
             };
             let together = Together::new("a".repeat(64), true);
             together.on.store(true, Ordering::Release);

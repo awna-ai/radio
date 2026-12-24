@@ -1173,7 +1173,11 @@ impl Server {
                     _slot: slot,
                 });
             }
-            Request::DeliveryFolderSet { app, folder } => {
+            Request::DeliveryFolderSet {
+                app,
+                folder,
+                personal_only,
+            } => {
                 drop(self.fleet_db()?);
                 if !self.store.registered(&app)? {
                     return Err("the app is not registered".into());
@@ -1182,7 +1186,7 @@ impl Server {
                     return Err("the app is not installed".into());
                 }
                 self.fleet_db()?
-                    .set_delivery_folder(&app, Path::new(&folder))?;
+                    .set_delivery_folder(&app, Path::new(&folder), personal_only)?;
             }
             Request::DeliveryFolderClear { app } => {
                 drop(self.fleet_db()?);

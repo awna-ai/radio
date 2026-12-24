@@ -242,6 +242,7 @@ pub(crate) fn make_folder_in(
             path: PathBuf::from(std::ffi::OsStr::from_bytes(bytes)),
             dev: stat.st_dev as u64,
             ino: stat.st_ino,
+            personal_only: false,
         },
         parent,
         last,

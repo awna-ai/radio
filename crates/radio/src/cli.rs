@@ -76,7 +76,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         }
         ["kept", rest @ ..] => ("kept", 0, rest, &["--app"]),
         ["send", rest @ ..] => ("send", 2, rest, &["--app", "--name"]),
-        ["delivery", "folder", "set", rest @ ..] => ("delivery_folder_set", 1, rest, &["--app"]),
+        ["delivery", "folder", "set", rest @ ..] => (
+            "delivery_folder_set",
+            1,
+            rest,
+            &["--app", "--personal-only"],
+        ),
         ["delivery", "folder", "clear", rest @ ..] => {
             ("delivery_folder_clear", 0, rest, &["--app"])
         }
@@ -292,6 +297,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 .into_os_string()
                 .into_string()
                 .map_err(|_| ())?,
+            personal_only: match seen.get("--personal-only").copied() {
+                None => None,
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                Some(_) => return Err(()),
+            },
         },
         "delivery_folder_clear" => Request::DeliveryFolderClear {
             app: required("--app")?.into(),

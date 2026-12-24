@@ -102,7 +102,7 @@ fn delivery_space_includes_reservations_in_other_folders() {
     let path = std::env::temp_dir().join(format!("radio-gate-space-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
-    db.set_delivery_folder("notes", &path.join("inbox"))
+    db.set_delivery_folder("notes", &path.join("inbox"), None)
         .unwrap();
     let folder = db.delivery_folder("notes").unwrap().unwrap();
     let dir = crate::delivery::open_folder(&folder).unwrap();
@@ -127,7 +127,7 @@ fn delivery_reservations_bound_keys_slots_and_folder_bytes_and_drop_releases_the
     let path = std::env::temp_dir().join(format!("radio-gate-files-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
-    db.set_delivery_folder("notes", &path.join("inbox"))
+    db.set_delivery_folder("notes", &path.join("inbox"), None)
         .unwrap();
     let folder = db.delivery_folder("notes").unwrap().unwrap();
     let gate = Gate::new(
@@ -179,7 +179,7 @@ fn shared_gates_bound_folder_reservations_and_release_them() {
         .join(format!("shared-gate-folder-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
-    db.set_delivery_folder("notes", &path.join("inbox"))
+    db.set_delivery_folder("notes", &path.join("inbox"), None)
         .unwrap();
     let folder = db.delivery_folder("notes").unwrap().unwrap();
     for index in 0..crate::wire::FOLDER_FILES - 1 {
@@ -214,7 +214,7 @@ fn shared_gates_bound_total_deliveries_and_release_them() {
         .join(format!("shared-gate-deliveries-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let mut db = FleetDb::open(&path.join("fleet.db")).unwrap();
-    db.set_delivery_folder("notes", &path.join("inbox"))
+    db.set_delivery_folder("notes", &path.join("inbox"), None)
         .unwrap();
     let folder = db.delivery_folder("notes").unwrap().unwrap();
     let shared = Arc::default();

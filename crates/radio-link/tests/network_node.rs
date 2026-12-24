@@ -749,8 +749,73 @@ impl radio_link::room::RoomCache for PushRecorder {
     }
 }
 
-fn network_app_traffic(internal: bool) {
+/// Founds a network as "garden" and admits "orchard" to it.
+fn admitted(
+    founder_store: &Store,
+    founder: &SecretKey,
+    member_store: &Store,
+    member: &SecretKey,
+    network: &str,
+    now: f64,
+) {
     use radio_link::membership::{self, NetworkJoinAnswer};
+    let mut db = founder_store.db.lock().unwrap();
+    db.found_network(
+        founder,
+        network,
+        "garden",
+        &founder_store.dir.join("recovery.key"),
+    )
+    .unwrap();
+    let (code, _) = db
+        .create_network_code(founder, None, None, None, now)
+        .unwrap();
+    let consent = membership::consent(
+        member,
+        network,
+        &founder.public().to_string(),
+        "orchard",
+        &[],
+    );
+    assert!(matches!(
+        db.admit_network(
+            founder,
+            "garden",
+            &code,
+            &member.public(),
+            "orchard",
+            &[],
+            &consent,
+            now,
+        )
+        .unwrap(),
+        NetworkJoinAnswer::Waiting
+    ));
+    db.admit_accept(founder, "orchard", now).unwrap();
+    let NetworkJoinAnswer::Admitted { view } = db
+        .admit_network(
+            founder,
+            "garden",
+            &code,
+            &member.public(),
+            "orchard",
+            &[],
+            &consent,
+            now,
+        )
+        .unwrap()
+    else {
+        panic!("the member was not admitted");
+    };
+    member_store
+        .db
+        .lock()
+        .unwrap()
+        .joined_network(&member.public(), &code, &view, now)
+        .unwrap();
+}
+
+fn network_app_traffic(internal: bool) {
     use std::time::Duration;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -765,7 +830,7 @@ fn network_app_traffic(internal: bool) {
         .db
         .lock()
         .unwrap()
-        .set_delivery_folder("notes", &folder)
+        .set_delivery_folder("notes", &folder, None)
         .unwrap();
     let clients = personal_store.dir.join("clients");
     fs::create_dir(&clients).unwrap();
@@ -779,62 +844,14 @@ fn network_app_traffic(internal: bool) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64();
-    {
-        let mut db = founder_store.db.lock().unwrap();
-        db.found_network(
-            &founder,
-            &network,
-            "garden",
-            &founder_store.dir.join("recovery.key"),
-        )
-        .unwrap();
-        let (code, _) = db
-            .create_network_code(&founder, None, None, None, now)
-            .unwrap();
-        let consent = membership::consent(
-            &member,
-            &network,
-            &founder.public().to_string(),
-            "orchard",
-            &[],
-        );
-        assert!(matches!(
-            db.admit_network(
-                &founder,
-                "garden",
-                &code,
-                &member.public(),
-                "orchard",
-                &[],
-                &consent,
-                now,
-            )
-            .unwrap(),
-            NetworkJoinAnswer::Waiting
-        ));
-        db.admit_accept(&founder, "orchard", now).unwrap();
-        let NetworkJoinAnswer::Admitted { view } = db
-            .admit_network(
-                &founder,
-                "garden",
-                &code,
-                &member.public(),
-                "orchard",
-                &[],
-                &consent,
-                now,
-            )
-            .unwrap()
-        else {
-            panic!("the member was not admitted");
-        };
-        member_store
-            .db
-            .lock()
-            .unwrap()
-            .joined_network(&member.public(), &code, &view, now)
-            .unwrap();
-    }
+    admitted(
+        &founder_store,
+        &founder,
+        &member_store,
+        &member,
+        &network,
+        now,
+    );
     assert!(
         member_store
             .db
@@ -1407,6 +1424,190 @@ impl radio_link::handler::Handlers for Recording {
         self.scopes.lock().unwrap().push(envelope.scope.into());
         self.refusals.lock().unwrap().push(reason.into());
     }
+}
+
+/// An app that takes files from the person's own computers only keeps its folder for them: a
+/// computer of an internal network that filled it, or took a name in it, no longer can.
+#[test]
+fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
+    use radio_link::{
+        handler::NoHandlers,
+        link::{Local, Together},
+    };
+    use std::time::Duration;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let founder_store = Store::new();
+    let member_store = Store::new();
+    let own_store = Store::new();
+    let birch_store = Store::new();
+    let founder = SecretKey::generate();
+    let member = SecretKey::generate();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    admitted(
+        &founder_store,
+        &founder,
+        &member_store,
+        &member,
+        &network,
+        now,
+    );
+    let folder = own_store.dir.join("received");
+    own_store
+        .db
+        .lock()
+        .unwrap()
+        .set_delivery_folder("notes", &folder, None)
+        .unwrap();
+    let clients = own_store.dir.join("clients");
+    fs::create_dir(&clients).unwrap();
+    fs::write(clients.join("notes.json"), b"installed").unwrap();
+    let source = own_store.dir.join("letter");
+    fs::write(&source, b"hello").unwrap();
+
+    // The person's own two computers, on their personal network.
+    let personal = |store: &Store, key: &SecretKey, name: &str, clients: Option<PathBuf>| {
+        Node::start(
+            key.clone(),
+            &["127.0.0.1:0".parse().unwrap()],
+            store.db.clone(),
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: name.into(),
+                sha: SHA.into(),
+                clients,
+            },
+            Limits::default(),
+            Arc::new(NoHandlers),
+        )
+        .unwrap()
+    };
+    let own_key = SecretKey::generate();
+    let own_node = personal(&own_store, &own_key, "harbor", Some(clients.clone()));
+    let birch = Arc::new(personal(
+        &birch_store,
+        &SecretKey::generate(),
+        "birch",
+        None,
+    ));
+    let code = {
+        let mut db = own_store.db.lock().unwrap();
+        db.found(&own_key, "harbor", &own_store.dir.join("link"))
+            .unwrap();
+        let hints = radio_link::code::Hints {
+            direct: own_node.addrs(),
+        };
+        db.create_code(&own_key, None, None, hints, now).unwrap().0
+    };
+    birch.join(code, now).unwrap();
+
+    // The same computer on an internal network, taking files into the same folder.
+    let server = runtime.block_on(common::test_relay());
+    let relay = common::test_relay_url(&server);
+    let network_node = |key: &SecretKey, store: &Store, name: &str, own: bool| {
+        Arc::new(
+            Node::start_network(
+                key.clone(),
+                radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
+                None,
+                store.db.clone(),
+                name.into(),
+                SHA.into(),
+                Limits::default(),
+                Arc::new(Together::new(network.clone(), true)),
+                Arc::new(NoHandlers),
+                own.then(|| own_store.db.clone()),
+                own.then(|| clients.clone()),
+                Arc::default(),
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let founder_node = network_node(&founder, &founder_store, "garden", true);
+    let member_node = network_node(&member, &member_store, "orchard", false);
+    let from_own = |name: &str| birch.send_file("harbor", "notes", name, &source);
+    runtime.block_on(async {
+        bounded(founder_node.link().endpoint().online()).await;
+        bounded(member_node.link().endpoint().online()).await;
+        let peer = bounded(member_node.link().dial(founder_node.id(), &[]))
+            .await
+            .unwrap();
+        for node in [&founder_node, &member_node] {
+            let pending = node.set_work_together(true, now, None).unwrap();
+            bounded(tokio::task::spawn_blocking(move || pending.wait()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !(founder_node.together_allowed() && member_node.together_allowed()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the members did not receive each other's work together records");
+        let from_network = async |name: &str| {
+            let file = fs::File::open(&source).unwrap();
+            bounded(peer.send_file("notes", name, file, 5)).await
+        };
+        let choose = |personal_only| {
+            own_store
+                .db
+                .lock()
+                .unwrap()
+                .set_delivery_folder("notes", &folder, Some(personal_only))
+                .unwrap();
+        };
+
+        // Open to networks, the network's computer takes a name, then the whole folder.
+        from_network("letter").await.unwrap();
+        assert_eq!(
+            from_own("letter"),
+            Err("a file with that name is already there")
+        );
+        for index in 1..64 {
+            from_network(&format!("letter-{index}")).await.unwrap();
+        }
+        assert_eq!(
+            from_own("report"),
+            Err("that app's folder on that computer is full")
+        );
+
+        // For the person's own computers only, the folder it empties stays theirs.
+        choose(true);
+        for entry in fs::read_dir(&folder).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        for name in ["letter", "report", "another"] {
+            assert_eq!(
+                from_network(name).await,
+                Err("that app takes no files on that computer")
+            );
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        assert_eq!(from_own("letter"), Ok(5));
+        assert_eq!(from_own("report"), Ok(5));
+        assert_eq!(fs::read(folder.join("letter")).unwrap(), b"hello");
+
+        // Opened again, the network's files land again.
+        choose(false);
+        from_network("another").await.unwrap();
+        assert_eq!(fs::read(folder.join("another")).unwrap(), b"hello");
+    });
 }
 
 async fn app_answer(peer: &radio_link::link::Peer) -> radio_link::wire::Answer {

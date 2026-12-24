@@ -160,6 +160,7 @@ fn record(path: &Path) -> crate::fleet_db::DeliveryFolder {
         path: path.to_path_buf(),
         dev: metadata.dev(),
         ino: metadata.ino(),
+        personal_only: false,
     }
 }
 #[test]
@@ -263,8 +264,8 @@ fn delivery_sweep_removes_only_partial_regular_files_and_missing_apps() {
     let folder = Folder::new();
     let mut db = crate::fleet_db::FleetDb::open(&folder.0.join("fleet.db")).unwrap();
     let path = folder.0.join("arrivals");
-    db.set_delivery_folder("notes", &path).unwrap();
-    db.set_delivery_folder("garden", &folder.0.join("missing"))
+    db.set_delivery_folder("notes", &path, None).unwrap();
+    db.set_delivery_folder("garden", &folder.0.join("missing"), None)
         .unwrap();
     let clients = folder.0.join("clients");
     fs::create_dir(&clients).unwrap();

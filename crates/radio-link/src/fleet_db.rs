@@ -34,7 +34,7 @@ use std::{
 mod catch_up;
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -281,6 +281,9 @@ CREATE TABLE later_personal (
 
 const SCHEMA_21: &str = "ALTER TABLE computers ADD COLUMN last_seen INTEGER;";
 
+/// Set, the app takes files from the person's own computers only.
+const SCHEMA_22: &str = "ALTER TABLE delivery_folders ADD COLUMN personal_only INTEGER NOT NULL DEFAULT 0 CHECK (personal_only IN (0, 1));";
+
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
 pub const KNOWN_RELAYS_FULL: &str = "at most 64 relays are marked";
@@ -423,6 +426,8 @@ pub struct DeliveryFolder {
     pub path: PathBuf,
     pub dev: u64,
     pub ino: u64,
+    /// The app takes files from the person's own computers only.
+    pub personal_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1195,7 +1200,13 @@ impl FleetDb {
         Ok(network)
     }
 
-    pub fn set_delivery_folder(&mut self, app: &str, folder: &Path) -> Result<(), &'static str> {
+    /// `personal_only` left out keeps the app's choice, which starts as `false`.
+    pub fn set_delivery_folder(
+        &mut self,
+        app: &str,
+        folder: &Path,
+        personal_only: Option<bool>,
+    ) -> Result<(), &'static str> {
         if !wire::app_name(app) {
             return Err("not an app name");
         }
@@ -1227,13 +1238,21 @@ impl FleetDb {
                     && existing.path == folder
                     && crate::delivery::open_folder(&existing).is_ok()
                 {
+                    if let Some(personal_only) = personal_only {
+                        self.conn
+                            .execute(
+                                "UPDATE delivery_folders SET personal_only = ?2 WHERE app = ?1",
+                                params![app, personal_only],
+                            )
+                            .map_err(|_| WRITE)?;
+                    }
                     return Ok(());
                 }
                 return Err("the folder already exists; name a new one");
             }
             Err(error) => return Err(error),
         };
-        if self.conn.execute("INSERT INTO delivery_folders (app, folder, dev, ino) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(app) DO UPDATE SET folder = excluded.folder, dev = excluded.dev, ino = excluded.ino", params![app, folder_text, made.dev as i64, made.ino as i64]).is_err() {
+        if self.conn.execute("INSERT INTO delivery_folders (app, folder, dev, ino, personal_only) VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 0)) ON CONFLICT(app) DO UPDATE SET folder = excluded.folder, dev = excluded.dev, ino = excluded.ino, personal_only = COALESCE(?5, personal_only)", params![app, folder_text, made.dev as i64, made.ino as i64, personal_only]).is_err() {
             use std::os::fd::AsRawFd;
             // SAFETY: parent is live and last names the empty directory just created.
             unsafe { libc::unlinkat(parent.as_raw_fd(), last.as_ptr(), libc::AT_REMOVEDIR) };
@@ -1250,7 +1269,7 @@ impl FleetDb {
     pub fn delivery_folder(&self, app: &str) -> Result<Option<DeliveryFolder>, &'static str> {
         self.conn
             .query_row(
-                "SELECT folder, dev, ino FROM delivery_folders WHERE app = ?1",
+                "SELECT folder, dev, ino, personal_only FROM delivery_folders WHERE app = ?1",
                 [app],
                 delivery_folder_row,
             )
@@ -1260,20 +1279,13 @@ impl FleetDb {
     pub fn delivery_folders(&self) -> Result<Vec<(String, DeliveryFolder)>, &'static str> {
         let mut stmt = self
             .conn
-            .prepare("SELECT app, folder, dev, ino FROM delivery_folders ORDER BY app")
+            .prepare(
+                "SELECT folder, dev, ino, personal_only, app FROM delivery_folders ORDER BY app",
+            )
             .map_err(|_| READ)?;
-        stmt.query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                DeliveryFolder {
-                    path: PathBuf::from(row.get::<_, String>(1)?),
-                    dev: row.get::<_, i64>(2)? as u64,
-                    ino: row.get::<_, i64>(3)? as u64,
-                },
-            ))
-        })
-        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-        .map_err(|_| READ)
+        stmt.query_map([], |row| Ok((row.get(4)?, delivery_folder_row(row)?)))
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| READ)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn add_arrival(
@@ -4293,7 +4305,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=20 => {}
+        3..=21 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4366,6 +4378,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 21 {
         tx.execute_batch(SCHEMA_21).map_err(|_| WRITE)?;
     }
+    if version < 22 {
+        tx.execute_batch(SCHEMA_22).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -4393,5 +4408,6 @@ fn delivery_folder_row(row: &Row<'_>) -> rusqlite::Result<DeliveryFolder> {
         path: PathBuf::from(row.get::<_, String>(0)?),
         dev: row.get::<_, i64>(1)? as u64,
         ino: row.get::<_, i64>(2)? as u64,
+        personal_only: row.get(3)?,
     })
 }

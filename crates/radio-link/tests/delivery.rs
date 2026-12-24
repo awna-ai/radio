@@ -155,7 +155,7 @@ fn folder(computer: &Computer) -> PathBuf {
         .db
         .lock()
         .unwrap()
-        .set_delivery_folder("notes", &path)
+        .set_delivery_folder("notes", &path, None)
         .unwrap();
     path
 }

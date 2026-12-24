@@ -567,7 +567,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":47},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":48},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -3062,7 +3062,26 @@ fn delivery_folders_require_install_make_private_and_repeat() {
         fs::metadata(&folder).unwrap().permissions().mode() & 0o7777,
         0o700
     );
+    assert!(server.dispatch(set.clone()).unwrap().ok);
+    let personal_only = |server: &mut Server| {
+        server
+            .fleet_db()
+            .unwrap()
+            .delivery_folder("notes")
+            .unwrap()
+            .unwrap()
+            .personal_only
+    };
+    assert!(!personal_only(&mut server));
+    let mut closed = set.clone();
+    closed["personal_only"] = true.into();
+    assert!(server.dispatch(closed.clone()).unwrap().ok);
+    assert!(personal_only(&mut server));
     assert!(server.dispatch(set).unwrap().ok);
+    assert!(personal_only(&mut server), "left out, the choice stays");
+    closed["personal_only"] = false.into();
+    assert!(server.dispatch(closed).unwrap().ok);
+    assert!(!personal_only(&mut server));
     let existing = fixture.0.join("existing");
     fs::create_dir(&existing).unwrap();
     assert_eq!(server.dispatch(serde_json::json!({"v":1,"op":"delivery_folder_set","app":"notes","folder":existing})).unwrap_err(), "the folder already exists; name a new one");
@@ -3381,8 +3400,8 @@ fn daemon_start_sweeps_uninstalled_folders_and_partial_files() {
     let inbox = fixture.0.join("inbox");
     {
         let mut db = server.fleet_db().unwrap();
-        db.set_delivery_folder("notes", &inbox).unwrap();
-        db.set_delivery_folder("lantern", &fixture.0.join("unused"))
+        db.set_delivery_folder("notes", &inbox, None).unwrap();
+        db.set_delivery_folder("lantern", &fixture.0.join("unused"), None)
             .unwrap();
     }
     let partial = inbox.join(format!(".radio-partial-{}", "a".repeat(32)));
@@ -9383,7 +9402,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
+        conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = marked(
@@ -10303,7 +10322,7 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
         receiver
             .fleet_db()
             .unwrap()
-            .set_delivery_folder("notes", &inbox)
+            .set_delivery_folder("notes", &inbox, None)
             .unwrap();
         receiver
             .apply(Request::LinkAddressAdd {

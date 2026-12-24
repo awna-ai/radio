@@ -590,14 +590,16 @@ Your app can send a file to itself on another computer of the network.
 
 | Where | Op | What it does |
 | --- | --- | --- |
-| Receiving | **`delivery_folder_set`** | Your app, installed there, asks for a folder: an absolute path that does not exist yet, which Radio makes for it, mode 0700. |
+| Receiving | **`delivery_folder_set`** | Your app, installed there, asks for a folder: an absolute path that does not exist yet, which Radio makes for it, mode 0700. With `personal_only`, only the person's own computers can send files there. |
 | Receiving | **`delivery_folder_clear`** | Stops taking files and leaves the folder as it is. |
 | Sending | **`send`** | Takes the other computer's name or id, the absolute path of a regular file, and the name it should land as. Answers with `size` once the file is written there. |
 | Receiving | **`deliveries`** | Lists what arrived for your app (which computer sent it, its key, the name, the size, when, and the network and scope), oldest first, in pages after an `id`. |
 
 An internal network takes files only while every accepted member agrees to work together.
 They land in the same folder your app set for personal files; each delivery names its `network`
-and its `scope` (`personal` or `internal`).
+and its `scope` (`personal` or `internal`). The folder's room and its names are shared too, so a
+computer of that network can fill it. If your app wants files from the person's own computers only,
+set the folder with `personal_only: true`: Radio then refuses the others before anything is written.
 
 | Limit | Value |
 | --- | --- |
@@ -611,7 +613,7 @@ and its `scope` (`personal` or `internal`).
 | --- | --- |
 | `the computer could not be reached`, `that computer is busy; try again` | The other computer must be on and reachable now. Radio keeps nothing to resend, so your app tries again later. |
 | `a file with that name is already there` | A file never lands over another. |
-| `that app takes no files on that computer` | Your app there set no folder. |
+| `that app takes no files on that computer` | Your app there set no folder, or takes files from its person's own computers only. |
 | `that app's folder on that computer is full` | The folder holds 64 files, or the file would take it past 1 GiB, until your app moves files out. |
 
 ### Messages to your app on another computer
@@ -983,7 +985,7 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio link address list` | `link_address_list` |
 | `radio link address remove <address>` | `link_address_remove` |
 | `radio send <computer> <file> --app <app> [--name <name>]` (the name defaults to the file's own) | `send` |
-| `radio delivery folder set <folder> --app <app>` | `delivery_folder_set` |
+| `radio delivery folder set <folder> --app <app> [--personal-only on\|off]` | `delivery_folder_set` |
 | `radio delivery folder clear --app <app>` | `delivery_folder_clear` |
 | `radio deliveries --app <app> [--after <id>] [--limit <n>]` | `deliveries` |
 | `radio message <computer> --app <app>` (body on standard input) | `message` |

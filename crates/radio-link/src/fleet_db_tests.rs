@@ -3392,12 +3392,12 @@ fn delivery_folder_sets_replaces_clears_and_survives_forgetting() {
     let first = temp.0.join("first");
     let second = temp.0.join("second");
     assert_eq!(db.delivery_folder("notes").unwrap(), None);
-    assert_eq!(db.set_delivery_folder("notes", &first), Ok(()));
+    assert_eq!(db.set_delivery_folder("notes", &first, None), Ok(()));
     assert_eq!(
         db.delivery_folder("notes").unwrap().map(|f| f.path),
         Some(first.clone())
     );
-    assert_eq!(db.set_delivery_folder("notes", &second), Ok(()));
+    assert_eq!(db.set_delivery_folder("notes", &second, None), Ok(()));
     db.forget().unwrap();
     drop(db);
     let mut db = temp.open();
@@ -3413,11 +3413,74 @@ fn delivery_folder_sets_replaces_clears_and_survives_forgetting() {
 }
 
 #[test]
+fn delivery_folder_keeps_the_apps_personal_only_choice() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let first = temp.0.join("first");
+    let second = temp.0.join("second");
+    let choice = |db: &FleetDb| {
+        let folder = db.delivery_folder("notes").unwrap().unwrap();
+        let (_, listed) = db.delivery_folders().unwrap().remove(0);
+        assert_eq!(listed, folder);
+        folder.personal_only
+    };
+    db.set_delivery_folder("notes", &first, None).unwrap();
+    assert!(!choice(&db), "the choice starts as false");
+    // The folder Radio already made takes the choice in place, and one left out keeps it.
+    db.set_delivery_folder("notes", &first, Some(true)).unwrap();
+    assert!(choice(&db));
+    db.set_delivery_folder("notes", &first, None).unwrap();
+    assert!(choice(&db));
+    drop(db);
+    let mut db = temp.open();
+    assert!(choice(&db));
+    // A new folder for the same app keeps it too.
+    db.set_delivery_folder("notes", &second, None).unwrap();
+    assert!(choice(&db));
+    db.set_delivery_folder("notes", &second, Some(false)).unwrap();
+    assert!(!choice(&db));
+    db.set_delivery_folder("notes", &temp.0.join("third"), Some(true))
+        .unwrap();
+    assert!(choice(&db));
+    // A folder that is refused changes nothing.
+    fs::create_dir(temp.0.join("taken")).unwrap();
+    assert_eq!(
+        db.set_delivery_folder("notes", &temp.0.join("taken"), Some(false)),
+        Err("the folder already exists; name a new one")
+    );
+    assert!(choice(&db));
+    // Clearing forgets the choice.
+    assert!(db.clear_delivery_folder("notes").unwrap());
+    db.set_delivery_folder("notes", &temp.0.join("fourth"), None)
+        .unwrap();
+    assert!(!choice(&db));
+}
+
+#[test]
+fn migrates_schema_twenty_one_keeping_folders_open_to_networks() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let folder = temp.0.join("folder");
+    db.set_delivery_folder("notes", &folder, None).unwrap();
+    let before = db.delivery_folder("notes").unwrap();
+    db.conn
+        .execute_batch(
+            "ALTER TABLE delivery_folders DROP COLUMN personal_only; PRAGMA user_version = 21;",
+        )
+        .unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    assert_eq!(db.delivery_folder("notes").unwrap(), before);
+    assert!(!before.unwrap().personal_only);
+}
+
+#[test]
 fn delivery_folder_rejects_bad_app_name() {
     let temp = Temp::new();
     let mut db = temp.open();
     assert_eq!(
-        db.set_delivery_folder("Bad/name", &temp.0),
+        db.set_delivery_folder("Bad/name", &temp.0, None),
         Err("not an app name")
     );
     assert_eq!(db.delivery_folder("Bad/name").unwrap(), None);
@@ -3428,7 +3491,7 @@ fn delivery_folder_requires_absolute_path() {
     let temp = Temp::new();
     let mut db = temp.open();
     assert_eq!(
-        db.set_delivery_folder("notes", Path::new("relative")),
+        db.set_delivery_folder("notes", Path::new("relative"), None),
         Err("the folder must be an absolute path")
     );
     assert_eq!(db.delivery_folder("notes").unwrap(), None);
@@ -3439,16 +3502,16 @@ fn delivery_folder_reregisters_same_identity_and_refuses_other_app() {
     let temp = Temp::new();
     let mut db = temp.open();
     let folder = temp.0.join("folder");
-    db.set_delivery_folder("notes", &folder).unwrap();
+    db.set_delivery_folder("notes", &folder, None).unwrap();
     let first = db.delivery_folder("notes").unwrap();
-    assert_eq!(db.set_delivery_folder("notes", &folder), Ok(()));
+    assert_eq!(db.set_delivery_folder("notes", &folder, None), Ok(()));
     assert_eq!(db.delivery_folder("notes").unwrap(), first);
     assert_eq!(
-        db.set_delivery_folder("garden", &folder),
+        db.set_delivery_folder("garden", &folder, None),
         Err("that folder is another app's")
     );
     assert_eq!(
-        db.set_delivery_folder("garden", &folder.join("..")),
+        db.set_delivery_folder("garden", &folder.join(".."), None),
         Err("not a folder name")
     );
 }
@@ -3553,7 +3616,7 @@ fn delivery_make_new_path_private() {
     let temp = Temp::new();
     let mut db = temp.open();
     let folder = temp.0.join("new-folder");
-    assert_eq!(db.set_delivery_folder("notes", &folder), Ok(()));
+    assert_eq!(db.set_delivery_folder("notes", &folder, None), Ok(()));
     assert_eq!(fs::metadata(folder).unwrap().mode() & 0o7777, 0o700);
 }
 #[test]
@@ -3561,7 +3624,7 @@ fn delivery_make_refuses_existing_paths() {
     let temp = Temp::new();
     let mut db = temp.open();
     assert_eq!(
-        db.set_delivery_folder("notes", &temp.0),
+        db.set_delivery_folder("notes", &temp.0, None),
         Err("the folder already exists; name a new one")
     );
 }
@@ -3576,13 +3639,13 @@ fn delivery_make_refuses_file_link_and_dot_components() {
     std::os::unix::fs::symlink(&temp.0, &link).unwrap();
     for path in [&file, &link] {
         assert_eq!(
-            db.set_delivery_folder("notes", path),
+            db.set_delivery_folder("notes", path, None),
             Err("the folder already exists; name a new one")
         );
     }
     for path in [temp.0.join("."), temp.0.join(".."), PathBuf::from("/")] {
         assert_eq!(
-            db.set_delivery_folder("notes", &path),
+            db.set_delivery_folder("notes", &path, None),
             Err("not a folder name")
         );
     }
@@ -3592,11 +3655,11 @@ fn delivery_make_reregistration_refuses_a_replaced_folder() {
     let temp = Temp::new();
     let mut db = temp.open();
     let path = temp.0.join("folder");
-    db.set_delivery_folder("notes", &path).unwrap();
+    db.set_delivery_folder("notes", &path, None).unwrap();
     fs::rename(&path, temp.0.join("moved")).unwrap();
     fs::create_dir(&path).unwrap();
     assert_eq!(
-        db.set_delivery_folder("notes", &path),
+        db.set_delivery_folder("notes", &path, None),
         Err("the folder already exists; name a new one")
     );
 }
@@ -3607,13 +3670,13 @@ fn delivery_make_trailing_slashes_share_the_same_path() {
     let mut db = temp.open();
     let path = temp.0.join("folder");
     let slashed = PathBuf::from(format!("{}///", path.display()));
-    db.set_delivery_folder("notes", &slashed).unwrap();
+    db.set_delivery_folder("notes", &slashed, None).unwrap();
     let first = db.delivery_folder("notes").unwrap().unwrap();
     assert_eq!(first.path, path);
-    assert_eq!(db.set_delivery_folder("notes", &path), Ok(()));
+    assert_eq!(db.set_delivery_folder("notes", &path, None), Ok(()));
     assert_eq!(db.delivery_folder("notes").unwrap(), Some(first));
     assert_eq!(
-        db.set_delivery_folder("garden", &slashed),
+        db.set_delivery_folder("garden", &slashed, None),
         Err("that folder is another app's")
     );
 }
@@ -3623,10 +3686,10 @@ fn a_failed_delivery_folder_row_leaves_no_new_folder() {
     let temp = Temp::new();
     let mut db = temp.open();
     let original = temp.0.join("original");
-    db.set_delivery_folder("notes", &original).unwrap();
+    db.set_delivery_folder("notes", &original, None).unwrap();
     db.conn.execute_batch("CREATE TRIGGER refuse_folder BEFORE INSERT ON delivery_folders BEGIN SELECT RAISE(ABORT, 'refuse'); END;").unwrap();
     let replacement = temp.0.join("replacement");
-    assert_eq!(db.set_delivery_folder("notes", &replacement), Err(WRITE));
+    assert_eq!(db.set_delivery_folder("notes", &replacement, None), Err(WRITE));
     assert!(!replacement.exists());
     assert!(original.is_dir());
     assert_eq!(db.delivery_folder("notes").unwrap().unwrap().path, original);
@@ -4083,7 +4146,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5186,7 +5249,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5215,7 +5278,7 @@ fn schema_10_migrates_to_the_current_version() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -7077,7 +7140,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7284,7 +7347,7 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
+    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     let db = temp.open();
@@ -7394,7 +7457,7 @@ fn migrates_schema_eighteen_without_a_shared_mark() {
     let (db, _) = temp.found();
     let before = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
+    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7425,10 +7488,10 @@ fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
     db.set_shared_computer(true).unwrap();
     let networks = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
+    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 21);
+    assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     assert_eq!(db.networks().unwrap(), networks);
     assert_eq!(db.fleet().unwrap(), fleet);
     assert!(db.shared_computer().unwrap());
@@ -7579,7 +7642,7 @@ fn migrates_schema_twenty_preserving_computers() {
     conn.pragma_update(None, "user_version", 20).unwrap();
     drop(conn);
     let db = temp.open();
-    assert_eq!(stored_version(&temp.path()).unwrap(), 21);
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
     let row = db.computers().unwrap().remove(0);
     assert_eq!(row.name.as_deref(), Some("birch"));
     assert_eq!(row.state, State::Accepted);
