@@ -187,10 +187,11 @@ if [ "$tier" = touched ]; then
                 shell_tests+=("$test")
             fi
         done
-        # The fuzz targets depend on radio-link.
+        # The fuzz targets depend on radio-link, and the screen's smoke test runs the daemon.
         fuzz=0
         for crate in "${crates[@]+"${crates[@]}"}"; do
             [ "$crate" != radio-link ] || fuzz=1
+            [ "$crate" != radio ] || ui=1
         done
     fi
 fi
@@ -340,6 +341,16 @@ if [ "$ui" -eq 1 ]; then
         fi
         if [[ "$ui_pnpm_major" =~ ^[0-9]+$ ]] && [ "$ui_pnpm_major" -ge 11 ]; then
             run pnpm --dir ui install --frozen-lockfile
+            # The smoke test runs the screen on this daemon; with no cargo (never a strict run) it is skipped.
+            if command -v cargo > /dev/null 2>&1; then
+                run cargo build --locked -p radio
+                echo 'export RADIO_UI_DAEMON=<target folder>/debug/radio'
+                if [ "$listing" -eq 0 ]; then
+                    target=$(cargo metadata --locked --no-deps --format-version 1 \
+                        | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+                    export RADIO_UI_DAEMON="$target/debug/radio"
+                fi
+            fi
             run pnpm --dir ui test
         else
             missing 'pnpm 11 or later' 'the screen package tests'

@@ -59,6 +59,7 @@ if [ "${1:-}" = --version ]; then
     exit 0
 fi
 printf 'pnpm %s\n' "$*" >> "$STUB_ROOT/calls/pnpm"
+printf '%s\n' "${RADIO_UI_DAEMON:-}" > "$STUB_ROOT/calls/daemon"
 [ "${STUB_CHECKS:-}" != pass ] || exit 0
 printf 'pnpm %s\n' "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
@@ -125,6 +126,7 @@ fuzz_test='cargo test --manifest-path fuzz/Cargo.toml --locked'
 relay_build='cargo build --locked -p radio-relay'
 ui_install='pnpm --dir ui install --frozen-lockfile'
 ui_test='pnpm --dir ui test'
+daemon_build='cargo build --locked -p radio'
 
 # A change in one crate checks it and the crates that depend on it, and nothing else.
 reset
@@ -141,8 +143,9 @@ has rooms 'cargo test --locked -p radio-link --test one_builder'
 lacks rooms "$fuzz_test"
 lacks rooms 'bash tests/release_test.sh'
 lacks rooms 'bash tests/term_check_test.sh'
-lacks rooms "$ui_install"
-lacks rooms "$ui_test"
+# The screen's smoke test runs the daemon, so any change to the daemon runs the screen's tests.
+has rooms "$ui_install"
+before rooms "$daemon_build" "$ui_test"
 
 # The radio tests start the relay program, so it is built before them, and not for any other tests.
 before rooms "$relay_build" 'cargo test --locked -p radio -p radio-rooms'
@@ -155,6 +158,7 @@ printf '// touched\n' >> "$repo/crates/radio-relay/src/main.rs"
 list --tier touched --list || fail "relay alone: exit $?"
 has 'relay alone' 'cargo test --locked -p radio-relay'
 lacks 'relay alone' "$relay_build"
+lacks 'relay alone' "$ui_test"
 
 # The fuzz targets depend on radio-link, so a radio-link change checks them too.
 reset
@@ -252,7 +256,7 @@ list --tier touched --list || fail "ui: exit $?"
 [ ! -s "$tmp/calls/pnpm-version" ] || fail 'ui --list: asked pnpm its version'
 always ui
 has ui "$ui_install"
-has ui "$ui_test"
+before ui "$daemon_build" "$ui_test"
 lacks ui 'cargo test'
 lacks ui 'cargo clippy'
 lacks ui 'bash tests/release_test.sh'
@@ -323,7 +327,7 @@ has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'
 has full 'bash tests/verify_main_test.sh'
 has full "$ui_install"
-has full "$ui_test"
+before full "$daemon_build" "$ui_test"
 
 # The resolved feature graph is checked even when only documentation changed.
 reset
@@ -382,6 +386,7 @@ ui_run 11.1.1 1
 [ "$status" -eq 0 ] || fail "pnpm 11: exit $status, want 0"
 grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
 grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
+[[ "$(cat "$tmp/calls/daemon")" == /*/debug/radio ]] || fail 'pnpm 11: the tests are not told where the daemon is'
 [ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail 'pnpm 11: did not ask its version once'
 for old in 10.28.0 9.15.9 'not a version' fail; do
     ui_run "$old" 1
