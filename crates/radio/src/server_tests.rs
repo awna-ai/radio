@@ -9444,7 +9444,7 @@ fn network_scope_set_external_migrates_an_old_store() {
     let path = server.network_store_file(&network).unwrap();
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
+        conn.execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN scope; ALTER TABLE arrivals DROP COLUMN network; DROP TABLE work_together; DROP TABLE later_personal; DROP TABLE shared_computer; PRAGMA user_version = 15;")
             .unwrap();
     }
     let answer = marked(

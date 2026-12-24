@@ -32,9 +32,12 @@ use std::{
 };
 
 mod catch_up;
+mod moderation;
+
+pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -283,6 +286,20 @@ const SCHEMA_21: &str = "ALTER TABLE computers ADD COLUMN last_seen INTEGER;";
 
 /// Set, the app takes files from the person's own computers only.
 const SCHEMA_22: &str = "ALTER TABLE delivery_folders ADD COLUMN personal_only INTEGER NOT NULL DEFAULT 0 CHECK (personal_only IN (0, 1));";
+
+/// One moderation record for each target, whoever signed it.
+const SCHEMA_23: &str = "
+CREATE TABLE moderation (
+    kind TEXT NOT NULL CHECK (kind IN ('remove', 'hide', 'mute')),
+    home TEXT NOT NULL CHECK ((home = '') = (kind = 'remove')),
+    room TEXT NOT NULL CHECK ((room = '') = (kind = 'remove')),
+    target TEXT NOT NULL,
+    signer TEXT NOT NULL,
+    record TEXT NOT NULL,
+    PRIMARY KEY (kind, home, room, target)
+) STRICT;
+CREATE INDEX moderation_signer ON moderation (signer);
+";
 
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
@@ -1684,7 +1701,7 @@ impl FleetDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         let members = work_together_members(&tx)?;
-        let own = work_together_own_key(&tx)?;
+        let own = own_key(&tx)?;
         if key.public().to_string() != own {
             return Err("that is not this computer's key");
         }
@@ -1739,7 +1756,7 @@ impl FleetDb {
         if record.body.network != load_fleet(&tx)?.ok_or(READ)?.body.id {
             return Err("not this network's record");
         }
-        if record.body.key == work_together_own_key(&tx)? {
+        if record.body.key == own_key(&tx)? {
             return Err("that is this computer's own record");
         }
         let signer = fleet::public_key(&record.body.key).ok_or("not a member")?;
@@ -1761,7 +1778,7 @@ impl FleetDb {
 
     /// Reads this computer's newest signed choice on a network store.
     pub fn own_work_together(&self) -> Result<Option<WorkTogetherRecord>, &'static str> {
-        load_work_together(&self.conn, &work_together_own_key(&self.conn)?)
+        load_work_together(&self.conn, &own_key(&self.conn)?)
     }
 
     pub fn works_together(&self) -> Result<bool, &'static str> {
@@ -3184,7 +3201,7 @@ fn parse_computer_record(text: &str) -> Result<ComputerRecord, &'static str> {
     record.verify().map_err(|_| READ)?;
     Ok(record)
 }
-fn work_together_own_key(conn: &Connection) -> Result<String, &'static str> {
+fn own_key(conn: &Connection) -> Result<String, &'static str> {
     conn.query_row("SELECT own_key FROM local WHERE one = 1", [], |row| {
         row.get(0)
     })
@@ -3233,7 +3250,7 @@ fn work_together_members(conn: &Connection) -> Result<Vec<String>, &'static str>
         .filter(|computer| computer.state == State::Accepted)
         .map(|computer| computer.key)
         .collect();
-    keys.push(work_together_own_key(conn)?);
+    keys.push(own_key(conn)?);
     keys.sort();
     keys.dedup();
     Ok(keys)
@@ -4019,7 +4036,7 @@ fn join_view(
 }
 
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
-    tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
+    tx.execute_batch("DELETE FROM moderation; DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
     tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
@@ -4348,7 +4365,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=21 => {}
+        3..=22 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4424,6 +4441,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 22 {
         tx.execute_batch(SCHEMA_22).map_err(|_| WRITE)?;
     }
+    if version < 23 {
+        tx.execute_batch(SCHEMA_23).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -4439,6 +4459,10 @@ mod tests {
 
     mod catch_up_tests {
         include!("fleet_db_catch_up_tests.rs");
+    }
+
+    mod moderation_tests {
+        include!("fleet_db_moderation_tests.rs");
     }
 }
 

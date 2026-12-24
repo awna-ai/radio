@@ -3465,7 +3465,7 @@ fn migrates_schema_twenty_one_keeping_folders_open_to_networks() {
     let before = db.delivery_folder("notes").unwrap();
     db.conn
         .execute_batch(
-            "ALTER TABLE delivery_folders DROP COLUMN personal_only; PRAGMA user_version = 21;",
+            "DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; PRAGMA user_version = 21;",
         )
         .unwrap();
     drop(db);
@@ -4146,7 +4146,7 @@ fn migrates_version_six_with_an_announcements_table() {
     let temp = Temp::new();
     let (db, _) = temp.found();
     db.conn
-        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
+        .execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE code_issues; DROP TABLE networks; DROP TABLE announcements; PRAGMA user_version = 6;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -5283,7 +5283,7 @@ fn migrates_schema_nine_keeping_records_and_codes() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
+        .execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS code_issues; PRAGMA user_version = 9;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -5312,7 +5312,7 @@ fn schema_10_migrates_to_the_current_version() {
     let (_, row) = mint(&mut db, &key, 10.0);
     db.conn.execute_batch(SCHEMA_9).unwrap();
     db.conn
-        .execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
+        .execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; DROP TABLE known_relays; DROP TABLE relay_outbox; DROP TABLE relay_push; DROP TABLE IF EXISTS membership_records; DROP TABLE fleet_records; ALTER TABLE local DROP COLUMN own_key; DROP TABLE IF EXISTS join_requests; PRAGMA user_version = 10;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -7174,7 +7174,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    db.conn.execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7381,7 +7381,7 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
+    db.conn.execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     let db = temp.open();
@@ -7491,7 +7491,7 @@ fn migrates_schema_eighteen_without_a_shared_mark() {
     let (db, _) = temp.found();
     let before = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
+    db.conn.execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7522,7 +7522,7 @@ fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
     db.set_shared_computer(true).unwrap();
     let networks = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
+    db.conn.execute_batch("DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);

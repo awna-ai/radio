@@ -145,6 +145,7 @@ pub fn records(data: &[u8]) -> u32 {
         + check!(SignedRecord)
         + check!(FleetRecord)
         + check!(radio_link::work_together::WorkTogetherRecord)
+        + check!(radio_link::moderation::ModerationRecord)
         + topic
 }
 

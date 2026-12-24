@@ -334,6 +334,13 @@ pub(crate) fn valid_file(
 #[path = "wire_tests.rs"]
 mod tests;
 
+pub(crate) fn room_id(room: &str) -> bool {
+    (1..=64).contains(&room.len())
+        && room
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 pub(crate) fn message_id(id: &str) -> bool {
     id.len() == 32
         && id
@@ -412,11 +419,7 @@ pub fn valid_room_status_edit(edit: &RoomStatusEdit) -> bool {
 }
 
 fn valid_room_write(room: &str, id: &str, author_kind: &str, author: &str) -> bool {
-    !room.is_empty()
-        && room.len() <= 64
-        && room
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    room_id(room)
         && message_id(id)
         && (1..=40).contains(&author_kind.len())
         && (1..=64).contains(&author.len())

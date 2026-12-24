@@ -692,9 +692,35 @@ when applying it.
   written since its copy stopped, however old: its Radio keeps only the last thirty days of that, but an altered one may keep it all.
   **Built too: the founder names and removes moderators** (`network_moderator_add`, `network_moderator_remove`), at
   most 64 computers, by the checks the admitters' list has: only the founder's network key signs the change, and every
-  member checks the new record against the one it holds. Being named gives a computer nothing yet.
-  **Not built:** the signed records (removal from the network, hidden messages, mutes) and the local
-  block. The other participants are not told of a home's removal, and a removed computer keeps what it holds.
+  member checks the new record against the one it holds.
+  **Built in the link library only: the signed record, its check and its store.** A record says one of three things
+  under a domain of its own: this participant is out of the network, this message of this room is hidden, this
+  participant is muted in this room. A room is named by its id and its home's key, since a room's id is its home's own
+  choice. A network's store takes a record only for its own network, only from an accepted computer, never a removal or
+  a mute of the founder, and only when its signer is the founder or a named moderator and an accepted computer here.
+  Each target has one record, the first to come, and it stays when its signer stops being a moderator; one by a signer
+  who moderates now then goes in its place, so a former moderator's record that few computers hold never keeps a
+  moderator from acting on the same target for everyone. A signer who no longer moderates is believed only when the
+  founder's own computer hands the record over (D38): nothing in a record proves when it was signed.
+  **Not built:** signing one over the socket, passing them on, and what they do. Until then a record in the store
+  changes nothing, and being named gives a computer nothing. The local block is not built either.
+  **What passing them on must do:** cap the records one computer may hand over in a time, refused and known ones
+  too, since each costs one signature check or more; and not take a refusal for bad conduct, since an honest computer may pass on a record of a
+  moderator removed meanwhile.
+  **What must be decided before a record does anything:**
+  - Nothing undoes an act: no record lifts a mute, shows a hidden message again or lets a participant back in, so a
+    mistaken or hostile moderator's stands for good. An older Radio refuses a kind of record it does not know, so an undo
+    added later reaches only newer ones.
+  - A hide may name the founder's own message: the record names no author, so the store can't refuse it.
+  - A record kept against a computer that the recovery key later names as founder must have no effect.
+  - The recovery key replaces a stolen founder key, but the records that key signed, and the moderators it named, stay.
+  - A moderator whom a kept record removes from the network still moderates by the store's check, and two moderators
+    may each remove the other; which one stands must not depend on which record came first.
+  **Gaps that stay:** a computer that has not learned of a moderator's removal still takes a new record from them. A
+  record the founder's computer never got stays only where it arrived before the removal. A founder named by the
+  recovery key vouches for whatever its computer took as a member, late ones included. The caps are each
+  computer's own, so a moderator who signs more than the cap, and sends different records to different computers, leaves them
+  with different ones for good.
   `room_remove` is not held for the person's own step: it only narrows who is sent the room, but any app of this user
   may call it, and may undo it with `room_invite`, which is not held either.
   Tests: `crates/radio-rooms/src/participants_tests.rs` (`a_removed_*`, `a_removal_*`, `only_a_participant_*`,
@@ -702,7 +728,8 @@ when applying it.
   `a_network_room_takes_posts_from_its_participants_only`,
   `an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room`,
   `pushed_moderator_changes_reach_the_members_store`; `crates/radio-link/src/fleet_db_tests.rs`
-  `network_role_refusals_preserve_record_bytes`, `each_network_role_keeps_its_own_list`.
+  `network_role_refusals_preserve_record_bytes`, `each_network_role_keeps_its_own_list`;
+  `crates/radio-link/src/moderation_tests.rs`; `crates/radio-link/src/fleet_db_moderation_tests.rs`.
 - **N14. Rates are capped per participant, under a ceiling of this computer's own.** 20 posts a
   minute and 600 a day per participant per network by default, which the founder may change in the
   record but never above a ceiling each Radio holds that no record can raise; enforced by the room's
@@ -761,7 +788,13 @@ when applying it.
   `room_store`, so nothing is skipped and the room goes on where it stopped once there is space; this
   computer's own writes answer a phrase, before any alert; and `network_list` shows `rooms_full`. A retry
   of a write already taken, and the person's own clear, still pass.
-  **Not built:** the caps on seat requests, moderation and vouch records.
+  **Moderation records** (N13) are capped where they are kept, and none is dropped, so a signer past a cap is
+  refused from then on (only a former moderator's records may give way to others'). Each signer may leave 1,000 hidden messages, and 1,000 removals and mutes counted apart, so a
+  participant who floods a room can't use up the moderator's removal. Everyone but the founder may leave 128,000 in a
+  network, 64 signers at both caps, so one moderator can't keep the others' out. A former moderator's records count too: after 64
+  signers have filled both caps, current or former, only the founder's still get in. An act on a target that already has
+  a record adds none.
+  **Not built:** the caps on seat requests and vouch records.
   Tests: `crates/radio-rooms/src/rates_tests.rs`; `crates/radio-rooms/src/space_tests.rs`; `crates/radio/src/server/rate_tests.rs`;
   `crates/radio-link/src/fleet_tests.rs` and `fleet_db_tests.rs` (`*rate*`); `crates/radio/src/server/room_push.rs`:
   `a_participant_is_sent_a_record_with_a_rate_before_its_next_rooms`,
@@ -1524,3 +1557,4 @@ missing objects, and reads ref names.
 - 2026-12-24: the README says how an app mounts the screen: the ops and fields its own code may forward from the page (a test pins the list, and every test holds what the screen sends to it), that it refuses a post by anyone but the person and any window that can show a web page, and that the npm name is a stranger's. The gate now also runs the screen's tests on every change that reaches the daemon, and type-checks its sources: `typescript` and `vue-tsc` join its dev dependencies at exact versions, run no install script and never reach an app that installs the package.
 - 2026-12-24: protocol minor 48 adds optional `personal_only` to `delivery_folder_set` and `fleet.db` version 22 keeps it: an app takes files from the person's own computers only, and a file from an internal network is refused with the answer an app without a folder gives, before the folder is opened or any room is held. The choice starts off, so an app must ask for it; two new gap rows say what stays shared.
 - 2026-12-24: the founder names and removes moderators (`network_moderator_add`, `network_moderator_remove`, protocol minor 49), under the checks and the cap of 64 the admitters' list has. The record already carried the list, so its format, its check and the relays are unchanged. Being named gives a computer nothing yet: the signed records of N13 are not built.
+- 2026-12-24: N13's signed moderation record is built in the link library, with its check, its store (`fleet.db` version 23, table `moderation`) and N14's cap on it. No op signs one, no frame carries one and nothing acts on one yet.

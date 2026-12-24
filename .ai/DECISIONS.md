@@ -2,6 +2,23 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-24: D38. A former moderator's record is believed only from the founder's computer
+
+A moderator's records stand after they stop being one, and a new one changes nothing. A signed record can't
+show which it is. A time inside it, or the version of the network's record it was signed under, is
+whatever the signer writes, so a former moderator would write an earlier one. So the record carries
+neither. Each computer takes a record while the network's record it holds names the signer, and keeps
+it. One it lacks from someone no longer named, it takes only from the founder's own computer. An honest founder's
+computer has it because it took it at the time; nothing checks that. The founder gains no power from it: they may
+name anyone, and may sign the same act themselves.
+
+A former moderator's record gives way to one by a current moderator for the same target. Otherwise a record that
+reached a few computers just before its signer was removed would keep those computers from the act that reaches everyone.
+
+The founder signing the list of records that stand, each time a moderator is removed, was the other
+way. It would close the gap left when the founder's computer never got a record, at the price of a
+network record that grows with every hidden message and is sent whole on every change.
+
 ## 2026-12-24: D37. An app may take files from the person's own computers only
 
 An app has one delivery folder, and since protocol minor 25 an internal network that works together

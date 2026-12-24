@@ -460,7 +460,7 @@ Leaving or forgetting tells no relay; remove its relays first.
 Registration sends the network record chain as `records` and membership `history` entries as
 `{under, record}`. Each `under` names the chain link current when that entry was applied, in
 non-decreasing order, so demoting an admitter or changing the founder keeps earlier admissions.
-The chain ends with the new record being registered and holds at most 1,024 links and 1 MiB.
+The chain ends with the new record being registered and holds at most 1,024 links; the whole registration holds at most 1 MiB.
 Membership changes and newer network records reach the network's relays from the founder's
 computer in the background, retried with backoff until taken. While a background push for a
 network runs, a relay add or remove, an admitter or moderator change, leave or forget on that network answers
