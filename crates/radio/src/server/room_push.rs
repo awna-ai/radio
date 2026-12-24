@@ -669,6 +669,7 @@ mod tests {
     };
 
     type Answers = dyn FnMut(EndpointId, &RoomPush) -> Result<Cached, &'static str> + Send;
+    type Meanwhile = dyn FnMut(EndpointId) + Send;
     /// A link that records every push and answers as told.
     #[derive(Clone)]
     struct FakeLine {
@@ -682,7 +683,7 @@ mod tests {
         /// The participants that can't read a record.
         deaf: Arc<Mutex<Vec<EndpointId>>>,
         /// What happens at this home while a record is answered.
-        meanwhile: Arc<Mutex<Box<dyn FnMut(EndpointId) + Send>>>,
+        meanwhile: Arc<Mutex<Box<Meanwhile>>>,
     }
 
     impl Line for FakeLine {
