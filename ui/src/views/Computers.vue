@@ -13,7 +13,7 @@ const props = defineProps<{ apps: string[]; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const words = useRadioWords()
 const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
-const { computers, name, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
+const { computers, alone, name, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
 const pairing = ref(false)
 const pairingBusy = ref(false)
 const pairingKey = ref(0)
@@ -48,7 +48,7 @@ function action(computer: Computer, label: string): void {
     <div class="col-12 col-lg-8">
       <div class="card">
         <div class="card-header"><h3 class="card-title">Your computers</h3><div class="card-actions">
-          <button type="button" class="btn btn-primary btn-sm" :disabled="computers === null || pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
+          <button type="button" class="btn btn-primary btn-sm" :disabled="computers === null || alone || pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
         </div></div>
         <div v-if="alert" :class="warning ? 'alert alert-warning m-3' : 'alert alert-danger m-3'" role="alert">{{ alert }}</div>
         <div v-if="computers === null" class="card-body text-secondary">Loading computers…</div>
@@ -68,7 +68,7 @@ function action(computer: Computer, label: string): void {
                 <template v-else><button v-for="label in status(computer).actions" :key="label" type="button" :class="computer.state === 'pending' && label === 'Accept' ? 'btn btn-primary btn-sm' : 'btn btn-sm'" :disabled="busy" @click="action(computer, label)">{{ label }}</button></template>
               </div></td>
             </tr>
-            <tr v-if="!computers.length"><td colspan="4" class="text-secondary">No other computers yet. Add one with a code.</td></tr>
+            <tr v-if="!computers.length"><td colspan="4" class="text-secondary">{{ alone ? 'This computer is in no network of yours, so no other computer can be added here.' : 'No other computers yet. Add one with a code.' }}</td></tr>
           </tbody>
         </table></div>
       </div>

@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
-import { screenOps } from './screen-ops'
+import { refusal, screenOps } from './screen-ops'
 
 it('refuses a strict run that has no daemon, instead of skipping the test below', async () => {
   vi.resetModules()
@@ -12,7 +12,7 @@ it('refuses a strict run that has no daemon, instead of skipping the test below'
 })
 
 // Every other test replays recorded answers. Here the screen talks to the daemon the gate just built, over
-// its socket, as in an app: through a transport that forwards only the ops the README lists.
+// its socket, as in an app: through a transport that forwards only the ops and fields the README lists.
 describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () => {
   const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
   const juniper = { kind: 'helper', name: 'juniper' }
@@ -20,11 +20,13 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   let version: string
   let wrapper: ReturnType<typeof mount>
   const refused: string[] = []
+  const sent = new Set<string>()
   const transport: RadioTransport = {
     async call(op, request) {
-      if (screenOps.includes(op)) return radio.call(op, request)
-      refused.push(op)
-      return { ok: false, error: 'this app does not forward that op' }
+      const reason = refusal(op, request)
+      if (reason === null) { sent.add(op); return radio.call(op, request) }
+      refused.push(reason)
+      return { ok: false, error: 'not allowed' }
     },
   }
   async function app(op: string, request: Record<string, unknown>) {
@@ -43,6 +45,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   beforeAll(async () => {
     radio = await startRadio(daemon!, 'test-host')
     version = (await app('hello', {})).radio
+    radio.recordInstall('lantern')
     await app('register', { app: 'lantern', app_version: '1.0.0', members: [juniper, { kind: 'helper', name: 'fern' }] })
     await app('create_room', { room: 'garden', title: 'Garden' })
     await app('post', { room: 'garden', author: juniper, body: 'Hello garden' })
@@ -66,7 +69,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   it('shows the running Radio and what an app’s agent posted', async () => {
     await until(() => {
       expect(wrapper.get('.status').text()).toBe('Running')
-      expect(wrapper.text()).toContain(`Version ${version} · this computer only`)
+      expect(wrapper.text()).toContain(`Version ${version} · used by lantern`)
       named('.list-group-item', 'Garden')
     })
     await named('.list-group-item', 'Garden').trigger('click')
@@ -102,8 +105,23 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
 
   it('shows this computer', async () => {
     await open('Computers')
-    await until(() => expect(wrapper.get('tbody tr').text()).toContain('test-host'))
+    await until(() => {
+      expect(wrapper.get('tbody tr').text()).toContain('test-host')
+      expect(wrapper.get('td[colspan="4"]').text()).toContain('in no network of yours')
+    })
     expect(wrapper.find('.alert').exists()).toBe(false)
+  })
+
+  it('makes and cancels a code once this computer is in a network of its own', async () => {
+    await app('fleet_init', { name: 'home' })
+    await open('Computers')
+    await until(() => expect(wrapper.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.'))
+    await named('button', 'Add a computer').trigger('click')
+    await until(() => expect(wrapper.text()).toContain('Works once. Expires in 15 minutes.'))
+    expect((await app('code_list', {})).codes).toHaveLength(1)
+    await named('button', 'Cancel this code').trigger('click')
+    await until(() => expect(wrapper.text()).not.toContain('Cancel this code'))
+    expect((await app('code_list', {})).codes).toEqual([])
   })
 
   it('shows Radio’s status and its own log', async () => {
@@ -113,6 +131,11 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       expect(wrapper.get('.datagrid').text()).toContain(version)
       expect(wrapper.get('pre').text()).toContain('serve bound socket="radio.sock"')
     })
+  })
+
+  it('sent this Radio every op on the list but those that need a second computer', () => {
+    expect(screenOps.filter((op) => !sent.has(op)).sort())
+      .toEqual(['computer_accept', 'computer_block', 'computer_remove', 'computer_trust'])
   })
 
   // Last: it stops the daemon the tests above share.

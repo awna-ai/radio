@@ -1,4 +1,5 @@
 import type { RadioTransport } from '../src/transport'
+import { refusal } from './screen-ops'
 
 type Fixture = { request: { op: string }; response: Record<string, unknown> }
 const files = import.meta.glob<Fixture>('../../contract/v1/*.json', { eager: true, import: 'default' })
@@ -21,12 +22,17 @@ export function fixture(name: string): Record<string, any> {
   return replacePlaceholders(entry.response) as Record<string, any>
 }
 
+/** Requests an app that follows the README would have refused. */
+export const refused: string[] = []
+
 type Answer = Record<string, unknown> | 'unreachable'
 export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer | Promise<Answer>)> = {}) {
   const calls: { op: string; request: Record<string, unknown> | undefined }[] = []
   const transport: RadioTransport = {
     async call(op, request) {
       calls.push({ op, request })
+      const reason = refusal(op, request)
+      if (reason !== null) refused.push(reason)
       if (Object.hasOwn(overrides, op)) {
         const override = overrides[op]
         const answer = await (typeof override === 'function' ? override(request) : override)

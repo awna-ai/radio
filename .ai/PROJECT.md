@@ -187,8 +187,8 @@ cannot run the gate, so a remote gate tries a Mac.
 and every workspace crate that depends on them (`cargo clippy` and `cargo test` with `-p`), the fuzz
 crate when `radio-link` is among them (and its `one_builder` test, which reads every crate, when it is not), and the test of each shell script it touches. Files a crate's
 tests read count as that crate (`contract/` and `CONTRACT.md` as `radio-client`, `README.md` as
-`radio`, `fuzz/` as `radio-link`); a change under `ui/` runs only the screen package's install and
-tests, and so does any change that reaches the `radio` crate, because one of those tests runs the screen on
+`radio`, `fuzz/` as `radio-link`); a change under `ui/` runs only the screen package's install, type check and
+tests and the daemon's build, and so does any change that reaches the `radio` crate, because one of those tests runs the screen on
 the daemon; other Markdown, `LICENSE` and `.gitignore` add nothing, and any
 other path, a base that doesn't resolve, or a dependents query that fails or finds nothing runs the full tier instead. The change is everything since
 the base, `RADIO_CI_BASE` (default `origin/main`), untracked files included. Shellcheck, the term

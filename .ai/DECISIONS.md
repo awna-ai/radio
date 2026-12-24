@@ -13,9 +13,9 @@ one emoji variation selector that would only become a space if sent raw. `radio-
 ## 2026-12-07: D35. Radio's screen is a Vue package in `ui/`, shipped as source
 
 Radio's screen is built once, as the Vue package `radio-ui` in `ui/`, and each app installs it with
-pnpm as a git dependency pinned to a Radio tag, with a subfolder:
-`github:awna-ai/radio#<tag>&path:ui`. A tag can be moved, so what holds an app to the code it
-reviewed is its own lock file, which records the commit the tag named. The package ships its `.vue`
+pnpm as a git dependency pinned to a full commit hash, or to a Radio tag, with a subfolder:
+`github:awna-ai/radio#<commit>&path:ui`. A tag can be moved, so what holds an app that pins one to the
+code it reviewed is its own lock file, which records the commit the tag named. The package ships its `.vue`
 and `.ts` sources and has no build step and no install script, so an app's own Vite compiles it,
 and installing it runs no code from this repo. Vue is a peer dependency. The name `radio-ui` belongs
 to someone else on the npm registry, so an app never installs it by name or version range. The

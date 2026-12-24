@@ -726,6 +726,7 @@ screen: rooms, deliberations, the person's computers, and Radio's status and log
 "dependencies": {
   "@tabler/core": "^1.6.1",
   "@tabler/icons-vue": "^3.0.0",
+  "@tauri-apps/api": "^2.0.0",
   "awna-app-ui": "github:awna-ai/kit#awna-app-ui-v0.1.1&path:ui",
   "radio-ui": "github:awna-ai/radio#<commit>&path:ui",
   "tabler-vue": "github:awna-ai/tabler-vue#v0.1.0&path:packages/tabler-vue",
@@ -746,7 +747,8 @@ allowBuilds:
 > [!WARNING]
 > Always use the `github:` lines above. On the npm registry, the name `radio-ui` belongs to someone
 > else, so `pnpm add radio-ui` installs a stranger's code. Commit your lock file: it holds the exact
-> commits you reviewed. A tag can be moved; a full commit hash can't.
+> commits you reviewed. A tag can be moved; a full commit hash can't. `awna-app-ui` isn't on npm at all, so
+> never add that one by name either.
 
 **2. Mount it.** The screen brings no styles of its own, so load Tabler's and use your own theme:
 
@@ -770,36 +772,45 @@ app.mount('#app')
 
 `myBackend` stands for however your page calls your app's own code. A page can't open Radio's socket,
 so your code does it: `call(op, request)` sends the request with `"v": 1` and the `op` added
-([Talk to it](#3-talk-to-it)), and gives back Radio's answer as it came, even when it says
+([Talk to it](#3-talk-to-it)), and gives back Radio's answer as an object, even when it says
 `"ok": false`. It throws only when Radio can't be reached; the screen then says that Radio isn't running.
 
-**3. Forward only what the screen needs.** Your code, not the page, must refuse every other op, with an
+**3. Forward only what the screen needs.** Your code, not the page, must refuse everything else, with an
 answer like `{"ok": false, "error": "not allowed"}`. Otherwise any script that gets into your page can do
-everything that Radio can:
+everything that Radio can. These are the ops the screen sends, and the only fields it sends with them:
 
-| Op | What the screen does with it |
-| --- | --- |
-| `about` | shows whether Radio runs, its version and the apps that use it |
-| `list_rooms` | lists the rooms and the deliberations |
-| `read` | shows a room's messages |
-| `status` | shows a room's status lines |
-| `create_room` | opens a room, from **New room** |
-| `post` | posts as the person |
-| `deliberation_state` | shows a deliberation's seats, rounds and time box |
-| `deliberation_result` | shows what the seats agreed on |
-| `computer_list` | lists the person's other computers |
-| `computer_accept` | lets a computer in |
-| `computer_block` | refuses or blocks a computer |
-| `computer_trust` | trusts a computer |
-| `computer_remove` | removes a computer |
-| `code_create` | makes a one-time code that adds a computer |
-| `code_revoke` | cancels that code |
-| `deliveries` | lists the files that arrived |
-| `log_read` | shows Radio's log |
+| Op | Fields | What the screen does with it |
+| --- | --- | --- |
+| `about` | none | shows whether Radio runs, its version and the apps that use it |
+| `list_rooms` | `limit`, `after` | lists the rooms and the deliberations |
+| `read` | `room`, `since`, `limit` | shows a room's messages |
+| `status` | `room` | shows a room's status lines |
+| `create_room` | `room`, `title` | opens a room, from **New room** |
+| `post` | `room`, `author`, `body` | posts as the person |
+| `deliberation_state` | `room` | shows a deliberation's seats, rounds and time box |
+| `deliberation_result` | `room` | shows what the seats agreed on |
+| `computer_list` | none | lists the person's other computers |
+| `computer_accept` | `computer` | lets a computer connect to this one |
+| `computer_block` | `computer` | refuses or blocks a computer, on this one only |
+| `computer_trust` | `computer` | trusts a computer, so any computer it invites is let in here without asking |
+| `computer_remove` | `computer` | removes a computer from the person's network, for all of their computers |
+| `code_create` | `ttl` | makes a one-time code. Whoever has it can add a computer |
+| `code_revoke` | `id` | cancels that code |
+| `deliveries` | `app`, `after`, `limit` | lists the files that arrived |
+| `log_read` | `after`, `limit` | shows Radio's log |
 
-The screen posts only as the person, so refuse a `post` whose author isn't
-`{"kind": "human", "name": <the person>}`. The ops from `computer_accept` to `code_create` decide which
-computers can join the person's own, so if your window ever shows a page from the web, don't forward them.
+In your code:
+
+- **Refuse any other op, and any other field.** With `networks` or `network`, the same ops reach rooms that
+  other people's computers are in.
+- **Refuse a `post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as
+  the person.
+- **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
+  `radio_client::call_json` does this for you.
+- **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
+  page that reaches these ops can read the person's rooms, post as them and add its own computer.
+- **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
+  `computer_trust`, `computer_remove` and `code_create`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 

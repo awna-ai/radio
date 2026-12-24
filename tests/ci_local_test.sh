@@ -38,6 +38,12 @@ fi
 case "$1" in
     tree | metadata) exec "$STUB_CARGO" "$@" ;;
 esac
+if [ "$*" = 'build --locked -p radio --bin radio --message-format=json' ]; then
+    printf '{"target":{"kind":["lib"]},"executable":null}\n'
+    [ -z "${STUB_DAEMON-/built/here/radio}" ] \
+        || printf '{"target":{"kind":["bin"]},"executable":"%s","fresh":true}\n' "${STUB_DAEMON-/built/here/radio}"
+    exit 0
+fi
 [ "${STUB_CHECKS:-}" != pass ] || exit 0
 printf 'cargo %s\n' "$*" >> "$STUB_ROOT/calls/ran"
 exit 1
@@ -260,7 +266,8 @@ list --tier touched --list || fail "ui: exit $?"
 always ui
 before ui "$ui_install" "$ui_types"
 before ui "$ui_types" "$ui_test"
-before ui "$daemon_build" "$ui_test"
+before ui "$daemon_build" 'export RADIO_UI_DAEMON=<the radio just built>'
+before ui 'export RADIO_UI_DAEMON=<the radio just built>' "$ui_test"
 lacks ui 'cargo test'
 lacks ui 'cargo clippy'
 lacks ui 'bash tests/release_test.sh'
@@ -391,8 +398,19 @@ ui_run 11.1.1 1
 grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
 grep -F -x -q "$ui_types" "$tmp/calls/pnpm" || fail 'pnpm 11: no type check'
 grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
-[[ "$(cat "$tmp/calls/daemon")" == /*/debug/radio ]] || fail 'pnpm 11: the tests are not told where the daemon is'
+[ "$(cat "$tmp/calls/daemon")" = /built/here/radio ] || fail 'pnpm 11: the tests are not told where the daemon is'
+STUB_DAEMON='' ui_run 11.1.1 1
+[ "$status" -eq 1 ] || fail "no daemon built: exit $status, want 1"
+grep -F -q 'cargo names no radio it built' "$tmp/err" || fail 'no daemon built: no reason'
 [ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail 'pnpm 11: did not ask its version once'
+mkdir "$tmp/nocargo"
+cp -R "$tmp/nopnpm/." "$tmp/nocargo"
+rm "$tmp/nocargo/cargo"
+ln -s "$tmp/bin/pnpm" "$tmp/nocargo/pnpm"
+PATH="$tmp/nocargo" command -v cargo > /dev/null 2>&1 && fail 'nocargo: a cargo is on the stand-in PATH'
+RADIO_UI_DAEMON=/caller/radio ui_run 11.1.1 '' "$tmp/nocargo"
+[ "$status" -eq 0 ] || fail "no cargo: exit $status, want 0"
+[ -z "$(cat "$tmp/calls/daemon")" ] || fail 'no cargo: the smoke test runs a daemon the gate did not build'
 for old in 10.28.0 9.15.9 'not a version' fail; do
     ui_run "$old" 1
     [ "$status" -eq 1 ] || fail "strict pnpm '$old': exit $status, want 1"

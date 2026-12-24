@@ -30,10 +30,27 @@ it('loads computers then shows this computer and the empty row', async () => {
   expect(w.get('tbody tr .status').classes()).toContain('status-green')
   expect(w.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.')
 })
-it('shows this computer alone, and no alert, while it is in no network', async () => {
+const alone = 'This computer is in no network of yours, so no other computer can be added here.'
+it('says so while this computer is in no network, and offers no code', async () => {
   const w = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } })); await flushPromises()
   expect(w.find('.alert').exists()).toBe(false)
-  expect(w.findAll('tbody tr').map(row => row.text())).toEqual(['0.0.0 this computerOnlinenow', 'No other computers yet. Add one with a code.'])
+  expect(w.findAll('tbody tr').map(row => row.text())).toEqual(['0.0.0 this computerOnlinenow', alone])
+  expect(button(w, 'Add a computer').attributes('disabled')).toBeDefined()
+})
+it('says so when another computer removes this one, and recovers', async () => {
+  let answer: Record<string, unknown> = { ok: true, computers: [computer('accepted')] }
+  const w = screen(fixtureTransport({ computer_list: () => answer })); await flushPromises()
+  expect(w.text()).toContain('birch'); answer = { ok: false, error: 'not in a fleet' }; await tick()
+  expect(w.text()).not.toContain('birch'); expect(w.text()).toContain(alone)
+  answer = { ok: true, computers: [] }; await tick()
+  expect(w.text()).toContain('No other computers yet. Add one with a code.')
+  expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
+})
+it('keeps the list and shows an alert on any other refusal', async () => {
+  let answer: Record<string, unknown> = { ok: true, computers: [computer('accepted')] }
+  const w = screen(fixtureTransport({ computer_list: () => answer })); await flushPromises()
+  answer = { ok: false, error: 'not in a fleet yet' }; await tick()
+  expect(w.text()).toContain('birch'); expect(w.get('.alert').text()).toBe('not in a fleet yet')
 })
 it.each([
   ['accepted', true, 'Trusted', 'green', ['Block', 'Remove']], ['accepted', false, 'Accepted', 'green', ['Trust', 'Block', 'Remove']],

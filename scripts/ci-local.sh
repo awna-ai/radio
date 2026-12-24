@@ -343,14 +343,18 @@ if [ "$ui" -eq 1 ]; then
             run pnpm --dir ui install --frozen-lockfile
             # An app's own type check reads these sources, so an error here fails that app's build.
             run pnpm --dir ui exec vue-tsc --noEmit
-            # The smoke test runs the screen on this daemon; with no cargo (never a strict run) it is skipped.
+            # The smoke test runs the screen on this daemon, never on one the caller names; with no cargo (never
+            # a strict run) it is skipped.
+            unset RADIO_UI_DAEMON
             if command -v cargo > /dev/null 2>&1; then
                 run cargo build --locked -p radio
-                echo 'export RADIO_UI_DAEMON=<target folder>/debug/radio'
+                echo 'export RADIO_UI_DAEMON=<the radio just built>'
                 if [ "$listing" -eq 0 ]; then
-                    target=$(cargo metadata --locked --no-deps --format-version 1 \
-                        | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-                    export RADIO_UI_DAEMON="$target/debug/radio"
+                    # Cargo's own answer, since a target folder or a build target can move it.
+                    RADIO_UI_DAEMON=$(cargo build --locked -p radio --bin radio --message-format=json \
+                        | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
+                    [ -n "$RADIO_UI_DAEMON" ] || { echo 'ci-local: cargo names no radio it built' >&2; exit 1; }
+                    export RADIO_UI_DAEMON
                 fi
             fi
             run pnpm --dir ui test

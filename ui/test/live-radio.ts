@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 
@@ -29,6 +29,8 @@ function send(socket: string, op: string, request: Record<string, unknown> = {})
 
 export interface LiveRadio {
   call(op: string, request?: Record<string, unknown>): Promise<Answer>
+  /** Leaves the record `radio install` leaves for an app, without its launch agent. */
+  recordInstall(app: string): void
   stop(): Promise<void>
   remove(): Promise<void>
 }
@@ -47,17 +49,26 @@ export async function startRadio(binary: string, name: string): Promise<LiveRadi
   try {
     child = spawn(binary, ['serve', '--name', name], { env: { HOME: home }, stdio: ['ignore', log, log] })
   } finally { closeSync(log) }
+  // A run that is cut short never reaches remove().
+  const clean = () => { child.kill('SIGKILL'); rmSync(home, { recursive: true, force: true }) }
+  process.once('exit', clean)
   const exit = new Promise<void>((resolve) => {
     child.on('error', (error) => { ended = error.message; resolve() })
     child.on('exit', (code, signal) => { ended = `exit ${code ?? signal}`; resolve() })
   })
   const radio: LiveRadio = {
     call: (op, request) => send(socket, op, request),
+    recordInstall(app) {
+      mkdirSync(join(state, 'clients'), { recursive: true, mode: 0o700 })
+      const record = { app, app_version: '1.0.0', majors: [1], handler: join(home, 'handler'), at: 1 }
+      writeFileSync(join(state, 'clients', `${app}.json`), JSON.stringify(record), { mode: 0o600 })
+    },
     async stop() { if (ended === null) child.kill('SIGTERM'); await exit },
     async remove() {
       if (ended === null) child.kill('SIGKILL')
       await exit
-      rmSync(home, { recursive: true, force: true })
+      process.off('exit', clean)
+      clean()
     },
   }
   const deadline = Date.now() + 30_000
@@ -65,8 +76,9 @@ export async function startRadio(binary: string, name: string): Promise<LiveRadi
     try { await radio.call('hello'); return radio } catch (reason) {
       if (ended === null && Date.now() < deadline) { await new Promise((resolve) => setTimeout(resolve, 50)); continue }
       const written = readFileSync(logFile, 'utf8')
+      const why = ended ?? (reason as Error).message
       await radio.remove()
-      throw new Error(`${binary} did not answer (${ended ?? (reason as Error).message}): ${written}`)
+      throw new Error(`${binary} did not answer (${why}): ${written}`)
     }
   }
 }

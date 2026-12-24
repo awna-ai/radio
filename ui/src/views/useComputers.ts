@@ -1,10 +1,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { callRadio, readAbout, readComputers, RadioError, type Computer, type RadioTransport } from '../transport'
+import { callRadio, noNetwork, readAbout, readComputers, RadioError, type Computer, type RadioTransport } from '../transport'
 import { readDeliveries, type Delivery } from '../computers'
 
 export function useComputers(transport: RadioTransport, apps: () => string[], changed: () => void) {
   const computers = ref<Computer[] | null>(null)
   const name = ref<string | null>(null)
+  const alone = ref(false)
   const error = ref<RadioError | null>(null)
   const actionError = ref<{ message: string; warning: boolean } | null>(null)
   const busy = ref(false)
@@ -57,11 +58,15 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
     clearTimeout(timer)
     running = true
     try {
-      const answer = await readComputers(transport)
+      const answer = await readComputers(transport).catch((reason: RadioError) => {
+        if (reason.message !== noNetwork) throw reason
+        return null
+      })
       if (!stopped) {
-        computers.value = answer
+        alone.value = answer === null
+        computers.value = answer ?? []
         error.value = null
-        if (!answer.some(computer => computer.id === confirming.value && computer.state === 'accepted')) confirming.value = null
+        if (!computers.value.some(computer => computer.id === confirming.value && computer.state === 'accepted')) confirming.value = null
       }
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
     if (!named && !stopped) {
@@ -96,5 +101,5 @@ export function useComputers(transport: RadioTransport, apps: () => string[], ch
   })
   onMounted(cycle)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { computers, name, error, alert, warning, busy, confirming, now, files, filesError, act }
+  return { computers, alone, name, error, alert, warning, busy, confirming, now, files, filesError, act }
 }

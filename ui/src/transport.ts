@@ -109,12 +109,11 @@ export interface Computer {
   lastSeen: number | null
 }
 
+/** Radio's refusal while this computer is in no network of the person's: a new one, or one that was removed. */
+export const noNetwork = 'not in a fleet'
+
 export async function readComputers(transport: RadioTransport): Promise<Computer[]> {
-  const { computers } = await callRadio(transport, 'computer_list').catch((reason: RadioError) => {
-    // A new Radio belongs to no network yet, so this computer has no others.
-    if (reason.message === 'not in a fleet') return { computers: [] }
-    throw reason
-  })
+  const { computers } = await callRadio(transport, 'computer_list')
   if (!Array.isArray(computers)) throw new RadioError('computer_list', 'unreadable', unreadableMessage)
   return computers.map((entry): Computer => {
     if (!isObject(entry) || typeof entry.id !== 'string' || typeof entry.state !== 'string'

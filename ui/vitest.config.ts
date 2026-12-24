@@ -7,5 +7,6 @@ export default defineConfig({
     environment: 'happy-dom',
     env: { TZ: 'UTC' },
     include: ['test/**/*.test.ts'],
+    setupFiles: ['test/allowlist.ts'],
   },
 })
