@@ -205,6 +205,12 @@ impl NetworkHome {
         }
     }
 
+    fn is_muted(&self, store: &RoomStore, room: &str, subject: &str) -> Result<bool, &'static str> {
+        let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+        super::mutes::is_muted(store, &members, &self.network, &self.opener, room, subject)
+            .map_err(|_| ROOM_STORE)
+    }
+
     /// Refuses a write from another network, or one that claims to be the person at this computer.
     fn admit(&self, arrived_on: &str, author_kind: &str) -> Result<(), &'static str> {
         if arrived_on != self.network {
@@ -224,11 +230,10 @@ impl RoomHome for NetworkHome {
         let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
-        let seq = self
-            .store
-            .lock()
-            .map_err(|_| ROOM_STORE)?
-            .get()?
+        let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = store.get()?;
+        let muted = self.is_muted(store, &post.room, &incoming.from.to_string())?;
+        let seq = store
             .post_from_participant(
                 &post.room,
                 &self.network,
@@ -242,6 +247,7 @@ impl RoomHome for NetworkHome {
                 now,
                 &self.opener,
                 rate,
+                muted,
             )
             .map_err(|error| refusal(&error))?;
         let _ = self.wake.try_send(());
@@ -254,11 +260,10 @@ impl RoomHome for NetworkHome {
         let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&edit.author_kind, &edit.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
-        let seq = self
-            .store
-            .lock()
-            .map_err(|_| ROOM_STORE)?
-            .get()?
+        let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = store.get()?;
+        let muted = self.is_muted(store, &edit.room, &incoming.from.to_string())?;
+        let seq = store
             .status_from_participant(
                 &edit.room,
                 &self.network,
@@ -271,6 +276,7 @@ impl RoomHome for NetworkHome {
                 now,
                 &self.opener,
                 rate,
+                muted,
             )
             .map_err(|error| refusal(&error))?;
         let _ = self.wake.try_send(());
@@ -286,6 +292,7 @@ fn refusal(error: &str) -> &'static str {
         "no such room" | HOMED_ELSEWHERE => NO_ROOM,
         MESSAGE_INVALID
         | POST_REUSED
+        | radio_rooms::MUTED
         | OWNED
         | "the room has too many messages"
         | "the room has too much status"
@@ -344,6 +351,7 @@ mod tests {
             ("not a member kind", BAD_POST),
             ("not a time", BAD_POST),
             ("the room store could not be written", ROOM_STORE),
+            ("a moderator muted this computer in that room", BAD_POST),
             (radio_rooms::RATE_REACHED, ROOM_STORE),
             (radio_rooms::ROOMS_FULL, ROOM_STORE),
         ] {

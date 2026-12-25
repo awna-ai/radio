@@ -61,6 +61,7 @@ fn post_from(store: &mut RoomStore, sender: &str, id: char, at: f64) -> u64 {
             at,
             &home_key(),
             RATE,
+            false,
         )
         .unwrap()
 }
@@ -640,6 +641,7 @@ fn try_post(store: &mut RoomStore, sender: &str, id: char) -> Result<u64, String
         NOW,
         &home_key(),
         RATE,
+        false,
     )
 }
 fn try_line(store: &mut RoomStore, sender: &str, id: char) -> Result<Option<u64>, String> {
@@ -659,6 +661,7 @@ fn try_line(store: &mut RoomStore, sender: &str, id: char) -> Result<Option<u64>
         NOW,
         &home_key(),
         RATE,
+        false,
     )
 }
 
@@ -677,6 +680,10 @@ fn a_removed_participant_is_sent_nothing_more_and_may_write_nothing() {
         Ok(vec![home_key(), key('c')])
     );
     assert_eq!(store.is_participant("garden", &key('b')), Ok(false));
+    assert_eq!(
+        store.everyone("garden"),
+        Ok(vec![home_key(), key('b'), key('c')])
+    );
     assert_eq!(owed(&store), [key('c')], "even what it was owed before");
     assert_eq!(batch(&store, &key('b')), None);
     let gone = Err("no such room".to_owned());
@@ -1088,4 +1095,31 @@ fn a_room_and_its_messages_are_found_on_their_own_network_only() {
     let sql = "UPDATE messages SET author_key = NULL";
     cache.conn.execute(sql, []).unwrap();
     assert_eq!(numbered(&cache, &key('b'), 2), None);
+}
+
+#[test]
+fn a_muted_participant_can_only_retry_a_numbered_post() {
+    let fixture = Store::new("muted-post");
+    let mut store = home(&fixture);
+    let old = post_from(&mut store, &key('b'), '1', NOW);
+    let mut send = |sender: &str, id: char| {
+        store.post_from_participant(
+            "garden",
+            &network(),
+            "maple",
+            sender,
+            &id.to_string().repeat(32),
+            "birch",
+            &Author::member("helper", "wren"),
+            "hello",
+            NOW + 1000.0,
+            NOW,
+            &home_key(),
+            RATE,
+            true,
+        )
+    };
+    assert_eq!(send(&key('b'), '1'), Ok(old));
+    assert_eq!(send(&key('c'), '2'), Err("no such room".into()));
+    assert_eq!(send(&key('b'), '2'), Err(MUTED.into()));
 }

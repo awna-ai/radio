@@ -13,6 +13,16 @@ pub const MODERATION_SIGNERS: i64 = ROLE_MAX as i64;
 /// The most records in a network by everyone but the founder, who has their own caps only.
 pub const MODERATION_MAX: i64 = MODERATION_SIGNERS * 2 * MODERATION_PER_SIGNER;
 
+const NOTHING_UNDID: &str = "(acts.kind = 'remove' OR NOT EXISTS (
+    SELECT 1 FROM moderation AS undo WHERE undo.kind = 'lift' AND undo.room = ''
+        AND undo.target = acts.id AND NOT (acts.kind = 'mute' AND undo.signer = acts.target)))";
+
+const EFFECTIVE_MUTE: &str = "target <> ?2
+    AND (signer = ?2 OR target NOT IN (SELECT value FROM json_each(?3)))";
+
+const MUTE_SUBJECT: &str = "SELECT 1 FROM moderation AS acts
+    WHERE kind = 'mute' AND room = ?1 AND target = ?4";
+
 impl FleetDb {
     /// Signs an act with this computer's own network key and keeps it, or answers its own record of
     /// the same act that stands. Another signer's is no answer: a computer where that signer is past
@@ -174,7 +184,51 @@ impl FleetDb {
         Ok(standing(&self.conn, &act.target())?
             .into_iter()
             // A hide made for another message under the same number hides nothing.
-            .find(|record| record.body.signer == signer && record.body.act == *act))
+            .find(|record| {
+                record.body.signer == signer
+                    && (matches!(act, Act::Mute { .. }) || record.body.act == *act)
+            }))
+    }
+
+    /// Muted participants and the number after which their messages do not count.
+    pub fn mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        let Some(fleet) = load_fleet(&self.conn)? else {
+            return Ok(Vec::new());
+        };
+        let moderators = serde_json::to_string(&fleet.body.moderators).map_err(|_| READ)?;
+        let sql = format!(
+            "SELECT target, MIN(after) FROM moderation AS acts
+            WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_MUTE}
+                AND {NOTHING_UNDID}
+            GROUP BY target ORDER BY target"
+        );
+        self.conn
+            .prepare(&sql)
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, fleet.body.founder, moderators], |row| {
+                    let after: i64 = row.get(1)?;
+                    let after = u64::try_from(after)
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, after))?;
+                    Ok((row.get(0)?, after))
+                })?
+                .collect()
+            })
+            .map_err(|_| READ)
+    }
+
+    /// Whether a mute of this subject has an effect in this room.
+    pub fn muted(&self, room: &str, subject: &str) -> Result<bool, &'static str> {
+        let Some(fleet) = load_fleet(&self.conn)? else {
+            return Ok(false);
+        };
+        let moderators = serde_json::to_string(&fleet.body.moderators).map_err(|_| READ)?;
+        self.conn
+            .query_row(
+                &format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"),
+                params![room, fleet.body.founder, moderators, subject],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)
     }
 
     /// How many records of what is done to `target` stand here.
@@ -322,9 +376,13 @@ fn insert(conn: &Connection, record: &ModerationRecord, id: &str) -> Result<(), 
     let ModerationBody { signer, act, .. } = &record.body;
     let Target { kind, room, name } = act.target();
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
+    let after = match act {
+        Act::Mute { after, .. } => Some(*after as i64),
+        _ => None,
+    };
     conn.execute(
-        "INSERT INTO moderation (id, kind, room, target, signer, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, kind, room, name, signer, text],
+        "INSERT INTO moderation (id, kind, room, target, signer, record, after) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, kind, room, name, signer, text, after],
     )
     .map(drop)
     .map_err(|_| WRITE)
@@ -338,10 +396,10 @@ pub(super) fn standing(
 ) -> Result<Vec<ModerationRecord>, &'static str> {
     records(
         conn,
-        "SELECT record FROM moderation AS acts WHERE kind = ?1 AND room = ?2 AND target = ?3
-            AND (kind = 'remove' OR NOT EXISTS (SELECT 1 FROM moderation AS undo WHERE undo.kind = 'lift' AND undo.room = '' AND undo.target = acts.id
-                AND NOT (acts.kind = 'mute' AND undo.signer = acts.target)))
-            ORDER BY seq",
+        &format!(
+            "SELECT record FROM moderation AS acts WHERE kind = ?1 AND room = ?2 AND target = ?3
+            AND {NOTHING_UNDID} ORDER BY seq"
+        ),
         params![target.kind, target.room, target.name],
     )
 }
@@ -377,4 +435,34 @@ fn stored_own_key(conn: &Connection) -> Result<Option<String>, &'static str> {
     .optional()
     .map(Option::flatten)
     .map_err(|_| READ)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subject_lookup_searches_the_target_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE moderation (unused);")
+            .unwrap();
+        conn.execute_batch(SCHEMA_26).unwrap();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"
+        );
+        let plan: Vec<String> = conn
+            .prepare(&sql)
+            .unwrap()
+            .query(params!["room", "founder", "[]", "subject"])
+            .unwrap()
+            .mapped(|row| row.get(3))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains(
+                "SEARCH acts USING INDEX moderation_target (kind=? AND room=? AND target=?)"
+            )),
+            "{plan:?}"
+        );
+    }
 }

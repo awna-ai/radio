@@ -94,6 +94,7 @@ impl RoomStore {
         now: f64,
         opener: &str,
         rate: Rate,
+        muted: bool,
     ) -> Result<Option<u64>, String> {
         self.status_from_remote(
             room,
@@ -105,7 +106,7 @@ impl RoomStore {
             by,
             edit,
             now,
-            Some((opener, rate)),
+            Some((opener, rate, muted)),
         )
     }
 
@@ -121,7 +122,7 @@ impl RoomStore {
         by: &Author,
         edit: StatusEdit,
         now: f64,
-        people: Option<(&str, Rate)>,
+        people: Option<(&str, Rate, bool)>,
     ) -> Result<Option<u64>, String> {
         // The text its message will hold, before cleaning, which never makes it longer.
         let text = match &edit {
@@ -130,13 +131,16 @@ impl RoomStore {
         };
         let applied = |conn: &Connection| {
             require_member_room(conn, room, network, home)?;
-            if let Some((opener, _)) = people {
+            if let Some((opener, _, _)) = people {
                 require_participant(conn, room, network, home, sender, opener)?;
             }
             let previous = applied_edit(conn, room, sender, id)?;
             if previous.is_none()
-                && let Some((_, rate)) = people
+                && let Some((_, rate, muted)) = people
             {
+                if muted {
+                    return Err(MUTED.into());
+                }
                 let at = finite(now)?;
                 rates::require_edit_rate(conn, sender, rate, at)?;
                 // The edits remembered are dropped by age; the messages they left are kept.

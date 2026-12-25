@@ -120,7 +120,7 @@ fn a_held_write_is_not_a_message_or_a_queued_post() {
     let mut store = fixture.open();
     rooms(&mut store);
     hold(&mut store, 1, "square", NOW).unwrap();
-    let (messages, outbox) = store.read_with_outbox("square", None, 32).unwrap();
+    let (messages, outbox) = store.read_with_outbox("square", None, 32, &[]).unwrap();
     assert!(messages.is_empty());
     assert_eq!(outbox, None);
     assert!(store.outbox("square").unwrap().is_empty());

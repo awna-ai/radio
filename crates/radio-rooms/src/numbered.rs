@@ -20,6 +20,14 @@ pub struct Numbered {
 }
 
 impl RoomStore {
+    /// The newest message number this computer has had, including messages left out of a copy.
+    pub fn last_number(&self, room: &str) -> Result<u64, String> {
+        self.conn.prepare_cached("SELECT COALESCE((SELECT through FROM room_cache WHERE room = ?1), (SELECT MAX(seq) FROM messages WHERE room = ?1), 0)")
+            .and_then(|mut stmt| stmt.query_row([room], |row| row.get::<_, i64>(0)))
+            .map(|number| number as u64)
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// The key of the home of a room on `network`: `own`, this computer's key there, for a room
     /// homed here. None when no such room is held.
     pub fn room_home(

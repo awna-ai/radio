@@ -63,7 +63,7 @@ A computer can now start an internal or external network. A computer with no per
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
-The founder can also name moderators. A moderator can sign that a computer is out of the network, that a message is hidden or that someone is muted, and undo the last two; making those take effect is still being built.
+The founder can also name moderators. A moderator can sign that a computer is out of the network, that a message is hidden or that someone is muted, and undo the last two. While someone is muted in a room they can't write there, and nobody is shown what they wrote after the mute; making the other two take effect is still being built.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
 ### How your apps work together across them
@@ -435,7 +435,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_code_list`**, **`network_code_revoke`** | Show and close the named network's open codes; `uses` in a list is the number left. |
 | **`network_admitter_add`**, **`network_admitter_remove`** | The founder names or removes a computer's network key as an admitter in a non-personal network. The answer includes the new `version` and `admitters` list (protocol minor 16). |
 | **`network_moderator_add`**, **`network_moderator_remove`** | The founder names or removes a computer's network key as a moderator in a non-personal network. The answer includes the new `version` and `moderators` list (protocol minor 49). |
-| **`network_moderate`**, **`network_moderate_undo`** | The founder or a moderator removes a computer from the network, hides a message of a room or mutes a computer in a room, or undoes a hide or a mute. This computer signs a record and passes it on to the network's members; `moderation.standing` says how many records of it stand here. Nothing acts on a record yet (protocol minor 50). |
+| **`network_moderate`**, **`network_moderate_undo`** | The founder or a moderator removes a computer from the network, hides a message of a room or mutes a computer in a room, or undoes a hide or a mute. This computer signs a record and passes it on to the network's members; `moderation.standing` says how many records of it stand here. A muted computer's writes into that room answer `a moderator muted this computer in that room`, and `read` leaves out what it wrote there after the mute. Nothing acts on a hide or a removal yet (protocol minor 50). |
 | **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body (protocol minor 19). Optional `weight` is an integer from 1 to 100, default 1. The answer includes the new `version`, `relays` and `relay_weights` (weight in protocol minor 20). |
 | **`network_relay_remove`** | The founder removes a relay from the signed record, then tells it; a valid unlisted URL receives a newly signed record two versions ahead, stored first with relays unchanged, to unregister the network there after a missed removal or registration answer. `relay_told` says whether the relay confirmed removal; the record stays changed even when the relay cannot be reached (protocol minor 19). |
 | **`network_relay_list`** | Any member reads the network's stored `relays` and `relay_weights`; these record changes reach other members once networks have endpoints (weights in protocol minor 20). |
@@ -588,8 +588,8 @@ section per app.
   the request, and that round is skipped.
 - Link minor 16 passes on what a network's moderators sign. A computer that was off asks the
   founder for the records it lacks, or a moderator or an admitter when the founder can't be asked,
-  and checks each one before it keeps it. Protocol minor 50 signs them, and nothing acts on one
-  yet. A room's home also sends its participants a secret for the room, which the records are made
+  and checks each one before it keeps it. Protocol minor 50 signs them; a mute takes effect, and
+  nothing acts on a hide or a removal yet. A room's home also sends its participants a secret for the room, which the records are made
   with, so that members outside the room can't tell which room or message one is about.
 
 ### Sending files

@@ -194,6 +194,7 @@ fn a_home_that_is_full_asks_its_participants_to_try_again() {
             NOW,
             &key('a'),
             RATE,
+            false,
         )
     };
     post_as(&mut store, "garden", 'b', 1, NOW, NOW).unwrap();

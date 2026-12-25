@@ -1,5 +1,6 @@
 mod marks;
 mod moderation_ops;
+mod mutes;
 mod network_links;
 mod rate_ops;
 mod relay_ops;
@@ -1443,7 +1444,9 @@ impl Server {
                     return Err("not a limit".into());
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
-                let (messages, outbox) = self.store.read_with_outbox(&room, since, limit)?;
+                let mutes = self.mutes(&room)?;
+                let (messages, outbox) =
+                    self.store.read_with_outbox(&room, since, limit, &mutes)?;
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
@@ -1568,6 +1571,7 @@ impl Server {
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
+                    self.require_unmuted(&room)?;
                     self.require_cache_space(&room)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
                     if self.must_hold(&room, &author, &held)? {
@@ -1582,6 +1586,7 @@ impl Server {
                 } else {
                     self.require_writable_room(&room, networks)?;
                     self.require_bound_here(&room, &author)?;
+                    self.require_unmuted(&room)?;
                     if self.must_hold(&room, &author, &held)? {
                         self.store.require_status_owner(&room, &key, &author, now)?;
                         self.hold(&room, &author, &line, held, now, &mut response)?;
@@ -1653,6 +1658,7 @@ impl Server {
                 let body = radio_rooms::clean_body(&body);
                 self.require_writable_room(&room, networks)?;
                 self.require_bound_here(&room, &author)?;
+                self.require_unmuted(&room)?;
                 let mut record = self.deliberation(&room, now, networks)?;
                 let round = record.open_round();
                 record.turn(&author, &body)?;
@@ -1768,6 +1774,12 @@ impl Server {
                 if body.is_some() && leak_check.is_none() {
                     return Err(EDIT_NEEDS_CHECK.into());
                 }
+                if matches!(
+                    held.kind,
+                    HeldKind::Post | HeldKind::Status | HeldKind::Turn
+                ) {
+                    self.require_unmuted(&held.room)?;
+                }
                 // A held room or deliberation may still open in a full network.
                 if matches!(
                     held.kind,
@@ -1815,6 +1827,7 @@ impl Server {
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
+                    self.require_unmuted(&room)?;
                     self.store.require_status_owner(&room, &key, &author, now)?;
                     // The key is the member's own text: where its writes are held, a clear leaves
                     // only for a line the room already shows.
@@ -1834,6 +1847,7 @@ impl Server {
                     self.require_bound_here(&room, &author)?;
                     // The person can always take a line away; there are no more clears than sets.
                     if !author.is_human() {
+                        self.require_unmuted(&room)?;
                         self.require_own_rate(&room, Counted::Status, key.len(), now)?;
                     }
                     let seq = self
@@ -3330,13 +3344,16 @@ impl Server {
     ) -> Result<Option<String>, String> {
         let post_id = if networks && self.store.is_cached(room)? {
             let post_id = self.queued_write(room, author)?;
-            self.require_cache_space(room)?;
             Some(post_id)
         } else {
             self.require_writable_room(room, networks)?;
             None
         };
         self.require_bound_here(room, author)?;
+        self.require_unmuted(room)?;
+        if post_id.is_some() {
+            self.require_cache_space(room)?;
+        }
         Ok(post_id)
     }
 
@@ -3683,6 +3700,7 @@ impl Server {
         let room = held.room.as_str();
         if self.store.is_cached(room)? {
             self.require_room_network(&held.network)?;
+            self.require_unmuted(room)?;
             // The home's link counts a name in bytes; refuse here what it would refuse.
             if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {
                 return Err(NOT_A_NAME.into());
@@ -3717,6 +3735,7 @@ impl Server {
             return Ok(());
         }
         self.require_writable_room(room, true)?;
+        self.require_unmuted(room)?;
         let (counted, text) = match held.kind {
             HeldKind::Status => {
                 let key = held.key.as_deref().unwrap_or_default();

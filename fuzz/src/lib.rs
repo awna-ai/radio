@@ -352,6 +352,25 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::Moderation { record: hide() }).unwrap(),
+            serde_json::to_vec(&Request::Moderation {
+                record: moderation::sign(
+                    ModerationBody {
+                        act: Act::Mute {
+                            room: moderation::room_name(
+                                "",
+                                &"ab".repeat(32),
+                                &node().public().to_string(),
+                                "garden-1",
+                            ),
+                            subject: node().public().to_string(),
+                            after: i64::MAX as u64,
+                        },
+                        ..hide().body
+                    },
+                    &node(),
+                ),
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
             serde_json::to_vec(&Request::RoomSecret {
                 secret: radio_link::wire::RoomSecret {

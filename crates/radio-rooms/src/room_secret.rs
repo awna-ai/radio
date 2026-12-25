@@ -3,6 +3,10 @@ use super::*;
 /// The refusal for a different secret for a copy that already holds one.
 pub const SECRET_DIFFERS: &str = "the room has another secret";
 
+const HELD: &str = "SELECT EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id), secret
+                FROM rooms LEFT JOIN room_secrets ON room_secrets.room = rooms.id
+                WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local'";
+
 const OWED: &str = "
     FROM rooms r
     JOIN room_participants p ON p.room = r.id AND p.removed = 0
@@ -12,15 +16,26 @@ const OWED: &str = "
         AND s.participants > 0 AND s.secret = 0";
 
 impl RoomStore {
+    /// The room's secret if this computer already holds it.
+    pub fn held_secret(&self, network: &str, room: &str) -> Result<Option<String>, String> {
+        self.conn
+            .prepare_cached(HELD)
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, network], |row| {
+                    row.get::<_, Option<String>>(1)
+                })?
+                .next()
+                .transpose()
+            })
+            .map(|secret| secret.flatten())
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// The held secret of a room on `network`; a home makes one the first time it is asked.
     pub fn room_secret(&self, network: &str, room: &str) -> Result<Option<String>, String> {
         let held: Option<(bool, Option<String>)> = self
             .conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id), secret
-                FROM rooms LEFT JOIN room_secrets ON room_secrets.room = rooms.id
-                WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local'",
-            )
+            .prepare_cached(HELD)
             .and_then(|mut stmt| {
                 stmt.query_map(params![room, network], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .next()
@@ -45,17 +60,7 @@ impl RoomStore {
             )
             .and_then(|mut stmt| stmt.execute(params![room, network, secret]))
             .map_err(|_| UNWRITABLE)?;
-        self.conn
-            .prepare_cached(
-                "SELECT secret FROM room_secrets JOIN rooms ON rooms.id = room_secrets.room
-                WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local'",
-            )
-            .and_then(|mut stmt| {
-                stmt.query_map(params![room, network], |row| row.get(0))?
-                    .next()
-                    .transpose()
-            })
-            .map_err(|_| UNREADABLE.into())
+        self.held_secret(network, room)
     }
 
     /// The first held room after `after_room` whose secret is still owed to this participant.

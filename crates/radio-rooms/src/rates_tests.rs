@@ -65,6 +65,7 @@ fn post_at_rate(
         at,
         &key('a'),
         rate,
+        false,
     )
 }
 fn post(store: &mut RoomStore, id: u32, at: f64) -> Result<u64, String> {
@@ -107,6 +108,7 @@ fn edit_at_rate(
         at,
         &key('a'),
         rate,
+        false,
     )
 }
 fn refused<T: std::fmt::Debug + PartialEq>(answer: Result<T, String>) {
@@ -588,6 +590,7 @@ fn post_text_at_rate(
         at,
         &key('a'),
         rate,
+        false,
     )
 }
 
@@ -857,4 +860,16 @@ fn a_higher_rate_does_not_raise_the_days_text() {
         apply_at_rate(&mut cache, 'd', &push, quick);
     }
     assert_eq!(cache.since("garden", 0, 500).unwrap().len(), 256);
+}
+
+#[test]
+fn last_number_includes_the_final_message_left_out_by_the_rate() {
+    let fixture = Store::new("last-number-rate");
+    let mut store = fixture.open();
+    let posts = (0..25).map(|_| (MessageKind::Post, NOW, None));
+    assert_eq!(
+        receive(&mut store, "garden", 'd', posts),
+        (1..=20).collect::<Vec<_>>()
+    );
+    assert_eq!(store.last_number("garden"), Ok(25));
 }

@@ -24,8 +24,13 @@ pub enum Act {
         seq: u64,
         message: String,
     },
-    /// Stops a participant's writes into one room, a `room_name`.
-    Mute { room: String, subject: String },
+    /// Stops a participant's writes after `after`, the newest message number its signer's computer
+    /// had of the room (a `room_name`), or zero when it had none.
+    Mute {
+        room: String,
+        subject: String,
+        after: u64,
+    },
     /// Undoes the hide or the mute whose `ModerationRecord::id` this is, and no other: the two may
     /// arrive in either order, and a later act on the same target still counts.
     Lift { record: String },
@@ -108,7 +113,7 @@ impl Act {
         match self {
             Self::Remove { subject } => Target::removal(subject),
             Self::Hide { room, seq, .. } => Target::hidden(room, *seq),
-            Self::Mute { room, subject } => Target::mute(room, subject),
+            Self::Mute { room, subject, .. } => Target::mute(room, subject),
             Self::Lift { record } => Target::new("lift", "", record),
         }
     }
@@ -129,7 +134,11 @@ impl Act {
             Self::Hide { room, seq, message } => {
                 hex64(room) && (1..=i64::MAX as u64).contains(seq) && hex64(message)
             }
-            Self::Mute { room, subject } => hex64(room) && is_key(subject),
+            Self::Mute {
+                room,
+                subject,
+                after,
+            } => hex64(room) && is_key(subject) && *after <= i64::MAX as u64,
             Self::Lift { record } => hex64(record),
         }
     }

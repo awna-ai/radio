@@ -294,6 +294,7 @@ fn from_participant(
         NOW,
         &"f".repeat(64),
         RATE,
+        false,
     )
 }
 
@@ -468,4 +469,34 @@ fn a_store_from_before_line_keys_keeps_its_lines_as_its_own() {
             true,
         )
         .unwrap();
+}
+
+#[test]
+fn a_muted_participant_can_only_retry_a_numbered_status() {
+    let fixture = Store::new("muted-status");
+    let mut store = fixture.open();
+    room(&mut store);
+    store
+        .add_participant("room", &network(), "home", &"f".repeat(64), &sender())
+        .unwrap();
+    let old = from_participant(&mut store, 'b', 1, &member(), set("work", "Ready")).unwrap();
+    let mut send = |from: char, n| {
+        store.status_from_participant(
+            "room",
+            &network(),
+            "home",
+            &from.to_string().repeat(64),
+            &id(n),
+            "birch",
+            &member(),
+            set("work", "Ready"),
+            f64::NAN,
+            &"f".repeat(64),
+            RATE,
+            true,
+        )
+    };
+    assert_eq!(send('b', 1), Ok(old));
+    assert_eq!(send('c', 2), Err("no such room".into()));
+    assert_eq!(send('b', 2), Err(MUTED.into()));
 }

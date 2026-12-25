@@ -10,6 +10,8 @@ use std::{
 pub const MESSAGE_INVALID: &str = "the message is empty or too long";
 /// A member reused one of its post identifiers for a different room.
 pub const POST_REUSED: &str = "post id already used";
+/// The refusal when a moderator muted a computer in the room.
+pub const MUTED: &str = "a moderator muted this computer in that room";
 /// The maximum message body size, in bytes.
 pub const BODY_MAX_BYTES: usize = 4096;
 /// The maximum status line length, in characters.
@@ -677,6 +679,7 @@ impl RoomStore {
         now: f64,
         opener: &str,
         rate: Rate,
+        muted: bool,
     ) -> Result<u64, String> {
         self.post_from_remote(
             room,
@@ -689,7 +692,7 @@ impl RoomStore {
             body,
             sent_at,
             now,
-            Some((opener, rate)),
+            Some((opener, rate, muted)),
         )
     }
 
@@ -698,6 +701,11 @@ impl RoomStore {
         Ok(participants(&self.conn, room)?
             .iter()
             .any(|stored| stored == key))
+    }
+
+    /// Everyone who has had a place in this room, including removed participants.
+    pub fn everyone(&self, room: &str) -> Result<Vec<String>, String> {
+        places(&self.conn, room)
     }
 
     /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
@@ -784,17 +792,20 @@ impl RoomStore {
         body: &str,
         sent_at: f64,
         now: f64,
-        people: Option<(&str, Rate)>,
+        people: Option<(&str, Rate, bool)>,
     ) -> Result<u64, String> {
         let numbered = |conn: &Connection| {
             require_member_room(conn, room, network, home)?;
-            if let Some((opener, _)) = people {
+            if let Some((opener, _, _)) = people {
                 require_participant(conn, room, network, home, sender, opener)?;
             }
             let previous = numbered_post(conn, room, sender, id)?;
             if previous.is_none()
-                && let Some((_, rate)) = people
+                && let Some((_, rate, muted)) = people
             {
+                if muted {
+                    return Err(MUTED.into());
+                }
                 cache::not_ahead(sent_at, now)?;
                 let at = finite(sent_at)?.max(finite(now)?);
                 rates::require_rate(
@@ -1053,20 +1064,49 @@ impl RoomStore {
 
     /// Returns the newest `limit` messages, capped at `READ_MAX`, in ascending sequence order.
     pub fn tail(&self, room: &str, limit: usize) -> Result<Vec<Message>, String> {
-        let mut stmt = self.conn.prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM (SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq")
+        self.tail_except(room, limit, "[]")
+    }
+
+    fn tail_except(
+        &self,
+        room: &str,
+        limit: usize,
+        left_out: &str,
+    ) -> Result<Vec<Message>, String> {
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM (SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND {included} ORDER BY seq DESC LIMIT ?2) ORDER BY seq", included = Self::INCLUDED))
             .map_err(|_| UNREADABLE)?;
-        stmt.query_map(params![room, limit.min(READ_MAX) as i64], message_row)
-            .and_then(|rows| rows.collect())
-            .map_err(|_| UNREADABLE.to_owned())
+        stmt.query_map(
+            params![room, limit.min(READ_MAX) as i64, left_out],
+            message_row,
+        )
+        .and_then(|rows| rows.collect())
+        .map_err(|_| UNREADABLE.to_owned())
     }
 
     /// Returns messages strictly after `after`, oldest first, up to `limit` capped at `READ_MAX`.
     pub fn since(&self, room: &str, after: u64, limit: usize) -> Result<Vec<Message>, String> {
+        self.since_except(room, after, limit, "[]")
+    }
+
+    // A message without an author's key belongs to the room's home.
+    const INCLUDED: &str = "NOT EXISTS (
+        SELECT 1 FROM json_each(?3) omitted
+        WHERE json_extract(omitted.value, '$[0]') = COALESCE(messages.author_key,
+            (SELECT key FROM room_participants WHERE room = messages.room AND position = 0))
+            AND messages.seq > json_extract(omitted.value, '$[1]'))";
+
+    fn since_except(
+        &self,
+        room: &str,
+        after: u64,
+        limit: usize,
+        left_out: &str,
+    ) -> Result<Vec<Message>, String> {
         let after = i64::try_from(after).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND seq > ?2 AND {included} ORDER BY seq LIMIT ?4", included = Self::INCLUDED))
             .map_err(|_| UNREADABLE)?;
         stmt.query_map(
-            params![room, after, limit.min(READ_MAX) as i64],
+            params![room, after, left_out, limit.min(READ_MAX) as i64],
             message_row,
         )
         .and_then(|rows| rows.collect())

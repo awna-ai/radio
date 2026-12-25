@@ -40,6 +40,19 @@ impl Garden {
         }
     }
 
+    fn mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        let mutes = self.db.mutes(room)?;
+        for key in [&self.founder, &self.cedar, &self.maple] {
+            let key = public(key);
+            assert_eq!(
+                self.db.muted(room, &key)?,
+                mutes.iter().any(|(subject, _)| subject == &key)
+            );
+            assert!(!self.db.muted(&"f".repeat(64), &key)?);
+        }
+        Ok(mutes)
+    }
+
     fn name(&mut self, moderator: &iroh::SecretKey, add: bool) {
         self.db
             .change_role(&self.founder, &public(moderator), Role::Moderator, add)
@@ -127,8 +140,8 @@ impl Garden {
             .conn
             .execute(
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
-                 INSERT INTO moderation (id, kind, room, target, signer, record)
-                 SELECT ?1 || ?2 || i, ?2, iif(?2 IN ('remove', 'lift'), '', 'room'), i, ?1, '{}' FROM n",
+                 INSERT INTO moderation (id, kind, room, target, signer, record, after)
+                 SELECT ?1 || ?2 || i, ?2, iif(?2 IN ('remove', 'lift'), '', 'room'), i, ?1, '{}', iif(?2 = 'mute', 0, NULL) FROM n",
                 params![signer, kind, rows],
             )
             .unwrap();
@@ -158,6 +171,7 @@ fn mute(subject: &iroh::SecretKey) -> Act {
     Act::Mute {
         room: room(),
         subject: public(subject),
+        after: 0,
     }
 }
 
@@ -797,14 +811,22 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
     let seq: i64 = garden.db.conn.query_row(seq, [], |row| row.get(0)).unwrap();
     assert_eq!(seq, 2);
 
-    // Versions 23 and 24 kept records of another form, in tables of another shape.
+    // Older versions kept records of another form, in tables of another shape.
     let kept = format!(
         "{SCHEMA_23} INSERT INTO moderation VALUES ('hide', 'home', 'room', '1', 'birch', '{{}}');"
     );
     let every = format!(
         "{SCHEMA_23} {SCHEMA_24} INSERT INTO moderation VALUES (1, 'one', 'hide', 'home', 'room', '1', 'birch', '{{}}');"
     );
-    for (version, older) in [(22, ""), (23, kept.as_str()), (24, every.as_str())] {
+    let hashed = format!(
+        "{SCHEMA_23} {SCHEMA_25} INSERT INTO moderation VALUES (1, 'one', 'mute', 'room', 'maple', 'birch', '{{}}');"
+    );
+    for (version, older) in [
+        (22, ""),
+        (23, kept.as_str()),
+        (24, every.as_str()),
+        (25, hashed.as_str()),
+    ] {
         let temp = Temp::new();
         let (db, founder) = network_store(&temp);
         let record = db.fleet().unwrap();
@@ -1006,4 +1028,123 @@ fn a_badly_formed_act_is_never_signed() {
         assert_eq!(signed, Err("not a moderation record"));
     }
     assert!(garden.db.moderation().unwrap().is_empty());
+}
+
+#[test]
+fn mutes_use_the_smallest_standing_number_in_key_order_and_only_their_room() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    for (subject, after) in [(&maple, 7), (&maple, 3), (&cedar, 5)] {
+        let mut act = mute(subject);
+        if let Act::Mute { after: number, .. } = &mut act {
+            *number = after;
+        }
+        let record = garden.signed(act, &founder);
+        assert!(garden.apply(&record, &founder));
+    }
+    let mut expected = vec![(public(&maple), 3), (public(&cedar), 5)];
+    expected.sort();
+    assert_eq!(garden.mutes(&room()).unwrap(), expected);
+    garden
+        .db
+        .conn
+        .execute("UPDATE moderation SET record = '{}'", [])
+        .unwrap();
+    assert_eq!(garden.mutes(&room()).unwrap(), expected);
+    assert_eq!(garden.mutes(&"f".repeat(64)).unwrap(), []);
+    garden.db.forget().unwrap();
+    assert_eq!(garden.mutes(&room()).unwrap(), []);
+}
+
+#[test]
+fn mutes_follow_undos_in_either_order_except_an_undo_by_the_subject() {
+    for undo_first in [false, true] {
+        for own_undo in [false, true] {
+            let mut garden = Garden::new();
+            let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+            garden.name(&maple, true);
+            let muted = garden.signed(mute(&maple), &founder);
+            let undo = garden.signed(lift(&muted), if own_undo { &maple } else { &founder });
+            let mut arriving = [&muted, &undo];
+            if undo_first {
+                arriving.reverse();
+            }
+            for record in arriving {
+                assert!(garden.apply(record, &founder));
+            }
+            let expected = if own_undo {
+                vec![(public(&maple), 0)]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                garden.mutes(&room()).unwrap(),
+                expected,
+                "{undo_first} {own_undo}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mutes_follow_the_current_roles_but_not_the_signers_later_removal() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let muted = garden.signed(mute(&maple), &cedar);
+    assert!(garden.apply(&muted, &cedar));
+    assert_eq!(garden.mutes(&room()).unwrap(), [(public(&maple), 0)]);
+    garden.name(&maple, true);
+    assert_eq!(garden.mutes(&room()).unwrap(), []);
+    garden.name(&maple, false);
+    garden.name(&cedar, false);
+    assert_eq!(garden.mutes(&room()).unwrap(), [(public(&maple), 0)]);
+    garden.name(&maple, true);
+    let muted = garden.signed(mute(&maple), &founder);
+    assert!(garden.apply(&muted, &founder));
+    assert_eq!(garden.mutes(&room()).unwrap(), [(public(&maple), 0)]);
+}
+
+#[test]
+fn a_mute_of_the_current_founder_counts_for_nothing() {
+    let mut garden = Garden::new();
+    let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+    garden.db.moderate(&founder, mute(&maple)).unwrap();
+    let recovery = fs::read_to_string(garden._temp.link().join("network-recovery.key")).unwrap();
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(recovery.trim().as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut record = garden.db.fleet().unwrap().unwrap();
+    record.body.epoch += 1;
+    record.body.founder = public(&maple);
+    let record = fleet::sign(
+        record.body,
+        fleet::Signer::Recovery,
+        &iroh::SecretKey::from_bytes(&bytes),
+    );
+    garden.db.store_record(&record).unwrap();
+    assert_eq!(garden.mutes(&room()).unwrap(), []);
+}
+
+#[test]
+fn muting_again_answers_the_first_record_whatever_the_newest_number() {
+    let mut garden = Garden::new();
+    let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+    let first = garden.db.moderate(&founder, mute(&maple)).unwrap();
+    let mut later = mute(&maple);
+    if let Act::Mute { after, .. } = &mut later {
+        *after = 20;
+    }
+    assert_eq!(garden.db.moderate(&founder, later).unwrap(), first);
+    assert_eq!(garden.db.moderation().unwrap(), [first]);
 }

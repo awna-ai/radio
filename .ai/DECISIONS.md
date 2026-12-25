@@ -2,6 +2,30 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D43. A record's effect is worked out when a room is read, and a mute says which messages it leaves out
+
+A moderation record holds no time, because a signer could write any, and two computers may hear a record and a message in either
+order. Yet both must show the same. So nothing a record does is marked in a room when the record arrives. What it does is worked out each
+time the room is read or written to, from the records held then and the network's record of now. An undo, a moderator named or
+unnamed since, a founder named by the recovery key and a room's secret that comes late need no work of their own.
+
+For a mute that needs one thing more. "Leave out what the muted participant writes" can't tell what they wrote before from what
+they wrote after. Leaving out everything of theirs would take away a history nobody objected to, and leaving out only what
+arrives after the record would show each computer a different room. So a mute carries the number of the newest message its moderator's
+computer had. While it stands, what the participant wrote in that room after that number is left out of a `read`, on every
+computer, and the room's home and the participant's own computer refuse new writes. When it is lifted they may write again, and
+what was left out shows. Of several mutes the smallest number counts.
+
+A message the home numbered before it heard the mute still goes out in its pushes, since a push must stay in number order; each
+reader leaves it out. The number tells members outside the room about how many messages the room had, as a hide's number does.
+
+A mute of the founder has no effect. A mute of someone who moderates now has one only when the founder of now signed it: any other was
+signed before they were named. Whether the signer still moderates isn't asked, so earlier records stand. Any moderator may
+undo the founder's mute of a moderator (D39), so it holds as long as they all let it: a moderator who undoes it is named in the
+undo they signed, and the founder can take them off the list.
+
+`fleet.db` starts its table of records again (version 26). No release has kept one.
+
 ## 2026-12-24: D42. A room has a secret that only its participants know
 
 Every member of a network receives every moderation record, and D41's two hashes held nothing an outsider could not

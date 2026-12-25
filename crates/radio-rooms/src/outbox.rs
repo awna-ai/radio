@@ -172,11 +172,13 @@ impl RoomStore {
         room: &str,
         since: Option<u64>,
         limit: usize,
+        left_out: &[(String, u64)],
     ) -> Result<(Vec<Message>, Option<Vec<Queued>>), String> {
+        let left_out = serde_json::to_string(left_out).map_err(|_| UNREADABLE)?;
         let tx = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
         let messages = match since {
-            Some(after) => self.since(room, after, limit)?,
-            None => self.tail(room, limit)?,
+            Some(after) => self.since_except(room, after, limit, &left_out)?,
+            None => self.tail_except(room, limit, &left_out)?,
         };
         let outbox = if self.is_cached(room)? {
             Some(self.outbox(room)?)

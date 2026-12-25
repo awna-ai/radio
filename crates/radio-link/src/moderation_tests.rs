@@ -32,6 +32,7 @@ fn acts() -> [Act; 4] {
         Act::Mute {
             room: room(),
             subject: subject(),
+            after: 0,
         },
         Act::Lift {
             record: "d".repeat(64),
@@ -81,7 +82,7 @@ fn the_signed_bytes_are_fixed() {
         (lift, format!(r#"{{"kind":"lift","record":"{undone}"}}"#)),
         (
             mute,
-            format!(r#"{{"kind":"mute","room":"{room}","subject":"{subject}"}}"#),
+            format!(r#"{{"kind":"mute","room":"{room}","subject":"{subject}","after":0}}"#),
         ),
     ] {
         let expected = format!(
@@ -114,6 +115,7 @@ fn a_changed_field_breaks_the_signature() {
             vec![
                 ("/body/act/room", json!("a".repeat(64))),
                 ("/body/act/subject", json!(other)),
+                ("/body/act/after", json!(1)),
             ],
         ),
     ] {
@@ -155,10 +157,12 @@ fn a_badly_formed_record_is_refused_even_when_signed() {
         Act::Mute {
             room: room(),
             subject: "f".repeat(63),
+            after: 0,
         },
         Act::Mute {
             room: "garden-1".into(),
             subject: subject(),
+            after: 0,
         },
         Act::Lift {
             record: "D".repeat(64),
@@ -268,6 +272,7 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
         Act::Mute {
             room: room(),
             subject: subject(),
+            after: i64::MAX as u64,
         },
         Act::Hide {
             room: room(),
@@ -387,4 +392,28 @@ fn a_messages_secret_digest_is_fixed() {
         shared_message().hash(),
         "bdae07a1f4078b53778c28e03a2bd3c431778d242a95a29b9e2d909d40effa0f"
     );
+}
+
+#[test]
+fn a_mute_without_the_last_seen_number_does_not_parse() {
+    let act = json!({"kind": "mute", "room": room(), "subject": subject()});
+    assert!(serde_json::from_value::<Act>(act).is_err());
+}
+
+#[test]
+fn a_mutes_last_seen_number_fits_the_store() {
+    for after in [0, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+        let act = Act::Mute {
+            room: room(),
+            subject: subject(),
+            after,
+        };
+        let record = sign(body(act), &key());
+        assert_eq!(record.verify().is_ok(), after <= i64::MAX as u64, "{after}");
+        let text = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ModerationRecord>(&text).unwrap(),
+            record
+        );
+    }
 }

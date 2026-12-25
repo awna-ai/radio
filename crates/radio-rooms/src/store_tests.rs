@@ -3842,6 +3842,7 @@ fn participant_posts_require_the_opener_or_an_invitation_before_numbering() {
             3.0,
             opener,
             RATE,
+            false,
         )
     };
     assert_eq!(post(&mut store, NET_B, NET_A), Err("no such room".into()));

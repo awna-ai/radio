@@ -398,7 +398,7 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
             Authorization::Allow
         }))
         .unwrap();
-    let (messages, outbox) = store.read_with_outbox("room", None, 32).unwrap();
+    let (messages, outbox) = store.read_with_outbox("room", None, 32, &[]).unwrap();
     assert!(
         observed.load(Ordering::SeqCst),
         "the writer must push between the message and outbox queries"
@@ -412,13 +412,19 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
         .conn
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .unwrap();
-    let (messages, outbox) = store.read_with_outbox("room", Some(1), 1).unwrap();
+    let (messages, outbox) = store.read_with_outbox("room", Some(1), 1, &[]).unwrap();
     assert_eq!(messages[0].seq, 2);
     assert!(outbox.unwrap().is_empty());
     store
         .create_room("own", "member", "Room", NOW, "local")
         .unwrap();
-    assert!(store.read_with_outbox("own", None, 32).unwrap().1.is_none());
+    assert!(
+        store
+            .read_with_outbox("own", None, 32, &[])
+            .unwrap()
+            .1
+            .is_none()
+    );
 }
 
 #[test]
@@ -636,4 +642,97 @@ fn a_delivered_post_its_home_never_sends_back_leaves_after_thirty_days() {
     assert_eq!(store.expire_outbox(NOW + days), Ok(0));
     assert_eq!(store.expire_outbox(NOW + days + 1.0), Ok(1));
     assert!(store.outbox("room").unwrap().is_empty());
+}
+
+#[test]
+fn muted_messages_are_left_out_before_the_read_limit() {
+    let fixture = Store::new("muted-read");
+    let mut store = fixture.open();
+    store
+        .create_room("garden", "maple", "Garden", NOW, NETWORK)
+        .unwrap();
+    store
+        .add_participant("garden", NETWORK, "maple", &key(), &"c".repeat(64))
+        .unwrap();
+    for n in 1..=9 {
+        store
+            .post(
+                "garden",
+                "maple",
+                &Author::member("helper", "wren"),
+                "hello",
+                NOW,
+            )
+            .unwrap();
+        if n > 1 && n < 7 {
+            store
+                .conn
+                .execute(
+                    "UPDATE messages SET author_key = ?1 WHERE seq = ?2",
+                    params!["c".repeat(64), n],
+                )
+                .unwrap();
+        } else if n >= 7 {
+            store
+                .conn
+                .execute(
+                    "UPDATE messages SET author_key = ?1 WHERE seq = ?2",
+                    params!["d".repeat(64), n],
+                )
+                .unwrap();
+        }
+    }
+    let left_out = [("c".repeat(64), 1)];
+    let read = |since, limit, out: &[(String, u64)]| {
+        store
+            .read_with_outbox("garden", since, limit, out)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|m| m.seq)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(Some(1), 3, &left_out), vec![7, 8, 9]);
+    assert_eq!(read(None, 3, &left_out), vec![7, 8, 9]);
+    assert_eq!(read(Some(0), 4, &left_out), vec![1, 7, 8, 9]);
+    assert_eq!(
+        read(Some(0), 10, &[(key(), 0)]),
+        (2..=9).collect::<Vec<_>>()
+    );
+    assert_eq!(store.since("garden", 0, 20).unwrap().len(), 9);
+}
+
+#[test]
+fn a_tail_fills_its_page_before_the_muted_messages() {
+    let fixture = Store::new("muted-tail");
+    let mut store = fixture.open();
+    store
+        .create_room("garden", "maple", "Garden", NOW, NETWORK)
+        .unwrap();
+    for n in 1..=8 {
+        store
+            .post(
+                "garden",
+                "maple",
+                &Author::member("helper", "wren"),
+                "hello",
+                NOW,
+            )
+            .unwrap();
+        let author = if n <= 3 { "d" } else { "c" }.repeat(64);
+        store
+            .conn
+            .execute(
+                "UPDATE messages SET author_key = ?1 WHERE seq = ?2",
+                params![author, n],
+            )
+            .unwrap();
+    }
+    let (messages, _) = store
+        .read_with_outbox("garden", None, 3, &[("c".repeat(64), 0)])
+        .unwrap();
+    assert_eq!(
+        messages.into_iter().map(|m| m.seq).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
 }

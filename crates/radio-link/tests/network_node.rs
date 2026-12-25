@@ -2264,6 +2264,7 @@ impl Computer {
         let act = Act::Mute {
             room: self.room(),
             subject: SecretKey::generate().public().to_string(),
+            after: 0,
         };
         self.db().moderate(&self.key, act).unwrap()
     }

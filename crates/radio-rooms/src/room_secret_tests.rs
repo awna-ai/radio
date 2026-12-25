@@ -529,3 +529,37 @@ fn forgetting_sent_secrets_owes_only_that_networks_held_rooms_again() {
     );
     assert_eq!(store.room_secret(&network(), "garden").unwrap(), secret);
 }
+
+#[test]
+fn held_secret_never_makes_a_homes_secret() {
+    let fixture = Store::new("secret-held");
+    let store = home(&fixture);
+    assert_eq!(store.held_secret(&network(), "garden"), Ok(None));
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM room_secrets", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let secret = store.room_secret(&network(), "garden").unwrap();
+    assert_eq!(store.held_secret(&network(), "garden").unwrap(), secret);
+}
+
+#[test]
+fn last_number_counts_home_messages_and_empty_rooms() {
+    let fixture = Store::new("last-number");
+    let mut store = home(&fixture);
+    assert_eq!(store.last_number("garden"), Ok(0));
+    store
+        .post(
+            "garden",
+            "maple",
+            &Author::member("helper", "wren"),
+            "hello",
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(store.last_number("garden"), Ok(1));
+}

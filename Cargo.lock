@@ -2622,6 +2622,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

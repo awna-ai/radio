@@ -37,7 +37,7 @@ mod moderation;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 25;
+pub const SCHEMA_VERSION: i64 = 26;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -332,6 +332,23 @@ CREATE TABLE moderation (
     target TEXT NOT NULL,
     signer TEXT NOT NULL,
     record TEXT NOT NULL
+) STRICT;
+CREATE INDEX moderation_target ON moderation (kind, room, target);
+CREATE INDEX moderation_signer ON moderation (signer);
+";
+
+/// A mute includes the newest room message its signer had. No release kept the older form.
+const SCHEMA_26: &str = "
+DROP TABLE moderation;
+CREATE TABLE moderation (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('remove', 'hide', 'mute', 'lift')),
+    room TEXT NOT NULL CHECK ((room = '') = (kind IN ('remove', 'lift'))),
+    target TEXT NOT NULL,
+    signer TEXT NOT NULL,
+    record TEXT NOT NULL,
+    after INTEGER CHECK ((after IS NULL) = (kind <> 'mute'))
 ) STRICT;
 CREATE INDEX moderation_target ON moderation (kind, room, target);
 CREATE INDEX moderation_signer ON moderation (signer);
@@ -4401,7 +4418,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=24 => {}
+        3..=25 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4485,6 +4502,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 25 {
         tx.execute_batch(SCHEMA_25).map_err(|_| WRITE)?;
+    }
+    if version < 26 {
+        tx.execute_batch(SCHEMA_26).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

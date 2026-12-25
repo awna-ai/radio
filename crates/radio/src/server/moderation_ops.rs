@@ -1,16 +1,12 @@
+use super::mutes::ModeratedRoom;
 use super::*;
 use radio_client::{Moderation, ModerationAct};
-use radio_link::moderation::{Act, SharedMessage, Target, room_name};
+use radio_link::moderation::{Act, SharedMessage, Target};
 
 const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
 const NOT_COMPUTER_KEY: &str = "not a computer key";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
-
-struct ModeratedRoom {
-    name: String,
-    secret: String,
-}
 
 impl Server {
     /// Signs a moderator's act, or its undo, with this computer's key in the network, keeps it and
@@ -103,6 +99,7 @@ impl Server {
             ModerationAct::Mute { room, computer } => Act::Mute {
                 room: self.moderated_room(network, own, room)?.name,
                 subject: computer.clone(),
+                after: self.store.last_number(room)?,
             },
         })
     }
@@ -121,9 +118,6 @@ impl Server {
             .store
             .room_secret(network, room)?
             .ok_or(SECRET_MISSING)?;
-        Ok(ModeratedRoom {
-            name: room_name(&secret, network, &home, room),
-            secret,
-        })
+        Ok(ModeratedRoom::new(network, &home, room, secret))
     }
 }
