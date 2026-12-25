@@ -574,10 +574,14 @@ impl Pusher {
                 .store
                 .push_batch(member, network, &self.host, now, 32, after_room)?
                 .map(|batch| frame(batch, None, millis(now))),
-            Audience::Participants { .. } => self
+            Audience::Participants { members, .. } => self
                 .store
                 .participant_batch(member, network, &self.host, now, 32, after_room)?
-                .map(|push| {
+                .map(|mut push| {
+                    {
+                        let members = members.lock().map_err(|_| ROOM_STORE)?;
+                        super::hides::for_push(&self.store, &members, network, &mut push.batch)?;
+                    }
                     let people = PushedParticipants {
                         after: push.after,
                         keys: push.keys,
@@ -1562,6 +1566,145 @@ mod tests {
             .store
             .post("garden", "maple", &Author::human("wren"), "more", now)
             .unwrap();
+    }
+
+    #[test]
+    fn a_hidden_message_is_pushed_as_a_stand_in_that_an_older_store_takes() {
+        let (folder, mut worker, line, both) = network_worker("hidden", |_, push| Ok(all(push)));
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        let members = members.clone();
+        *line.answers.lock().unwrap() = Box::new(move |_, push| {
+            assert!(members.try_lock().is_ok(), "the send holds no members lock");
+            Ok(all(push))
+        });
+        let founder = found(&worker, &folder);
+        let network = "ab".repeat(32);
+        let home = worker.own.to_string();
+        let secret = worker
+            .store
+            .room_secret(&network, "garden")
+            .unwrap()
+            .unwrap();
+        let held = worker
+            .store
+            .numbered(&network, &home, "garden", 1)
+            .unwrap()
+            .unwrap();
+        let message = radio_link::moderation::SharedMessage {
+            secret: &secret,
+            home: &held.home,
+            room: "garden",
+            seq: 1,
+            author: &held.author,
+            kind: held.kind,
+            sent_at: held.sent_at,
+            body: &held.body,
+        }
+        .hash();
+        members_of(&worker)
+            .moderate(
+                &founder,
+                radio_link::moderation::Act::Hide {
+                    room: radio_link::moderation::room_name(&secret, &network, &home, "garden"),
+                    seq: 1,
+                    message,
+                },
+            )
+            .unwrap();
+        let delivered_at = worker.store.since("garden", 0, 1).unwrap()[0].delivered_at;
+        say_more(&mut worker);
+        for participant in both {
+            let push = worker
+                .next_push(&participant.to_string(), &network, "")
+                .unwrap()
+                .unwrap();
+            assert_eq!(push.messages[0].author_kind, "hidden");
+            assert_eq!(push.messages[0].author, "Hidden");
+            assert_eq!(push.messages[0].body, "A moderator hid this message.");
+            assert_eq!(push.messages[0].author_host, held.author);
+            assert_eq!(push.messages[0].sent_at, held.sent_at);
+            assert_eq!(push.messages[0].delivered_at, delivered_at.map(millis));
+            assert_eq!(push.messages[0].kind, held.kind);
+            assert_eq!(push.messages[1].seq, 2);
+            assert_eq!(push.messages[1].body, "more");
+            assert!(valid_network_push(&push));
+            let people = push.participants.as_ref().unwrap();
+            let cached = radio_rooms::ParticipantPush {
+                batch: Batch {
+                    room: push.room.clone(),
+                    title: push.title.clone(),
+                    created: push.created as f64 / 1000.0,
+                    after: push.after,
+                    from_start: push.from_start,
+                    messages: push
+                        .messages
+                        .iter()
+                        .map(|message| Message {
+                            seq: message.seq,
+                            kind: MessageKind::Post,
+                            author_host: message.author_host.clone(),
+                            author: Author::member(&message.author_kind, &message.author),
+                            body: message.body.clone(),
+                            sent_at: message.sent_at as f64 / 1000.0,
+                            delivered_at: message.delivered_at.map(|at| at as f64 / 1000.0),
+                        })
+                        .collect(),
+                    status: Vec::new(),
+                },
+                after: people.after,
+                keys: people.keys.clone(),
+            };
+            let mut copy = RoomStore::open(&folder.join(format!("{}.db", participant))).unwrap();
+            let at = crate::server::now().unwrap();
+            let held = copy
+                .cache_participant_push(
+                    &network,
+                    &participant.to_string(),
+                    "maple",
+                    &home,
+                    &cached,
+                    |_| None,
+                    RATE,
+                    at,
+                )
+                .unwrap();
+            assert_eq!(held.through, 2);
+            let messages = copy.since("garden", 0, 10).unwrap();
+            assert_eq!(messages[0].author.kind, "hidden");
+            assert_eq!(messages[0].body, "A moderator hid this message.");
+            assert!(messages.iter().all(|message| message.body != "hello"));
+            let path = folder.join(format!("{}.db", participant));
+            let wal = path.with_extension("db-wal");
+            for path in [&path, &wal] {
+                if path == &wal && !path.exists() {
+                    continue;
+                }
+                let bytes = std::fs::read(path).unwrap();
+                assert!(!bytes.windows(5).any(|part| part == b"hello"));
+            }
+            worker.send_batches(participant, &network).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_push_fails_when_the_moderation_store_cannot_be_read() {
+        let (folder, worker, _, [participant, _]) =
+            network_worker("hidden-unreadable", |_, push| Ok(all(push)));
+        let network = "ab".repeat(32);
+        worker.store.room_secret(&network, "garden").unwrap();
+        rusqlite::Connection::open(folder.join("members.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE moderation")
+            .unwrap();
+        assert!(
+            worker
+                .next_push(&participant.to_string(), &network, "")
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -3,6 +3,13 @@ use radio_link::moderation::{Act, ModerationRecord, room_name};
 
 const NOT_A_MODERATOR: &str = "only a moderator does that";
 
+fn mutes(server: &mut Server, room: &str) -> Result<Vec<(String, u64)>, String> {
+    let Some((network, members)) = server.moderation_store(room)? else {
+        return Ok(Vec::new());
+    };
+    mutes::room_mutes(&server.store, &members, &network, room)
+}
+
 fn moderate(
     server: &mut Server,
     op: &str,
@@ -889,7 +896,7 @@ fn removing_a_participant_keeps_their_later_messages_muted() {
         .store
         .remove_participant("garden", &network, &host, &own, &member)
         .unwrap();
-    assert_eq!(server.mutes("garden"), Ok(vec![(member, 1)]));
+    assert_eq!(mutes(&mut server, "garden"), Ok(vec![(member, 1)]));
     assert_eq!(read_numbers(&mut server, "garden"), Ok(vec![1]));
 }
 
@@ -1051,5 +1058,324 @@ fn a_read_drops_a_muted_key_that_was_never_in_the_room() {
     let mute = serde_json::json!({"kind":"mute","room":"garden","computer":outsider});
     assert_eq!(act(&mut server, &network, mute), Ok(1));
     assert_eq!(kept(&server, &network).len(), 1);
-    assert_eq!(server.mutes("garden"), Ok(Vec::new()));
+    assert_eq!(mutes(&mut server, "garden"), Ok(Vec::new()));
+}
+
+fn read_answer(server: &mut Server, room: &str) -> serde_json::Value {
+    serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"read","room":room,"since":0,"networks":true
+            }))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn assert_hidden_answer(answer: &serde_json::Value) {
+    let message = &answer["messages"][0];
+    assert_eq!(
+        message["author"],
+        serde_json::json!({"kind":"hidden","name":"Hidden"})
+    );
+    assert_eq!(message["body"], "A moderator hid this message.");
+    assert_eq!(message["hidden"], true);
+    assert!(message.get("note").is_none());
+    let text = answer.to_string();
+    assert!(!text.contains("hello"), "{text}");
+    assert!(!text.contains("wren"), "{text}");
+}
+
+#[test]
+fn a_hide_changes_reads_on_the_home_and_copy_and_undo_restores_them() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    fixture
+        .founder
+        .store
+        .post(
+            "garden",
+            &fixture.founder.host,
+            &Author::member("helper", "birch"),
+            "later",
+            now().unwrap(),
+        )
+        .unwrap();
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| fixture.member.store.since("garden", 0, 10).unwrap().len() == 2);
+    let before = read_answer(&mut fixture.founder, "garden")["messages"][1].clone();
+    assert_eq!(act(&mut fixture.founder, &network, hide.clone()), Ok(1));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        let answer = read_answer(server, "garden");
+        assert_hidden_answer(&answer);
+        assert_eq!(answer["messages"][1]["body"], before["body"]);
+        assert!(answer["messages"][1].get("hidden").is_none());
+    }
+    assert_eq!(undo(&mut fixture.founder, &network, hide), Ok(0));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        let answer = read_answer(server, "garden");
+        assert_eq!(answer["messages"][0]["body"], "hello");
+        assert_eq!(answer["messages"][0]["author"]["name"], "wren");
+        assert!(answer["messages"][0].get("hidden").is_none());
+    }
+}
+
+#[test]
+fn a_hide_waits_for_the_secret_and_for_the_message_it_names() {
+    for missing_secret in [false, true] {
+        let mut fixture = shared_room();
+        let network = fixture.network.clone();
+        let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+        let table = if missing_secret {
+            "room_secrets"
+        } else {
+            "messages"
+        };
+        conn.execute_batch(&format!(
+            "CREATE TEMP TABLE held AS SELECT * FROM {table}; DELETE FROM {table};"
+        ))
+        .unwrap();
+        let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+        assert_eq!(act(&mut fixture.founder, &network, hide), Ok(1));
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+        if missing_secret {
+            assert_eq!(
+                read_answer(&mut fixture.member, "garden")["messages"][0]["body"],
+                "hello"
+            );
+        }
+        conn.execute_batch(&format!("INSERT INTO {table} SELECT * FROM held;"))
+            .unwrap();
+        assert_hidden_answer(&read_answer(&mut fixture.member, "garden"));
+    }
+}
+
+#[test]
+fn a_standing_hide_stays_hidden_when_the_message_is_no_longer_held() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    assert_eq!(act(&mut fixture.founder, &network, hide), Ok(1));
+    rusqlite::Connection::open(&fixture.founder.rooms_db_path)
+        .unwrap()
+        .execute("DELETE FROM messages WHERE room = 'garden' AND seq = 1", [])
+        .unwrap();
+    let (network, members) = fixture.founder.moderation_store("garden").unwrap().unwrap();
+    let classified =
+        hides::classify(&fixture.founder.store, &members, &network, "garden", &[1]).unwrap();
+    assert!(matches!(classified.as_slice(), [(1, hides::Hide::Hidden)]));
+}
+
+#[test]
+fn a_copy_with_another_message_shows_a_note_but_the_home_does_not() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    assert_eq!(act(&mut fixture.founder, &network, hide), Ok(1));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        rusqlite::Connection::open(&server.rooms_db_path)
+            .unwrap()
+            .execute(
+                "UPDATE messages SET body = 'another message' WHERE room = 'garden' AND seq = 1",
+                [],
+            )
+            .unwrap();
+    }
+    let answer = read_answer(&mut fixture.member, "garden");
+    assert_eq!(answer["messages"][0]["body"], "another message");
+    assert_eq!(
+        answer["messages"][0]["note"],
+        "A moderator hid another message under this number: the room's home may have sent people different messages."
+    );
+    assert!(answer["messages"][0].get("hidden").is_none());
+    let answer = read_answer(&mut fixture.founder, "garden");
+    assert_eq!(answer["messages"][0]["body"], "another message");
+    assert!(answer["messages"][0].get("note").is_none());
+    assert!(answer["messages"][0].get("hidden").is_none());
+}
+
+#[test]
+fn a_hidden_unshared_room_and_copies_read_without_network_keys() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    say(&mut fixture.founder, "birch", "hello");
+    for room in ["garden", "birch"] {
+        assert_eq!(
+            act(
+                &mut fixture.founder,
+                &network,
+                serde_json::json!({"kind":"hide","room":room,"seq":1})
+            ),
+            Ok(1)
+        );
+    }
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        remove_network_key(server, &network);
+        assert_hidden_answer(&read_answer(server, "garden"));
+    }
+    assert_hidden_answer(&read_answer(&mut fixture.founder, "birch"));
+}
+
+#[test]
+fn a_removed_or_left_member_keeps_hiding_held_messages() {
+    for removed in [false, true] {
+        let mut fixture = shared_room();
+        let network = fixture.network.clone();
+        assert_eq!(
+            act(
+                &mut fixture.founder,
+                &network,
+                serde_json::json!({"kind":"hide","room":"garden","seq":1})
+            ),
+            Ok(1)
+        );
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+        if removed {
+            let log = fixture.member.log.clone();
+            fixture
+                .member
+                .network_links_for_test()
+                .stop_one(&network, &log);
+            let (mut db, key) = fixture.founder.network_store_and_key(&network).unwrap();
+            let (removal, _) = db
+                .remove(
+                    &key,
+                    &fixture.member_key.public().to_string(),
+                    now().unwrap(),
+                )
+                .unwrap();
+            let (mut db, key) = fixture.member.network_store_and_key(&network).unwrap();
+            assert_eq!(
+                db.apply(&key.public(), "", &removal, now().unwrap()),
+                Ok(radio_link::fleet_db::Applied::LeftFleet)
+            );
+        } else {
+            leave_room_network(&mut fixture);
+        }
+        assert_hidden_answer(&read_answer(&mut fixture.member, "garden"));
+    }
+}
+
+#[test]
+fn a_moderator_with_only_a_stand_in_refuses_to_sign_its_hash() {
+    let mut fixture = shared_room();
+    name_the_member(&mut fixture);
+    let network = fixture.network.clone();
+    rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap().execute(
+        "UPDATE messages SET author_kind = 'hidden', author = 'Hidden', body = 'A moderator hid this message.' WHERE room = 'garden'", []).unwrap();
+    let before = kept(&fixture.member, &network);
+    assert_eq!(
+        act(
+            &mut fixture.member,
+            &network,
+            serde_json::json!({"kind":"hide","room":"garden","seq":1})
+        ),
+        Err("a moderator already hid that message".into())
+    );
+    assert_eq!(kept(&fixture.member, &network), before);
+    assert_hidden_answer(&read_answer(&mut fixture.member, "garden"));
+}
+
+#[test]
+fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    name_the_member(&mut fixture);
+    fixture
+        .founder
+        .network_links_for_test()
+        .hold_moderation_for_test(&network);
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    say(&mut fixture.founder, "birch", "hidden before invitation");
+    let home = fixture.founder_key.public().to_string();
+    let original = fixture
+        .founder
+        .store
+        .numbered(&network, &home, "birch", 1)
+        .unwrap()
+        .unwrap();
+    let hide = serde_json::json!({"kind":"hide","room":"birch","seq":1});
+    assert_eq!(act(&mut fixture.founder, &network, hide.clone()), Ok(1));
+    fixture
+        .founder
+        .store
+        .post(
+            "birch",
+            &fixture.founder.host,
+            &Author::member("helper", "birch"),
+            "later",
+            now().unwrap(),
+        )
+        .unwrap();
+    let member = fixture.member_key.public().to_string();
+    room_invite(&mut fixture.founder, "birch", &member, true).unwrap();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .since("birch", 0, 10)
+            .is_ok_and(|messages| messages.len() == 2)
+            && fixture
+                .member
+                .store
+                .held_secret(&network, "birch")
+                .unwrap()
+                .is_some()
+    });
+    assert!(kept(&fixture.member, &network).is_empty());
+    let messages = fixture.member.store.since("birch", 0, 10).unwrap();
+    assert_eq!(messages[0].author.kind, "hidden");
+    assert_eq!(messages[0].author.name, "Hidden");
+    assert_eq!(messages[0].body, "A moderator hid this message.");
+    let numbered = fixture
+        .member
+        .store
+        .numbered(&network, &member, "birch", 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(numbered.author, original.author);
+    assert_eq!(numbered.sent_at, original.sent_at);
+    assert_eq!(messages[1].body, "later");
+    let path = &fixture.member.rooms_db_path;
+    let wal = path.with_extension("db-wal");
+    for path in [path, &wal] {
+        if path == &wal && !path.exists() {
+            continue;
+        }
+        let bytes = fs::read(path).unwrap();
+        assert!(
+            !bytes
+                .windows(original.body.len())
+                .any(|part| part == original.body.as_bytes())
+        );
+    }
+    assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+    let sync = fixture.founder.network_sync().unwrap();
+    while super::super::network_links::hand_over_waiting(&sync, &network) {}
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+    let before = kept(&fixture.member, &network);
+    assert_eq!(
+        act(&mut fixture.member, &network, hide.clone()),
+        Err("a moderator already hid that message".into())
+    );
+    assert_eq!(kept(&fixture.member, &network), before);
+    assert_eq!(undo(&mut fixture.member, &network, hide), Ok(0));
+    fixture.wait_for(|| kept(&fixture.founder, &network).len() == 2);
+    assert_eq!(
+        read_answer(&mut fixture.founder, "birch")["messages"][0]["body"],
+        original.body
+    );
 }

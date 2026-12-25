@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 50;
+pub const PROTOCOL_MINOR: u32 = 51;
 
-/// The ops major 1, minor 50 serves, in this order.
+/// The ops major 1, minor 51 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -1009,6 +1009,12 @@ pub struct Message {
     /// When delivery was recorded, in seconds since the Unix epoch, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<f64>,
+    /// True when a moderator hid this message, or its room's home sent it as hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// A sentence to show with the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 fn post_kind() -> String {
@@ -1270,6 +1276,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn messages_with_hide_fields_round_trip() {
+        let value = serde_json::json!({
+            "seq":1,"kind":"post","author_host":"garden",
+            "author":{"kind":"hidden","name":"Hidden"},
+            "body":"A moderator hid this message.","sent_at":1.0,
+            "hidden":true,"note":"A sentence to show."
+        });
+        let message: Message = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap(), value);
+    }
+
+    #[test]
+    fn messages_without_hide_fields_keep_their_wire_shape() {
+        let value = serde_json::json!({
+            "seq":1,"kind":"post","author_host":"garden",
+            "author":{"kind":"helper","name":"wren"},
+            "body":"hello","sent_at":1.0
+        });
+        let response: Response = serde_json::from_value(serde_json::json!({
+            "ok":true,"messages":[value.clone()]
+        }))
+        .unwrap();
+        let message = Message {
+            seq: 1,
+            kind: "post".into(),
+            author_host: "garden".into(),
+            author: Member {
+                kind: "helper".into(),
+                name: "wren".into(),
+            },
+            body: "hello".into(),
+            sent_at: 1.0,
+            delivered_at: None,
+            hidden: None,
+            note: None,
+        };
+        assert_eq!(response.messages, Some(vec![message.clone()]));
+        assert_eq!(serde_json::to_value(message).unwrap(), value);
+    }
+
+    #[test]
     fn known_relay_requests_round_trip_and_refuse_unknown_fields() {
         for value in [
             serde_json::json!({"op":"network_relay_known"}),
@@ -1286,12 +1333,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1324,7 +1371,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1333,13 +1380,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1355,13 +1402,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1370,7 +1417,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(&OPS[72..], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..] {
             for act in [
@@ -1483,7 +1530,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1520,7 +1567,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1548,7 +1595,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 50);
+        assert_eq!(PROTOCOL_MINOR, 51);
         assert_eq!(
             &OPS[20..23],
             &[

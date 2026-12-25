@@ -8,6 +8,7 @@ pub(super) struct ModeratedRoom {
     /// What a moderation record calls it.
     pub name: String,
     pub secret: String,
+    pub home: String,
 }
 
 impl ModeratedRoom {
@@ -15,6 +16,7 @@ impl ModeratedRoom {
         Self {
             name: radio_link::moderation::room_name(&secret, network, home, room),
             secret,
+            home: home.to_owned(),
         }
     }
 }
@@ -33,6 +35,22 @@ fn moderated_room(
         return Ok(None);
     };
     Ok(Some(ModeratedRoom::new(network, &home, room, secret)))
+}
+
+/// The room's identity without needing this computer's key file.
+pub(super) fn room_for_records(
+    rooms: &RoomStore,
+    members: &FleetDb,
+    network: &str,
+    room: &str,
+) -> Result<Option<ModeratedRoom>, String> {
+    let own = rooms.everyone(room)?.into_iter().next();
+    let own = match own {
+        Some(own) => Some(own),
+        None => members.own_network_key()?,
+    };
+    let Some(own) = own else { return Ok(None) };
+    moderated_room(rooms, network, &own, room)
 }
 
 /// Whether `subject` may not write into `room`. `own` is this computer's key in the network.
@@ -60,10 +78,7 @@ pub(super) fn room_mutes(
     room: &str,
 ) -> Result<Vec<(String, u64)>, String> {
     let everyone = rooms.everyone(room)?;
-    let Some(home) = everyone.first() else {
-        return Ok(Vec::new());
-    };
-    let Some(room_id) = moderated_room(rooms, network, home, room)? else {
+    let Some(room_id) = room_for_records(rooms, members, network, room)? else {
         return Ok(Vec::new());
     };
     let mut mutes = members.mutes(&room_id.name)?;
@@ -75,9 +90,11 @@ pub(super) fn room_mutes(
 }
 
 impl Server {
-    /// The network of `room` and its store; none for the person's own
-    /// networks and a missing store. No fleet after removal means no mutes; kept rooms stay readable.
-    fn mute_store(&mut self, room: &str) -> Result<Option<(String, FleetDb)>, String> {
+    /// The network of `room` and its records; none for personal networks and a missing store.
+    pub(super) fn moderation_store(
+        &mut self,
+        room: &str,
+    ) -> Result<Option<(String, FleetDb)>, String> {
         let Some(network) = self.others_network(room)? else {
             return Ok(None);
         };
@@ -91,23 +108,12 @@ impl Server {
             Ok(_) => {}
         }
         let members = FleetDb::open_reader(&path).or_else(|_| FleetDb::open_existing(&path))?;
-        if members.fleet()?.is_none() {
-            return Ok(None);
-        }
         Ok(Some((network, members)))
-    }
-
-    /// [`room_mutes`] of a room on this computer.
-    pub(super) fn mutes(&mut self, room: &str) -> Result<Vec<(String, u64)>, String> {
-        let Some((network, members)) = self.mute_store(room)? else {
-            return Ok(Vec::new());
-        };
-        room_mutes(&self.store, &members, &network, room)
     }
 
     /// Refuses this computer's own write into a room it is muted in.
     pub(super) fn require_unmuted(&mut self, room: &str) -> Result<(), String> {
-        let Some((network, members)) = self.mute_store(room)? else {
+        let Some((network, members)) = self.moderation_store(room)? else {
             return Ok(());
         };
         let own = if self.store.is_cached(room)? {

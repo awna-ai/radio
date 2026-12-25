@@ -738,25 +738,31 @@ when applying it.
   one already numbered, and by their own Radio, a held write's approval included; and a `read` on every computer that holds the record leaves out what they wrote
   in that room after that number. It is worked out at each write and read from the records held then, so on computers that hold the same records it is the same whichever of the
   record and the message came first, and lifting it brings back what it left out. The mutes held when a network was left go on counting in its kept rooms. A mute of the founder counts for nothing, and so does one of a moderator
-  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone or emptied counts as one with none, since whoever can do that runs as this user, and so does the store of a computer the network removed, whose kept rooms stay readable. The
+  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone or emptied counts as one with none, since whoever can do that runs as this user, and a computer the network removed has no founder on record to judge one by, so its kept rooms show what a mute left out. The
   person at a room's home may still clear its status lines while muted there.
-  **Not built:** what a hide and a removal do. Until then one in the store changes nothing. The local block is not built either.
-  **What must be decided before a hide or a removal does anything:**
+  **Built too: what a hide does** (D44). While one stands whose hash is the message's own, a `read` on every computer that holds the record answers that
+  message without its text or its author's name, and the room's home puts the same words in its place in every push, chosen after the record came; so at most one push already chosen
+  still carries it. It is worked out at each read and push as a mute is, so it holds whichever of the record, the message and the room's secret came first, and an undo shows the message
+  again wherever it is still held. A message that can't be checked under a hidden number is not shown. A store of records that can't be read fails the read and the
+  push. A hide of the founder's own message counts, and any moderator may undo it. A computer that left the network, or was removed from it, keeps its records, so what was
+  hidden stays hidden in the rooms it kept. A copy that holds another message under the hidden number shows it, with a sentence that says the home may have sent
+  people different messages; the home itself never says so.
+  **Not built:** what a removal does. Until then one in the store changes nothing. The local block is not built either.
+  **What must be decided before a removal does anything:**
   - A participant the network removed may be named a moderator later. What the older record then does must not
     depend on which computer heard it, or the naming, first.
-  - A hide must count only for the message its hash is of: the store keeps one for a number no message has yet, or with
-    a wrong hash, and can't tell. Two computers whose Radios clean a text differently would hash it differently.
-  - A hide may name the founder's own message: the record names no author, so the store can't refuse it.
   - A removal kept against a computer that the recovery key later names as founder must have no effect.
   - The recovery key replaces a stolen founder key, but the records that key signed, and the moderators it named, stay.
   - A moderator whom a kept record removes from the network still moderates by the store's check.
-  - A dishonest home can send each participant a message that differs a little, in its time or its text, under one number.
-    A hide signed on one computer then has a hash that matches no other's, so by the hash alone the message stays shown there.
-    What a hide does to a message of that number with another hash must be decided.
   - A dishonest home can also send participants different secrets. A record made with one names, for whoever holds another, a room they don't
     know, so nothing it says takes effect there and no line can tell them why: they know no more than an outsider does. Comparing the secret
     with another participant's computer directly would show it. Whether to do that must be decided.
-  **Gaps that stay:** every accepted member may read every record, so members outside a room still learn that a moderator acted
+  **Gaps that stay:** a hide takes a message out of answers and pushes, not off a disk: the text stays in each store that had it, so that an undo can show it, and anyone
+  who can read that file, or runs an altered or older Radio, still has it. It doesn't reach the live line a status edit left, or what a deliberation's
+  result quotes from a turn; both are still answered. A participant that only got the stand-in keeps it after an undo. A message hidden in a room its home never shared shows again there once the network
+  removes that computer; nobody else ever had it. A home can send the stand-in for a message nobody hid, as it can leave one
+  out, and nothing tells the reader. A moderator can sign a hide with a wrong hash, which puts the sentence about the home beside a message on every copy
+  though the home did nothing; the record says who signed it. Two Radios that clean a text differently would hash it differently, and show that sentence too. Every accepted member may read every record, so members outside a room still learn that a moderator acted
   in some room, which records are about the same one, who signed and so holds that room, the hidden message's number, and the muted participant's key and
   the number of the room's newest message. Any other moderator may undo the founder's mute of a moderator, so it holds only as long as they all let it. A moderator
   may sign a mute with a number lower than their computer had, so a mute can leave out older messages too: a moderator could hide each of them anyway. A muted
@@ -1639,3 +1645,4 @@ missing objects, and reads ref names.
 - 2026-12-24: protocol minor 50 adds `network_moderate` and `network_moderate_undo`, which sign N13's records with this computer's network key, keep them and hand them to the members. First the record changed, since no release carried one (D41): a room is named by a hash, so members outside it do not learn its id or its home, and a hide carries a hash of the message it hides. Nobody undoes their own mute. `fleet.db` version 25 keeps the new form. Nothing acts on a record yet.
 - 2026-12-24: a room's home makes a secret for each room and sends it to the room's participants (`Request::RoomSecret`, still link minor 16, which no release has), and a moderation record's two hashes include it (D42), so a member outside the room can no longer check a guess of its id or of a hidden text. `network_moderate` and its undo refuse a room whose secret has not arrived. No protocol minor. Someone taken out of the room keeps the secret, and a home that sends participants different ones can't be told from a room they are not in.
 - 2026-12-25: a mute takes effect (N13, D43). The record carries the number its moderator's computer had reached (`fleet.db` version 26, and no release has kept a record of the older form). The room's home and the muted computer refuse its writes, and every `read` leaves out what it wrote after that number. No protocol minor and no link minor changes.
+- 2026-12-25: a hidden message takes effect (N13, D44, protocol minor 51). A `read` answers it without its text or its author's name, and the room's home sends the same in its place, which an older Radio takes as an ordinary message. A copy that holds another message under the hidden number shows it with a sentence about the home. A computer the network removes keeps the moderation records it had. No link minor and no store version changes.

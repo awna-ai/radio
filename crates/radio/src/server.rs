@@ -1,3 +1,4 @@
+mod hides;
 mod marks;
 mod moderation_ops;
 mod mutes;
@@ -1444,9 +1445,31 @@ impl Server {
                     return Err("not a limit".into());
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
-                let mutes = self.mutes(&room)?;
+                let records = self.moderation_store(&room)?;
+                let mutes = match &records {
+                    Some((network, members)) => {
+                        mutes::room_mutes(&self.store, members, network, &room)?
+                    }
+                    None => Vec::new(),
+                };
                 let (messages, outbox) =
                     self.store.read_with_outbox(&room, since, limit, &mutes)?;
+                let hides: std::collections::HashMap<_, _> = match &records {
+                    Some((network, members)) => hides::classify(
+                        &self.store,
+                        members,
+                        network,
+                        &room,
+                        &messages
+                            .iter()
+                            .map(|message| message.seq)
+                            .collect::<Vec<_>>(),
+                    )?,
+                    None => Vec::new(),
+                }
+                .into_iter()
+                .collect();
+                let copied = self.store.is_cached(&room)?;
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
@@ -1467,14 +1490,20 @@ impl Server {
                 response.messages = Some(
                     messages
                         .into_iter()
-                        .map(|row| Message {
-                            seq: row.seq,
-                            kind: row.kind.word().into(),
-                            author_host: row.author_host,
-                            author: member(row.author),
-                            body: row.body,
-                            sent_at: row.sent_at,
-                            delivered_at: row.delivered_at,
+                        .map(|mut row| {
+                            let hide = hides.get(&row.seq);
+                            let (hidden, note) = hides::for_read(&mut row, hide, copied);
+                            Message {
+                                seq: row.seq,
+                                kind: row.kind.word().into(),
+                                author_host: row.author_host,
+                                author: member(row.author),
+                                body: row.body,
+                                sent_at: row.sent_at,
+                                delivered_at: row.delivered_at,
+                                hidden,
+                                note,
+                            }
                         })
                         .collect(),
                 );

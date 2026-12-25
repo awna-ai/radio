@@ -1148,3 +1148,128 @@ fn muting_again_answers_the_first_record_whatever_the_newest_number() {
     assert_eq!(garden.db.moderate(&founder, later).unwrap(), first);
     assert_eq!(garden.db.moderation().unwrap(), [first]);
 }
+
+#[test]
+fn hidden_numbers_find_one_hide_and_hides_checks_its_hash() {
+    let mut garden = Garden::new();
+    garden.db.moderate(&garden.founder, hide(1)).unwrap();
+    assert_eq!(garden.db.hidden_numbers(&room(), &[1, 2]), Ok(vec![1]));
+    assert_eq!(garden.db.hides(&room(), 1, &"c".repeat(64)), Ok(true));
+    assert_eq!(garden.db.hides(&room(), 2, &"c".repeat(64)), Ok(false));
+}
+
+#[test]
+fn hidden_numbers_include_a_hide_with_another_hash() {
+    let mut garden = Garden::new();
+    garden
+        .db
+        .moderate(&garden.founder, hide_as(1, "d"))
+        .unwrap();
+    assert_eq!(garden.db.hidden_numbers(&room(), &[1]), Ok(vec![1]));
+    assert_eq!(garden.db.hides(&room(), 1, &"c".repeat(64)), Ok(false));
+    assert_eq!(garden.db.hides(&room(), 1, &"d".repeat(64)), Ok(true));
+}
+
+#[test]
+fn hidden_numbers_keep_a_second_hide_when_only_one_is_undone() {
+    let mut garden = Garden::new();
+    let first = garden.db.moderate(&garden.founder, hide(1)).unwrap();
+    garden
+        .db
+        .moderate(&garden.founder, hide_as(1, "d"))
+        .unwrap();
+    garden.db.moderate(&garden.founder, lift(&first)).unwrap();
+    assert_eq!(garden.db.hidden_numbers(&room(), &[1]), Ok(vec![1]));
+    assert_eq!(garden.db.hides(&room(), 1, &"c".repeat(64)), Ok(false));
+    assert_eq!(garden.db.hides(&room(), 1, &"d".repeat(64)), Ok(true));
+}
+
+#[test]
+fn hidden_numbers_and_hides_apply_an_undo_that_arrived_first() {
+    let mut garden = Garden::new();
+    let hidden = garden.signed(hide(1), &garden.founder);
+    let undo = garden.signed(lift(&hidden), &garden.founder);
+    let founder = garden.founder.clone();
+    garden.apply(&undo, &founder);
+    garden.apply(&hidden, &founder);
+    garden.db.moderate(&founder, hide(2)).unwrap();
+    assert_eq!(garden.db.hidden_numbers(&room(), &[1, 2]), Ok(vec![2]));
+    assert_eq!(garden.db.hides(&room(), 1, &"c".repeat(64)), Ok(false));
+    assert_eq!(garden.db.hides(&room(), 2, &"c".repeat(64)), Ok(true));
+}
+
+#[test]
+fn hidden_numbers_and_hides_keep_rooms_apart() {
+    let mut garden = Garden::new();
+    garden.db.moderate(&garden.founder, hide(1)).unwrap();
+    assert_eq!(garden.db.hides(&room(), 1, &"c".repeat(64)), Ok(true));
+    assert_eq!(garden.db.hidden_numbers(&"f".repeat(64), &[1]), Ok(vec![]));
+    assert_eq!(
+        garden.db.hides(&"f".repeat(64), 1, &"c".repeat(64)),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_removed_computer_keeps_hides_and_can_join_again_before_forgetting() {
+    let mut garden = Garden::new();
+    let temp = Temp::new();
+    let mut member = temp.open();
+    let (code, _) = garden
+        .db
+        .create_network_code(&garden.founder, None, None, None, 10.0)
+        .unwrap();
+    let membership::NetworkJoinAnswer::Admitted { view: answer } = network_ask(
+        &mut garden.db,
+        &garden.founder,
+        &code,
+        &garden.maple,
+        "maple",
+    )
+    .unwrap() else {
+        panic!("an accepted member rejoins");
+    };
+    member
+        .joined_network(&garden.maple.public(), &code, &answer, 10.0)
+        .unwrap();
+    let hidden = garden.db.moderate(&garden.founder, hide(1)).unwrap();
+    member
+        .apply_moderation(&hidden, &garden.founder.public())
+        .unwrap();
+    let (removal, _) = garden
+        .db
+        .remove(&garden.founder, &public(&garden.maple), 11.0)
+        .unwrap();
+    assert_eq!(
+        member.apply(&garden.maple.public(), "", &removal, 11.0),
+        Ok(Applied::LeftFleet)
+    );
+    assert_eq!(member.fleet().unwrap(), None);
+    assert_eq!(member.moderation().unwrap(), vec![hidden.clone()]);
+    assert_eq!(member.hidden_numbers(&room(), &[1]), Ok(vec![1]));
+    assert_eq!(member.hides(&room(), 1, &"c".repeat(64)), Ok(true));
+    let rejoining = iroh::SecretKey::generate();
+    let (code, _) = garden
+        .db
+        .create_network_code(&garden.founder, None, None, None, 12.0)
+        .unwrap();
+    network_ask(&mut garden.db, &garden.founder, &code, &rejoining, "wren").unwrap();
+    garden
+        .db
+        .admit_accept(&garden.founder, "wren", 12.0)
+        .unwrap();
+    let membership::NetworkJoinAnswer::Admitted { view: answer } =
+        network_ask(&mut garden.db, &garden.founder, &code, &rejoining, "wren").unwrap()
+    else {
+        panic!("an accepted member rejoins");
+    };
+    member
+        .joined_network(&rejoining.public(), &code, &answer, 12.0)
+        .unwrap();
+    assert_eq!(member.own_network_key(), Ok(Some(public(&rejoining))));
+    assert_eq!(member.moderation().unwrap(), vec![hidden]);
+    assert_eq!(member.hidden_numbers(&room(), &[1]), Ok(vec![1]));
+    member.forget().unwrap();
+    assert_eq!(member.hidden_numbers(&room(), &[1]), Ok(vec![]));
+    assert_eq!(member.hides(&room(), 1, &"c".repeat(64)), Ok(false));
+}

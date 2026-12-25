@@ -1577,6 +1577,11 @@ impl FleetDb {
             .map_err(|_| READ)
     }
 
+    /// This computer's stored key in the network, without reading its key file.
+    pub fn own_network_key(&self) -> Result<Option<String>, &'static str> {
+        moderation::stored_own_key(&self.conn)
+    }
+
     pub fn fleet(&self) -> Result<Option<FleetRecord>, &'static str> {
         load_fleet(&self.conn)
     }
@@ -2856,6 +2861,8 @@ impl FleetDb {
             .map_err(|_| WRITE)?;
         load_fleet(&tx)?.ok_or("not in a fleet")?;
         clear_fleet(&tx)?;
+        tx.execute_batch("DELETE FROM moderation;")
+            .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
 
@@ -4089,7 +4096,8 @@ fn join_view(
 }
 
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
-    tx.execute_batch("DELETE FROM moderation; DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
+    // A removed computer keeps its rooms, so it keeps what was hidden in them.
+    tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
     tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }

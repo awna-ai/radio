@@ -20,6 +20,13 @@ const NOTHING_UNDID: &str = "(acts.kind = 'remove' OR NOT EXISTS (
 const EFFECTIVE_MUTE: &str = "target <> ?2
     AND (signer = ?2 OR target NOT IN (SELECT value FROM json_each(?3)))";
 
+const HIDDEN_NUMBERS: &str = "SELECT value FROM json_each(?2) AS numbers WHERE EXISTS (
+    SELECT 1 FROM moderation AS acts WHERE kind = 'hide' AND room = ?1
+        AND target = CAST(numbers.value AS TEXT)";
+
+const HIDDEN_MESSAGE: &str = "SELECT 1 FROM moderation AS acts
+    WHERE kind = 'hide' AND room = ?1 AND target = ?2";
+
 const MUTE_SUBJECT: &str = "SELECT 1 FROM moderation AS acts
     WHERE kind = 'mute' AND room = ?1 AND target = ?4";
 
@@ -188,6 +195,34 @@ impl FleetDb {
                 record.body.signer == signer
                     && (matches!(act, Act::Mute { .. }) || record.body.act == *act)
             }))
+    }
+
+    /// Which of these numbers have a standing hide in this room, whatever its message hash.
+    pub fn hidden_numbers(&self, room: &str, seqs: &[u64]) -> Result<Vec<u64>, &'static str> {
+        let seqs: Vec<_> = seqs.iter().map(u64::to_string).collect();
+        let seqs = serde_json::to_string(&seqs).map_err(|_| READ)?;
+        self.conn
+            .prepare(&format!("{HIDDEN_NUMBERS} AND {NOTHING_UNDID})"))
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, seqs], |row| row.get::<_, String>(0))?
+                    .map(|number| number?.parse().map_err(|_| rusqlite::Error::InvalidQuery))
+                    .collect()
+            })
+            .map_err(|_| READ)
+    }
+
+    /// Whether a standing hide names this exact message under this number.
+    pub fn hides(&self, room: &str, seq: u64, message: &str) -> Result<bool, &'static str> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT EXISTS({HIDDEN_MESSAGE} AND {NOTHING_UNDID}
+                    AND json_extract(record, '$.body.act.message') = ?3)"
+                ),
+                params![room, seq.to_string(), message],
+                |row| row.get(0),
+            )
+            .map_err(|_| READ)
     }
 
     /// Muted participants and the number after which their messages do not count.
@@ -428,7 +463,7 @@ fn accepted(conn: &Connection, key: &str, own: Option<&str>) -> Result<bool, &'s
 }
 
 /// This computer's key, which a store from before version 14 may not name.
-fn stored_own_key(conn: &Connection) -> Result<Option<String>, &'static str> {
+pub(super) fn stored_own_key(conn: &Connection) -> Result<Option<String>, &'static str> {
     conn.query_row("SELECT own_key FROM local WHERE one = 1", [], |row| {
         row.get(0)
     })
@@ -447,22 +482,39 @@ mod tests {
         conn.execute_batch("CREATE TABLE moderation (unused);")
             .unwrap();
         conn.execute_batch(SCHEMA_26).unwrap();
-        let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"
-        );
-        let plan: Vec<String> = conn
-            .prepare(&sql)
-            .unwrap()
-            .query(params!["room", "founder", "[]", "subject"])
-            .unwrap()
-            .mapped(|row| row.get(3))
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            plan.iter().any(|step| step.contains(
-                "SEARCH acts USING INDEX moderation_target (kind=? AND room=? AND target=?)"
-            )),
-            "{plan:?}"
-        );
+        let lookups = [
+            (
+                format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"),
+                vec!["room", "founder", "[]", "subject"],
+            ),
+            (
+                format!("{HIDDEN_NUMBERS} AND {NOTHING_UNDID})"),
+                vec!["room", "[\"1\"]"],
+            ),
+            (
+                format!(
+                    "SELECT EXISTS({HIDDEN_MESSAGE} AND {NOTHING_UNDID}
+                    AND json_extract(record, '$.body.act.message') = ?3)"
+                ),
+                vec!["room", "1", "message"],
+            ),
+        ];
+        for (sql, params) in lookups {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query(rusqlite::params_from_iter(params))
+                .unwrap()
+                .mapped(|row| row.get(3))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.starts_with("SEARCH acts ")
+                    && step.contains(
+                        "USING INDEX moderation_target (kind=? AND room=? AND target=?)"
+                    )),
+                "{plan:?}"
+            );
+        }
     }
 }

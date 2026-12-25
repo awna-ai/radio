@@ -1,7 +1,7 @@
 use super::mutes::ModeratedRoom;
 use super::*;
 use radio_client::{Moderation, ModerationAct};
-use radio_link::moderation::{Act, SharedMessage, Target};
+use radio_link::moderation::{Act, Target};
 
 const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
@@ -80,20 +80,19 @@ impl Server {
                     .store
                     .numbered(network, own, room, *seq)?
                     .ok_or(NO_SUCH_MESSAGE)?;
-                let message = SharedMessage {
-                    secret: &moderated.secret,
-                    home: &held.home,
-                    room,
-                    seq: *seq,
-                    author: &held.author,
-                    kind: held.kind,
-                    sent_at: held.sent_at,
-                    body: &held.body,
-                };
+                if self
+                    .store
+                    .since(room, seq.saturating_sub(1), 1)?
+                    .first()
+                    .is_some_and(|message| message.seq == *seq && hides::is_stand_in(message))
+                {
+                    return Err("a moderator already hid that message".into());
+                }
+                let message = hides::message_hash(&moderated.secret, room, *seq, &held);
                 Act::Hide {
                     room: moderated.name,
                     seq: *seq,
-                    message: message.hash(),
+                    message,
                 }
             }
             ModerationAct::Mute { room, computer } => Act::Mute {

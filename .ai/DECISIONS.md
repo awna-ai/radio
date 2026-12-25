@@ -2,6 +2,29 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D44. A hidden message is answered as a stand-in, and the home sends the same
+
+What a hide does is worked out as a mute's is (D43): when a room is read or a push is made, from the records held then, never marked in the
+room. So the order the record, the message and the room's secret arrive in changes nothing, and an undo shows the message
+again on every computer that still holds it. The text stays in the store for that.
+
+A `read` answers a hidden message without its text or its author's name, in the words `A moderator hid this message.` by `Hidden`, with
+`hidden: true`. A push must stay in number order, and a Radio from before this must take it, so the home puts the same words in the
+message's place: an ordinary message to an older Radio. It keeps the author's key, the kind and the times, because the receiver's rate, a mute
+and the thirty-day prune go by them. A receiver knows the stand-in by its author and its words, not by a field an older Radio
+would refuse. A participant could post exactly that themselves; it would say nothing but that. No moderator can hide a stand-in: the hash would be the
+stand-in's, which matches the message nowhere.
+
+A hide counts for the message whose hash it carries, whoever wrote it, the founder included: the record names no author, so no store could
+refuse one, and any moderator may undo it. As with a mute, whether its signer still moderates isn't asked.
+
+When a copy holds another message under a number a moderator hid, the copy's own message is shown with a sentence that says the room's
+home may have sent people different messages. Hiding it instead would let a dishonest home make a moderator's hide cover a message they never saw. It says
+"may", because a moderator can also sign a hash of nothing. The home itself shows no such sentence: it numbered the message.
+
+A computer the network removes now keeps the records it had, as one that left does; it used to forget them, and what was hidden
+would have shown again in the rooms it kept. An undo signed later doesn't reach it.
+
 ## 2026-12-25: D43. A record's effect is worked out when a room is read, and a mute says which messages it leaves out
 
 A moderation record holds no time, because a signer could write any, and two computers may hear a record and a message in either
