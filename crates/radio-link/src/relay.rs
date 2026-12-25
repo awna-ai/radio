@@ -144,6 +144,10 @@ struct Network {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     removed: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    out: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    out_version: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     seen: BTreeSet<(String, u64)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     held: BTreeSet<(String, String)>,
@@ -153,7 +157,20 @@ struct Network {
     inviters: BTreeMap<String, String>,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 impl Network {
+    fn carries(&self, key: &str) -> bool {
+        self.members.contains(key)
+            && (!self.out.contains(key)
+                || self
+                    .record
+                    .as_ref()
+                    .is_some_and(|record| record.body.founder == key))
+    }
+
     fn limits(&self) -> Limits {
         self.limits.unwrap_or(Limits::LEGACY)
     }
@@ -530,7 +547,16 @@ impl Registry {
             match Self::load(&folder, &name) {
                 Ok(data) => {
                     state.budget(id, data.limits())?;
-                    state.replace(id, Some(endpoint_set(data.members.iter())?));
+                    state.replace(
+                        id,
+                        Some(endpoint_set(
+                            data.members
+                                .iter()
+                                .filter(|key| data.carries(key))
+                                .collect::<Vec<_>>()
+                                .into_iter(),
+                        )?),
+                    );
                     state.data.insert(id.to_owned(), data);
                 }
                 Err(_) => {
@@ -682,7 +708,10 @@ impl Registry {
             .map(|(id, members)| {
                 (
                     id.clone(),
-                    members.len(),
+                    state
+                        .data
+                        .get(id)
+                        .map_or(members.len(), |data| data.members.len()),
                     state
                         .data
                         .get(id)

@@ -720,3 +720,114 @@ fn registration_appends_pending_record_without_retagging_history() {
     assert_eq!(body["history"], serde_json::json!([]));
     assert_eq!(history.records.len(), 1);
 }
+
+fn out_list() -> crate::relay_out::OutList {
+    crate::relay_out::OutList {
+        body: crate::relay_out::OutBody {
+            network: "a".repeat(64),
+            relay: URL.into(),
+            version: 3,
+            out: vec![],
+        },
+        signature: "0".repeat(128),
+    }
+}
+
+#[test]
+fn put_out_maps_answers_and_sends_the_list_to_its_network() {
+    let list = out_list();
+    for (status, body, expected) in [
+        (200, br#"{"version":3}"#.as_slice(), OutAnswer::Taken(3)),
+        (409, br#"{"version":9}"#.as_slice(), OutAnswer::NotNewer(9)),
+        (
+            404,
+            b"the network is not registered here".as_slice(),
+            OutAnswer::NotRegistered,
+        ),
+        (404, b"Not Found".as_slice(), OutAnswer::NotUnderstood),
+        (
+            404,
+            b"the network is not registered here\n".as_slice(),
+            OutAnswer::NotUnderstood,
+        ),
+        (
+            404,
+            b"private relay words".as_slice(),
+            OutAnswer::NotUnderstood,
+        ),
+    ] {
+        let transport = Answer::new(status, body);
+        assert_eq!(put_out(&transport, URL, &list), Ok(expected));
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0].0, RelayMethod::Put));
+        assert_eq!(
+            calls[0].1,
+            format!(
+                "https://relay.example/base/radio/v1/networks/{}/out",
+                "a".repeat(64)
+            )
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&calls[0].2).unwrap(),
+            serde_json::to_value(&list).unwrap()
+        );
+    }
+}
+
+#[test]
+fn put_out_refuses_malformed_or_exhausted_versions() {
+    let list = out_list();
+    for status in [200, 409] {
+        for body in [
+            "{}",
+            "not json",
+            r#"{"version":0}"#,
+            r#"{"version":-1}"#,
+            r#"{"version":null}"#,
+            r#"{"version":"1"}"#,
+            r#"{"version":1.5}"#,
+            r#"{"version":9223372036854775807}"#,
+            r#"{"version":9223372036854775808}"#,
+        ] {
+            assert_eq!(
+                put_out(&Answer::new(status, body.as_bytes()), URL, &list),
+                Err(Fail::Unreachable),
+                "status {status}, body {body}"
+            );
+        }
+    }
+    assert_eq!(
+        put_out(&Answer::new(200, br#"{"version":1}"#), URL, &list),
+        Ok(OutAnswer::Taken(1))
+    );
+    assert_eq!(
+        put_out(
+            &Answer::new(409, br#"{"version":9223372036854775806}"#),
+            URL,
+            &list
+        ),
+        Ok(OutAnswer::NotNewer(9_223_372_036_854_775_806))
+    );
+}
+
+#[test]
+fn put_out_refuses_other_statuses_and_oversized_answers() {
+    let list = out_list();
+    for status in [201, 400, 403, 500] {
+        assert_eq!(
+            put_out(&Answer::new(status, br#"{"version":3}"#), URL, &list),
+            Err(Fail::Unreachable)
+        );
+    }
+    for status in [200, 409, 404] {
+        assert_eq!(
+            put_out(
+                &Answer::new(status, &vec![b' '; RELAY_ANSWER_MAX + 1]),
+                URL,
+                &list
+            ),
+            Err(Fail::Unreachable)
+        );
+    }
+}

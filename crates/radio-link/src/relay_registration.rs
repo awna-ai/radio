@@ -10,7 +10,13 @@ impl Network {
     pub(super) fn validate(&self) -> Result<(), String> {
         endpoint_set(self.members.iter()).map_err(|_| FOLDER)?;
         let limits = self.limits();
-        if !limits.valid() || self.members.len() > limits.members as usize {
+        if !limits.valid()
+            || self.members.len() > limits.members as usize
+            || self.out.len() > crate::relay_out::RELAY_OUT_MAX
+            || self.out_version > i64::MAX as u64
+            || (self.out_version == 0 && !self.out.is_empty())
+            || self.out.iter().any(|key| fleet::public_key(key).is_none())
+        {
             return Err(FOLDER.into());
         }
         let members: HashSet<&str> = self.members.iter().map(String::as_str).collect();
@@ -94,7 +100,7 @@ impl NetworkView for View<'_> {
         Ok(self.network.removed.contains(key))
     }
     fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
-        Ok(self.network.members.contains(key).then(|| {
+        Ok(self.network.carries(key).then(|| {
             if self
                 .network
                 .record
@@ -143,6 +149,60 @@ impl NetworkView for View<'_> {
 }
 
 impl Registry {
+    pub fn update_out(
+        &self,
+        url: &str,
+        network: &str,
+        list: &crate::relay_out::OutList,
+        now: u64,
+    ) -> Result<(crate::relay_client::OutAnswer, Vec<iroh::EndpointId>), Refusal> {
+        use crate::relay_client::OutAnswer;
+        const FORBIDDEN: &str = "the list is not the founder's";
+        list.verify_form().map_err(Refusal::BadRequest)?;
+        let founder = {
+            let state = self.state.read().map_err(|_| Refusal::Folder)?;
+            let record = state
+                .data
+                .get(network)
+                .and_then(|data| data.record.as_ref())
+                .ok_or(Refusal::NotFound)?;
+            if list.body.network != network || list.body.relay != url {
+                return Err(Refusal::Forbidden(FORBIDDEN));
+            }
+            record.body.founder.clone()
+        };
+        list.verify_signature(&founder)
+            .map_err(|_| Refusal::Forbidden(FORBIDDEN))?;
+        endpoint_set(list.body.out.iter())
+            .map_err(|_| Refusal::BadRequest("not a list of removed computers"))?;
+        let _writer = self.writers.lock().map_err(|_| Refusal::Folder)?;
+        let _folder_lock = FolderLock::acquire(&self.folder).map_err(|_| Refusal::Folder)?;
+        let mut data = self.registered(network)?;
+        if data
+            .record
+            .as_ref()
+            .is_none_or(|record| record.body.founder != founder)
+        {
+            return Err(Refusal::Forbidden(FORBIDDEN));
+        }
+        let out: BTreeSet<_> = list.body.out.iter().cloned().collect();
+        if list.body.version == data.out_version && out == data.out {
+            return Ok((OutAnswer::Taken(data.out_version), vec![]));
+        }
+        if list.body.version <= data.out_version {
+            return Ok((OutAnswer::NotNewer(data.out_version), vec![]));
+        }
+        data.out = out;
+        data.out_version = list.body.version;
+        let bytes = data.bytes(now)?;
+        self.write_file(network, &bytes)
+            .map_err(|_| Refusal::Folder)?;
+        let gone = self.replace_data(network, Some(data))?;
+        self.sync_folder()
+            .map_err(|_| Refusal::FolderAfterUpdate(gone.clone()))?;
+        Ok((OutAnswer::Taken(list.body.version), gone))
+    }
+
     pub fn register(
         &self,
         url: &str,
@@ -269,7 +329,7 @@ impl Registry {
             // and seen only grows.
             if !records.iter().zip(&prechecked).any(|(entry, result)| {
                 result.is_ok()
-                    && data.members.contains(entry.signer())
+                    && data.carries(entry.signer())
                     && !data
                         .seen
                         .contains(&(entry.signer().to_owned(), entry.counter()))
@@ -304,6 +364,15 @@ impl Registry {
         for (entry, precheck) in records.iter().zip(prechecked) {
             if let Err(phrase) = precheck {
                 outcomes.push(RecordOutcome::Refused(phrase));
+                continue;
+            }
+            if !data
+                .seen
+                .contains(&(entry.signer().to_owned(), entry.counter()))
+                && let crate::membership::RecordBody::Introduction { newcomer, .. } = &entry.body
+                && data.members.contains(newcomer)
+            {
+                outcomes.push(RecordOutcome::Refused("the computer is already known"));
                 continue;
             }
             match network_rule::relay_verdict(
@@ -400,7 +469,15 @@ impl Registry {
     ) -> Result<Vec<iroh::EndpointId>, Refusal> {
         let members = data
             .as_ref()
-            .map(|data| endpoint_set(data.members.iter()))
+            .map(|data| {
+                endpoint_set(
+                    data.members
+                        .iter()
+                        .filter(|key| data.carries(key))
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )
+            })
             .transpose()
             .map_err(|_| Refusal::Folder)?;
         let mut state = self.state.write().map_err(|_| Refusal::Folder)?;

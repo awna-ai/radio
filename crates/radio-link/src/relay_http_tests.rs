@@ -315,3 +315,20 @@ fn connection_slots_refuse_overflow_and_remove_idle_counters() {
     drop(replacement);
     assert!(counts.lock().unwrap().is_empty());
 }
+
+#[test]
+fn out_list_path_requires_a_network_id_and_put() {
+    let network = "1".repeat(64);
+    let path = format!("/radio/v1/networks/{network}/out");
+    let route = NetworkPath::parse(&path).expect("the list has a route");
+    assert!(matches!(&route, NetworkPath::Out(id) if id == &network));
+    assert_eq!(route.method(), Method::PUT);
+    for invalid in [
+        "/radio/v1/networks/bad/out".to_owned(),
+        format!("/radio/v1/networks/{}/out", "1".repeat(63)),
+        format!("/radio/v1/networks/{network}/out/"),
+        format!("/radio/v1/networks/{network}/out/extra"),
+    ] {
+        assert!(NetworkPath::parse(&invalid).is_none(), "{invalid}");
+    }
+}

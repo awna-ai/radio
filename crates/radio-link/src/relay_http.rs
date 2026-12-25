@@ -317,6 +317,7 @@ struct Records {
 enum NetworkPath {
     Register,
     Records(String),
+    Out(String),
     Update(String),
 }
 impl NetworkPath {
@@ -327,6 +328,8 @@ impl NetworkPath {
         let tail = path.strip_prefix("/radio/v1/networks/")?;
         if let Some(network) = tail.strip_suffix("/records") {
             crate::wire::hex64(network).then(|| Self::Records(network.into()))
+        } else if let Some(network) = tail.strip_suffix("/out") {
+            crate::wire::hex64(network).then(|| Self::Out(network.into()))
         } else {
             crate::wire::hex64(tail).then(|| Self::Update(tail.into()))
         }
@@ -334,7 +337,7 @@ impl NetworkPath {
     fn method(&self) -> Method {
         match self {
             Self::Register | Self::Records(_) => Method::POST,
-            Self::Update(_) => Method::PUT,
+            Self::Update(_) | Self::Out(_) => Method::PUT,
         }
     }
 }
@@ -487,6 +490,36 @@ async fn network_request(
                 }
                 Ok(Err(error)) => refusal(error),
                 Err(_) => refusal(crate::relay::Refusal::Folder),
+            }
+        }
+        NetworkPath::Out(network) => {
+            let list: crate::relay_out::OutList = match serde_json::from_slice(&bytes) {
+                Ok(list) => list,
+                Err(_) => {
+                    return response(StatusCode::BAD_REQUEST, "not a list of removed computers");
+                }
+            };
+            let clients = ctx.clients.clone();
+            match tokio::task::spawn_blocking(move || {
+                let (answer, removed) = disconnect_after_update(
+                    registry.update_out(&url, &network, &list, now),
+                    &clients,
+                )?;
+                for endpoint in removed {
+                    clients.disconnect(endpoint, None);
+                }
+                Ok(answer)
+            })
+            .await
+            {
+                Ok(Ok(crate::relay_client::OutAnswer::Taken(version))) => {
+                    json_response(StatusCode::OK, serde_json::json!({"version":version}))
+                }
+                Ok(Ok(crate::relay_client::OutAnswer::NotNewer(version))) => {
+                    json_response(StatusCode::CONFLICT, serde_json::json!({"version":version}))
+                }
+                Ok(Err(error)) => refusal(error),
+                _ => refusal(crate::relay::Refusal::Folder),
             }
         }
         NetworkPath::Update(network) => {

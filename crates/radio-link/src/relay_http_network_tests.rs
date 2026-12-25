@@ -27,6 +27,7 @@ async fn registration_requires_url_before_reading_body() {
         "/radio/v1/networks".to_owned(),
         format!("/radio/v1/networks/{}", "1".repeat(64)),
         format!("/radio/v1/networks/{}/records", "1".repeat(64)),
+        format!("/radio/v1/networks/{}/out", "1".repeat(64)),
     ] {
         let (status, headers, body) = raw_request(addr, &format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 999999999\r\n\r\n")).await;
         assert_eq!(status, 403);
@@ -383,6 +384,7 @@ async fn the_plain_listener_beside_tls_takes_no_networks() {
             format!("/radio/v1/networks/{}/records", "1".repeat(64)),
         ),
         ("PUT", format!("/radio/v1/networks/{}", "1".repeat(64))),
+        ("PUT", format!("/radio/v1/networks/{}/out", "1".repeat(64))),
     ] {
         let result = request(server.http_addr().unwrap(), method, &path, "{}").await;
         assert_eq!((result.0, result.2.as_str()), (404, "Not Found"));
@@ -653,5 +655,172 @@ async fn full_network_refusals_cross_the_http_boundary() {
         serde_json::from_str::<serde_json::Value>(&result.2).unwrap(),
         serde_json::json!({"results":["refused: the network is full"]})
     );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_out_list_disconnects_and_restores_a_member() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let founder = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    let other = iroh::SecretKey::generate();
+    let record = network(&founder);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = registry
+        .mint_token(600, now, relay::Limits::DEFAULT)
+        .unwrap();
+    let server = server(registry.clone(), Some(URL.into())).await;
+    let addr = server.http_addr().unwrap();
+    let body = serde_json::json!({
+        "token": token,
+        "proof": crate::network_rule::registration_proof(&founder, URL, &record.body.id, &token),
+        "record": record,
+        "records": [record],
+        "history": [
+            {"under": 0, "record": introduction(&record, &founder, &member, 1)},
+            {"under": 0, "record": introduction(&record, &founder, &other, 2)}
+        ]
+    });
+    assert_eq!(
+        request(addr, "POST", "/radio/v1/networks", &body.to_string())
+            .await
+            .0,
+        201
+    );
+    let mut founder_client = connect(addr, founder.clone()).await.unwrap();
+    let mut member_client = connect(addr, member.clone()).await.unwrap();
+    let mut other_client = connect(addr, other.clone()).await.unwrap();
+    relayed_datagram(
+        &mut founder_client,
+        &mut member_client,
+        founder.public(),
+        member.public(),
+    )
+    .await;
+    let path = format!("/radio/v1/networks/{}/out", record.body.id);
+    let list = crate::relay_out::sign(
+        crate::relay_out::OutBody {
+            network: record.body.id.clone(),
+            relay: URL.into(),
+            version: 1,
+            out: vec![member.public().to_string()],
+        },
+        &founder,
+    );
+    let body = serde_json::to_string(&list).unwrap();
+    let result = request(addr, "PUT", &path, &body).await;
+    assert_eq!((result.0, result.2.as_str()), (200, "{\"version\":1}"));
+    assert_closed(&mut member_client).await;
+    assert!(connect(addr, member.clone()).await.is_err());
+    assert!(!registry.allows(&member.public()));
+    relayed_datagram(
+        &mut founder_client,
+        &mut other_client,
+        founder.public(),
+        other.public(),
+    )
+    .await;
+    let replay = request(addr, "PUT", &path, &body).await;
+    assert_eq!((replay.0, replay.2.as_str()), (200, "{\"version\":1}"));
+    let list = crate::relay_out::sign(
+        crate::relay_out::OutBody {
+            network: record.body.id.clone(),
+            relay: URL.into(),
+            version: 2,
+            out: vec![],
+        },
+        &founder,
+    );
+    let result = request(addr, "PUT", &path, &serde_json::to_string(&list).unwrap()).await;
+    assert_eq!((result.0, result.2.as_str()), (200, "{\"version\":2}"));
+    assert!(registry.allows(&member.public()));
+    let mut reconnected = connect(addr, member.clone()).await.unwrap();
+    relayed_datagram(
+        &mut reconnected,
+        &mut founder_client,
+        member.public(),
+        founder.public(),
+    )
+    .await;
+    let result = request(addr, "PUT", &path, &body).await;
+    assert_eq!((result.0, result.2.as_str()), (409, "{\"version\":2}"));
+    drop((founder_client, member_client, other_client, reconnected));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_out_list_disconnects_a_member_still_carried_in_another_network() {
+    let temp = Temp::new();
+    let registry = temp.registry();
+    let founder = iroh::SecretKey::generate();
+    let other_founder = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    let record = network(&founder);
+    let other_record = network(&other_founder);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let server = server(registry.clone(), Some(URL.into())).await;
+    let addr = server.http_addr().unwrap();
+    for (record, founder) in [(&record, &founder), (&other_record, &other_founder)] {
+        let token = registry
+            .mint_token(600, now, relay::Limits::DEFAULT)
+            .unwrap();
+        let body = serde_json::json!({
+            "token": token,
+            "proof": crate::network_rule::registration_proof(founder, URL, &record.body.id, &token),
+            "record": record,
+            "records": [record],
+            "history": [{"under": 0, "record": introduction(record, founder, &member, 1)}]
+        });
+        assert_eq!(
+            request(addr, "POST", "/radio/v1/networks", &body.to_string())
+                .await
+                .0,
+            201
+        );
+    }
+    let mut other_client = connect(addr, other_founder.clone()).await.unwrap();
+    let mut member_client = connect(addr, member.clone()).await.unwrap();
+    relayed_datagram(
+        &mut other_client,
+        &mut member_client,
+        other_founder.public(),
+        member.public(),
+    )
+    .await;
+    let list = crate::relay_out::sign(
+        crate::relay_out::OutBody {
+            network: record.body.id.clone(),
+            relay: URL.into(),
+            version: 1,
+            out: vec![member.public().to_string()],
+        },
+        &founder,
+    );
+    let result = request(
+        addr,
+        "PUT",
+        &format!("/radio/v1/networks/{}/out", record.body.id),
+        &serde_json::to_string(&list).unwrap(),
+    )
+    .await;
+    assert_eq!((result.0, result.2.as_str()), (200, "{\"version\":1}"));
+    assert!(registry.allows(&member.public()));
+    assert_closed(&mut member_client).await;
+    let mut reconnected = connect(addr, member.clone()).await.unwrap();
+    relayed_datagram(
+        &mut reconnected,
+        &mut other_client,
+        member.public(),
+        other_founder.public(),
+    )
+    .await;
+    drop((other_client, member_client, reconnected));
     server.shutdown().await.unwrap();
 }

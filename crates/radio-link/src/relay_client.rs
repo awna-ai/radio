@@ -41,6 +41,62 @@ pub enum PutAnswer {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutAnswer {
+    Taken(u64),
+    NotNewer(u64),
+    NotRegistered,
+    NotUnderstood,
+}
+
+pub fn put_out(
+    transport: &dyn RelayTransport,
+    url: &str,
+    list: &crate::relay_out::OutList,
+) -> Result<OutAnswer, Fail> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u64,
+    }
+    if !crate::wire::hex64(&list.body.network) {
+        return Err(Fail::Unreachable);
+    }
+    let request = serde_json::to_vec(list).map_err(|_| Fail::Unreachable)?;
+    if request.len() > REQUEST_BYTES_MAX {
+        return Err(Fail::Unreachable);
+    }
+    let endpoint = format!(
+        "{}/radio/v1/networks/{}/out",
+        url.strip_suffix('/').unwrap_or(url),
+        list.body.network
+    );
+    let (status, body) = transport
+        .send(RelayMethod::Put, &endpoint, request)
+        .map_err(|_| Fail::Unreachable)?;
+    if body.len() > RELAY_ANSWER_MAX {
+        return Err(Fail::Unreachable);
+    }
+    match status {
+        404 => Ok(if body == b"the network is not registered here" {
+            OutAnswer::NotRegistered
+        } else {
+            OutAnswer::NotUnderstood
+        }),
+        200 | 409 => {
+            let answer: Version = serde_json::from_slice(&body).map_err(|_| Fail::Unreachable)?;
+            if answer.version == 0 || answer.version >= i64::MAX as u64 {
+                return Err(Fail::Unreachable);
+            }
+            Ok(if status == 200 {
+                OutAnswer::Taken(answer.version)
+            } else {
+                OutAnswer::NotNewer(answer.version)
+            })
+        }
+        _ => Err(Fail::Unreachable),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordAnswer {
     Applied,
     Already,
