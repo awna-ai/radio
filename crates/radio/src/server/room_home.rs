@@ -235,6 +235,16 @@ impl NetworkHome {
         from: &radio_link::EndpointId,
         author_kind: &str,
     ) -> Result<(), &'static str> {
+        if self
+            .members
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .standing(&self.opener.parse().map_err(|_| ROOM_STORE)?)
+            .map_err(|_| ROOM_STORE)?
+            == Standing::Refused
+        {
+            return Err(ROOM_STORE);
+        }
         if arrived_on != self.network {
             return Err(NO_ROOM);
         }

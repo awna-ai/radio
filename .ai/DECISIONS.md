@@ -2,6 +2,27 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D47. The refusal itself tells a removed computer that it is out
+
+A participant a moderator removed was out at every computer that held the record (D45), and nobody told their own. It found its links refused, so the
+person saw rooms go quiet and posts wait a day. Now a member that refuses or closes that computer's link puts the signed removal in the reason of the close. The removed
+computer checks the record as it checks any other, keeps it, and from then on answers the network as one it was removed from.
+
+- **It opens nothing.** The reason travels in the packet that ends the connection. No stream is served and no request is answered, and only the computer the
+  record is about, proven by the handshake, gets it. A request of its own that asks "am I out?" would have been one more thing a removed key may ask for.
+- **It proves itself.** A member's bare word could put anyone out of their own network. The record is signed by the founder or a moderator, and the computer's own copy of the network's record says who
+  they are. So it also shows a removed person whose key signed it, as it shows every member; Radio's answers don't say it.
+- **It is told once by being kept once.** A member can't know whether a close arrived, so each refusal carries the record, and a computer that holds it takes no notice.
+- **A computer that is on may have no connection open to anyone.** So the one that signs the removal dials it once, and closes with the record.
+
+What it doesn't reach: a relay that holds the founder's list (D46) refuses the computer before any member can. One that was on when it was removed has been told by then, by the dial or by a
+connection it had; one that was off may never be, where such relays are the only way. A relay holds no signed removal to show it.
+
+As in D45 nothing is marked. Whether this computer is out is worked out from its own store at each answer, by the rule it uses for everybody else. Its link goes on running, and about every ten minutes it asks the
+founder for a newer network record, as every member does. While it is out that ask is refused. Once the founder has named it a moderator it is answered, and this computer is in again by itself. That is as in D45: naming doesn't undo a removal the founder signed.
+
+A membership removal takes the network's record away from the computer it is about, once that computer gets it. It reads the same: `removed`, and refused with the same sentence. It is told by that record alone, never by a refusal, and it is for good.
+
 ## 2026-12-25: D46. The founder's computer tells each relay who is out, as one signed list
 
 A removal takes effect at every computer that holds the record (D45), but a relay went on admitting the participant. Now the founder's computer, which was already the

@@ -2384,6 +2384,19 @@ impl Moderated {
 
     /// Starts a computer's link; its catch-up runs at once, then every `catch_up`.
     fn starts(&self, computer: &Computer, catch_up: Duration) -> Node {
+        self.starts_with_handlers(
+            computer,
+            catch_up,
+            Arc::new(radio_link::handler::NoHandlers),
+        )
+    }
+
+    fn starts_with_handlers(
+        &self,
+        computer: &Computer,
+        catch_up: Duration,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+    ) -> Node {
         let node = Node::start_network(
             computer.key.clone(),
             self.relays(),
@@ -2396,7 +2409,7 @@ impl Moderated {
                 ..Limits::default()
             },
             self.together(),
-            Arc::new(radio_link::handler::NoHandlers),
+            handlers,
             None,
             None,
             Arc::default(),
@@ -2468,6 +2481,437 @@ impl Drop for Moderated {
 
 /// Longer than any test: a node with it catches up once, as it starts.
 const ONCE: Duration = Duration::from_secs(600);
+
+#[test]
+fn a_told_computer_stops_working_together() {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let computers = [&network.garden, &network.cedar, &network.maple];
+    for computer in computers {
+        let (record, _) = computer
+            .db()
+            .set_work_together(&computer.key, true, 10.0)
+            .unwrap();
+        for other in computers {
+            if other.key.public() != computer.key.public() {
+                other
+                    .db()
+                    .apply_work_together(&record, &computer.key.public())
+                    .unwrap();
+            }
+        }
+    }
+    let (founder, cedar, maple) = (computers[0], computers[1], computers[2]);
+    let audit = Arc::new(Recording::default());
+    let maple_node = network.starts_with_handlers(maple, ONCE, audit.clone());
+    let cedar_node = network.starts(cedar, ONCE);
+    let founder_link = network.dials(founder);
+    assert!(maple_node.together_allowed());
+    network.waits(async {
+        let source = founder_link.dial(maple.key.public(), &[]).await.unwrap();
+        assert!(matches!(
+            app_answer(&source).await,
+            radio_link::wire::Answer::Reply { .. }
+        ));
+        let peer = maple_node
+            .link()
+            .dial(cedar.key.public(), &[])
+            .await
+            .unwrap();
+        let removal = cedar
+            .db()
+            .moderate(
+                &cedar.key,
+                Act::Remove {
+                    subject: maple.key.public().to_string(),
+                },
+            )
+            .unwrap();
+        cedar_node.refresh_membership();
+        bounded(peer.connection().closed()).await;
+        network.until_holds(maple, &[&removal]);
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while maple_node.together_allowed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(!maple_node.together_allowed());
+        assert_eq!(
+            app_answer(&source).await,
+            radio_link::wire::Answer::Refused {
+                reason: "not_together".into(),
+            }
+        );
+        assert_eq!(audit.runs.lock().unwrap().len(), 1);
+        founder_link.close().await;
+    });
+    drop((maple_node, cedar_node));
+}
+
+#[test]
+fn a_connected_removed_computer_keeps_the_refusals_record() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let founder_node = network.starts(founder, ONCE);
+    let maple_node = network.starts(maple, ONCE);
+    let cedar_link = network.dials(cedar);
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    network.waits(async {
+        let maple_peer = maple_node
+            .link()
+            .dial(founder.key.public(), &[])
+            .await
+            .unwrap();
+        let cedar_peer = cedar_link.dial(founder.key.public(), &[]).await.unwrap();
+        assert_eq!(cedar_peer.send_moderation(&removal).await, Ok(()));
+        bounded(maple_peer.connection().closed()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while maple.holds().as_slice() != std::slice::from_ref(&removal) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(maple.holds().as_slice(), std::slice::from_ref(&removal));
+        cedar_link.close().await;
+    });
+    assert_eq!(maple.holds(), [removal]);
+    assert!(maple.db().removed_here().unwrap());
+    drop((maple_node, founder_node));
+}
+
+#[test]
+fn a_removed_computer_with_no_open_connection_is_told_without_a_push_wait() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let hide = cedar.hides(1);
+    founder
+        .db()
+        .apply_moderation(&hide, &cedar.key.public())
+        .unwrap();
+    let newer = founder
+        .db()
+        .change_role(
+            &founder.key,
+            &cedar.key.public().to_string(),
+            Role::Admitter,
+            true,
+        )
+        .unwrap();
+    let founder_node = network.starts(founder, ONCE);
+    let maple_node = network.starts(maple, ONCE);
+    let audit = Arc::new(Recording::default());
+    let cedar_node = network.starts_with_handlers(cedar, ONCE, audit.clone());
+    network.until_holds(maple, &[&hide]);
+    network.waits(async {
+        bounded(async {
+            while maple.db().fleet().unwrap() != Some(newer.clone())
+                || maple_node.link().live_connections() != 0
+                || cedar_node.link().live_connections() != 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    });
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    let pending = cedar_node.push_moderation(vec![removal.clone()]).unwrap();
+    network.until_holds(maple, &[&hide, &removal]);
+    assert!(maple.db().removed_here().unwrap());
+    assert!(!cedar_node.link().connected_to(&maple.key.public()));
+    assert_eq!(cedar.holds(), [hide, removal]);
+    assert!(audit.runs.lock().unwrap().is_empty());
+    assert!(audit.scopes.lock().unwrap().is_empty());
+    assert!(
+        audit
+            .refusals
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|reason| reason == "not_member")
+    );
+    drop((pending, maple_node, cedar_node, founder_node));
+}
+
+#[test]
+fn an_off_removed_computer_is_told_on_its_next_catch_up() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    founder
+        .db()
+        .apply_moderation(&removal, &cedar.key.public())
+        .unwrap();
+    let audit = Arc::new(Recording::default());
+    let founder_node = network.starts_with_handlers(founder, ONCE, audit.clone());
+    let maple_node = network.starts(maple, Duration::from_millis(100));
+    network.until_holds(maple, &[&removal]);
+    assert!(maple.db().removed_here().unwrap());
+    assert!(maple_node.running());
+    drop(maple_node);
+    let maple_link = network.dials(maple);
+    network.waits(async {
+        let mut refused = 0;
+        for request in 0..3 {
+            let answer = if let Ok(peer) = maple_link.dial(founder.key.public(), &[]).await {
+                match request {
+                    0 => peer
+                        .ask_network_version(&network.network, 0)
+                        .await
+                        .map(|_| ()),
+                    1 => peer.moderation_after(0).await.map(|_| ()),
+                    _ => {
+                        let post = radio_link::wire::RoomPost {
+                            room: "garden".into(),
+                            id: "a".repeat(32),
+                            author_kind: "human".into(),
+                            author: "wren".into(),
+                            body: "hello".into(),
+                            sent: 1,
+                            at: 1,
+                        };
+                        peer.send_room_post(&post).await.map(|_| ())
+                    }
+                }
+            } else {
+                Err("the dial was refused")
+            };
+            assert!(answer.is_err(), "request {request} was answered");
+            refused += 1;
+        }
+        assert_eq!(refused, 3);
+        maple_link.close().await;
+    });
+    assert_eq!(founder.holds(), [removal]);
+    assert!(audit.runs.lock().unwrap().is_empty());
+    assert!(audit.scopes.lock().unwrap().is_empty());
+    assert_eq!(*audit.refusals.lock().unwrap(), ["not_member"]);
+    drop(founder_node);
+}
+
+#[test]
+fn a_told_computer_hears_it_was_named_a_moderator_by_push_and_catch_up() {
+    for catch_up in [false, true] {
+        let network = Moderated::new();
+        let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+        network.cedar_hears_of_maple();
+        let removal = cedar
+            .db()
+            .moderate(
+                &cedar.key,
+                Act::Remove {
+                    subject: maple.key.public().to_string(),
+                },
+            )
+            .unwrap();
+        founder
+            .db()
+            .apply_moderation(&removal, &cedar.key.public())
+            .unwrap();
+        let founder_node = network.starts(founder, ONCE);
+        let interval = if catch_up {
+            Duration::from_millis(100)
+        } else {
+            ONCE
+        };
+        let mut maple_node = Some(network.starts(maple, interval));
+        network.until_holds(maple, &[&removal]);
+        assert!(maple.db().removed_here().unwrap());
+        if catch_up {
+            drop(maple_node.take());
+        }
+        let named = founder
+            .db()
+            .change_role(
+                &founder.key,
+                &maple.key.public().to_string(),
+                Role::Moderator,
+                true,
+            )
+            .unwrap();
+        if catch_up {
+            maple_node = Some(network.starts(maple, Duration::from_millis(100)));
+        } else {
+            assert_eq!(
+                founder_node
+                    .push_network_record(named.clone())
+                    .unwrap()
+                    .wait(),
+                Ok(1)
+            );
+        }
+        let maple_node = maple_node.unwrap();
+        network.waits(async {
+            bounded(async {
+                while maple.db().fleet().unwrap() != Some(named.clone()) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            let peer = maple_node
+                .link()
+                .dial(founder.key.public(), &[])
+                .await
+                .unwrap();
+            let mut hello = common::hello();
+            hello.fleet = network.network.clone();
+            hello.name = "maple".into();
+            assert!(peer.hello(&hello).await.is_ok());
+        });
+        assert_eq!(maple.holds(), [removal]);
+        assert!(!maple.db().removed_here().unwrap());
+        drop((maple_node, founder_node));
+    }
+}
+
+#[test]
+fn a_members_bad_refusal_reasons_change_nothing() {
+    let network = Moderated::new();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let maple_node = network.starts(maple, ONCE);
+    let cedar_link = network.dials(cedar);
+    let unrelated = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: SecretKey::generate().public().to_string(),
+            },
+        )
+        .unwrap();
+    let untrusted = radio_link::moderation::sign(
+        radio_link::moderation::ModerationBody {
+            network: network.network.clone(),
+            signer: maple.key.public().to_string(),
+            nonce: "a".repeat(32),
+            act: Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        },
+        &maple.key,
+    );
+    network.waits(async {
+        for reason in [
+            b"not json".to_vec(),
+            serde_json::to_vec(&unrelated).unwrap(),
+            serde_json::to_vec(&untrusted).unwrap(),
+        ] {
+            let peer = cedar_link.dial(maple.key.public(), &[]).await.unwrap();
+            assert!(peer.moderation_after(0).await.unwrap().records.is_empty());
+            peer.connection()
+                .close(radio_link::link::REFUSED.into(), &reason);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(maple.holds().is_empty());
+            assert!(!maple.db().removed_here().unwrap());
+        }
+        cedar_link.close().await;
+    });
+    drop(maple_node);
+}
+
+#[test]
+fn other_refusals_and_a_removed_computers_join_carry_no_record() {
+    use radio_link::admit::{Gate, Standing};
+    use radio_link::endpoint::{Alpns, NET_ALPN, NET_JOIN_ALPN};
+    for case in 0..4 {
+        let network = Moderated::new();
+        let (founder, maple) = (&network.garden, &network.maple);
+        let key = if case == 2 {
+            SecretKey::generate()
+        } else {
+            maple.key.clone()
+        };
+        match case {
+            0 => {
+                founder.db().block("maple").unwrap();
+            }
+            1 => {
+                founder.db().remove(&founder.key, "maple", 10.0).unwrap();
+            }
+            3 => {
+                founder
+                    .db()
+                    .moderate(
+                        &founder.key,
+                        Act::Remove {
+                            subject: maple.key.public().to_string(),
+                        },
+                    )
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let founder_node = network.starts(founder, ONCE);
+        network.waits(async {
+            let book = common::Book::new();
+            book.set(founder.key.public(), Standing::Accepted);
+            let client = radio_link::endpoint::bind_network(
+                key,
+                network.relays(),
+                None,
+                Arc::new(Gate::new(book, Limits::default()).with_alpns(Alpns::NETWORK)),
+            )
+            .await
+            .unwrap();
+            bounded(client.online()).await;
+            let addr = iroh::EndpointAddr::from(founder.key.public())
+                .with_relay_url(network.relay.parse().unwrap());
+            let alpn = if case == 3 { NET_JOIN_ALPN } else { NET_ALPN };
+            let closed = match bounded(client.connect(addr, alpn)).await {
+                Ok(connection) => bounded(connection.closed()).await,
+                Err(iroh::endpoint::ConnectError::Connecting {
+                    source: iroh::endpoint::ConnectingError::ConnectionError { source, .. },
+                    ..
+                })
+                | Err(iroh::endpoint::ConnectError::Connection { source, .. }) => source,
+                Err(error) => panic!("unexpected refusal: {error:?}"),
+            };
+            if let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed {
+                assert_eq!(close.error_code, radio_link::link::REFUSED.into());
+                assert!(close.reason.is_empty());
+            } else {
+                let iroh::endpoint::ConnectionError::TransportError(close) = closed else {
+                    panic!("unexpected refusal: {closed:?}");
+                };
+                assert_eq!(
+                    close.code,
+                    iroh::endpoint::TransportErrorCode::APPLICATION_ERROR
+                );
+                assert!(close.reason.is_empty());
+            }
+            client.close().await;
+        });
+        drop(founder_node);
+    }
+}
 
 #[test]
 fn a_removal_from_another_member_closes_only_the_removed_members_connections() {
@@ -2937,5 +3381,46 @@ fn personal_links_reset_both_moderation_requests() {
         common::empty(&mut right_events).await;
         left.close().await;
         right.close().await;
+    });
+}
+
+#[test]
+fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let founder_link = network.dials(founder);
+    let maple_link = network.dials(maple);
+    let (sender, mut events) = tokio::sync::mpsc::channel(8);
+    network.waits(async {
+        founder_link.serve(sender);
+        let peer = maple_link.dial(founder.key.public(), &[]).await.unwrap();
+        assert!(peer.ask_network_version(&network.network, 0).await.is_ok());
+        let removal = cedar
+            .db()
+            .moderate(
+                &cedar.key,
+                Act::Remove {
+                    subject: maple.key.public().to_string(),
+                },
+            )
+            .unwrap();
+        founder
+            .db()
+            .apply_moderation(&removal, &cedar.key.public())
+            .unwrap();
+        assert!(peer.ask_network_version(&network.network, 0).await.is_err());
+        let closed = bounded(peer.connection().closed()).await;
+        let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed else {
+            panic!("{closed:?}");
+        };
+        assert_eq!(close.error_code, radio_link::link::REFUSED.into());
+        assert_eq!(
+            serde_json::from_slice::<ModerationRecord>(&close.reason).ok(),
+            Some(removal)
+        );
+        assert!(events.try_recv().is_err());
+        maple_link.close().await;
+        founder_link.close().await;
     });
 }

@@ -22,6 +22,82 @@ fn defaults_bound_connections_and_deadlines() {
 
 struct Book(Standing);
 
+#[tokio::test]
+async fn removal_during_handshake_closes_the_connection() {
+    #[derive(Default)]
+    struct Removing {
+        refused: Arc<std::sync::atomic::AtomicBool>,
+        gate: Mutex<Option<std::sync::Weak<Gate>>>,
+    }
+    impl Admission for Removing {
+        fn standing(&self, key: &EndpointId) -> Standing {
+            if self.refused.load(std::sync::atomic::Ordering::Acquire) {
+                return Standing::Refused;
+            }
+            let gate = self.gate.lock().unwrap().as_ref().unwrap().clone();
+            let refused = self.refused.clone();
+            let key = *key;
+            let (started, ready) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                refused.store(true, std::sync::atomic::Ordering::Release);
+                started.send(()).unwrap();
+                gate.upgrade().unwrap().close_key(&key);
+            });
+            ready.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            Standing::Accepted
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+    }
+    let admission = Arc::new(Removing::default());
+    let gate = Arc::new(Gate::new(admission.clone(), Limits::default()));
+    *admission.gate.lock().unwrap() = Some(Arc::downgrade(&gate));
+    let server = crate::endpoint::bind(
+        crate::SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        gate,
+    )
+    .await
+    .unwrap();
+    let client = crate::endpoint::bind(
+        crate::SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        Arc::new(Gate::new(
+            Arc::new(Book(Standing::Accepted)),
+            Limits::default(),
+        )),
+    )
+    .await
+    .unwrap();
+    let addr = EndpointAddr::from(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    let (incoming, outgoing) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            async { server.accept().await.unwrap().await },
+            client.connect(addr, ALPN)
+        )
+    })
+    .await
+    .unwrap();
+    let closed = match outgoing {
+        Ok(connection) => tokio::time::timeout(Duration::from_secs(1), connection.closed())
+            .await
+            .is_ok(),
+        Err(_) => true,
+    };
+    drop(incoming);
+    client.close().await;
+    server.close().await;
+    assert!(
+        closed,
+        "a removal during the handshake left the connection open"
+    );
+}
+
 #[test]
 fn gossip_handshakes_only_keep_audited_accepted_members() {
     let key = iroh::SecretKey::generate().public();
@@ -576,4 +652,129 @@ async fn network_gate_refuses_every_other_protocol() {
             BeforeConnectOutcome::Reject
         ));
     }
+}
+
+#[tokio::test]
+async fn a_notice_allows_only_the_member_dial_to_a_refused_key() {
+    struct Notice;
+    impl Admission for Notice {
+        fn standing(&self, _: &EndpointId) -> Standing {
+            Standing::Refused
+        }
+        fn refusal(&self, _: &EndpointId) -> Vec<u8> {
+            b"notice".to_vec()
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+    }
+    let remote = EndpointAddr::from(crate::SecretKey::generate().public());
+    for alpns in [
+        crate::endpoint::Alpns::PERSONAL,
+        crate::endpoint::Alpns::NETWORK,
+    ] {
+        let gate = Gate::new(Arc::new(Notice), Limits::default()).with_alpns(alpns);
+        assert!(matches!(
+            gate.before_connect(&remote, alpns.main).await,
+            BeforeConnectOutcome::Accept
+        ));
+        for alpn in [alpns.join, b"unknown"].into_iter().chain(alpns.gossip) {
+            assert!(matches!(
+                gate.before_connect(&remote, alpn).await,
+                BeforeConnectOutcome::Reject
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn notice_watchers_bound_reasons_and_do_not_hold_connections() {
+    #[derive(Default)]
+    struct Notices(Mutex<Vec<(EndpointId, Vec<u8>)>>);
+    impl Admission for Notices {
+        fn standing(&self, _: &EndpointId) -> Standing {
+            Standing::Accepted
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+        fn refused(&self, from: &EndpointId, reason: &[u8]) -> bool {
+            self.0.lock().unwrap().push((*from, reason.to_vec()));
+            false
+        }
+    }
+    let notices = Arc::new(Notices::default());
+    let client = crate::endpoint::bind(
+        crate::SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        Arc::new(Gate::new(notices.clone(), Limits::default())),
+    )
+    .await
+    .unwrap();
+    let server = crate::endpoint::bind(
+        crate::SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        Arc::new(Gate::new(
+            Arc::new(Book(Standing::Accepted)),
+            Limits::default(),
+        )),
+    )
+    .await
+    .unwrap();
+    let addr = EndpointAddr::from(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    for (code, size) in [
+        (REFUSED, 0),
+        (REFUSED, 1),
+        (REFUSED, REFUSAL_MAX),
+        (REFUSED, REFUSAL_MAX + 1),
+        (crate::link::IDLE, 1),
+    ] {
+        let (incoming, outgoing) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async { server.accept().await.unwrap().await.unwrap() },
+                client.connect(addr.clone(), ALPN)
+            )
+        })
+        .await
+        .unwrap();
+        let outgoing = outgoing.unwrap();
+        incoming.close(code.into(), &vec![b'x'; size]);
+        outgoing.closed().await;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while notices.0.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        *notices.0.lock().unwrap(),
+        vec![
+            (server.id(), vec![b'x'; 1]),
+            (server.id(), vec![b'x'; REFUSAL_MAX])
+        ]
+    );
+    let (incoming, outgoing) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            async { server.accept().await.unwrap().await.unwrap() },
+            client.connect(addr, ALPN)
+        )
+    })
+    .await
+    .unwrap();
+    let outgoing = outgoing.unwrap();
+    let closed = outgoing.weak_handle().closed();
+    drop(outgoing);
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .unwrap();
+    drop(incoming);
+    client.close().await;
+    server.close().await;
 }

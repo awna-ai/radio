@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 51;
+pub const PROTOCOL_MINOR: u32 = 52;
 
-/// The ops major 1, minor 51 serves, in this order.
+/// The ops major 1, minor 52 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -1151,7 +1151,7 @@ pub struct NetworkInfo {
     pub name: String,
     /// `personal`, `internal` or `external`.
     pub scope: String,
-    /// `member` or `left`; clients treat an unknown state as not a member.
+    /// `member`, `left` or `removed`; clients treat an unknown state as not a member.
     pub state: String,
     /// True only while this computer marks the network internal, it is a member, and every
     /// accepted member, this computer included, has its newest Work together record on over
@@ -1333,12 +1333,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1371,7 +1371,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1380,13 +1380,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1402,13 +1402,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1417,7 +1417,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(&OPS[72..], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..] {
             for act in [
@@ -1530,7 +1530,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1567,7 +1567,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1595,7 +1595,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 51);
+        assert_eq!(PROTOCOL_MINOR, 52);
         assert_eq!(
             &OPS[20..23],
             &[

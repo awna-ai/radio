@@ -921,7 +921,7 @@ fn a_removed_members_kept_room_stays_readable() {
 }
 
 #[test]
-fn a_removed_members_post_answers_the_same_without_its_key() {
+fn a_removed_members_post_is_refused_even_without_its_key() {
     let mut fixture = removed_member();
     let mut registration = serde_json::to_value(register(vec![helper()])).unwrap();
     registration["v"] = 1.into();
@@ -932,7 +932,10 @@ fn a_removed_members_post_answers_the_same_without_its_key() {
         .member
         .dispatch(request.clone())
         .map(|answer| answer.queued);
-    assert_eq!(before, Ok(Some(true)));
+    assert_eq!(
+        before,
+        Err("this computer was removed from that network".into())
+    );
     remove_network_key(&fixture.member, &fixture.network);
     assert_eq!(
         fixture.member.dispatch(request).map(|answer| answer.queued),
@@ -1762,4 +1765,393 @@ fn moderation_count_failure_does_not_hold_back_the_record() {
     );
     fixture.wait_for(|| !kept(&fixture.member, &network).is_empty());
     assert_eq!(kept(&fixture.member, &network).len(), 1);
+}
+
+#[test]
+fn a_removed_members_own_server_refuses_writes_and_still_reads_and_leaves() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let code = fixture
+        .founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap()
+        .code
+        .unwrap();
+    let open = fixture
+        .member
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_code_create","network":network
+        }))
+        .unwrap();
+    let code_id = open.code_id.unwrap();
+    for relay in radio_link::code::NetworkCode::parse(&code)
+        .unwrap()
+        .hints
+        .relays
+    {
+        fixture
+            .member
+            .fleet_db()
+            .unwrap()
+            .mark_relay(&relay, now().unwrap())
+            .unwrap();
+    }
+    fixture
+        .member
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"maple","app_version":"1.0",
+            "members":[{"kind":"helper","name":"wren","network":network}]
+        }))
+        .unwrap();
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let mut draft = held_write("post", "garden", &wren);
+    draft["drafted_from"] = "local".into();
+    let id = held_id(fixture.member.dispatch(draft).unwrap());
+    let held = held_list(&mut fixture.member);
+    let member = fixture.member_key.public().to_string();
+    assert_eq!(
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"remove","computer":member})
+        ),
+        Ok(1)
+    );
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    let listed = fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap()
+        .networks
+        .unwrap();
+    let row = listed.iter().find(|row| row.id == network).unwrap();
+    assert_eq!(row.state, "removed");
+    assert!(!row.work_together);
+    let before = fixture.member.store.outbox("garden").unwrap();
+    let human = serde_json::json!({"kind":"human","name":"wren"});
+    let requests = [
+        bound_write("post", "garden", &wren),
+        bound_write("post", "garden", &human),
+        bound_write("status_set", "garden", &wren),
+        room_network_open("create_room", "birch", &network),
+        serde_json::json!({"v":1,"op":"network_code_create","network":network}),
+        serde_json::json!({"v":1,"op":"network_moderate","network":network,"act":{"kind":"remove","computer":member}}),
+        serde_json::json!({"v":1,"op":"network_moderate_undo","network":network,"act":{"kind":"remove","computer":member}}),
+        serde_json::json!({"v":1,"op":"network_moderator_add","network":network,"computer":member}),
+        serde_json::json!({"v":1,"op":"network_join","code":code}),
+        serde_json::json!({"v":1,"op":"network_rate","network":network,"minute":4,"day":40}),
+        serde_json::json!({"v":1,"op":"network_relay_add","network":network,"url":"https://relay.example","token":format!("rt1.{}", "ab".repeat(32))}),
+        serde_json::json!({"v":1,"op":"network_work_together_set","network":network,"on":true}),
+        serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":"external"}),
+        serde_json::json!({"v":1,"op":"message","network":network,"computer":"garden","app":"maple","body":"hello"}),
+        approve_request(&id),
+    ];
+    for request in requests {
+        assert_eq!(
+            fixture.member.dispatch(request.clone()).unwrap_err(),
+            "this computer was removed from that network",
+            "{}",
+            request["op"]
+        );
+    }
+    assert_eq!(fixture.member.store.outbox("garden").unwrap(), before);
+    assert_eq!(held_list(&mut fixture.member), held);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+    fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":true}))
+        .unwrap();
+    assert_eq!(
+        fixture
+            .member
+            .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+            .unwrap_err(),
+        "leave the network first"
+    );
+    let revoked = fixture.member.dispatch(serde_json::json!({
+        "v":1,"op":"network_code_revoke","network":network,"id":code_id
+    }));
+    assert!(revoked.is_ok(), "{revoked:?}");
+    assert_eq!(revoked.unwrap().removed, Some(true));
+    let left = fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap()
+        .network
+        .unwrap();
+    assert_eq!(left.state, "removed");
+    assert_eq!(
+        fixture
+            .member
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .unwrap_err(),
+        "that network was left"
+    );
+    fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+        .unwrap();
+}
+
+#[test]
+fn a_removed_network_home_numbers_nothing_until_named_a_moderator() {
+    use radio_link::{
+        fleet_db::Role,
+        room::{Incoming, RoomHome},
+        wire::ROOM_STORE,
+    };
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let own = fixture.member_key.public().to_string();
+    fixture
+        .member
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    room_invite(
+        &mut fixture.member,
+        "birch",
+        &fixture.founder_key.public().to_string(),
+        true,
+    )
+    .unwrap();
+    let (wake, _) = std::sync::mpsc::sync_channel(1);
+    let home = room_home::NetworkHome::open(
+        room_home::LinkStore::new(&fixture._member_dir.db(), None),
+        fixture.member.host.clone(),
+        network.clone(),
+        own.clone(),
+        wake,
+        members(&fixture.member, &network),
+    );
+    let mut post = member_room_post();
+    post.room = "birch".into();
+    post.author_kind = "helper".into();
+    let send = |post: &radio_link::wire::RoomPost| {
+        home.post(&Incoming {
+            from: fixture.founder_key.public(),
+            from_name: "cedar",
+            network: &network,
+            post,
+        })
+    };
+    assert_eq!(send(&post), Ok(1));
+    let (mut founder, key) = fixture.founder.network_store_and_key(&network).unwrap();
+    let signer = radio_link::SecretKey::generate();
+    let record = radio_link::moderation::sign(
+        radio_link::moderation::ModerationBody {
+            network: network.clone(),
+            signer: signer.public().to_string(),
+            nonce: "ab".repeat(16),
+            act: Act::Remove {
+                subject: own.clone(),
+            },
+        },
+        &signer,
+    );
+    let (mut member, _) = fixture.member.network_store_and_key(&network).unwrap();
+    member.apply_moderation(&record, &key.public()).unwrap();
+    post.id = "cd".repeat(16);
+    assert_eq!(send(&post), Err(ROOM_STORE));
+    assert_eq!(fixture.member.store.last_number("birch"), Ok(1));
+    let record = founder
+        .change_role(&key, &own, Role::Moderator, true)
+        .unwrap();
+    member.store_record(&record).unwrap();
+    assert_eq!(send(&post), Ok(2));
+    assert_eq!(
+        fixture.member.require_network(&network).unwrap().state,
+        "member"
+    );
+}
+
+#[test]
+fn a_removal_after_the_ask_refuses_a_cached_approval_and_keeps_it_held() {
+    for approve in [false, true] {
+        let mut fixture = shared_room();
+        let network = fixture.network.clone();
+        fixture
+            .member
+            .dispatch(serde_json::json!({
+                "v":1,"op":"register","app":"maple","app_version":"1.0",
+                "members":[{"kind":"helper","name":"wren","network":network}]
+            }))
+            .unwrap();
+        let wren = serde_json::json!({"kind":"helper","name":"wren"});
+        let mut request = held_write("post", "garden", &wren);
+        request["drafted_from"] = serde_json::json!("local");
+        let id = held_id(fixture.member.dispatch(request).unwrap());
+        let held = held_list(&mut fixture.member);
+        let (shown_tx, shown) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        fixture.member.confirm = Some(Arc::new(move |_: &Ask| {
+            shown_tx.send(()).unwrap();
+            if released.lock().unwrap().recv().is_ok() {
+                Answer::Confirmed
+            } else {
+                Answer::Cancelled
+            }
+        }));
+        assert_eq!(
+            fixture
+                .member
+                .dispatch(if approve {
+                    approve_request(&id)
+                } else {
+                    bound_write(
+                        "post",
+                        "garden",
+                        &serde_json::json!({"kind":"human","name":"wren"}),
+                    )
+                })
+                .unwrap()
+                .confirming,
+            Some(true)
+        );
+        shown.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(fixture.member.store.outbox("garden").unwrap().is_empty());
+        let removal =
+            serde_json::json!({"kind":"remove","computer":fixture.member_key.public().to_string()});
+        assert_eq!(act(&mut fixture.founder, &network, removal), Ok(1));
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+        release.send(()).unwrap();
+        assert_eq!(
+            fixture.member.settle_confirmations(),
+            vec![Err(REMOVED_HERE.into())]
+        );
+        assert!(fixture.member.store.outbox("garden").unwrap().is_empty());
+        assert_eq!(held_list(&mut fixture.member), held);
+    }
+}
+
+#[test]
+fn network_write_checks_pass_on_store_errors_and_still_leave() {
+    for unreadable in [false, true] {
+        let (fixture, mut server, network) = scoped_leave_fixture();
+        let path = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network)
+            .unwrap();
+        if unreadable {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch("DROP TABLE moderation")
+                .unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        }
+        let before = room_contents(&server);
+        let requests = [
+            serde_json::json!({"v":1,"op":"network_rate","network":network,"minute":4,"day":40}),
+            room_network_open("create_room", "birch", &network),
+        ];
+        for request in requests {
+            let error = server.dispatch(request.clone()).unwrap_err();
+            assert!(
+                error == "fleet.db could not be opened" || error == "fleet.db could not be read",
+                "{request}: {error}"
+            );
+        }
+        let error = server.check_network_join(&network).unwrap_err();
+        assert!(
+            error == "fleet.db could not be opened" || error == "fleet.db could not be read",
+            "{error}"
+        );
+        assert_eq!(room_contents(&server), before);
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+                .unwrap()
+                .networks
+                .unwrap()[0]
+                .state,
+            "member"
+        );
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn moderation_removed_network_lists_codes_without_pruning() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
+        .unwrap();
+    act(
+        &mut fixture.founder,
+        &network,
+        serde_json::json!({"kind":"remove","computer":fixture.member_key.public().to_string()}),
+    )
+    .unwrap();
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    let path = radio_link::fleet_db::network_store_path(
+        fixture.member.fleet_db_path.as_ref().unwrap(),
+        &network,
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("UPDATE codes SET expires_at = 0")
+        .unwrap();
+    let before = network_tables(&path);
+    let answer = fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_code_list","network":network}))
+        .unwrap();
+    assert!(answer.codes.unwrap().is_empty());
+    assert_eq!(network_tables(&path), before);
+}
+
+#[test]
+fn deliberation_of_a_removed_network_reads_without_expiring_or_saving() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    fixture
+        .member
+        .dispatch(room_network_open("deliberation_convene", "panel", &network))
+        .unwrap();
+    fixture.member.dispatch(serde_json::json!({"v":1,"op":"deliberation_time_box","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"time_box":"15m"})).unwrap();
+    let mut record: serde_json::Value =
+        serde_json::from_str(&fixture.member.store.deliberation("panel").unwrap().unwrap())
+            .unwrap();
+    record["time_box"]["convened_at"] = serde_json::json!(0.0);
+    fixture
+        .member
+        .store
+        .replace_deliberation("panel", &record.to_string())
+        .unwrap();
+    act(
+        &mut fixture.founder,
+        &network,
+        serde_json::json!({"kind":"remove","computer":fixture.member_key.public().to_string()}),
+    )
+    .unwrap();
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    let before = room_contents(&fixture.member);
+    let answer = fixture.member.dispatch(
+        serde_json::json!({"v":1,"op":"deliberation_state","room":"panel","networks":true}),
+    );
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(
+        serde_json::to_value(answer.unwrap()).unwrap()["deliberation"]["outcome"],
+        "open"
+    );
+    assert_eq!(room_contents(&fixture.member), before);
+}
+
+#[test]
+fn network_write_checks_allow_a_missing_store() {
+    let (fixture, mut server, network) = scoped_leave_fixture();
+    let path =
+        radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), &network).unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(server.require_member_network(&network).is_ok());
+    assert!(server.require_room_network(&network).is_ok());
+    assert_eq!(
+        server.check_network_join(&network).unwrap_err(),
+        "already a member of that network"
+    );
 }

@@ -371,6 +371,22 @@ impl Node {
             .lock()
             .map_err(|_| "fleet.db could not be read")?
             .network_peers(&self.link.id())?;
+        let removed: Vec<EndpointId> = records
+            .iter()
+            .filter_map(|record| match &record.body.act {
+                crate::moderation::Act::Remove { subject } => subject.parse().ok(),
+                _ => None,
+            })
+            .collect();
+        let link = self.link.clone();
+        self.runtime.handle().spawn(async move {
+            let mut notices = JoinSet::new();
+            for key in removed {
+                let link = link.clone();
+                notices.spawn(async move { link.tell_removed(key).await });
+            }
+            while notices.join_next().await.is_some() {}
+        });
         Ok(PendingModeration {
             records: records.into(),
             runtime: self.runtime.handle().clone(),
@@ -1024,6 +1040,7 @@ async fn drive(
     let stopped = loop {
         tokio::select! {
             _ = &mut stop => break true,
+            _ = link.membership_changed() => link.refresh_membership(&db),
             event = events.recv() => match event {
                 Some(Event::Join { connection, .. }) => {
                     let (link, key, db) = (link.clone(), key.clone(), db.clone());

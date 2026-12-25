@@ -98,17 +98,35 @@ impl Server {
         let Some(network) = self.others_network(room)? else {
             return Ok(None);
         };
+        Ok(self
+            .moderation_members(&network)?
+            .map(|members| (network, members)))
+    }
+
+    fn moderation_members(&self, network: &str) -> Result<Option<FleetDb>, String> {
         let Some(index) = &self.fleet_db_path else {
             return Ok(None);
         };
-        let path = radio_link::fleet_db::network_store_path(index, &network)?;
+        let path = radio_link::fleet_db::network_store_path(index, network)?;
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("fleet.db could not be opened".into()),
             Ok(_) => {}
         }
         let members = FleetDb::open_reader(&path).or_else(|_| FleetDb::open_existing(&path))?;
-        Ok(Some((network, members)))
+        Ok(Some(members))
+    }
+
+    pub(super) fn removed_network(
+        &self,
+        row: &radio_link::fleet_db::Network,
+    ) -> Result<bool, String> {
+        if row.state != "member" || row.scope == radio_link::fleet_db::Scope::Personal {
+            return Ok(false);
+        }
+        self.moderation_members(&row.id)?
+            .map(|members| members.removed_here().map_err(String::from))
+            .unwrap_or(Ok(false))
     }
 
     /// Refuses this computer's own write into a room it is muted in.

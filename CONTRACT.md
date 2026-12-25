@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 51
+Protocol minor: 52
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -224,17 +224,18 @@ or drops it with `outbox_decline`.
   are `local`. Radio refuses to start when the id of the computer's own room is held by a room of
   another network. `create_room` and `deliberation_convene` default to `local`; any other value must
   name a network in this computer's index whose state is `member`. A malformed value answers
-  `not a network`, an unknown id `no such network`, and a left network `that network was left`.
+  `not a network`, an unknown id `no such network`, and a left network `that network was left` and one this
+  computer was removed from `this computer was removed from that network` (minor 52).
 - Every op taking an existing room, including `status`, and `list_rooms` takes optional `networks`
   (boolean, `false` by default). Without `networks: true`, a non-local room answers exactly as a
   missing room, at the same point in each op's checks; `list_rooms` leaves it out before paging.
   With it, these ops serve both local and network rooms. This opt-in does not require current
   network membership for reads. Writes (`post`, `status_set`, `status_clear`,
   `deliberation_turn`, `deliberation_time_box` and `deliberation_step`) require its index row
-  to exist in state `member`: a left row answers `that network was left`, and no row answers
-  `no such network`. Each op keeps its own order of checks: a hidden room still answers as a missing
+  to exist in state `member`: a left row answers `that network was left`, a network this computer was removed from
+  `this computer was removed from that network` (minor 52), and no row `no such network`. Each op keeps its own order of checks: a hidden room still answers as a missing
   one, and the left-network check is part of that op's room lookup. A refusal writes nothing.
-  Reads keep working and never save an expired time box in a room whose network is left or missing.
+  Reads keep working and never save an expired time box in a room whose network is left, missing or one this computer was removed from.
 - Only with `networks: true`, each `list_rooms` entry carries `network` and `scope`, and every
   existing-room op's successful answer carries top-level `room_network` and `room_scope`.
   The id is `local` for a local room; its scope is `local`, otherwise the index's `personal`,
@@ -379,8 +380,8 @@ and optional `rooms_full`, `true` while the network's rooms take all the space t
 include the record's `version` and `founder`. The two admitter ops include `version` and
 `admitters` (the list of computer keys), and the two moderator ops `version` and `moderators`; every other answer leaves both lists out. Its id is 64 lowercase hex characters. `scope` is
 `personal` for this computer's own network, which is fixed; `internal` is the default mark for any
-other network; `external` marks a network the person does not trust. `state` is `member` or `left`; a
-client treats an unknown state as not a member. `work_together` is true only while this computer
+other network; `external` marks a network the person does not trust. `state` is `member`, `left` or, from
+minor 52, `removed` (below); a client treats an unknown state as not a member. `work_together` is true only while this computer
 marks the network internal, it is a member, and every accepted member, this computer included,
 has its newest *Work together* record on over today's member list. A member admitted since
 then keeps it false until each member signs again with it on the list; a list that returns to one
@@ -415,13 +416,16 @@ except that leaving still succeeds when its store or key cannot be opened or its
 `network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
 `network_work_together_set`, `network_direct_set` and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
+A network this computer was removed from, by a moderator, the founder or an admitter, answers `state: "removed"` from minor 52, once its Radio has heard. A member that refuses its link tells it of a moderator's removal; a founder's or an admitter's own removal reaches it as a record. It has the same limits as a
+left row, except that `network_leave` and `network_code_revoke` still work on it, and they answer `this computer was removed from that network`, as `network_join` with a code of that network does. Its rooms stay readable. A write queued before stays queued for
+its day. If a moderator signed the removal and the founder then names this computer a moderator, the network is a `member` one again and what still waits is sent. To come back otherwise, the person leaves the network, forgets it and joins with a new code.
 `network_relay_known` lists or changes marks on this computer without network membership.
 `network_join` with a valid `rn1.` code first checks that it names relay hints; otherwise it answers
 `the join code has no address to dial`, without writing anything. It checks those hints against this
 computer's marks in the existing index before making a key or contacting a relay.
 Until the outside review passes, any unmarked relay answers `a relay this network uses is not marked as yours`, without writing any row to the index, network stores or rooms; opening an older index may still migrate it, as any first op does.
 A member row, the personal network's own id or a later personal membership's id answers `already a member of that network`; a left
-row answers `that network was left`. Eight non-personal rows answer
+row answers `that network was left`, and a removed one `this computer was removed from that network`. Eight non-personal rows answer
 `too many networks; at most 8 besides the personal one`. An unusable computer name answers
 `this computer's name breaks the computer-name rule; restart Radio with --name`.
 The daemon asks the inviter through only the code's gated relays, using a one-shot network link.
@@ -752,5 +756,6 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 49 adds `network_moderator_add` and `network_moderator_remove`, with which a network's founder names its moderators, and `network.moderators` in their answers. Nothing else reads the list yet: what a moderator signs is not built. The signed record has had the list since minor 15, so an older Radio from there on takes the new record. In `radio-client`, `Request::NetworkModeratorAdd` and `Request::NetworkModeratorRemove` are new and `NetworkInfo` gains `moderators`, so a Rust app that builds one by hand adds `None`.
 - Minor 50 adds `network_moderate` and `network_moderate_undo`, with which a network's founder and moderators sign what they do, and optional `moderation` in their answers. In `radio-client`, `Request::NetworkModerate` and `Request::NetworkModerateUndo` are new, `ModerationAct` and `Moderation` with them, and `Response` gains `moderation`, so a Rust app that builds one by hand adds `None`.
 - Minor 51 adds optional `hidden` and `note` to the messages of `read`, for a message a moderator hid (§ *Rooms*). An app that ignores both shows the text `A moderator hid this message.` by `Hidden`. New refusal: `this computer only has that message as hidden`. In `radio-client`, `Message` gains both, so a Rust app that builds one by hand adds `None` for each.
+- Minor 52 adds the network state `removed`: this computer was removed from that network and its Radio has heard. New refusal: `this computer was removed from that network`, for what a left network refuses, `network_leave` and `network_code_revoke` aside, and for `network_join` with a code of that network. No link minor changes: the refused link's close carries the signed removal as its reason, which an older Radio ignores, so it goes on answering `member`. In `radio-client` nothing changes shape.
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
 - Link minor 16 needs no new socket minor: the computers of a network pass on the signed records of its moderators, and one that was off reads the ones it lacks from the founder, or from a moderator or an admitter when the founder can't be asked. Minor 50's ops sign them. All three have their effects (`network_moderate`). It also sends a room's participants the room's secret, from its home, which the records' hashes include. An older computer resets all three requests, so it holds no record and no secret until it upgrades; its rooms go on arriving, a muted participant's messages among them, and a message hidden before it was sent arrives as the text `A moderator hid this message.`

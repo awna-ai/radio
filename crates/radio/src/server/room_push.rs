@@ -52,6 +52,24 @@ pub(super) enum Audience {
     },
 }
 
+impl Audience {
+    fn may_send(&self, own: &EndpointId, key: &EndpointId) -> bool {
+        match self {
+            Audience::Personal(_) => true,
+            Audience::Participants { members, .. } => members
+                .lock()
+                .ok()
+                .and_then(|members| {
+                    if members.standing(own).ok()? == Standing::Refused {
+                        return None;
+                    }
+                    members.standing(key).ok()
+                })
+                .is_some_and(|standing| standing != Standing::Refused),
+        }
+    }
+}
+
 /// What a worker asks of its link.
 trait Line: Send {
     fn running(&self) -> bool;
@@ -222,17 +240,6 @@ impl Pusher {
         !self.stop.load(Ordering::Acquire) && self.link.running()
     }
 
-    fn may_send(&self, key: &EndpointId) -> bool {
-        match &self.audience {
-            Audience::Personal(_) => true,
-            Audience::Participants { members, .. } => members
-                .lock()
-                .ok()
-                .and_then(|members| members.standing(key).ok())
-                .is_some_and(|standing| standing != Standing::Refused),
-        }
-    }
-
     fn run(mut self) {
         while self.running() {
             let more = self.cycle();
@@ -247,6 +254,12 @@ impl Pusher {
 
     /// Sends what is owed, answering whether another cycle must follow at once.
     fn cycle(&mut self) -> bool {
+        if !self.audience.may_send(&self.own, &self.own) {
+            if let Ok(now) = super::now() {
+                let _ = self.store.expire_outbox(now);
+            }
+            return false;
+        }
         let fleet = match &self.audience {
             Audience::Participants { network, .. } => {
                 let network = network.clone();
@@ -363,7 +376,7 @@ impl Pusher {
                 continue;
             }
             if !self.running()
-                || !self.may_send(&key)
+                || !self.audience.may_send(&self.own, &key)
                 || !self.link.connected(&key)
                 || self.turn.is_some_and(|turn| started.elapsed() >= turn)
             {
@@ -411,6 +424,8 @@ impl Pusher {
     fn outbox_step(&mut self, network: &str) -> bool {
         let Ok(now) = super::now() else { return false };
         let link = &self.link;
+        let audience = &self.audience;
+        let own = &self.own;
         let step = self.outbox.step(
             &mut self.store,
             &super::room_outbox::Homes {
@@ -419,9 +434,14 @@ impl Pusher {
             },
             now,
             Instant::now,
-            |key, outgoing| match outgoing {
-                super::room_outbox::Outgoing::Post(post) => link.post(key, post).map(Some),
-                super::room_outbox::Outgoing::Status(edit) => link.status(key, edit),
+            |key, outgoing| {
+                if !audience.may_send(own, &key) {
+                    return Err(ROOM_STORE);
+                }
+                match outgoing {
+                    super::room_outbox::Outgoing::Post(post) => link.post(key, post).map(Some),
+                    super::room_outbox::Outgoing::Status(edit) => link.status(key, edit),
+                }
             },
             |key| link.connected(key),
         );
@@ -484,7 +504,7 @@ impl Pusher {
         let started = Instant::now();
         while sent < BATCHES
             && self.running()
-            && self.may_send(&key)
+            && self.audience.may_send(&self.own, &key)
             && ((sent == 0 && !told) || self.turn.is_none_or(|turn| started.elapsed() < turn))
         {
             let Some(push) = self.next_push(&member, network, &after_room)? else {
@@ -952,6 +972,99 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_home_sends_nothing_until_named_a_moderator() {
+        use radio_link::{
+            fleet_db::Role,
+            moderation::{self, Act, ModerationBody},
+        };
+        let (folder, mut worker, line, both) =
+            network_worker("own-removed", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        let now = super::super::now().unwrap();
+        let push = radio_rooms::ParticipantPush {
+            batch: Batch {
+                room: "meadow".into(),
+                title: "Meadow".into(),
+                created: now,
+                after: 0,
+                from_start: true,
+                messages: Vec::new(),
+                status: Vec::new(),
+            },
+            after: 0,
+            keys: vec![both[0].to_string(), worker.own.to_string()],
+        };
+        worker
+            .store
+            .cache_participant_push(
+                &"ab".repeat(32),
+                &worker.own.to_string(),
+                "birch",
+                &both[0].to_string(),
+                &push,
+                |_| None,
+                RATE,
+                now,
+            )
+            .unwrap();
+        worker
+            .store
+            .queue_post(
+                "meadow",
+                "maple",
+                &Author::human("wren"),
+                "waiting",
+                &"cd".repeat(16),
+                now,
+            )
+            .unwrap();
+
+        let signer = radio_link::SecretKey::generate();
+        let record = moderation::sign(
+            ModerationBody {
+                network: "ab".repeat(32),
+                signer: signer.public().to_string(),
+                nonce: "ab".repeat(16),
+                act: Act::Remove {
+                    subject: worker.own.to_string(),
+                },
+            },
+            &signer,
+        );
+        members_of(&worker)
+            .apply_moderation(&record, &founder.public())
+            .unwrap();
+        line.connected.lock().unwrap().extend(both);
+        worker.cycle();
+        assert!(line.sent.lock().unwrap().is_empty());
+        assert!(line.secrets.lock().unwrap().is_empty());
+        assert!(line.told.lock().unwrap().is_empty());
+        assert!(line.written.lock().unwrap().is_empty());
+        let queued = worker.store.outbox("meadow").unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].delivered_at.is_none());
+        assert!(queued[0].failed_at.is_none());
+
+        members_of(&worker)
+            .change_role(&founder, &worker.own.to_string(), Role::Moderator, true)
+            .unwrap();
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), both);
+        assert_eq!(line.secrets.lock().unwrap().len(), 2);
+        assert_eq!(
+            *line.written.lock().unwrap(),
+            [(both[0], "waiting".to_owned())]
+        );
+        assert!(
+            worker.store.outbox("meadow").unwrap()[0]
+                .delivered_at
+                .is_some()
+        );
+
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_removed_participant_gets_nothing_until_named_a_moderator() {
         use radio_link::{
             fleet_db::Role,
@@ -1074,6 +1187,42 @@ mod tests {
                 .iter()
                 .all(|(key, ..)| *key != removed)
         );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn an_own_removal_during_a_turn_stops_its_next_batch() {
+        use radio_link::moderation::Act;
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("own-removed-during-turn", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        for _ in 0..70 {
+            say_more(&mut worker);
+        }
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        let members = members.clone();
+        let own = worker.own;
+        *line.answers.lock().unwrap() = Box::new(move |key, push| {
+            if key == removed {
+                members
+                    .try_lock()
+                    .unwrap()
+                    .moderate(
+                        &founder,
+                        Act::Remove {
+                            subject: own.to_string(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(all(push))
+        });
+        line.connected.lock().unwrap().extend([removed, other]);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), [removed]);
+        assert!(line.secrets.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(folder);
     }
 

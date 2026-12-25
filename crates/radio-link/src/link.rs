@@ -178,6 +178,7 @@ pub struct Link {
     messages: Arc<Messages>,
     peers: Arc<Peers<LinkConnector>>,
     catch_up: Arc<CatchUpWindow>,
+    notices: Arc<Semaphore>,
 }
 
 impl Link {
@@ -301,6 +302,7 @@ impl Link {
             local,
             messages,
             catch_up: Arc::default(),
+            notices: Arc::new(Semaphore::new(8)),
         })
     }
 
@@ -365,6 +367,10 @@ impl Link {
                 }
             }
         }
+    }
+
+    pub(crate) async fn membership_changed(&self) {
+        self.gate.membership_changed.notified().await;
     }
 
     /// Never call this with the store locked.
@@ -526,6 +532,36 @@ impl Link {
             gate: self.gate.clone(),
             _use: None,
         })
+    }
+
+    /// Asks for a heartbeat first so the other side finishes its handshake before the refusal.
+    pub(crate) async fn tell_removed(&self, key: EndpointId) {
+        let reason = self.gate.admission.refusal(&key);
+        if reason.is_empty() {
+            return;
+        }
+        let Ok(_permit) = self.notices.acquire().await else {
+            return;
+        };
+        let addrs = self.gate.admission.addrs(&key);
+        let Ok(addr) = self.reach.peer_addr(key, &addrs) else {
+            return;
+        };
+        let Ok(Ok(connection)) = timeout(
+            self.gate.limits.dial,
+            self.endpoint.connect(addr, self.gate.alpns.main),
+        )
+        .await
+        else {
+            return;
+        };
+        let peer = Peer {
+            connection,
+            gate: self.gate.clone(),
+            _use: None,
+        };
+        let _ = peer.request(&Request::Heartbeat {}).await;
+        peer.connection.close(REFUSED.into(), &reason);
     }
 
     pub async fn peer(&self, id: EndpointId, addrs: &[SocketAddr]) -> Result<Peer, &'static str> {
@@ -691,10 +727,15 @@ async fn dial(
         return Err("the computer is not let in");
     }
     let addr = reach.peer_addr(peer, addrs)?;
-    timeout(gate.limits.dial, endpoint.connect(addr, gate.alpns.main))
+    let connection = timeout(gate.limits.dial, endpoint.connect(addr, gate.alpns.main))
         .await
         .map_err(|_| "the computer could not be reached")?
-        .map_err(|_| "the computer could not be reached")
+        .map_err(|_| "the computer could not be reached")?;
+    if gate.admission.standing(&peer) != Standing::Accepted {
+        connection.close(REFUSED.into(), &gate.admission.refusal(&peer));
+        return Err("the computer is not let in");
+    }
+    Ok(connection)
 }
 
 pub(crate) struct LinkConnector {
@@ -2201,6 +2242,218 @@ fn room_refusal<T>(answer: Answer) -> Result<T, &'static str> {
             _ => wire::BAD_REPLY,
         }),
         _ => Err(wire::BAD_REPLY),
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn dial_refuses_a_computer_removed_during_handshake() {
+        removed_during_handshake(false).await;
+    }
+
+    #[tokio::test]
+    async fn peer_refuses_a_computer_removed_during_handshake() {
+        removed_during_handshake(true).await;
+    }
+
+    async fn removed_during_handshake(kept: bool) {
+        struct Removing(std::sync::atomic::AtomicUsize);
+        impl Admission for Removing {
+            fn standing(&self, _: &EndpointId) -> Standing {
+                if self
+                    .0
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
+                    Standing::Accepted
+                } else {
+                    Standing::Refused
+                }
+            }
+            fn refusal(&self, _: &EndpointId) -> Vec<u8> {
+                b"notice".to_vec()
+            }
+            fn join_open(&self) -> bool {
+                false
+            }
+            fn fleet(&self) -> Option<String> {
+                None
+            }
+        }
+        let server = endpoint::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Gate::new(
+                Arc::new(Book(Standing::Accepted, vec![])),
+                Limits::default(),
+            )),
+        )
+        .await
+        .unwrap();
+        // The peer path checks twice more before dialing. Refuse from the handshake on.
+        let admission = Arc::new(Removing(std::sync::atomic::AtomicUsize::new(if kept {
+            4
+        } else {
+            2
+        })));
+        let link = Link::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            admission,
+            Limits::default(),
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: "maple".into(),
+                sha: "a".repeat(64),
+                clients: None,
+            },
+            Arc::new(crate::handler::NoHandlers),
+        )
+        .await
+        .unwrap();
+        let (incoming, result) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async { server.accept().await.unwrap().await.unwrap() },
+                async {
+                    if kept {
+                        link.peer(server.id(), &server.bound_sockets()).await
+                    } else {
+                        link.dial(server.id(), &server.bound_sockets()).await
+                    }
+                }
+            )
+        })
+        .await
+        .unwrap();
+        let no_stream = matches!(
+            timeout(Duration::from_secs(1), incoming.accept_bi()).await,
+            Ok(Err(_))
+        );
+        let refused = match incoming.close_reason() {
+            Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) => {
+                close.error_code == REFUSED.into() && close.reason.as_ref() == b"notice"
+            }
+            _ => false,
+        };
+        let error = result.err();
+        link.close().await;
+        server.close().await;
+        assert_eq!(error, Some("the computer is not let in"));
+        assert!(
+            no_stream,
+            "the removed computer received a stream or stayed open"
+        );
+        assert!(refused, "the close did not carry the removal");
+    }
+
+    struct Book(Standing, Vec<SocketAddr>);
+
+    impl Admission for Book {
+        fn standing(&self, _: &EndpointId) -> Standing {
+            self.0
+        }
+        fn refusal(&self, _: &EndpointId) -> Vec<u8> {
+            if self.0 == Standing::Refused {
+                b"notice".to_vec()
+            } else {
+                Vec::new()
+            }
+        }
+        fn addrs(&self, _: &EndpointId) -> Vec<SocketAddr> {
+            self.1.clone()
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn cloned_links_tell_at_most_eight_removed_computers_at_once() {
+        let limits = Limits {
+            per_key: 16,
+            frame: Duration::from_secs(30),
+            ..Limits::default()
+        };
+        let server = endpoint::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Gate::new(
+                Arc::new(Book(Standing::Accepted, vec![])),
+                limits.clone(),
+            )),
+        )
+        .await
+        .unwrap();
+        let key = server.id();
+        let link = Link::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Book(Standing::Refused, server.bound_sockets())),
+            limits,
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: "maple".into(),
+                sha: "a".repeat(64),
+                clients: None,
+            },
+            Arc::new(crate::handler::NoHandlers),
+        )
+        .await
+        .unwrap();
+        let (sender, mut held) = mpsc::channel(16);
+        let accepting = server.clone();
+        let accept = tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                let connection = incoming.await.unwrap();
+                let (send, mut recv) = connection.accept_bi().await.unwrap();
+                let request: Request = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
+                assert!(matches!(request, Request::Heartbeat {}));
+                if sender.send((connection, send, recv)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut notices = JoinSet::new();
+        for _ in 0..9 {
+            let link = link.clone();
+            notices.spawn(async move { link.tell_removed(key).await });
+        }
+        let mut waiting = Vec::new();
+        for _ in 0..8 {
+            waiting.push(
+                timeout(Duration::from_secs(5), held.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(
+            timeout(Duration::from_millis(500), held.recv())
+                .await
+                .is_err()
+        );
+        notices.abort_all();
+        accept.abort();
+        drop(waiting);
+        link.close().await;
+        server.close().await;
     }
 }
 

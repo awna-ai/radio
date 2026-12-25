@@ -54,6 +54,7 @@ const NOT_REQUEST: &str = "not a request";
 const TOO_LONG: &str = "the request is too long";
 const TOOK_TOO_LONG: &str = "the request took too long";
 const REFUSED: &str = "refused: another user";
+const REMOVED_HERE: &str = "this computer was removed from that network";
 const UNBOUND: &str = "radio.sock could not be set up";
 pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
 pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
@@ -1801,6 +1802,7 @@ impl Server {
                     leak_check_word(word)?;
                 }
                 let held = self.store.held(&id)?.ok_or(radio_rooms::NO_SUCH_HELD)?;
+                self.require_room_network(&held.network)?;
                 if body.is_some() && leak_check.is_none() {
                     return Err(EDIT_NEEDS_CHECK.into());
                 }
@@ -2029,7 +2031,9 @@ impl Server {
     }
 
     fn network_info(&self, row: radio_link::fleet_db::Network) -> radio_client::NetworkInfo {
-        let work_together = row.scope == radio_link::fleet_db::Scope::Internal
+        let removed = self.removed_network(&row).unwrap_or(false);
+        let work_together = !removed
+            && row.scope == radio_link::fleet_db::Scope::Internal
             && row.state == "member"
             && self
                 .network_store_reader(&row.id)
@@ -2041,7 +2045,7 @@ impl Server {
             id: row.id,
             name: row.name,
             scope: row.scope.as_str().into(),
-            state: row.state.into(),
+            state: if removed { "removed" } else { row.state }.into(),
             work_together,
             direct_port: row.direct_port,
             version: None,
@@ -2061,8 +2065,16 @@ impl Server {
     }
 
     fn require_member_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
+        let row = self.fleet_db()?.network(id)?;
+        if self.removed_network(&row)? {
+            return Err(REMOVED_HERE.into());
+        }
+        self.require_unleft_network(id)
+    }
+
+    fn require_unleft_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
         let network = self.require_network(id)?;
-        if network.scope != "personal" && network.state != "member" {
+        if network.state == "left" {
             return Err("that network was left".into());
         }
         Ok(network)
@@ -2224,7 +2236,7 @@ impl Server {
                 let info = self.require_network(&network)?;
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
-                    let rows = if info.state == "left" {
+                    let rows = if matches!(info.state.as_str(), "left" | "removed") {
                         db.codes_read_only(now)?
                     } else {
                         db.codes(now)?
@@ -2248,7 +2260,7 @@ impl Server {
                 (Some(network), Request::CodeList {})
             }
             Request::NetworkCodeRevoke { network, id } => {
-                let info = self.require_member_network(&network)?;
+                let info = self.require_unleft_network(&network)?;
                 if info.scope != "personal" {
                     let (mut db, _) = self.network_store_and_key(&network)?;
                     return Ok(Response {
@@ -2319,7 +2331,7 @@ impl Server {
                 {
                     return self.leave_later_personal(&network, now);
                 }
-                let info = self.require_member_network(&network)?;
+                let info = self.require_unleft_network(&network)?;
                 if info.scope != "personal" {
                     let _guard = self.relay_guard(&network, false)?;
                     // Signing is best effort; the retained store and key are not
@@ -2566,7 +2578,10 @@ impl Server {
         let db = self.fleet_db()?;
         let rows = db.networks()?;
         if let Some(row) = rows.iter().find(|row| row.id == id) {
-            return Err(if row.state == "left" {
+            drop(db);
+            return Err(if self.removed_network(row)? {
+                REMOVED_HERE
+            } else if row.state == "left" {
                 "that network was left"
             } else {
                 "already a member of that network"
@@ -3091,6 +3106,9 @@ impl Server {
             .map_err(|error| network_phrase(&error).to_owned())?;
         if row.state != "member" {
             return Err("that network was left".into());
+        }
+        if self.removed_network(&row)? {
+            return Err(REMOVED_HERE.into());
         }
         Ok(())
     }
@@ -3836,7 +3854,13 @@ impl Server {
             Record::from_json(&self.store.deliberation(room)?.ok_or(NOT_DELIBERATION)?)?;
         let writable = match self.require_writable_room(room, networks) {
             Ok(()) => true,
-            Err(error) if error == "that network was left" || error == "no such network" => false,
+            Err(error)
+                if error == "that network was left"
+                    || error == "no such network"
+                    || error == REMOVED_HERE =>
+            {
+                false
+            }
             Err(error) => return Err(error),
         };
         if writable && record.expire(now) {

@@ -2066,6 +2066,9 @@ impl FleetDb {
 
     pub fn works_together(&self) -> Result<bool, &'static str> {
         let members = self.network_members()?;
+        if self.removed_here()? {
+            return Ok(false);
+        }
         let hash = work_together::members_hash(&members);
         for key in members {
             if !load_work_together(&self.conn, &key)?
@@ -2444,7 +2447,7 @@ impl FleetDb {
         let record = load_fleet(&tx)?.ok_or("not in a fleet")?;
         let own = node.public().to_string();
         let key = newcomer.to_string();
-        if code.inviter != node.public() || code.network != record.body.id {
+        if gone(&tx, &own)? || code.inviter != node.public() || code.network != record.body.id {
             return Err(NOT_LIVE);
         }
         if !addrs.is_empty() {

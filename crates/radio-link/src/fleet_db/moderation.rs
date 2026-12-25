@@ -43,6 +43,52 @@ const MUTE_SUBJECT: &str = "SELECT 1 FROM moderation AS acts
     WHERE kind = 'mute' AND room = ?1 AND target = ?2";
 
 impl FleetDb {
+    /// One removal that counts here, the current founder's first, then the oldest kept.
+    pub fn removal_notice(&self, key: &str) -> Result<Option<ModerationRecord>, &'static str> {
+        if !network_store(&self.conn)? {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT record FROM moderation AS acts
+            WHERE kind = 'remove' AND room = '' AND target = ?1 AND {EFFECTIVE_ACT}
+            ORDER BY signer = (SELECT json_extract(record, '$.body.founder') FROM fleet) DESC, seq
+            LIMIT 1"
+        );
+        Ok(records(&self.conn, &sql, [key])?.into_iter().next())
+    }
+
+    /// Takes a refusal's record only when it removes this computer's stored key.
+    pub fn take_notice(
+        &mut self,
+        record: &ModerationRecord,
+        from: &iroh::EndpointId,
+    ) -> Result<bool, &'static str> {
+        let own = stored_own_key(&self.conn)?;
+        if !matches!(&record.body.act, Act::Remove { subject } if Some(subject) == own.as_ref()) {
+            return Err("not a removal of this computer");
+        }
+        self.apply_moderation(record, from)
+    }
+
+    /// For a network's own store: whether this computer is out, even after its membership was cleared.
+    pub fn removed_here(&self) -> Result<bool, &'static str> {
+        let index: bool = self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM networks)", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| READ)?;
+        if index {
+            return Ok(false);
+        }
+        if load_fleet(&self.conn)?.is_none() {
+            return Ok(true);
+        }
+        stored_own_key(&self.conn)?
+            .map(|own| gone(&self.conn, &own))
+            .unwrap_or(Ok(false))
+    }
+
     /// Signs an act with this computer's own network key and keeps it, or answers its own record of
     /// the same act that stands. Another signer's is no answer: a computer where that signer is past
     /// their cap holds none, and a moderator could use that to keep the others from acting.

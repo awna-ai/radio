@@ -21,6 +21,9 @@ use tokio::time::Instant;
 
 use crate::{endpoint::Alpns, fleet_db::FleetDb, link::REFUSED};
 
+/// The most bytes read from a refusal's close reason.
+pub const REFUSAL_MAX: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
     Accepted,
@@ -28,9 +31,18 @@ pub enum Standing {
     Unknown,
 }
 
-/// Never call `close_key` while holding a lock used by `standing` or `join_open`; apply the change, release the lock, then close the key.
+/// Never call `close_key` while holding a lock used by `standing`, `refusal` or `join_open`; apply the change, release the lock, then close the key.
 pub trait Admission: Send + Sync + 'static {
     fn standing(&self, key: &EndpointId) -> Standing;
+    /// What a refused computer is told in the close reason: the one signed record about it,
+    /// or nothing.
+    fn refusal(&self, _key: &EndpointId) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Whether the refusal newly kept a record.
+    fn refused(&self, _from: &EndpointId, _reason: &[u8]) -> bool {
+        false
+    }
     /// An outbound join permission grants no inbound or member access.
     fn join_dial_allowed(&self, key: &EndpointId) -> bool {
         self.standing(key) != Standing::Refused
@@ -88,6 +100,26 @@ pub trait Admission: Send + Sync + 'static {
 }
 
 impl Admission for Mutex<FleetDb> {
+    fn refusal(&self, key: &EndpointId) -> Vec<u8> {
+        self.lock()
+            .ok()
+            .and_then(|db| db.removal_notice(&key.to_string()).ok().flatten())
+            .and_then(|record| serde_json::to_vec(&record).ok())
+            .unwrap_or_default()
+    }
+
+    fn refused(&self, from: &EndpointId, reason: &[u8]) -> bool {
+        if reason.len() > REFUSAL_MAX {
+            return false;
+        }
+        if let Ok(record) = serde_json::from_slice(reason)
+            && let Ok(mut db) = self.lock()
+        {
+            return db.take_notice(&record, from).unwrap_or(false);
+        }
+        false
+    }
+
     fn waiting(&self, key: &EndpointId) -> bool {
         self.lock()
             .ok()
@@ -286,6 +318,7 @@ pub struct Gate {
     pub(crate) admission: Arc<dyn Admission>,
     pub(crate) limits: Limits,
     pub(crate) messages: Arc<crate::handler::Messages>,
+    pub(crate) membership_changed: Arc<tokio::sync::Notify>,
     live: Mutex<Vec<Live>>,
     files: Arc<Mutex<Files>>,
     pub(crate) deliveries: Arc<tokio::sync::Semaphore>,
@@ -364,7 +397,10 @@ impl Gate {
             return Err(crate::link::UNANSWERED);
         }
         if connection.close_reason().is_none() {
-            connection.close(REFUSED.into(), &[]);
+            connection.close(
+                REFUSED.into(),
+                &self.admission.refusal(&connection.remote_id()),
+            );
         }
         Ok(())
     }
@@ -452,6 +488,7 @@ impl Gate {
             messages: Arc::new(crate::handler::Messages::new(handlers)),
             deliveries: Arc::new(tokio::sync::Semaphore::new(limits.deliveries)),
             limits,
+            membership_changed: Arc::default(),
             live: Mutex::new(Vec::new()),
             files: Arc::new(Mutex::new(Files::default())),
             topic_dials: AtomicU64::new(0),
@@ -563,11 +600,12 @@ impl Gate {
 
     /// Never call while holding a lock used by your `standing` or `join_open`; apply the change, release the lock, then close the key.
     pub fn close_key(&self, key: &EndpointId) {
+        let reason = self.admission.refusal(key);
         let mut live = self.live.lock().unwrap();
         live.retain(|entry| {
             if entry.key == *key {
                 if let Some(connection) = entry.connection.upgrade() {
-                    connection.close(REFUSED.into(), &[]);
+                    connection.close(REFUSED.into(), if entry.join { &[] } else { &reason });
                 }
                 false
             } else {
@@ -601,6 +639,9 @@ impl EndpointHooks for Gate {
         let standing = self.admission.standing(&remote.id);
         if ((alpn == self.alpns.main || Some(alpn) == self.alpns.gossip)
             && standing == Standing::Accepted)
+            || (alpn == self.alpns.main
+                && standing == Standing::Refused
+                && !self.admission.refusal(&remote.id).is_empty())
             || (alpn == self.alpns.join && self.admission.join_dial_allowed(&remote.id))
         {
             BeforeConnectOutcome::Accept
@@ -610,17 +651,27 @@ impl EndpointHooks for Gate {
     }
 
     async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+        let mut live = self.live.lock().unwrap();
+        let key = conn.remote_id();
+        let standing = self.admission.standing(&key);
+        let reason = if conn.alpn() == self.alpns.main && standing == Standing::Refused {
+            self.admission.refusal(&key)
+        } else {
+            Vec::new()
+        };
+        let closing = conn.side() == Side::Client && !reason.is_empty();
         let refuse = || AfterHandshakeOutcome::Reject {
             error_code: REFUSED.into(),
-            reason: vec![],
+            reason: reason.clone(),
         };
-        let key = conn.remote_id();
-        let mut live = self.live.lock().unwrap();
-        let standing = self.admission.standing(&key);
-        let join = match conn.alpn() {
-            alpn if self.member_protocol(alpn, &key, standing) => false,
-            alpn if alpn == self.alpns.join && self.join_allowed(&key, conn.side()) => true,
-            _ => return refuse(),
+        let join = if closing {
+            false
+        } else {
+            match conn.alpn() {
+                alpn if self.member_protocol(alpn, &key, standing) => false,
+                alpn if alpn == self.alpns.join && self.join_allowed(&key, conn.side()) => true,
+                _ => return refuse(),
+            }
         };
         live.retain(|entry| {
             entry
@@ -652,12 +703,28 @@ impl EndpointHooks for Gate {
             key,
             join,
             dialed,
-            closing: false,
+            closing,
             connection: conn.weak_handle(),
             admitted_at: Instant::now(),
         });
-        if !join && let Some(status) = &self.status {
-            status.track(key, conn);
+        if !join && !closing {
+            if let Some(status) = &self.status {
+                status.track(key, conn);
+            }
+            let closed = conn.weak_handle().closed();
+            let admission = self.admission.clone();
+            let changed = self.membership_changed.clone();
+            tokio::spawn(async move {
+                if let Some(closed) = closed.await
+                    && let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed.reason
+                    && close.error_code == REFUSED.into()
+                    && !close.reason.is_empty()
+                    && close.reason.len() <= REFUSAL_MAX
+                    && admission.refused(&key, &close.reason)
+                {
+                    changed.notify_one();
+                }
+            });
         }
         AfterHandshakeOutcome::Accept
     }

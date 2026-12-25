@@ -20,6 +20,21 @@ struct Garden {
 }
 
 impl Garden {
+    fn member_store(&self) -> (Temp, FleetDb) {
+        let (temp, db) = self.second();
+        db.conn
+            .execute("UPDATE local SET own_key = ?1", [public(&self.maple)])
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
+                VALUES (?1, 'birch', 'accepted', NULL, 0, '[]', 0)",
+                [public(&self.founder)],
+            )
+            .unwrap();
+        (temp, db)
+    }
+
     fn new() -> Self {
         let temp = Temp::new();
         let (mut db, founder) = network_store(&temp);
@@ -204,6 +219,160 @@ impl Garden {
             )
             .unwrap();
     }
+}
+
+#[test]
+fn removal_notice_prefers_the_founder_then_the_oldest_effective_removal() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    assert_eq!(garden.db.removal_notice(&public(&maple)), Ok(None));
+    garden.db.moderate(&founder, mute(&maple)).unwrap();
+    assert_eq!(garden.db.removal_notice(&public(&maple)), Ok(None));
+    let first = garden.signed_again(remove(&maple), &cedar, 1);
+    let second = garden.signed_again(remove(&maple), &cedar, 2);
+    for record in [&first, &second] {
+        garden
+            .db
+            .apply_moderation(record, &founder.public())
+            .unwrap();
+    }
+    assert_eq!(garden.db.removal_notice(&public(&maple)), Ok(Some(first)));
+    let by_founder = garden.db.moderate(&founder, remove(&maple)).unwrap();
+    assert_eq!(
+        garden.db.removal_notice(&public(&maple)),
+        Ok(Some(by_founder))
+    );
+    assert_eq!(garden.db.removal_notice(&public(&founder)), Ok(None));
+    let (_temp, mut other) = garden.second();
+    other
+        .conn
+        .execute(
+            "DELETE FROM moderation WHERE signer = ?1",
+            [public(&founder)],
+        )
+        .unwrap();
+    other
+        .change_role(&founder, &public(&maple), Role::Moderator, true)
+        .unwrap();
+    assert_eq!(other.removal_notice(&public(&maple)), Ok(None));
+    let personal = Temp::new();
+    let (personal, _) = personal.found();
+    assert_eq!(personal.removal_notice(&public(&maple)), Ok(None));
+}
+
+#[test]
+fn take_notice_keeps_only_a_valid_removal_of_this_computer_once() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let record = garden.signed(remove(&maple), &cedar);
+    let (_temp, mut member) = garden.member_store();
+    assert_eq!(member.take_notice(&record, &cedar.public()), Ok(true));
+    assert_eq!(member.take_notice(&record, &cedar.public()), Ok(false));
+    assert_eq!(member.moderation().unwrap(), vec![record.clone()]);
+
+    let mut bad_signature = record.clone();
+    bad_signature.signature = "0".repeat(128);
+    let mut other_network = record.clone();
+    other_network.body.network = "b".repeat(64);
+    let not_moderator = garden.signed(remove(&maple), &maple);
+    let stranger = iroh::SecretKey::generate();
+    for (record, from) in [
+        (garden.signed(hide(1), &founder), founder.public()),
+        (garden.signed(remove(&cedar), &founder), founder.public()),
+        (bad_signature, cedar.public()),
+        (other_network, cedar.public()),
+        (not_moderator.clone(), cedar.public()),
+        (record, stranger.public()),
+    ] {
+        let (_temp, mut member) = garden.member_store();
+        let before = member.moderation().unwrap();
+        assert!(member.take_notice(&record, &from).is_err(), "{record:?}");
+        assert_eq!(member.moderation().unwrap(), before);
+        assert!(!member.removed_here().unwrap());
+    }
+    let (_temp, mut member) = garden.member_store();
+    assert_eq!(
+        member.take_notice(&not_moderator, &founder.public()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn a_removed_computer_never_works_together() {
+    let garden = Garden::new();
+    let (_temp, mut member) = garden.member_store();
+    let others = vec![public(&garden.founder), public(&garden.cedar)];
+    let hash = crate::work_together::members_hash(&others);
+    for key in [&garden.founder, &garden.cedar] {
+        let record = crate::work_together::sign(
+            crate::work_together::WorkTogetherBody {
+                network: member.fleet().unwrap().unwrap().body.id,
+                key: public(key),
+                version: 1,
+                on: true,
+                members: hash.clone(),
+            },
+            key,
+        );
+        assert_eq!(member.apply_work_together(&record, &key.public()), Ok(true));
+    }
+    assert!(member.network_members().unwrap().contains(&public(&garden.maple)));
+    assert_eq!(member.works_together(), Ok(false));
+    let removal = garden.signed(remove(&garden.maple), &garden.founder);
+    member.take_notice(&removal, &garden.founder.public()).unwrap();
+    assert_eq!(member.removed_here(), Ok(true));
+    assert_eq!(member.works_together(), Ok(false));
+}
+
+#[test]
+fn removed_here_follows_its_own_removal_and_the_network_record() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let (_temp, mut member) = garden.member_store();
+    assert!(!member.removed_here().unwrap());
+    let removed = garden.signed(remove(&maple), &cedar);
+    member.take_notice(&removed, &founder.public()).unwrap();
+    assert!(member.removed_here().unwrap());
+    for (named, expected) in [(true, false), (false, true)] {
+        garden.name(&maple, named);
+        member
+            .store_record(&garden.db.fleet().unwrap().unwrap())
+            .unwrap();
+        assert_eq!(member.removed_here(), Ok(expected));
+    }
+    let (removal, _) = garden.db.remove(&founder, &public(&maple), 11.0).unwrap();
+    assert_eq!(
+        member.apply(&maple.public(), "", &removal, 11.0),
+        Ok(Applied::LeftFleet)
+    );
+    assert!(member.removed_here().unwrap());
+    let personal = Temp::new();
+    let (personal, _) = personal.found();
+    assert!(!personal.removed_here().unwrap());
+}
+
+#[test]
+fn the_longest_removal_notice_fits_the_close_reason() {
+    let garden = Garden::new();
+    let record = garden.signed(remove(&garden.maple), &garden.founder);
+    let bytes = serde_json::to_vec(&record).unwrap();
+    assert!(bytes.len() < 1_000);
+    assert!(bytes.len() < crate::admit::REFUSAL_MAX);
 }
 
 /// The name of a room this store has no other word of.
@@ -2027,4 +2196,22 @@ fn moderation_does_not_hold_an_inviters_membership_removal_of_this_computer() {
         garden.db.apply(&subject.public(), "maple", &record, 20.0),
         Ok(Applied::LeftFleet)
     );
+}
+
+#[test]
+fn moderation_removed_computers_open_codes_admit_nothing() {
+    let mut garden = Garden::new();
+    let founder = garden.founder.clone();
+    let member_key = garden.maple.clone();
+    let (_temp, mut member) = garden.member_store();
+    let (code, _) = member.create_network_code(&member_key, None, None, None, 10.0).unwrap();
+    let removal = garden.db.moderate(&founder, remove(&member_key)).unwrap();
+    member.take_notice(&removal, &founder.public()).unwrap();
+    let before = member.codes_read_only(10.0).unwrap();
+    let computers = member.computers().unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    assert_eq!(network_ask(&mut member, &member_key, &code, &newcomer, "newcomer"), Err(NOT_LIVE));
+    assert_eq!(member.codes_read_only(10.0).unwrap(), before);
+    assert_eq!(member.computers().unwrap(), computers);
+    assert!(!member.waiting(&newcomer.public()).unwrap());
 }
