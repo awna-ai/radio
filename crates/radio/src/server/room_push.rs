@@ -129,6 +129,7 @@ impl Worker {
                 outbox: super::room_outbox::Outbox::default(),
                 refused: HashMap::new(),
                 secrets_refused: HashMap::new(),
+                forgot_secrets: false,
                 went_back: HashMap::new(),
                 told: HashMap::new(),
                 pruned: Instant::now(),
@@ -204,6 +205,8 @@ struct Pusher {
     refused: HashMap<(EndpointId, String), Failure>,
     /// Secret refusals; a `None` room backs off every secret for that member.
     secrets_refused: HashMap<(EndpointId, Option<String>), Failure>,
+    /// Whether this link's start has made every secret owed again.
+    forgot_secrets: bool,
     /// When a participant last held less of a room than it had said, as one that lost its cache does.
     went_back: HashMap<(EndpointId, String), Instant>,
     /// The network record each participant holds or could not take.
@@ -219,11 +222,6 @@ impl Pusher {
     }
 
     fn run(mut self) {
-        if let Audience::Participants { network, .. } = &self.audience {
-            while self.running() && self.store.forget_sent_secrets(network).is_err() {
-                let _ = self.receiver.recv_timeout(TICK);
-            }
-        }
         while self.running() {
             let more = self.cycle();
             if !self.running() {
@@ -303,13 +301,19 @@ impl Pusher {
     /// did not open that connection or it closes meanwhile. Runs after rooms so a participant
     /// holds the room before its secret.
     fn secret_cycle(&mut self, network: &str) {
+        if !self.forgot_secrets {
+            if self.store.forget_sent_secrets(network).is_err() {
+                return;
+            }
+            self.forgot_secrets = true;
+        }
         let started = Instant::now();
         let own = self.own.to_string();
         let Ok(owed) = self.store.owed_secrets(network, &self.host, &own) else {
             return;
         };
         for member in owed {
-            if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+            if !self.running() {
                 return;
             }
             let Ok(key) = member.parse::<EndpointId>() else {
@@ -367,17 +371,16 @@ impl Pusher {
                     }
                 }
                 Err(reason) => {
-                    let refused =
-                        if matches!(reason, NO_ROOM | BAD_POST) && sending.elapsed() <= SLOW {
-                            room
-                        } else {
-                            (key, None)
-                        };
-                    let failure =
-                        Failure::advance(self.secrets_refused.get(&refused), Instant::now());
-                    let whole_member = refused.1.is_none();
-                    self.secrets_refused.insert(refused, failure);
-                    if whole_member {
+                    let now = Instant::now();
+                    let of_the_room = matches!(reason, NO_ROOM | BAD_POST);
+                    if of_the_room {
+                        let failure = Failure::advance(self.secrets_refused.get(&room), now);
+                        self.secrets_refused.insert(room, failure);
+                    }
+                    if !of_the_room || sending.elapsed() > SLOW {
+                        let member = (key, None);
+                        let failure = Failure::advance(self.secrets_refused.get(&member), now);
+                        self.secrets_refused.insert(member, failure);
                         break;
                     }
                 }
@@ -908,6 +911,7 @@ mod tests {
             outbox: super::super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
             secrets_refused: HashMap::new(),
+            forgot_secrets: false,
             went_back: HashMap::new(),
             told: HashMap::new(),
             pruned: Instant::now(),
@@ -951,6 +955,32 @@ mod tests {
         worker.cycle();
         assert_eq!(line.sent.lock().unwrap()[2..], [off]);
         assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_secret_reset_the_store_refuses_does_not_hold_back_rooms() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-reset-wait", |_, push| Ok(all(push)));
+        let network = "ab".repeat(32);
+        line.connected.lock().unwrap().extend(both);
+        worker.participant_cycle(&network);
+        say_more(&mut worker);
+        worker.store.room_secret(&network, "garden").unwrap();
+        let writer = rusqlite::Connection::open(folder.join("rooms.db")).unwrap();
+        // A push moves a position; only the reset leaves them all as they are.
+        writer
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE UPDATE ON room_pushes WHEN NEW.through = OLD.through
+                BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        worker.cycle();
+        assert_eq!(line.sent.lock().unwrap()[2..], both);
+        assert!(line.secrets.lock().unwrap().is_empty());
+        writer.execute_batch("DROP TRIGGER refuse").unwrap();
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -1010,6 +1040,11 @@ mod tests {
                 1,
                 "the slow member cannot refuse another room this cycle"
             );
+            let member = (both[0], None);
+            worker.secrets_refused.get_mut(&member).unwrap().next = Instant::now();
+            *line.secret_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+            worker.cycle();
+            assert_eq!(line.secrets.lock().unwrap()[sent].1, "meadow");
             let _ = std::fs::remove_dir_all(folder);
         }
     }
@@ -1022,6 +1057,11 @@ mod tests {
         worker.cycle();
         assert_eq!(line.secrets.lock().unwrap().len(), 2);
         let secret = line.secrets.lock().unwrap()[0].2.clone();
+        let mut worker = Pusher {
+            store: RoomStore::open(&folder.join("rooms.db")).unwrap(),
+            forgot_secrets: false,
+            ..worker
+        };
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
         worker.receiver = receiver;
         let (sent, received) = std::sync::mpsc::channel();
@@ -1402,11 +1442,12 @@ mod tests {
         worker.turn = Some(turn);
         let writer = rusqlite::Connection::open(folder.join("rooms.db")).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // The turn is already over while the writer still holds the lock.
+        let started = Instant::now() - turn;
         let release = std::thread::spawn(move || {
-            std::thread::sleep(turn * 3);
             writer.execute_batch("COMMIT").unwrap();
         });
-        worker.send_secrets(there, &"ab".repeat(32), Instant::now());
+        worker.send_secrets(there, &"ab".repeat(32), started);
         release.join().unwrap();
         assert!(
             line.secrets.lock().unwrap().is_empty(),
