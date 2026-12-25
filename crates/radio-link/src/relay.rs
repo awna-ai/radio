@@ -143,10 +143,14 @@ struct Network {
     record: Option<crate::fleet::FleetRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     removed: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    out: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    out: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     out_version: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    out_epoch: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    out_record: u64,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     seen: BTreeSet<(String, u64)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -174,7 +178,7 @@ impl Network {
 
     fn carries(&self, key: &str) -> bool {
         self.members.contains(key)
-            && (!self.out.contains(key)
+            && (!self.out.contains_key(key)
                 || self
                     .record
                     .as_ref()
@@ -681,6 +685,23 @@ impl Registry {
         Ok(removed || existed)
     }
 
+    pub fn notice(&self, endpoint: &iroh::EndpointId) -> Option<String> {
+        let state = self.state.read().ok()?;
+        let key = endpoint.to_string();
+        state.data.iter().find_map(|(network, data)| {
+            if data.record.is_none() || !data.members.contains(&key) || data.carries(&key) {
+                return None;
+            }
+            let notice = crate::relay_out::Notice {
+                network: network.clone(),
+                epoch: data.out_epoch,
+                record: data.out_record,
+                signature: data.out.get(&key)?.clone(),
+            };
+            serde_json::to_string(&notice).ok()
+        })
+    }
+
     pub fn allows(&self, endpoint: &iroh::EndpointId) -> bool {
         self.state
             .read()
@@ -740,7 +761,9 @@ impl AccessControl for RelayAccess {
         if self.0.allows(&request.endpoint_id()) {
             Access::Allow
         } else {
-            Access::Deny { reason: None }
+            Access::Deny {
+                reason: self.0.notice(&request.endpoint_id()),
+            }
         }
     }
 }

@@ -1183,7 +1183,7 @@ fn older_moderation_store(server: &Server, network: &str) {
     let conn = rusqlite::Connection::open(server.network_store_file(network).unwrap()).unwrap();
     // The version 25 table, before a mute carried its message number.
     conn.execute_batch(
-        "DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
+        "DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
         DROP TABLE moderation;
         CREATE TABLE moderation (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2153,5 +2153,74 @@ fn network_write_checks_allow_a_missing_store() {
     assert_eq!(
         server.check_network_join(&network).unwrap_err(),
         "already a member of that network"
+    );
+}
+
+#[test]
+fn moderation_relay_notice_removes_this_computer_until_named_a_moderator() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let own = fixture.member_key.public().to_string();
+    fixture
+        .member
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"maple","app_version":"1.0",
+            "members":[{"kind":"helper","name":"wren","network":network}]
+        }))
+        .unwrap();
+    let (mut founder, key) = fixture.founder.network_store_and_key(&network).unwrap();
+    let record = founder.fleet().unwrap().unwrap();
+    let list = radio_link::relay_out::sign(
+        &network,
+        "https://relay.example",
+        1,
+        vec![own.clone()],
+        record.body.epoch,
+        record.body.version,
+        &key,
+    );
+    let notice = radio_link::relay_out::Notice {
+        network: network.clone(),
+        epoch: record.body.epoch,
+        record: record.body.version,
+        signature: list.body.notices[0].clone(),
+    };
+    let (mut member, _) = fixture.member.network_store_and_key(&network).unwrap();
+    assert!(member.take_relay_notice(&notice).unwrap());
+    assert!(member.moderation().unwrap().is_empty());
+    let listed = fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap()
+        .networks
+        .unwrap();
+    assert_eq!(
+        listed.iter().find(|row| row.id == network).unwrap().state,
+        "removed"
+    );
+    assert_eq!(
+        fixture
+            .member
+            .dispatch(bound_write(
+                "post",
+                "garden",
+                &serde_json::json!({"kind":"helper","name":"wren"})
+            ))
+            .unwrap_err(),
+        "this computer was removed from that network"
+    );
+    let record = founder
+        .change_role(&key, &own, radio_link::fleet_db::Role::Moderator, true)
+        .unwrap();
+    member.store_record(&record).unwrap();
+    let listed = fixture
+        .member
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap()
+        .networks
+        .unwrap();
+    assert_eq!(
+        listed.iter().find(|row| row.id == network).unwrap().state,
+        "member"
     );
 }

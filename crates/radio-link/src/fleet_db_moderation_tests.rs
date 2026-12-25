@@ -1059,7 +1059,7 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
         let record = db.fleet().unwrap();
         db.conn
             .execute_batch(&format!(
-                "DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; {older} PRAGMA user_version = {version};"
+                "DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; {older} PRAGMA user_version = {version};"
             ))
             .unwrap();
         drop(db);
@@ -2214,4 +2214,176 @@ fn moderation_removed_computers_open_codes_admit_nothing() {
     assert_eq!(member.codes_read_only(10.0).unwrap(), before);
     assert_eq!(member.computers().unwrap(), computers);
     assert!(!member.waiting(&newcomer.public()).unwrap());
+}
+
+fn relay_notice(garden: &Garden, subject: &iroh::SecretKey, signer: &iroh::SecretKey) -> crate::relay_out::Notice {
+    let record = garden.db.fleet().unwrap().unwrap();
+    let list = crate::relay_out::sign(&record.body.id, "https://relay.example", 1,
+        vec![public(subject)], record.body.epoch, record.body.version, signer);
+    crate::relay_out::Notice { network: record.body.id, epoch: record.body.epoch,
+        record: record.body.version, signature: list.body.notices[0].clone() }
+}
+
+#[test]
+fn relay_notice_keeps_only_the_founders_word_for_this_computer_once() {
+    let mut garden = Garden::new();
+    let (founder, maple, cedar) = (garden.founder.clone(), garden.maple.clone(), garden.cedar.clone());
+    garden.name(&cedar, true);
+    let notice = relay_notice(&garden, &maple, &founder);
+    let (_temp, mut member) = garden.member_store();
+    assert_eq!(member.take_relay_notice(&notice), Ok(true));
+    assert!(member.removed_here().unwrap());
+    assert_eq!(member.take_relay_notice(&notice), Ok(false));
+    assert!(member.moderation().unwrap().is_empty());
+    assert_eq!(member.removal_notice(&public(&maple)), Ok(None));
+    let writes = member.conn.total_changes();
+    assert_eq!(member.take_relay_notice(&notice), Ok(false));
+    assert_eq!(member.conn.total_changes(), writes);
+    let mut wrong_network = notice.clone();
+    wrong_network.network = "b".repeat(64);
+    let mut rubbish = notice.clone();
+    rubbish.signature = "rubbish".into();
+    for bad in [wrong_network, rubbish, relay_notice(&garden, &cedar, &founder),
+        relay_notice(&garden, &maple, &cedar),
+        relay_notice(&garden, &maple, &iroh::SecretKey::generate())] {
+        let (_temp, mut member) = garden.member_store();
+        assert!(member.take_relay_notice(&bad).is_err());
+        assert!(!member.removed_here().unwrap());
+        assert_eq!(member.conn.query_row("SELECT COUNT(*) FROM out_notice", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+    let own_notice = relay_notice(&garden, &founder, &founder);
+    assert!(garden.db.take_relay_notice(&own_notice).is_err());
+    let temp = Temp::new();
+    let (mut personal, _) = temp.found();
+    assert!(personal.take_relay_notice(&notice).is_err());
+}
+
+#[test]
+fn relay_notice_counts_against_each_record_in_either_order() {
+    for notice_first in [true, false] {
+        let mut garden = Garden::new();
+        let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+        let old = relay_notice(&garden, &maple, &founder);
+        let (_temp, mut member) = garden.member_store();
+        if notice_first { assert_eq!(member.take_relay_notice(&old), Ok(true)); }
+        garden.name(&maple, true);
+        member.store_record(&garden.db.fleet().unwrap().unwrap()).unwrap();
+        if !notice_first {
+            assert_eq!(member.take_relay_notice(&old), Ok(false));
+            assert_eq!(member.conn.query_row("SELECT COUNT(*) FROM out_notice", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+        assert!(!member.removed_here().unwrap());
+        garden.name(&maple, false);
+        member.store_record(&garden.db.fleet().unwrap().unwrap()).unwrap();
+        if !notice_first { assert_eq!(member.take_relay_notice(&old), Ok(true)); }
+        assert!(member.removed_here().unwrap());
+        let newer = relay_notice(&garden, &maple, &founder);
+        assert_eq!(member.take_relay_notice(&newer), Ok(false));
+        let changes = member.conn.total_changes();
+        assert_eq!(member.take_relay_notice(&old), Ok(false));
+        assert_eq!(member.conn.total_changes(), changes);
+        let held: (i64, i64) = member.conn.query_row("SELECT epoch, record FROM out_notice", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(held, (newer.epoch as i64, newer.record as i64));
+        let recovered = garden.recovered(&garden.cedar);
+        member.store_record(&recovered).unwrap();
+        assert!(!member.removed_here().unwrap());
+    }
+}
+
+#[test]
+fn a_notice_at_or_after_naming_still_removes_a_moderator_in_either_order() {
+    for notice_first in [true, false] {
+        for later in [true, false] {
+            let mut garden = Garden::new();
+            let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+            let (_temp, mut member) = garden.member_store();
+            garden.name(&maple, true);
+            let named = garden.db.fleet().unwrap().unwrap();
+            if later { garden.name(&garden.cedar.clone(), true); }
+            let notice = relay_notice(&garden, &maple, &founder);
+            if notice_first { assert_eq!(member.take_relay_notice(&notice), Ok(true)); }
+            member.store_record(&named).unwrap();
+            if !notice_first { assert_eq!(member.take_relay_notice(&notice), Ok(true)); }
+            assert!(member.removed_here().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_recovery_with_the_same_founder_orders_notices_by_epoch_before_version() {
+    for notice_first in [true, false] {
+        let mut garden = Garden::new();
+        let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+        garden.name(&maple, true);
+        let (_temp, mut member) = garden.member_store();
+        let old = relay_notice(&garden, &maple, &founder);
+        if notice_first { assert_eq!(member.take_relay_notice(&old), Ok(true)); }
+        let mut recovered = garden.recovered(&founder);
+        recovered.body.version = 1;
+        let recovery = fs::read_to_string(garden._temp.link().join("network-recovery.key")).unwrap();
+        let bytes: [u8; 32] = data_encoding::HEXLOWER.decode(recovery.trim().as_bytes()).unwrap().try_into().unwrap();
+        let recovered = fleet::sign(recovered.body, fleet::Signer::Recovery, &iroh::SecretKey::from_bytes(&bytes));
+        member.store_record(&recovered).unwrap();
+        garden.db.store_record(&recovered).unwrap();
+        assert_eq!(member.take_relay_notice(&old), Ok(false));
+        assert!(!member.removed_here().unwrap());
+        let new = relay_notice(&garden, &maple, &founder);
+        assert_eq!(member.take_relay_notice(&new), Ok(true));
+        assert!(member.removed_here().unwrap());
+        assert_eq!(member.take_relay_notice(&old), Ok(false));
+        garden.name(&maple, false);
+        member.store_record(&garden.db.fleet().unwrap().unwrap()).unwrap();
+        assert!(member.removed_here().unwrap());
+    }
+}
+
+#[test]
+fn version_27_adds_an_empty_notice_table() {
+    let garden = Garden::new();
+    garden.db.conn.execute_batch("DROP TABLE IF EXISTS out_notice; PRAGMA user_version = 27;").unwrap();
+    let path = garden._temp.path();
+    drop(garden.db);
+    let db = FleetDb::open(&path).unwrap();
+    assert_eq!(stored_version(&path).unwrap(), 28);
+    assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM out_notice", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_new_founders_notice_replaces_the_old_one_only_after_its_record_arrives() {
+    for notice_first in [true, false] {
+        let mut garden = Garden::new();
+        let (founder, maple, cedar) = (garden.founder.clone(), garden.maple.clone(), garden.cedar.clone());
+        let (_temp, mut member) = garden.member_store();
+        let old = relay_notice(&garden, &maple, &founder);
+        assert_eq!(member.take_relay_notice(&old), Ok(true));
+        let recovered = garden.recovered(&cedar);
+        garden.db.store_record(&recovered).unwrap();
+        let new = relay_notice(&garden, &maple, &cedar);
+        if notice_first { assert!(member.take_relay_notice(&new).is_err()); }
+        member.store_record(&recovered).unwrap();
+        assert!(!member.removed_here().unwrap());
+        assert_eq!(member.take_relay_notice(&new), Ok(true));
+        assert!(member.removed_here().unwrap());
+        assert!(member.take_relay_notice(&old).is_err());
+        let held: String = member.conn.query_row("SELECT founder FROM out_notice", [], |r| r.get(0)).unwrap();
+        assert_eq!(held, public(&cedar));
+    }
+}
+
+#[test]
+fn refused_or_known_relay_notices_do_not_wait_for_a_writer() {
+    let mut garden = Garden::new();
+    let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
+    let (temp, mut member) = garden.member_store();
+    let old = relay_notice(&garden, &maple, &founder);
+    assert!(member.take_relay_notice(&old).unwrap());
+    garden.name(&maple, true);
+    member.store_record(&garden.db.fleet().unwrap().unwrap()).unwrap();
+    member.conn.busy_timeout(Duration::ZERO).unwrap();
+    let mut other = Connection::open(temp.path()).unwrap();
+    let _writer = other.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+    assert_eq!(member.take_relay_notice(&old), Ok(false));
+    let mut invalid = old;
+    invalid.signature = "f".repeat(128);
+    assert!(member.take_relay_notice(&invalid).is_err());
 }

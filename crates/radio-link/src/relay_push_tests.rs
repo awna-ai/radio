@@ -458,6 +458,81 @@ mod network {
         assert_eq!(list.body.version, 2);
     }
 
+    #[test]
+    fn a_record_change_resends_the_nonempty_list_after_the_record_once() {
+        let temp = Temp::new();
+        let (mut store, founder, member) = founder_store(&temp);
+        let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+        let id = store.fleet().unwrap().unwrap().body.id;
+        store
+            .moderate(
+                &founder,
+                crate::moderation::Act::Remove {
+                    subject: member.public().to_string(),
+                },
+            )
+            .unwrap();
+        let transport = OutAnswers {
+            status: 200,
+            calls: Mutex::new(vec![]),
+        };
+        let push = |store: &mut FleetDb, records: bool| {
+            if records {
+                push_marked(
+                    store,
+                    &index,
+                    &id,
+                    &transport,
+                    100.0,
+                    101.0,
+                    &mut || 0.0,
+                    RelayBackoff::default(),
+                )
+                .unwrap();
+            }
+            push_out_marked(
+                store,
+                &index,
+                &id,
+                &founder,
+                &transport,
+                100.0,
+                101.0,
+                &mut || 0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        };
+        push(&mut store, true);
+        transport.calls.lock().unwrap().clear();
+        let record = store
+            .relay_record(&founder, vec![URL.into()], vec![])
+            .unwrap();
+        store.store_record(&record).unwrap();
+        push(&mut store, false);
+        assert!(transport.calls.lock().unwrap().is_empty());
+        push(&mut store, true);
+        push(&mut store, true);
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[0].0.ends_with("/out"));
+        assert!(calls[1].0.ends_with("/out"));
+        let list: crate::relay_out::OutList = serde_json::from_value(calls[1].1.clone()).unwrap();
+        assert_eq!(list.body.out, vec![member.public().to_string()]);
+        assert_eq!(list.body.epoch, record.body.epoch);
+        assert_eq!(list.body.record, record.body.version);
+        let notice = crate::relay_out::Notice {
+            network: id,
+            epoch: list.body.epoch,
+            record: list.body.record,
+            signature: list.body.notices[0].clone(),
+        };
+        assert_eq!(
+            notice.verify(&member.public().to_string(), &founder.public().to_string()),
+            Ok(())
+        );
+    }
+
     #[cfg(feature = "relay")]
     struct LostOutReply {
         registry: crate::relay::Registry,
@@ -600,12 +675,12 @@ mod network {
             let sent = store.relay_out_due(100.0).unwrap().remove(0);
             store.relay_out_sending(&sent.relay).unwrap();
             let list = crate::relay_out::sign(
-                crate::relay_out::OutBody {
-                    network: id.clone(),
-                    relay: sent.relay,
-                    version: sent.version,
-                    out: sent.out,
-                },
+                &id,
+                &sent.relay,
+                sent.version,
+                sent.out,
+                sent.epoch,
+                sent.record,
                 &founder,
             );
             assert!(crate::relay_client::put_out(&transport, URL, &list).is_err());

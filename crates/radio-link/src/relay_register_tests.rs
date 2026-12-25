@@ -1620,12 +1620,12 @@ fn out_list(f: &Fixture, version: u64, keys: &[&iroh::SecretKey]) -> crate::rela
     let mut out: Vec<_> = keys.iter().map(|key| key.public().to_string()).collect();
     out.sort();
     crate::relay_out::sign(
-        crate::relay_out::OutBody {
-            network: f.record.body.id.clone(),
-            relay: URL.into(),
-            version,
-            out,
-        },
+        &f.record.body.id,
+        URL,
+        version,
+        out,
+        f.record.body.epoch,
+        f.record.body.version,
         &f.founder,
     )
 }
@@ -1693,7 +1693,16 @@ fn out_lists_are_bound_to_the_registered_network_relay_and_founder() {
     let list = out_list(&f, 1, &[&member]);
     let forbidden = Err(Refusal::Forbidden("the list is not the founder's"));
     for key in [&member, &moderator] {
-        let signed = crate::relay_out::sign(list.body.clone(), key);
+        let body = &list.body;
+        let signed = crate::relay_out::sign(
+            &body.network,
+            &body.relay,
+            body.version,
+            body.out.clone(),
+            body.epoch,
+            body.record,
+            key,
+        );
         assert_eq!(
             f.registry.update_out(URL, &f.record.body.id, &signed, 100),
             forbidden
@@ -1706,7 +1715,15 @@ fn out_lists_are_bound_to_the_registered_network_relay_and_founder() {
         } else {
             body.network = fleet::new_network_id().unwrap();
         }
-        let signed = crate::relay_out::sign(body, &f.founder);
+        let signed = crate::relay_out::sign(
+            &body.network,
+            &body.relay,
+            body.version,
+            body.out.clone(),
+            body.epoch,
+            body.record,
+            &f.founder,
+        );
         assert_eq!(
             f.registry.update_out(URL, &f.record.body.id, &signed, 100),
             forbidden
@@ -1768,7 +1785,15 @@ fn malformed_out_lists_and_strangers_never_take_the_writer_lock() {
     })
     .join();
     for body in bodies {
-        let list = crate::relay_out::sign(body, &f.founder);
+        let list = crate::relay_out::sign(
+            &body.network,
+            &body.relay,
+            body.version,
+            body.out.clone(),
+            body.epoch,
+            body.record,
+            &f.founder,
+        );
         assert_eq!(
             f.registry.update_out(URL, &f.record.body.id, &list, 100),
             Err(Refusal::BadRequest("not a list of removed computers"))
@@ -1780,7 +1805,15 @@ fn malformed_out_lists_and_strangers_never_take_the_writer_lock() {
         f.registry.update_out(URL, &f.record.body.id, &forged, 100),
         Err(Refusal::Forbidden("the list is not the founder's"))
     );
-    let signed = crate::relay_out::sign(body, &member);
+    let signed = crate::relay_out::sign(
+        &body.network,
+        &body.relay,
+        body.version,
+        body.out.clone(),
+        body.epoch,
+        body.record,
+        &member,
+    );
     assert_eq!(
         f.registry.update_out(URL, &f.record.body.id, &signed, 100),
         Err(Refusal::Forbidden("the list is not the founder's"))
@@ -1825,13 +1858,20 @@ fn out_founders_and_recovery_founders_are_carried() {
     );
     assert!(f.registry.allows(&next.public()));
     assert!(f.registry.allows(&f.founder.public()));
+    assert!(f.registry.notice(&next.public()).is_none());
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.path.join(format!("{}.json", record.body.id))).unwrap())
+            .unwrap();
+    for field in ["out", "out_version", "out_epoch", "out_record"] {
+        assert!(saved.get(field).is_none());
+    }
     let list = crate::relay_out::sign(
-        crate::relay_out::OutBody {
-            network: record.body.id.clone(),
-            relay: URL.into(),
-            version: 1,
-            out: vec![],
-        },
+        &record.body.id,
+        URL,
+        1,
+        vec![],
+        record.body.epoch,
+        record.body.version,
         &next,
     );
     assert_eq!(
@@ -1968,34 +2008,55 @@ fn out_list_folder_sync_failure_still_names_disconnections() {
 
 #[test]
 fn corrupt_persisted_out_lists_are_not_loaded() {
-    let too_many: BTreeSet<_> = (0..=crate::relay_out::RELAY_OUT_MAX)
-        .map(|_| iroh::SecretKey::generate().public().to_string())
+    let member = iroh::SecretKey::generate().public().to_string();
+    let too_many: BTreeMap<_, _> = (0..=crate::relay_out::RELAY_OUT_MAX)
+        .map(|_| {
+            (
+                iroh::SecretKey::generate().public().to_string(),
+                "ab".repeat(64),
+            )
+        })
         .collect();
     assert_eq!(too_many.len(), crate::relay_out::RELAY_OUT_MAX + 1);
+    let f = Fixture::new();
+    f.register(&[]).unwrap();
+    let name = format!("{}.json", f.record.body.id);
+    let path = f.path.join(&name);
+    let base: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let valid = serde_json::json!({member.clone(): "ab".repeat(64)});
     let corrupt = [
-        (0, vec![iroh::SecretKey::generate().public().to_string()]),
-        (1, vec!["not a key".into()]),
-        (1, too_many.into_iter().collect()),
-        (i64::MAX as u64 + 1, vec![]),
+        ("out", serde_json::json!({"not a key": "ab".repeat(64)})),
+        ("out", serde_json::json!({member.clone(): "AB".repeat(64)})),
+        ("out", serde_json::json!({member.clone(): "ab".repeat(63)})),
+        ("out", serde_json::json!({member.clone(): "ag".repeat(64)})),
+        ("out", serde_json::json!(too_many)),
+        ("out_version", serde_json::json!(0)),
+        ("out_version", serde_json::json!(i64::MAX as u64 + 1)),
+        ("out_epoch", serde_json::json!(i64::MAX as u64 + 1)),
+        ("out_record", serde_json::json!(0)),
+        ("out_record", serde_json::json!(i64::MAX as u64 + 1)),
     ];
-    let mut admitted = Vec::new();
-    for (version, out) in corrupt {
-        let f = Fixture::new();
-        f.register(&[]).unwrap();
-        let name = format!("{}.json", f.record.body.id);
-        let path = f.path.join(&name);
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert!(value.get("out").is_none());
-        assert!(value.get("out_version").is_none());
-        value["out"] = serde_json::json!(out);
-        value["out_version"] = serde_json::json!(version);
+    for (field, bad) in corrupt {
+        let mut value = base.clone();
+        value["out"] = valid.clone();
+        value["out_version"] = 1.into();
+        value["out_epoch"] = 0.into();
+        value["out_record"] = 1.into();
+        value[field] = bad;
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let reopened = Registry::open_existing(&f.path).unwrap();
-        admitted.push(reopened.allows(&f.founder.public()));
-        assert_eq!(reopened.unreadable(), vec![name]);
+        assert!(!reopened.allows(&f.founder.public()), "{field}");
+        assert_eq!(reopened.unreadable(), vec![name.clone()], "{field}");
     }
-    assert_eq!(admitted, vec![false; 4]);
+    let mut value = base;
+    value["out"] = valid;
+    value["out_version"] = (i64::MAX as u64).into();
+    value["out_epoch"] = (i64::MAX as u64).into();
+    value["out_record"] = (i64::MAX as u64).into();
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    assert!(reopened.allows(&f.founder.public()));
+    assert!(reopened.unreadable().is_empty());
 }
 
 #[test]
@@ -2031,6 +2092,7 @@ fn out_member_stays_removed(leaving: bool) {
             .0,
         vec![RecordOutcome::Applied]
     );
+    assert!(f.registry.notice(&member.public()).is_none());
     f.registry
         .update_out(URL, &f.record.body.id, &out_list(&f, 2, &[]), 102)
         .unwrap();
@@ -2080,4 +2142,135 @@ fn a_signer_removed_earlier_in_a_batch_cannot_introduce_or_remove() {
     );
     assert!(f.registry.allows(&member.public()));
     assert!(!f.registry.allows(&newcomer.public()));
+}
+
+#[test]
+fn listed_members_receive_only_their_own_notice() {
+    let mut f = Fixture::new();
+    let maple = iroh::SecretKey::generate();
+    let cedar = iroh::SecretKey::generate();
+    let birch = iroh::SecretKey::generate();
+    f.register(&[
+        f.intro(&f.founder, &maple, 1),
+        f.intro(&f.founder, &cedar, 2),
+    ])
+    .unwrap();
+    f.record.body.epoch += 1;
+    f.record.body.version += 1;
+    f.record = fleet::sign(f.record.body.clone(), Signer::Recovery, &f.recovery);
+    f.registry
+        .update_record(URL, &f.record.body.id, &f.record, 100)
+        .unwrap();
+    let list = out_list(&f, 1, &[&maple, &birch, &f.founder]);
+    f.registry
+        .update_out(URL, &f.record.body.id, &list, 100)
+        .unwrap();
+    let text = f.registry.notice(&maple.public()).unwrap();
+    let notice: crate::relay_out::Notice = serde_json::from_str(&text).unwrap();
+    assert_eq!(notice.network, f.record.body.id);
+    assert_eq!(notice.epoch, f.record.body.epoch);
+    assert_eq!(notice.record, f.record.body.version);
+    assert_eq!(
+        notice.verify(&maple.public().to_string(), &f.founder.public().to_string()),
+        Ok(())
+    );
+    assert!(
+        notice
+            .verify(&cedar.public().to_string(), &f.founder.public().to_string())
+            .is_err()
+    );
+    assert!(f.registry.notice(&cedar.public()).is_none());
+    assert!(f.registry.notice(&birch.public()).is_none());
+    assert!(f.registry.notice(&f.founder.public()).is_none());
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    assert_eq!(
+        reopened.notice(&maple.public()),
+        f.registry.notice(&maple.public())
+    );
+    f.registry
+        .update_out(URL, &f.record.body.id, &out_list(&f, 2, &[]), 101)
+        .unwrap();
+    assert!(f.registry.notice(&maple.public()).is_none());
+}
+
+#[test]
+fn a_legacy_registry_and_a_poisoned_lock_give_no_notice() {
+    let f = Fixture::new();
+    let maple = iroh::SecretKey::generate();
+    f.registry
+        .admit(&f.record.body.id, &[maple.public().to_string()])
+        .unwrap();
+    assert!(f.registry.notice(&maple.public()).is_none());
+    let registry = f.registry.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registry.state.write().unwrap();
+        panic!("poison the registry lock");
+    })
+    .join();
+    assert!(f.registry.notice(&maple.public()).is_none());
+}
+
+#[test]
+fn an_out_replay_requires_the_same_record_and_notices() {
+    use crate::relay_client::OutAnswer;
+    let f = Fixture::new();
+    let maple = iroh::SecretKey::generate();
+    f.register(&[f.intro(&f.founder, &maple, 1)]).unwrap();
+    let original = out_list(&f, 1, &[&maple]);
+    f.registry
+        .update_out(URL, &f.record.body.id, &original, 100)
+        .unwrap();
+    let path = f.path.join(format!("{}.json", f.record.body.id));
+    let bytes = fs::read(&path).unwrap();
+    for field in ["epoch", "record", "notices"] {
+        let mut list = original.clone();
+        match field {
+            "epoch" => list.body.epoch += 1,
+            "record" => list.body.record += 1,
+            _ => list.body.notices[0] = "ab".repeat(64),
+        }
+        let mut signed = crate::relay_out::RELAY_OUT_DOMAIN.to_vec();
+        signed.extend(serde_json::to_vec(&list.body).unwrap());
+        list.signature = data_encoding::HEXLOWER.encode(&f.founder.sign(&signed).to_bytes());
+        assert_eq!(
+            f.registry.update_out(URL, &f.record.body.id, &list, 101),
+            Ok((OutAnswer::NotNewer(1), vec![])),
+            "{field}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn relay_access_gives_a_notice_only_when_no_network_carries_the_key() {
+    use iroh_relay::http::ProtocolVersion;
+    let f = Fixture::new();
+    let maple = iroh::SecretKey::generate();
+    f.register(&[f.intro(&f.founder, &maple, 1)]).unwrap();
+    let list = out_list(&f, 1, &[&maple]);
+    f.registry
+        .update_out(URL, &f.record.body.id, &list, 100)
+        .unwrap();
+    let notice = crate::relay_out::Notice {
+        network: f.record.body.id.clone(),
+        epoch: f.record.body.epoch,
+        record: f.record.body.version,
+        signature: list.body.notices[0].clone(),
+    };
+    let (parts, _) = http::Request::new(()).into_parts();
+    let request = ClientRequest::new(maple.public(), ProtocolVersion::V1, parts);
+    let access = RelayAccess(f.registry.clone());
+    assert_eq!(
+        access.on_connect(&request).await,
+        Access::Deny {
+            reason: Some(serde_json::to_string(&notice).unwrap())
+        }
+    );
+    f.registry
+        .admit(
+            &fleet::new_network_id().unwrap(),
+            &[maple.public().to_string()],
+        )
+        .unwrap();
+    assert_eq!(access.on_connect(&request).await, Access::Allow);
 }

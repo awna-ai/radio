@@ -27,8 +27,15 @@ const EFFECTIVE_ACT: &str = "acts.target IS NOT (SELECT json_extract(record, '$.
 /// expression from this crate, never a value from outside.
 pub(super) fn removed(key: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM moderation AS acts
-        WHERE kind = 'remove' AND room = '' AND target = {key} AND {EFFECTIVE_ACT})"
+        "(EXISTS (SELECT 1 FROM moderation AS acts
+        WHERE kind = 'remove' AND room = '' AND target = {key} AND {EFFECTIVE_ACT})
+        OR EXISTS (SELECT 1 FROM out_notice AS notice WHERE one = 1 AND notice.key = {key}
+            AND notice.key IS NOT (SELECT json_extract(record, '$.body.founder') FROM fleet)
+            AND notice.founder IS (SELECT json_extract(record, '$.body.founder') FROM fleet)
+            AND (notice.key NOT IN (SELECT value FROM fleet, json_each(fleet.record, '$.body.moderators'))
+                OR (notice.epoch, notice.record) >=
+                   ((SELECT json_extract(record, '$.body.epoch') FROM fleet),
+                    (SELECT json_extract(record, '$.body.version') FROM fleet)))))"
     )
 }
 
@@ -55,6 +62,34 @@ impl FleetDb {
             LIMIT 1"
         );
         Ok(records(&self.conn, &sql, [key])?.into_iter().next())
+    }
+
+    /// Keeps the founder's notice only when it counts against this computer now.
+    pub fn take_relay_notice(
+        &mut self,
+        notice: &crate::relay_out::Notice,
+    ) -> Result<bool, &'static str> {
+        if check_relay_notice(&self.conn, notice)?.is_none() {
+            return Ok(false);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let Some((own, founder)) = check_relay_notice(&tx, notice)? else {
+            return Ok(false);
+        };
+        let was_out = gone(&tx, &own)?;
+        tx.execute(
+            "INSERT INTO out_notice (one, key, founder, epoch, record) VALUES (1, ?1, ?2, ?3, ?4)
+            ON CONFLICT(one) DO UPDATE SET key = excluded.key, founder = excluded.founder,
+                epoch = excluded.epoch, record = excluded.record",
+            params![own, founder, notice.epoch as i64, notice.record as i64],
+        )
+        .map_err(|_| WRITE)?;
+        let is_out = gone(&tx, &own)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(!was_out && is_out)
     }
 
     /// Takes a refusal's record only when it removes this computer's stored key.
@@ -367,6 +402,37 @@ impl FleetDb {
     }
 }
 
+fn check_relay_notice(
+    conn: &Connection,
+    notice: &crate::relay_out::Notice,
+) -> Result<Option<(String, String)>, &'static str> {
+    let fleet = network(conn)?;
+    let own = stored_own_key(conn)?.ok_or("this computer has no stored key")?;
+    let body = fleet.body;
+    if notice.network != body.id || own == body.founder {
+        return Err("not a notice for this computer");
+    }
+    notice.verify(&own, &body.founder)?;
+    if body.moderators.contains(&own) && (body.epoch, body.version) > (notice.epoch, notice.record)
+    {
+        return Ok(None);
+    }
+    let held: Option<(String, i64, i64)> = conn
+        .query_row(
+            "SELECT founder, epoch, record FROM out_notice WHERE one = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| READ)?;
+    if held.is_some_and(|(founder, epoch, record)| {
+        founder == body.founder && (epoch, record) >= (notice.epoch as i64, notice.record as i64)
+    }) {
+        return Ok(None);
+    }
+    Ok(Some((own, body.founder)))
+}
+
 /// The record of the network this store is for.
 fn network(conn: &Connection) -> Result<FleetRecord, &'static str> {
     if !network_store(conn)? {
@@ -541,6 +607,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE moderation (unused);")
             .unwrap();
         conn.execute_batch(SCHEMA_26).unwrap();
+        conn.execute_batch(SCHEMA_28).unwrap();
         conn.execute_batch(SCHEMA_1).unwrap();
         conn.execute_batch("CREATE TABLE computers (key TEXT)")
             .unwrap();
@@ -589,6 +656,13 @@ mod tests {
                 }
             }
             let plan: Vec<_> = rows.iter().map(|(_, _, detail)| detail).collect();
+            if sql.contains("FROM out_notice") {
+                assert!(
+                    plan.iter()
+                        .any(|step| step.starts_with("SEARCH notice USING INTEGER PRIMARY KEY")),
+                    "{plan:?}"
+                );
+            }
             let search = if sql.starts_with("SELECT target,") {
                 "USING INDEX moderation_target (kind=? AND room=?)"
             } else {
@@ -608,6 +682,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE moderation (unused);")
             .unwrap();
         conn.execute_batch(SCHEMA_26).unwrap();
+        conn.execute_batch(SCHEMA_28).unwrap();
         conn.execute_batch(SCHEMA_1).unwrap();
         conn.execute("INSERT INTO fleet VALUES (1, 'not json')", [])
             .unwrap();
@@ -622,5 +697,13 @@ mod tests {
         .unwrap();
         assert!(!removed("maple").unwrap());
         assert!(removed("cedar").is_err());
+        conn.execute("DELETE FROM moderation", []).unwrap();
+        conn.execute(
+            "INSERT INTO out_notice VALUES (1, 'wren', 'birch', 0, 1)",
+            [],
+        )
+        .unwrap();
+        assert!(!removed("maple").unwrap());
+        assert!(removed("wren").is_err());
     }
 }

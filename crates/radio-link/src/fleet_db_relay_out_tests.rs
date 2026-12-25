@@ -295,11 +295,11 @@ fn schema_twenty_seven_adds_the_out_list_table_without_changing_moderation() {
     remove(&mut db, &founder, &member);
     let queued = db.relay_push_due(20.0).unwrap()[0].records.clone();
     db.conn
-        .execute_batch("DROP TABLE IF EXISTS relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; PRAGMA user_version = 26;")
+        .execute_batch("DROP TABLE IF EXISTS out_notice; DROP TABLE IF EXISTS relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; PRAGMA user_version = 26;")
         .unwrap();
     drop(db);
     let db = temp.open();
-    assert_eq!(stored_version(&temp.path()).unwrap(), 27);
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
     let count: i64 = db
         .conn
         .query_row("SELECT COUNT(*) FROM relay_out", [], |row| row.get(0))
@@ -436,7 +436,10 @@ fn an_exhausted_relay_does_not_stop_another_relays_changed_list() {
     assert_eq!(sent.version, i64::MAX as u64);
     done(&mut db, &sent, Ok(OutAnswer::NotRegistered), 20.0);
     // The other relay has already taken the nonempty list.
+    let record = db.fleet().unwrap().unwrap();
     let sent = RelayOut {
+        epoch: record.body.epoch,
+        record: record.body.version,
         relay: other.into(),
         version: 1,
         out: vec![member.public().to_string()],
@@ -448,6 +451,7 @@ fn an_exhausted_relay_does_not_stop_another_relays_changed_list() {
     assert_eq!(pending[0].relay, other);
     assert!(pending[0].out.is_empty());
 }
+#[cfg(feature = "relay")]
 #[test]
 fn a_full_relays_refused_introduction_does_not_hold_the_list() {
     let (temp, mut db, founder, admitter) = attached();
@@ -638,4 +642,44 @@ fn changed_record_holds_the_list_until_its_own_retry() {
     .unwrap();
     assert_eq!(due(&db, 40.0).out, vec![member.public().to_string()]);
     assert_eq!(db.relay_out_next_at().unwrap(), Some(0.0));
+}
+
+#[test]
+fn changed_record_resends_a_nonempty_list_once_after_the_record() {
+    let (_temp, mut db, founder, member) = attached();
+    remove(&mut db, &founder, &member);
+    records_taken(&mut db);
+    let sent = due(&db, 20.0);
+    done(&mut db, &sent, Ok(OutAnswer::Taken(sent.version)), 20.0);
+    let record = db
+        .relay_record(&founder, vec![RELAY.into()], vec![])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
+    records_taken(&mut db);
+    let sent = due(&db, 20.0);
+    assert_eq!(sent.epoch, record.body.epoch);
+    assert_eq!(sent.record, record.body.version);
+    done(&mut db, &sent, Ok(OutAnswer::Taken(sent.version)), 20.0);
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
+}
+
+#[test]
+fn changed_record_does_not_resend_an_empty_list() {
+    let (_temp, mut db, founder, member) = attached();
+    remove(&mut db, &founder, &member);
+    records_taken(&mut db);
+    let sent = due(&db, 20.0);
+    done(&mut db, &sent, Ok(OutAnswer::Taken(sent.version)), 20.0);
+    db.remove(&founder, "cedar", 20.0).unwrap();
+    records_taken(&mut db);
+    let sent = due(&db, 20.0);
+    assert!(sent.out.is_empty());
+    done(&mut db, &sent, Ok(OutAnswer::Taken(sent.version)), 20.0);
+    let record = db
+        .relay_record(&founder, vec![RELAY.into()], vec![])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    records_taken(&mut db);
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
 }

@@ -2300,6 +2300,10 @@ struct Moderated {
 
 impl Moderated {
     fn new() -> Self {
+        Self::with_access(Arc::new(iroh_relay::server::AllowAll))
+    }
+
+    fn with_access(access: Arc<dyn iroh_relay::server::DynAccessControl>) -> Self {
         let runtime = || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2312,7 +2316,7 @@ impl Moderated {
         let server_runtime = runtime();
         let server = std::thread::spawn(move || {
             server_runtime.block_on(async {
-                let server = common::test_relay().await;
+                let server = common::test_relay_with_access(access).await;
                 started.send(common::test_relay_url(&server)).unwrap();
                 let _ = stopped.await;
                 let _ = bounded(server.shutdown()).await;
@@ -2356,6 +2360,100 @@ impl Moderated {
         moderated
     }
 
+    fn registered_relay(&mut self) -> radio_link::relay::Registry {
+        const URL: &str = "https://relay.example";
+        let record = self
+            .garden
+            .db()
+            .relay_record(&self.garden.key, vec![URL.into()], vec![])
+            .unwrap();
+        self.garden.db().store_record(&record).unwrap();
+        self.maple.db().store_record(&record).unwrap();
+        self.cedar.db().store_record(&record).unwrap();
+        let registry =
+            radio_link::relay::Registry::open(&self.garden.store.dir.join("relay")).unwrap();
+        let token = registry
+            .mint_token(60, 100, radio_link::relay::Limits::DEFAULT)
+            .unwrap();
+        registry
+            .register(
+                URL,
+                &token,
+                &record,
+                &self.garden.db().relay_history().unwrap(),
+                &radio_link::network_rule::registration_proof(
+                    &self.garden.key,
+                    URL,
+                    &self.network,
+                    &token,
+                ),
+                100,
+            )
+            .unwrap();
+        if let Some((stop, server)) = self.relay_server.take() {
+            let _ = stop.send(());
+            server.join().unwrap();
+        }
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (started, relay) = std::sync::mpsc::channel();
+        let server_registry = registry.clone();
+        let server = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let server = bounded(radio_link::relay::serve(
+                    radio_link::relay::RelayOptions {
+                        per_ip: radio_link::relay::PER_IP_DEFAULT,
+                        url: Some(URL.into()),
+                        http: "127.0.0.1:0".parse().unwrap(),
+                        tls: None,
+                    },
+                    server_registry,
+                ))
+                .await
+                .unwrap();
+                started
+                    .send(format!("http://{}", server.http_addr().unwrap()))
+                    .unwrap();
+                let _ = stopped.await;
+                bounded(server.shutdown()).await.unwrap();
+            });
+        });
+        self.relay = relay.recv().unwrap();
+        self.relay_server = Some((stop, server));
+        registry
+    }
+
+    fn relay_list(&self, version: u64, out: Vec<String>) -> radio_link::relay_out::OutList {
+        let record = self.garden.db().fleet().unwrap().unwrap();
+        radio_link::relay_out::sign(
+            &self.network,
+            "https://relay.example",
+            version,
+            out,
+            record.body.epoch,
+            record.body.version,
+            &self.garden.key,
+        )
+    }
+
+    fn sends_list(&self, list: &radio_link::relay_out::OutList) {
+        self.waits(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let address = self.relay.strip_prefix("http://").unwrap();
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let body = serde_json::to_vec(list).unwrap();
+            let headers = format!("PUT /radio/v1/networks/{}/out HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", self.network, body.len());
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).await.unwrap();
+            assert!(answer.starts_with(b"HTTP/1.1 200"));
+        });
+    }
+
     fn cedar_hears_of_maple(&self) {
         self.cedar.hears_of(self.introduction.as_ref().unwrap());
     }
@@ -2397,9 +2495,21 @@ impl Moderated {
         catch_up: Duration,
         handlers: Arc<dyn radio_link::handler::Handlers>,
     ) -> Node {
-        let node = Node::start_network(
+        let node = self.starts_without_waiting(computer, catch_up, handlers, self.relays());
+        self.waits(node.link().endpoint().online());
+        node
+    }
+
+    fn starts_without_waiting(
+        &self,
+        computer: &Computer,
+        catch_up: Duration,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+        relays: radio_link::endpoint::NetworkRelays,
+    ) -> Node {
+        Node::start_network(
             computer.key.clone(),
-            self.relays(),
+            relays,
             None,
             computer.store.db.clone(),
             computer.name.into(),
@@ -2417,9 +2527,7 @@ impl Moderated {
             None,
             None,
         )
-        .unwrap();
-        self.waits(node.link().endpoint().online());
-        node
+        .unwrap()
     }
 
     /// A computer's link with no driver: it asks and hands over only what the test has it do.
@@ -3423,4 +3531,365 @@ fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
         maple_link.close().await;
         founder_link.close().await;
     });
+}
+
+#[test]
+fn a_relay_tells_an_off_removed_computer_with_no_member_on_and_lets_it_back_in() {
+    let mut network = Moderated::new();
+    let registry = network.registered_relay();
+    network.cedar_hears_of_maple();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    founder
+        .db()
+        .apply_moderation(&removal, &cedar.key.public())
+        .unwrap();
+    network.sends_list(&network.relay_list(1, vec![maple.key.public().to_string()]));
+    let maple_node = network.starts_without_waiting(
+        maple,
+        Duration::from_millis(100),
+        Arc::new(radio_link::handler::NoHandlers),
+        radio_link::endpoint::NetworkRelays::unpinned(std::slice::from_ref(&network.relay))
+            .unwrap(),
+    );
+    network.waits(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !maple.db().removed_here().unwrap() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            maple.db().removed_here().unwrap(),
+            "the relay's refusal did not reach the store"
+        );
+    });
+    assert!(maple.holds().is_empty());
+    assert!(maple_node.running());
+    let record = founder
+        .db()
+        .change_role(
+            &founder.key,
+            &maple.key.public().to_string(),
+            Role::Moderator,
+            true,
+        )
+        .unwrap();
+    registry
+        .update_record("https://relay.example", &network.network, &record, 101)
+        .unwrap();
+    network.sends_list(&network.relay_list(2, vec![]));
+    let founder_node = network.starts(founder, ONCE);
+    network.waits(async {
+        bounded(async {
+            while maple.db().fleet().unwrap() != Some(record.clone()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(!maple.db().removed_here().unwrap());
+        let peer = bounded(maple_node.link().dial(founder.key.public(), &[]))
+            .await
+            .unwrap();
+        let mut hello = common::hello();
+        hello.fleet = network.network.clone();
+        hello.name = "maple".into();
+        assert!(bounded(peer.hello(&hello)).await.is_ok());
+    });
+    assert!(
+        maple
+            .db()
+            .removal_notice(&maple.key.public().to_string())
+            .unwrap()
+            .is_none()
+    );
+    drop((maple_node, founder_node));
+}
+
+#[test]
+fn a_relay_cuts_off_a_connected_removed_computer_and_tells_it_on_retry() {
+    use iroh::Watcher;
+    let mut network = Moderated::new();
+    let _registry = network.registered_relay();
+    network.cedar_hears_of_maple();
+    let computers = [&network.garden, &network.cedar, &network.maple];
+    for computer in computers {
+        let (record, _) = computer
+            .db()
+            .set_work_together(&computer.key, true, 10.0)
+            .unwrap();
+        for other in computers {
+            if other.key.public() != computer.key.public() {
+                other
+                    .db()
+                    .apply_work_together(&record, &computer.key.public())
+                    .unwrap();
+            }
+        }
+    }
+    let maple = &network.maple;
+    let node = network.starts(maple, ONCE);
+    assert!(node.together_allowed());
+    network
+        .garden
+        .db()
+        .moderate(
+            &network.garden.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    network.sends_list(&network.relay_list(1, vec![maple.key.public().to_string()]));
+    network.waits(async {
+        let mut status = node.link().endpoint().home_relay_status();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while (!maple.db().removed_here().unwrap() || node.together_allowed())
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            maple.db().removed_here().unwrap(),
+            "the connected computer never heard its relay notice"
+        );
+        assert!(
+            !node.together_allowed(),
+            "the node did not refresh its membership"
+        );
+        assert!(
+            status
+                .get()
+                .iter()
+                .any(|relay| relay.auth_denied_reason().is_some())
+        );
+    });
+    assert!(maple.holds().is_empty());
+    drop(node);
+}
+
+#[derive(Debug, Default)]
+struct RefusingRelay {
+    denial: Mutex<Option<(iroh::EndpointId, String)>>,
+    attempts: std::sync::atomic::AtomicUsize,
+}
+
+impl iroh_relay::server::AccessControl for RefusingRelay {
+    async fn on_connect(
+        &self,
+        request: &iroh_relay::server::ClientRequest,
+    ) -> iroh_relay::server::Access {
+        if let Some((key, reason)) = &*self.denial.lock().unwrap()
+            && *key == request.endpoint_id()
+        {
+            self.attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            iroh_relay::server::Access::Deny {
+                reason: Some(reason.clone()),
+            }
+        } else {
+            iroh_relay::server::Access::Allow
+        }
+    }
+}
+
+#[test]
+fn a_relay_repeats_the_same_notice_after_the_new_founders_record_arrives() {
+    use iroh::Watcher;
+    use radio_link::fleet;
+    use std::sync::atomic::Ordering;
+
+    let access = Arc::new(RefusingRelay::default());
+    let network = Moderated::with_access(access.clone());
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let recovery = fs::read_to_string(founder.store.dir.join("recovery.key")).unwrap();
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(recovery.trim().as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut body = maple.db().fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.founder = cedar.key.public().to_string();
+    let record = fleet::sign(
+        body,
+        fleet::Signer::Recovery,
+        &SecretKey::from_bytes(&bytes),
+    );
+    let signed = radio_link::relay_out::sign(
+        &network.network,
+        "https://relay.example",
+        1,
+        vec![maple.key.public().to_string()],
+        record.body.epoch,
+        record.body.version,
+        &cedar.key,
+    );
+    let notice = radio_link::relay_out::Notice {
+        network: network.network.clone(),
+        epoch: record.body.epoch,
+        record: record.body.version,
+        signature: signed.body.notices[0].clone(),
+    };
+    *access.denial.lock().unwrap() =
+        Some((maple.key.public(), serde_json::to_string(&notice).unwrap()));
+    let node = network.starts_without_waiting(
+        maple,
+        Duration::from_millis(100),
+        Arc::new(radio_link::handler::NoHandlers),
+        network.relays(),
+    );
+    network.waits(async {
+        let mut status = node.link().endpoint().home_relay_status();
+        bounded(async {
+            while access.attempts.load(Ordering::SeqCst) == 0
+                || status
+                    .get()
+                    .iter()
+                    .all(|relay| relay.auth_denied_reason().is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+    assert!(!maple.db().removed_here().unwrap());
+    let conn = rusqlite::Connection::open(maple.store.dir.join("fleet.db")).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM out_notice", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    maple.db().store_record(&record).unwrap();
+    network.waits(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !maple.db().removed_here().unwrap() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            maple.db().removed_here().unwrap(),
+            "the same relay notice was not reconsidered after the new founder's record arrived"
+        );
+    });
+    drop(node);
+}
+
+#[test]
+fn a_relays_bad_refusals_keep_nothing_and_do_not_prevent_a_later_connection() {
+    use iroh::Watcher;
+    for case in 0..7 {
+        let access = Arc::new(RefusingRelay::default());
+        let network = Moderated::with_access(access.clone());
+        let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+        let record = founder.db().fleet().unwrap().unwrap();
+        let signed = network.relay_list(1, vec![maple.key.public().to_string()]);
+        let mut notice = radio_link::relay_out::Notice {
+            network: network.network.clone(),
+            epoch: record.body.epoch,
+            record: record.body.version,
+            signature: signed.body.notices[0].clone(),
+        };
+        let reason = match case {
+            0 => "not authorized".into(),
+            1 => "rubbish".into(),
+            2 => "x".repeat(100_000),
+            3 => {
+                let relay_key = SecretKey::generate();
+                notice.signature = radio_link::relay_out::sign(
+                    &network.network,
+                    "https://relay.example",
+                    1,
+                    vec![maple.key.public().to_string()],
+                    record.body.epoch,
+                    record.body.version,
+                    &relay_key,
+                )
+                .body
+                .notices[0]
+                    .clone();
+                serde_json::to_string(&notice).unwrap()
+            }
+            4 => {
+                notice.signature = network
+                    .relay_list(1, vec![cedar.key.public().to_string()])
+                    .body
+                    .notices[0]
+                    .clone();
+                serde_json::to_string(&notice).unwrap()
+            }
+            5 => {
+                notice.network = radio_link::fleet::new_network_id().unwrap();
+                notice.signature = radio_link::relay_out::sign(
+                    &notice.network,
+                    "https://relay.example",
+                    1,
+                    vec![maple.key.public().to_string()],
+                    notice.epoch,
+                    notice.record,
+                    &founder.key,
+                )
+                .body
+                .notices[0]
+                    .clone();
+                serde_json::to_string(&notice).unwrap()
+            }
+            _ => {
+                network.changes(Role::Moderator, maple, true, &[maple]);
+                serde_json::to_string(&notice).unwrap()
+            }
+        };
+        *access.denial.lock().unwrap() = Some((maple.key.public(), reason));
+        let node = network.starts_without_waiting(
+            maple,
+            Duration::from_millis(100),
+            Arc::new(radio_link::handler::NoHandlers),
+            network.relays(),
+        );
+        network.waits(async {
+            let mut status = node.link().endpoint().home_relay_status();
+            bounded(async {
+                while access.attempts.load(std::sync::atomic::Ordering::SeqCst) == 0
+                    || status
+                        .get()
+                        .iter()
+                        .all(|relay| relay.last_error().is_none())
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        assert!(!maple.db().removed_here().unwrap(), "case {case}");
+        assert!(maple.holds().is_empty(), "case {case}");
+        let conn = rusqlite::Connection::open(maple.store.dir.join("fleet.db")).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM out_notice", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "case {case}"
+        );
+        *access.denial.lock().unwrap() = None;
+        let founder_node = network.starts(founder, ONCE);
+        network.waits(async {
+            bounded(node.link().endpoint().online()).await;
+            let peer = bounded(node.link().dial(founder.key.public(), &[]))
+                .await
+                .unwrap();
+            let mut hello = common::hello();
+            hello.fleet = network.network.clone();
+            hello.name = "maple".into();
+            assert!(bounded(peer.hello(&hello)).await.is_ok(), "case {case}");
+        });
+        drop((node, founder_node));
+    }
 }

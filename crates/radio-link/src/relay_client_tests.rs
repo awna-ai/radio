@@ -728,6 +728,9 @@ fn out_list() -> crate::relay_out::OutList {
             relay: URL.into(),
             version: 3,
             out: vec![],
+            epoch: 0,
+            record: 1,
+            notices: vec![],
         },
         signature: "0".repeat(128),
     }

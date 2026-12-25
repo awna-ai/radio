@@ -68,12 +68,12 @@ pub fn push_out_marked(
             continue;
         }
         let list = crate::relay_out::sign(
-            crate::relay_out::OutBody {
-                network: network.into(),
-                relay: sent.relay.clone(),
-                version: sent.version,
-                out: sent.out.clone(),
-            },
+            network,
+            &sent.relay,
+            sent.version,
+            sent.out.clone(),
+            sent.epoch,
+            sent.record,
             key,
         );
         store.relay_out_sending(&sent.relay)?;

@@ -201,9 +201,18 @@ pub async fn raw_bind(book: Arc<Book>, limits: Limits) -> Raw {
 
 #[cfg(feature = "relay")]
 pub async fn test_relay() -> iroh_relay::server::Server {
+    test_relay_with_access(Arc::new(iroh_relay::server::AllowAll)).await
+}
+
+#[cfg(feature = "relay")]
+pub async fn test_relay_with_access(
+    access: Arc<dyn iroh_relay::server::DynAccessControl>,
+) -> iroh_relay::server::Server {
     use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+    let mut relay = RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0));
+    relay.access = access;
     let mut config = ServerConfig::default();
-    config.relay = Some(RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0)));
+    config.relay = Some(relay);
     bounded(Server::spawn(config)).await.unwrap()
 }
 

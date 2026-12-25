@@ -43,6 +43,9 @@ pub trait Admission: Send + Sync + 'static {
     fn refused(&self, _from: &EndpointId, _reason: &[u8]) -> bool {
         false
     }
+    fn refused_by_relay(&self, _reason: &str) -> bool {
+        false
+    }
     /// An outbound join permission grants no inbound or member access.
     fn join_dial_allowed(&self, key: &EndpointId) -> bool {
         self.standing(key) != Standing::Refused
@@ -116,6 +119,18 @@ impl Admission for Mutex<FleetDb> {
             && let Ok(mut db) = self.lock()
         {
             return db.take_notice(&record, from).unwrap_or(false);
+        }
+        false
+    }
+
+    fn refused_by_relay(&self, reason: &str) -> bool {
+        if reason.len() > REFUSAL_MAX {
+            return false;
+        }
+        if let Ok(notice) = serde_json::from_str(reason)
+            && let Ok(mut db) = self.lock()
+        {
+            return db.take_relay_notice(&notice).unwrap_or(false);
         }
         false
     }

@@ -14,8 +14,12 @@ impl Network {
             || self.members.len() > limits.members as usize
             || self.out.len() > crate::relay_out::RELAY_OUT_MAX
             || self.out_version > i64::MAX as u64
-            || (self.out_version == 0 && !self.out.is_empty())
-            || self.out.iter().any(|key| fleet::public_key(key).is_none())
+            || self.out_epoch > i64::MAX as u64
+            || self.out_record > i64::MAX as u64
+            || (!self.out.is_empty() && (self.out_version == 0 || self.out_record == 0))
+            || self.out.iter().any(|(key, signature)| {
+                fleet::public_key(key).is_none() || !crate::relay_out::signature_form(signature)
+            })
         {
             return Err(FOLDER.into());
         }
@@ -191,8 +195,18 @@ impl Registry {
         {
             return Err(Refusal::Forbidden(FORBIDDEN));
         }
-        let out: BTreeSet<_> = list.body.out.iter().cloned().collect();
-        if list.body.version == data.out_version && out == data.out {
+        let out: BTreeMap<_, _> = list
+            .body
+            .out
+            .iter()
+            .cloned()
+            .zip(list.body.notices.iter().cloned())
+            .collect();
+        if list.body.version == data.out_version
+            && out == data.out
+            && list.body.epoch == data.out_epoch
+            && list.body.record == data.out_record
+        {
             return Ok((OutAnswer::Taken(data.out_version), vec![]));
         }
         if list.body.version <= data.out_version {
@@ -200,6 +214,8 @@ impl Registry {
         }
         data.out = out;
         data.out_version = list.body.version;
+        data.out_epoch = list.body.epoch;
+        data.out_record = list.body.record;
         let bytes = data.bytes(now)?;
         self.write_file(network, &bytes)
             .map_err(|_| Refusal::Folder)?;
@@ -449,6 +465,8 @@ impl Registry {
             {
                 data.out.clear();
                 data.out_version = 0;
+                data.out_epoch = 0;
+                data.out_record = 0;
             }
             data.record = Some(record.clone());
             let bytes = data.bytes(now)?;

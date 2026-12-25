@@ -37,7 +37,7 @@ mod moderation;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -365,6 +365,16 @@ CREATE TABLE relay_out (
 ) STRICT;
 ";
 
+const SCHEMA_28: &str = "
+CREATE TABLE out_notice (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    key TEXT NOT NULL,
+    founder TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    record INTEGER NOT NULL CHECK (record >= 1)
+) STRICT;
+";
+
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
 pub const KNOWN_RELAYS_FULL: &str = "at most 64 relays are marked";
@@ -383,6 +393,8 @@ pub struct RelayPush {
 
 #[derive(Debug, Clone)]
 pub struct RelayOut {
+    pub epoch: u64,
+    pub record: u64,
     pub relay: String,
     pub version: u64,
     pub out: Vec<String>,
@@ -945,7 +957,7 @@ impl FleetDb {
             )
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|_| READ)?;
-        let hash = relay_out_hash(&out)?;
+        let hash = relay_out_hash(&out, record.body.epoch, record.body.version)?;
         let mut pending = Vec::new();
         for relay in record.body.relays {
             let (version, sent, at) = self
@@ -991,6 +1003,8 @@ impl FleetDb {
             };
             pending.push((
                 RelayOut {
+                    epoch: record.body.epoch,
+                    record: record.body.version,
                     relay,
                     version: version as u64,
                     out: out.clone(),
@@ -1082,7 +1096,7 @@ impl FleetDb {
         let (version, hash, failures, at) = match outcome {
             Ok(OutAnswer::Taken(_) | OutAnswer::NotRegistered) | Err(Fail::NotRegistered) => (
                 i64::try_from(sent.version).map_err(|_| WRITE)?,
-                Some(relay_out_hash(&sent.out)?),
+                Some(relay_out_hash(&sent.out, sent.epoch, sent.record)?),
                 0,
                 now,
             ),
@@ -4201,12 +4215,15 @@ fn next_founder_record(
     Ok(record)
 }
 
-fn relay_out_hash(out: &[String]) -> Result<String, &'static str> {
+fn relay_out_hash(out: &[String], epoch: u64, record: u64) -> Result<String, &'static str> {
     use sha2::{Digest, Sha256};
-    Ok(
-        data_encoding::HEXLOWER
-            .encode(&Sha256::digest(serde_json::to_vec(out).map_err(|_| WRITE)?)),
-    )
+    let bytes = if out.is_empty() {
+        serde_json::to_vec(out)
+    } else {
+        serde_json::to_vec(&(out, epoch, record))
+    }
+    .map_err(|_| WRITE)?;
+    Ok(data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)))
 }
 
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
@@ -4374,7 +4391,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -4739,7 +4756,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=26 => {}
+        3..=27 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4829,6 +4846,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 27 {
         tx.execute_batch(SCHEMA_27).map_err(|_| WRITE)?;
+    }
+    if version < 28 {
+        tx.execute_batch(SCHEMA_28).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

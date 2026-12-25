@@ -703,12 +703,12 @@ async fn http_out_list_disconnects_and_restores_a_member() {
     .await;
     let path = format!("/radio/v1/networks/{}/out", record.body.id);
     let list = crate::relay_out::sign(
-        crate::relay_out::OutBody {
-            network: record.body.id.clone(),
-            relay: URL.into(),
-            version: 1,
-            out: vec![member.public().to_string()],
-        },
+        &record.body.id,
+        URL,
+        1,
+        vec![member.public().to_string()],
+        record.body.epoch,
+        record.body.version,
         &founder,
     );
     let body = serde_json::to_string(&list).unwrap();
@@ -727,12 +727,12 @@ async fn http_out_list_disconnects_and_restores_a_member() {
     let replay = request(addr, "PUT", &path, &body).await;
     assert_eq!((replay.0, replay.2.as_str()), (200, "{\"version\":1}"));
     let list = crate::relay_out::sign(
-        crate::relay_out::OutBody {
-            network: record.body.id.clone(),
-            relay: URL.into(),
-            version: 2,
-            out: vec![],
-        },
+        &record.body.id,
+        URL,
+        2,
+        vec![],
+        record.body.epoch,
+        record.body.version,
         &founder,
     );
     let result = request(addr, "PUT", &path, &serde_json::to_string(&list).unwrap()).await;
@@ -795,12 +795,12 @@ async fn http_out_list_disconnects_a_member_still_carried_in_another_network() {
     )
     .await;
     let list = crate::relay_out::sign(
-        crate::relay_out::OutBody {
-            network: record.body.id.clone(),
-            relay: URL.into(),
-            version: 1,
-            out: vec![member.public().to_string()],
-        },
+        &record.body.id,
+        URL,
+        1,
+        vec![member.public().to_string()],
+        record.body.epoch,
+        record.body.version,
         &founder,
     );
     let result = request(

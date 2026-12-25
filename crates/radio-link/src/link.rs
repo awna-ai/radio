@@ -250,6 +250,13 @@ impl Link {
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         let endpoint =
             endpoint::bind_with_lookup(key, &reach, gate.clone(), lookup.clone()).await?;
+        if matches!(&reach, Reach::Network { .. }) {
+            tokio::spawn(crate::relay_notice::run(
+                endpoint.clone(),
+                gate.admission.clone(),
+                gate.membership_changed.clone(),
+            ));
+        }
         let home_relay = if let Reach::Network { relays, .. } = &reach {
             if relays.pinned {
                 let (home, fallback) = relays.pick(&endpoint.id());
