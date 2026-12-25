@@ -2241,9 +2241,19 @@ fn relay_notice_keeps_only_the_founders_word_for_this_computer_once() {
     assert_eq!(member.conn.total_changes(), writes);
     let mut wrong_network = notice.clone();
     wrong_network.network = "b".repeat(64);
+    let other_network = fleet::new_network_id().unwrap();
+    let other_list = crate::relay_out::sign(
+        &other_network, "https://relay.example", 1, vec![public(&maple)],
+        notice.epoch, notice.record, &founder,
+    );
+    let signed_wrong_network = crate::relay_out::Notice {
+        network: other_network, epoch: notice.epoch, record: notice.record,
+        signature: other_list.body.notices[0].clone(),
+    };
+    assert_eq!(signed_wrong_network.verify(&public(&maple), &public(&founder)), Ok(()));
     let mut rubbish = notice.clone();
     rubbish.signature = "rubbish".into();
-    for bad in [wrong_network, rubbish, relay_notice(&garden, &cedar, &founder),
+    for bad in [wrong_network, signed_wrong_network, rubbish, relay_notice(&garden, &cedar, &founder),
         relay_notice(&garden, &maple, &cedar),
         relay_notice(&garden, &maple, &iroh::SecretKey::generate())] {
         let (_temp, mut member) = garden.member_store();

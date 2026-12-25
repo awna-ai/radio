@@ -16,9 +16,11 @@ impl Network {
             || self.out_version > i64::MAX as u64
             || self.out_epoch > i64::MAX as u64
             || self.out_record > i64::MAX as u64
-            || (!self.out.is_empty() && (self.out_version == 0 || self.out_record == 0))
-            || self.out.iter().any(|(key, signature)| {
-                fleet::public_key(key).is_none() || !crate::relay_out::signature_form(signature)
+            || (!self.out.is_empty() && self.out_version == 0)
+            || self.out.iter().any(|key| fleet::public_key(key).is_none())
+            || (!self.notices.is_empty() && self.out_record == 0)
+            || self.notices.iter().any(|(key, signature)| {
+                !self.out.contains(key) || !crate::relay_out::signature_form(signature)
             })
         {
             return Err(FOLDER.into());
@@ -195,7 +197,8 @@ impl Registry {
         {
             return Err(Refusal::Forbidden(FORBIDDEN));
         }
-        let out: BTreeMap<_, _> = list
+        let out: BTreeSet<_> = list.body.out.iter().cloned().collect();
+        let notices: BTreeMap<_, _> = list
             .body
             .out
             .iter()
@@ -204,6 +207,7 @@ impl Registry {
             .collect();
         if list.body.version == data.out_version
             && out == data.out
+            && notices == data.notices
             && list.body.epoch == data.out_epoch
             && list.body.record == data.out_record
         {
@@ -213,6 +217,7 @@ impl Registry {
             return Ok((OutAnswer::NotNewer(data.out_version), vec![]));
         }
         data.out = out;
+        data.notices = notices;
         data.out_version = list.body.version;
         data.out_epoch = list.body.epoch;
         data.out_record = list.body.record;
@@ -464,6 +469,7 @@ impl Registry {
                 .is_some_and(|old| old.body.founder != record.body.founder)
             {
                 data.out.clear();
+                data.notices.clear();
                 data.out_version = 0;
                 data.out_epoch = 0;
                 data.out_record = 0;

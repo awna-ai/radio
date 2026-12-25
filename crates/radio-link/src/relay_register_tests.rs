@@ -1676,6 +1676,60 @@ fn out_lists_replace_and_replays_keep_the_held_version_without_writing() {
 }
 
 #[test]
+fn a_registered_network_with_an_old_out_list_opens_and_takes_notices() {
+    use crate::relay_client::OutAnswer;
+    let f = Fixture::new();
+    let member = iroh::SecretKey::generate();
+    f.register(&[f.intro(&f.founder, &member, 1)]).unwrap();
+    let path = f.path.join(format!("{}.json", f.record.body.id));
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["out"] = serde_json::json!([member.public().to_string()]);
+    saved["out_version"] = 1.into();
+    for field in ["out_epoch", "out_record", "notices"] {
+        saved.as_object_mut().unwrap().remove(field);
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    assert!(
+        reopened.unreadable().is_empty(),
+        "an old out list must load"
+    );
+    assert!(reopened.allows(&f.founder.public()));
+    assert!(!reopened.allows(&member.public()));
+    assert!(reopened.notice(&member.public()).is_none());
+    let list = out_list(&f, 2, &[&member]);
+    assert_eq!(
+        reopened.update_out(URL, &f.record.body.id, &list, 101),
+        Ok((OutAnswer::Taken(2), vec![]))
+    );
+    assert!(!reopened.allows(&member.public()));
+    let notice: crate::relay_out::Notice =
+        serde_json::from_str(&reopened.notice(&member.public()).unwrap()).unwrap();
+    assert_eq!(notice.network, f.record.body.id);
+    assert_eq!(notice.epoch, f.record.body.epoch);
+    assert_eq!(notice.record, f.record.body.version);
+    assert_eq!(
+        notice.verify(
+            &member.public().to_string(),
+            &f.founder.public().to_string()
+        ),
+        Ok(())
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["out"],
+        serde_json::json!([member.public().to_string()])
+    );
+    assert_eq!(
+        saved["notices"][member.public().to_string()],
+        list.body.notices[0]
+    );
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    assert!(!reopened.allows(&member.public()));
+    assert!(reopened.notice(&member.public()).is_some());
+}
+
+#[test]
 fn out_lists_are_bound_to_the_registered_network_relay_and_founder() {
     let mut f = Fixture::new();
     let member = iroh::SecretKey::generate();
@@ -1862,7 +1916,7 @@ fn out_founders_and_recovery_founders_are_carried() {
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(f.path.join(format!("{}.json", record.body.id))).unwrap())
             .unwrap();
-    for field in ["out", "out_version", "out_epoch", "out_record"] {
+    for field in ["out", "notices", "out_version", "out_epoch", "out_record"] {
         assert!(saved.get(field).is_none());
     }
     let list = crate::relay_out::sign(
@@ -2009,13 +2063,8 @@ fn out_list_folder_sync_failure_still_names_disconnections() {
 #[test]
 fn corrupt_persisted_out_lists_are_not_loaded() {
     let member = iroh::SecretKey::generate().public().to_string();
-    let too_many: BTreeMap<_, _> = (0..=crate::relay_out::RELAY_OUT_MAX)
-        .map(|_| {
-            (
-                iroh::SecretKey::generate().public().to_string(),
-                "ab".repeat(64),
-            )
-        })
+    let too_many: BTreeSet<_> = (0..=crate::relay_out::RELAY_OUT_MAX)
+        .map(|_| iroh::SecretKey::generate().public().to_string())
         .collect();
     assert_eq!(too_many.len(), crate::relay_out::RELAY_OUT_MAX + 1);
     let f = Fixture::new();
@@ -2025,10 +2074,24 @@ fn corrupt_persisted_out_lists_are_not_loaded() {
     let base: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let valid = serde_json::json!({member.clone(): "ab".repeat(64)});
     let corrupt = [
-        ("out", serde_json::json!({"not a key": "ab".repeat(64)})),
-        ("out", serde_json::json!({member.clone(): "AB".repeat(64)})),
-        ("out", serde_json::json!({member.clone(): "ab".repeat(63)})),
-        ("out", serde_json::json!({member.clone(): "ag".repeat(64)})),
+        ("out", serde_json::json!(["not a key"])),
+        ("notices", serde_json::json!({"not a key": "ab".repeat(64)})),
+        (
+            "notices",
+            serde_json::json!({f.founder.public().to_string(): "ab".repeat(64)}),
+        ),
+        (
+            "notices",
+            serde_json::json!({member.clone(): "AB".repeat(64)}),
+        ),
+        (
+            "notices",
+            serde_json::json!({member.clone(): "ab".repeat(63)}),
+        ),
+        (
+            "notices",
+            serde_json::json!({member.clone(): "ag".repeat(64)}),
+        ),
         ("out", serde_json::json!(too_many)),
         ("out_version", serde_json::json!(0)),
         ("out_version", serde_json::json!(i64::MAX as u64 + 1)),
@@ -2038,7 +2101,8 @@ fn corrupt_persisted_out_lists_are_not_loaded() {
     ];
     for (field, bad) in corrupt {
         let mut value = base.clone();
-        value["out"] = valid.clone();
+        value["out"] = serde_json::json!([member.clone()]);
+        value["notices"] = valid.clone();
         value["out_version"] = 1.into();
         value["out_epoch"] = 0.into();
         value["out_record"] = 1.into();
@@ -2049,7 +2113,8 @@ fn corrupt_persisted_out_lists_are_not_loaded() {
         assert_eq!(reopened.unreadable(), vec![name.clone()], "{field}");
     }
     let mut value = base;
-    value["out"] = valid;
+    value["out"] = serde_json::json!([member]);
+    value["notices"] = valid;
     value["out_version"] = (i64::MAX as u64).into();
     value["out_epoch"] = (i64::MAX as u64).into();
     value["out_record"] = (i64::MAX as u64).into();
