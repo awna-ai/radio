@@ -738,7 +738,7 @@ when applying it.
   one already numbered, and by their own Radio, a held write's approval included; and a `read` on every computer that holds the record leaves out what they wrote
   in that room after that number. It is worked out at each write and read from the records held then, so on computers that hold the same records it is the same whichever of the
   record and the message came first, and lifting it brings back what it left out. The mutes held when a network was left go on counting in its kept rooms. A mute of the founder counts for nothing, and so does one of a moderator
-  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone counts as one with none: whoever can delete it runs as this user. The
+  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone or emptied counts as one with none, since whoever can do that runs as this user, and so does the store of a computer the network removed, whose kept rooms stay readable. The
   person at a room's home may still clear its status lines while muted there.
   **Not built:** what a hide and a removal do. Until then one in the store changes nothing. The local block is not built either.
   **What must be decided before a hide or a removal does anything:**

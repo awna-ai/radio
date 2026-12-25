@@ -76,7 +76,7 @@ pub(super) fn room_mutes(
 
 impl Server {
     /// The network of `room` and its store; none for the person's own
-    /// networks and a missing store. Kept stores, including a left network's, must be readable.
+    /// networks and a missing store. No fleet after removal means no mutes; kept rooms stay readable.
     fn mute_store(&mut self, room: &str) -> Result<Option<(String, FleetDb)>, String> {
         let Some(network) = self.others_network(room)? else {
             return Ok(None);
@@ -92,7 +92,7 @@ impl Server {
         }
         let members = FleetDb::open_reader(&path).or_else(|_| FleetDb::open_existing(&path))?;
         if members.fleet()?.is_none() {
-            return Err("fleet.db could not be read".into());
+            return Ok(None);
         }
         Ok(Some((network, members)))
     }

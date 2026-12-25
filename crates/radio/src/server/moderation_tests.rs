@@ -654,40 +654,29 @@ fn a_room_read_fails_when_its_network_store_cannot_be_read() {
 }
 
 #[test]
-fn an_emptied_mute_store_keeps_refusing_reads_and_posts() {
+fn a_removed_members_kept_room_stays_readable() {
     let mut fixture = shared_room();
     let network = fixture.network.clone();
-    fixture
-        .member
-        .dispatch(serde_json::json!({
-            "v":1,"op":"register","app":"maple","app_version":"1.0",
-            "members":[{"kind":"helper","name":"wren","network":network}]
-        }))
-        .unwrap();
-    let mute = serde_json::json!({
-        "kind":"mute","room":"garden","computer":fixture.member_key.public().to_string()
-    });
-    assert_eq!(act(&mut fixture.founder, &network, mute), Ok(1));
-    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
     let log = fixture.member.log.clone();
     fixture
         .member
         .network_links_for_test()
         .stop_one(&network, &log);
-    fs::write(fixture.member.network_store_file(&network).unwrap(), []).unwrap();
-    let author = serde_json::json!({"kind":"helper","name":"wren"});
-    for _ in 0..2 {
-        assert_eq!(
-            read_numbers(&mut fixture.member, "garden"),
-            Err("fleet.db could not be read".into())
-        );
-        assert_eq!(
-            fixture
-                .member
-                .dispatch(bound_write("post", "garden", &author)),
-            Err("fleet.db could not be read".into())
-        );
-    }
+    let (mut founder, key) = fixture.founder.network_store_and_key(&network).unwrap();
+    let (removal, _) = founder
+        .remove(
+            &key,
+            &fixture.member_key.public().to_string(),
+            now().unwrap(),
+        )
+        .unwrap();
+    let (mut member, key) = fixture.member.network_store_and_key(&network).unwrap();
+    assert_eq!(
+        member.apply(&key.public(), "", &removal, now().unwrap()),
+        Ok(radio_link::fleet_db::Applied::LeftFleet)
+    );
+    assert_eq!(member.fleet().unwrap(), None);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
 }
 
 #[test]
