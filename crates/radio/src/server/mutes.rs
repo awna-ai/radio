@@ -57,24 +57,27 @@ pub(super) fn room_mutes(
     rooms: &RoomStore,
     members: &FleetDb,
     network: &str,
-    own: &str,
     room: &str,
 ) -> Result<Vec<(String, u64)>, String> {
-    let Some(room_id) = moderated_room(rooms, network, own, room)? else {
+    let everyone = rooms.everyone(room)?;
+    let Some(home) = everyone.first() else {
+        return Ok(Vec::new());
+    };
+    let Some(room_id) = moderated_room(rooms, network, home, room)? else {
         return Ok(Vec::new());
     };
     let mut mutes = members.mutes(&room_id.name)?;
     if !mutes.is_empty() {
-        let everyone: std::collections::HashSet<_> = rooms.everyone(room)?.into_iter().collect();
+        let everyone: std::collections::HashSet<_> = everyone.into_iter().collect();
         mutes.retain(|(key, _)| everyone.contains(key));
     }
     Ok(mutes)
 }
 
 impl Server {
-    /// The network of `room`, its store and this computer's key there; none for the person's own
+    /// The network of `room` and its store; none for the person's own
     /// networks and a missing store. Kept stores, including a left network's, must be readable.
-    fn mute_store(&mut self, room: &str) -> Result<Option<(String, FleetDb, String)>, String> {
+    fn mute_store(&mut self, room: &str) -> Result<Option<(String, FleetDb)>, String> {
         let Some(network) = self.others_network(room)? else {
             return Ok(None);
         };
@@ -88,25 +91,38 @@ impl Server {
             Ok(_) => {}
         }
         let members = FleetDb::open_reader(&path).or_else(|_| FleetDb::open_existing(&path))?;
-        let key = radio_link::key::load_network_key(
-            self.link_dir.as_deref().ok_or("the link is not set up")?,
-            &network,
-        )?;
-        Ok(Some((network, members, key.public().to_string())))
+        if members.fleet()?.is_none() {
+            return Err("fleet.db could not be read".into());
+        }
+        Ok(Some((network, members)))
     }
 
     /// [`room_mutes`] of a room on this computer.
     pub(super) fn mutes(&mut self, room: &str) -> Result<Vec<(String, u64)>, String> {
-        let Some((network, members, own)) = self.mute_store(room)? else {
+        let Some((network, members)) = self.mute_store(room)? else {
             return Ok(Vec::new());
         };
-        room_mutes(&self.store, &members, &network, &own, room)
+        room_mutes(&self.store, &members, &network, room)
     }
 
     /// Refuses this computer's own write into a room it is muted in.
     pub(super) fn require_unmuted(&mut self, room: &str) -> Result<(), String> {
-        let Some((network, members, own)) = self.mute_store(room)? else {
+        let Some((network, members)) = self.mute_store(room)? else {
             return Ok(());
+        };
+        let own = if self.store.is_cached(room)? {
+            radio_link::key::load_network_key(
+                self.link_dir.as_deref().ok_or("the link is not set up")?,
+                &network,
+            )?
+            .public()
+            .to_string()
+        } else {
+            let everyone = self.store.everyone(room)?;
+            let Some(own) = everyone.into_iter().next() else {
+                return Ok(());
+            };
+            own
         };
         if is_muted(&self.store, &members, &network, &own, room, &own)? {
             return Err(radio_rooms::MUTED.into());
