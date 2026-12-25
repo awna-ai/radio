@@ -2,6 +2,24 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D48. A relay hands a removed computer the founder's word that it is out
+
+A member that refuses a removed computer hands it the signed removal (D47), but a relay that holds the founder's list (D46) refuses it first and said only `not authorized`. One that
+was off when it was removed, with such relays as its only way, found nothing but silence. Now the founder's computer signs a short notice for each key on the list, and the relay hands a
+computer it refuses that computer's own notice, as the text of the refusal. The notice says that this key is out of this network, as of one version of the network's record, and nothing more.
+
+- **The relay's own word counts for nothing.** The computer checks the notice against the founder its own copy of the network's record names. A relay could otherwise put anyone out of their own network.
+- **It names no moderator.** The signed removal itself would have shown the relay who removed whom. So the removed computer learns that it is out, not whose key signed it, unless a member tells it too.
+- **Not the whole list.** It proves as much, but would show each computer that is out who else is, for as long as it kept asking, and a long list doesn't fit in a refusal.
+- **Not a sealed removal,** which the relay would carry without being able to read it. It would need a second kind of encryption in Radio to say little more than the notice does.
+
+The computer keeps the notice, not a mark that it is out: as in D45, whether it is out is asked each time. A notice counts while the record held names the same founder, and doesn't name this computer a
+moderator in a version newer than the notice's. So an old notice changes nothing once the computer holds the record that let it back in, a notice from a founder the recovery key replaced ends with them, and a relay that lies
+can only repeat what the founder did sign, and only until the newer record arrives. A moderator the founder removed gets a notice as new as the record that names them, so it counts. For that, the list
+goes to the relays again whenever the network's record changes while somebody is out.
+
+What it costs: the list is about three times as long, so it holds at most 5,000 keys, not 8,192, and stays within the 1 MiB a request may have. A relay learns nothing it didn't know.
+
 ## 2026-12-25: D47. The refusal itself tells a removed computer that it is out
 
 A participant a moderator removed was out at every computer that held the record (D45), and nobody told their own. It found its links refused, so the
@@ -16,7 +34,7 @@ computer checks the record as it checks any other, keeps it, and from then on an
 - **A computer that is on may have no connection open to anyone.** So the one that signs the removal dials it once, and closes with the record.
 
 What it doesn't reach: a relay that holds the founder's list (D46) refuses the computer before any member can. One that was on when it was removed has usually been told by then, by the dial or by a
-connection it had, but the dial is tried once and not while the signer's own link is off. Where such relays are the only way, one that was off, or that the dial missed, may never be told. A relay holds no signed removal to show it.
+connection it had, but the dial is tried once and not while the signer's own link is off. Where such relays are the only way, one that was off, or that the dial missed, was never told; D48 has the relay tell it.
 
 As in D45 nothing is marked. Whether this computer is out is worked out from its own store at each answer, by the rule it uses for everybody else. Its link goes on running, and about every ten minutes it asks the
 founder for a newer network record, as every member does. While it is out that ask is refused. Once the founder has named it a moderator it is answered, and this computer is in again by itself. That is as in D45: naming doesn't undo a removal the founder signed.
