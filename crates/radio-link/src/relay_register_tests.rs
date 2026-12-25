@@ -1792,7 +1792,7 @@ fn out_founders_and_recovery_founders_are_carried() {
     let f = Fixture::new();
     let next = iroh::SecretKey::generate();
     f.register(&[f.intro(&f.founder, &next, 1)]).unwrap();
-    let list = out_list(&f, 1, &[&f.founder, &next]);
+    let list = out_list(&f, i64::MAX as u64, &[&f.founder, &next]);
     assert_eq!(
         f.registry
             .update_out(URL, &f.record.body.id, &list, 100)
@@ -1804,17 +1804,46 @@ fn out_founders_and_recovery_founders_are_carried() {
     assert!(!f.registry.allows(&next.public()));
     let mut body = f.record.body.clone();
     body.epoch += 1;
+    let same = fleet::sign(body.clone(), Signer::Recovery, &f.recovery);
+    f.registry
+        .update_record(URL, &same.body.id, &same, 101)
+        .unwrap();
+    assert!(!f.registry.allows(&next.public()));
+    assert_eq!(
+        f.registry
+            .update_out(URL, &same.body.id, &out_list(&f, 1, &[]), 101)
+            .unwrap()
+            .0,
+        crate::relay_client::OutAnswer::NotNewer(i64::MAX as u64)
+    );
+    body.epoch += 1;
     body.founder = next.public().to_string();
     let record = fleet::sign(body, Signer::Recovery, &f.recovery);
     assert_eq!(
         f.registry.update_record(URL, &record.body.id, &record, 101),
-        Ok((true, vec![f.founder.public()]))
+        Ok((true, vec![]))
     );
     assert!(f.registry.allows(&next.public()));
-    assert!(!f.registry.allows(&f.founder.public()));
+    assert!(f.registry.allows(&f.founder.public()));
+    let list = crate::relay_out::sign(
+        crate::relay_out::OutBody {
+            network: record.body.id.clone(),
+            relay: URL.into(),
+            version: 1,
+            out: vec![],
+        },
+        &next,
+    );
+    assert_eq!(
+        f.registry
+            .update_out(URL, &record.body.id, &list, 102)
+            .unwrap()
+            .0,
+        crate::relay_client::OutAnswer::Taken(1)
+    );
     let reopened = Registry::open_existing(&f.path).unwrap();
     assert!(reopened.allows(&next.public()));
-    assert!(!reopened.allows(&f.founder.public()));
+    assert!(reopened.allows(&f.founder.public()));
 }
 
 #[test]
@@ -1850,8 +1879,14 @@ fn an_out_admitter_cannot_introduce_or_remove_and_known_members_stay_known() {
             101,
         )
         .unwrap();
-    assert!(matches!(outcomes[0], RecordOutcome::Refused(_)));
-    assert!(matches!(outcomes[1], RecordOutcome::Refused(_)));
+    assert_eq!(
+        outcomes[0],
+        RecordOutcome::Refused("the signer is not accepted here")
+    );
+    assert_eq!(
+        outcomes[1],
+        RecordOutcome::Refused("the signer is not accepted here")
+    );
     assert_eq!(
         outcomes[2],
         RecordOutcome::Refused("the computer is already known")
@@ -1961,4 +1996,88 @@ fn corrupt_persisted_out_lists_are_not_loaded() {
         assert_eq!(reopened.unreadable(), vec![name]);
     }
     assert_eq!(admitted, vec![false; 4]);
+}
+
+#[test]
+fn out_member_removed_by_its_inviter_stays_removed() {
+    out_member_stays_removed(false);
+}
+
+#[test]
+fn out_member_leaving_stays_removed() {
+    out_member_stays_removed(true);
+}
+
+fn out_member_stays_removed(leaving: bool) {
+    let mut f = Fixture::new();
+    let admitter = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    f.record.body.admitters.push(admitter.public().to_string());
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    f.register(&[
+        f.intro(&f.founder, &admitter, 1),
+        f.intro(&admitter, &member, 1),
+    ])
+    .unwrap();
+    f.registry
+        .update_out(URL, &f.record.body.id, &out_list(&f, 1, &[&member]), 100)
+        .unwrap();
+    let signer = if leaving { &member } else { &admitter };
+    let removal = f.removal(signer, &member, 2);
+    assert_eq!(
+        f.registry
+            .apply_records(&f.record.body.id, std::slice::from_ref(&removal), 101)
+            .unwrap()
+            .0,
+        vec![RecordOutcome::Applied]
+    );
+    f.registry
+        .update_out(URL, &f.record.body.id, &out_list(&f, 2, &[]), 102)
+        .unwrap();
+    assert!(!f.registry.allows(&member.public()));
+    assert_eq!(
+        f.registry
+            .apply_records(&f.record.body.id, &[removal], 103)
+            .unwrap()
+            .0,
+        vec![RecordOutcome::Already]
+    );
+}
+
+#[test]
+fn a_signer_removed_earlier_in_a_batch_cannot_introduce_or_remove() {
+    let mut f = Fixture::new();
+    let admitter = iroh::SecretKey::generate();
+    let member = iroh::SecretKey::generate();
+    let newcomer = iroh::SecretKey::generate();
+    f.record.body.admitters.push(admitter.public().to_string());
+    f.record = fleet::sign(f.record.body.clone(), Signer::Founder, &f.founder);
+    f.register(&[
+        f.intro(&f.founder, &admitter, 1),
+        f.intro(&admitter, &member, 1),
+    ])
+    .unwrap();
+    let answers = f
+        .registry
+        .apply_records(
+            &f.record.body.id,
+            &[
+                f.removal(&f.founder, &admitter, 2),
+                f.intro(&admitter, &newcomer, 2),
+                f.removal(&admitter, &member, 3),
+            ],
+            101,
+        )
+        .unwrap()
+        .0;
+    assert_eq!(
+        answers,
+        vec![
+            RecordOutcome::Applied,
+            RecordOutcome::Refused("the signer is not accepted here"),
+            RecordOutcome::Refused("the signer is not accepted here")
+        ]
+    );
+    assert!(f.registry.allows(&member.public()));
+    assert!(!f.registry.allows(&newcomer.public()));
 }

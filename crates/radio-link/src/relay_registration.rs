@@ -62,6 +62,12 @@ impl Network {
         Ok(bytes)
     }
 
+    fn takes_from(&self, entry: &SignedRecord) -> bool {
+        self.carries(entry.signer())
+            || matches!(&entry.body, crate::membership::RecordBody::Removal { signer, subject, .. }
+                if signer == subject && self.members.contains(signer))
+    }
+
     fn apply(&mut self, record: &SignedRecord, verdict: Verdict, now: u64) {
         match verdict {
             Verdict::Add { newcomer, inviter } => {
@@ -100,7 +106,7 @@ impl NetworkView for View<'_> {
         Ok(self.network.removed.contains(key))
     }
     fn member(&self, key: &str) -> Result<Option<Option<String>>, &'static str> {
-        Ok(self.network.carries(key).then(|| {
+        Ok(self.network.members.contains(key).then(|| {
             if self
                 .network
                 .record
@@ -329,7 +335,7 @@ impl Registry {
             // and seen only grows.
             if !records.iter().zip(&prechecked).any(|(entry, result)| {
                 result.is_ok()
-                    && data.carries(entry.signer())
+                    && data.takes_from(entry)
                     && !data
                         .seen
                         .contains(&(entry.signer().to_owned(), entry.counter()))
@@ -369,10 +375,9 @@ impl Registry {
             if !data
                 .seen
                 .contains(&(entry.signer().to_owned(), entry.counter()))
-                && let crate::membership::RecordBody::Introduction { newcomer, .. } = &entry.body
-                && data.members.contains(newcomer)
+                && !data.takes_from(entry)
             {
-                outcomes.push(RecordOutcome::Refused("the computer is already known"));
+                outcomes.push(RecordOutcome::Refused("the signer is not accepted here"));
                 continue;
             }
             match network_rule::relay_verdict(
@@ -437,6 +442,14 @@ impl Registry {
                 data.members.insert(record.body.founder.clone());
             }
             data.inviters.remove(&record.body.founder);
+            if data
+                .record
+                .as_ref()
+                .is_some_and(|old| old.body.founder != record.body.founder)
+            {
+                data.out.clear();
+                data.out_version = 0;
+            }
             data.record = Some(record.clone());
             let bytes = data.bytes(now)?;
             self.write_file(network, &bytes)

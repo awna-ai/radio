@@ -103,8 +103,8 @@ fn ordinary_founder_without_an_accepted_removed_member_sends_nothing() {
 }
 
 #[test]
-fn recovery_founder_resets_an_unknown_empty_list() {
-    let (temp, mut db, _founder, _member) = attached();
+fn recovery_founder_with_an_unknown_empty_list_sends_nothing() {
+    let (temp, mut db, _founder, member) = attached();
     let recovery: iroh::SecretKey = fs::read_to_string(temp.link().join("network-recovery.key"))
         .unwrap()
         .trim()
@@ -112,15 +112,20 @@ fn recovery_founder_resets_an_unknown_empty_list() {
         .unwrap();
     let mut record = db.fleet().unwrap().unwrap();
     record.body.epoch += 1;
+    record.body.founder = member.public().to_string();
+    db.conn
+        .execute(
+            "UPDATE local SET own_key = ?1",
+            [member.public().to_string()],
+        )
+        .unwrap();
     db.store_record(&fleet::sign(
         record.body,
         fleet::Signer::Recovery,
         &recovery,
     ))
     .unwrap();
-    let sent = due(&db, 20.0);
-    assert!(sent.out.is_empty());
-    assert_eq!(sent.version, 1);
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
 }
 
 #[test]
@@ -267,8 +272,9 @@ fn a_held_list_keeps_its_work_and_only_a_current_founder_records_answers() {
 fn schema_twenty_seven_adds_the_out_list_table_without_changing_moderation() {
     let (temp, mut db, founder, member) = attached();
     remove(&mut db, &founder, &member);
+    let queued = db.relay_push_due(20.0).unwrap()[0].records.clone();
     db.conn
-        .execute_batch("DROP TABLE IF EXISTS relay_out; PRAGMA user_version = 26;")
+        .execute_batch("DROP TABLE IF EXISTS relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; PRAGMA user_version = 26;")
         .unwrap();
     drop(db);
     let db = temp.open();
@@ -278,6 +284,16 @@ fn schema_twenty_seven_adds_the_out_list_table_without_changing_moderation() {
         .query_row("SELECT COUNT(*) FROM relay_out", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
+    assert_eq!(db.relay_push_due(20.0).unwrap()[0].records, queued);
+    let unanswered: i64 = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM relay_outbox WHERE answered = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unanswered as usize, queued.len());
     assert_eq!(due(&db, 20.0).out, vec![member.public().to_string()]);
     assert_eq!(db.moderation().unwrap().len(), 1);
 }
@@ -294,7 +310,8 @@ fn the_list_is_limited_to_the_lowest_keys_and_membership_records_stay_due() {
          INSERT INTO computers (key,name,state,invited_by,trusted,addrs,added)
          SELECT printf('%064x',n), 'computer-' || n, 'accepted', NULL, 0, '[]', 0 FROM keys",
         [(crate::relay_out::RELAY_OUT_MAX + 1) as i64],
-    ).unwrap();
+    )
+    .unwrap();
     tx.execute_batch("INSERT INTO moderation (id,kind,room,target,signer,record)
         SELECT key, 'remove', '', key, (SELECT json_extract(record,'$.body.founder') FROM fleet), '{}'
         FROM computers WHERE name LIKE 'computer-%';").unwrap();
@@ -313,7 +330,7 @@ fn the_list_is_limited_to_the_lowest_keys_and_membership_records_stay_due() {
 }
 
 #[test]
-fn becoming_the_founder_discards_the_previous_founders_list_state() {
+fn a_founder_recovered_back_clears_its_old_list_once() {
     let (temp, mut db, founder, member) = attached();
     remove(&mut db, &founder, &member);
     let sent = due(&db, 20.0);
@@ -323,22 +340,246 @@ fn becoming_the_founder_discards_the_previous_founders_list_state() {
         .trim()
         .parse()
         .unwrap();
-    let mut record = db.fleet().unwrap().unwrap();
-    record.body.epoch += 1;
-    record.body.founder = member.public().to_string();
-    db.conn
-        .execute(
-            "UPDATE local SET own_key = ?1",
-            [member.public().to_string()],
-        )
-        .unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.founder = member.public().to_string();
     db.store_record(&fleet::sign(
-        record.body,
+        body.clone(),
         fleet::Signer::Recovery,
         &recovery,
     ))
     .unwrap();
+    body.epoch += 1;
+    body.founder = founder.public().to_string();
+    db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
+        .unwrap();
+    db.remove(&founder, "cedar", 20.0).unwrap();
     let sent = due(&db, 20.0);
-    assert_eq!(sent.version, 1);
+    assert_eq!(sent.version, 2);
     assert!(sent.out.is_empty());
+    done(&mut db, &sent, Ok(OutAnswer::Taken(2)), 20.0);
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
+}
+
+#[test]
+fn a_recovery_that_names_this_founder_again_sends_the_list_again() {
+    let (temp, mut db, founder, member) = attached();
+    remove(&mut db, &founder, &member);
+    let sent = due(&db, 20.0);
+    done(&mut db, &sent, Ok(OutAnswer::Taken(1)), 20.0);
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
+    let recovery: iroh::SecretKey = fs::read_to_string(temp.link().join("network-recovery.key"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The relay may have dropped the list for a founder this computer never heard of.
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.epoch += 2;
+    db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
+        .unwrap();
+    let again = due(&db, 20.0);
+    assert_eq!((again.version, again.out), (2, sent.out));
+}
+
+#[test]
+fn an_exhausted_relay_does_not_stop_another_relays_changed_list() {
+    let (_temp, mut db, founder, member) = attached();
+    let other = "https://second.example";
+    let record = db
+        .relay_record(&founder, vec![RELAY.into(), other.into()], vec![])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    remove(&mut db, &founder, &member);
+    let sent = db
+        .relay_out_due(20.0)
+        .unwrap()
+        .into_iter()
+        .find(|sent| sent.relay == RELAY)
+        .unwrap();
+    done(
+        &mut db,
+        &sent,
+        Ok(OutAnswer::NotNewer((i64::MAX - 1) as u64)),
+        20.0,
+    );
+    let sent = db
+        .relay_out_due(20.0)
+        .unwrap()
+        .into_iter()
+        .find(|sent| sent.relay == RELAY)
+        .unwrap();
+    assert_eq!(sent.version, i64::MAX as u64);
+    done(&mut db, &sent, Ok(OutAnswer::NotRegistered), 20.0);
+    // The other relay has already taken the nonempty list.
+    let sent = RelayOut {
+        relay: other.into(),
+        version: 1,
+        out: vec![member.public().to_string()],
+    };
+    done(&mut db, &sent, Ok(OutAnswer::Taken(1)), 20.0);
+    db.remove(&founder, "cedar", 20.0).unwrap();
+    let pending = db.relay_out_due(20.0).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].relay, other);
+    assert!(pending[0].out.is_empty());
+}
+#[test]
+fn a_full_relays_refused_introduction_does_not_hold_the_list() {
+    let (temp, mut db, founder, admitter) = attached();
+    db.change_role(
+        &founder,
+        &admitter.public().to_string(),
+        Role::Admitter,
+        true,
+    )
+    .unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let record = db.fleet().unwrap().unwrap();
+    let registry = crate::relay::Registry::open(&temp.0.join("registry")).unwrap();
+    let token = registry
+        .mint_token(
+            600,
+            100,
+            crate::relay::Limits {
+                members: 2,
+                ..crate::relay::Limits::DEFAULT
+            },
+        )
+        .unwrap();
+    registry
+        .register(
+            RELAY,
+            &token,
+            &record,
+            &db.relay_history().unwrap(),
+            &crate::network_rule::registration_proof(&founder, RELAY, &record.body.id, &token),
+            100,
+        )
+        .unwrap();
+    let introduction = membership::sign(
+        RecordBody::Introduction {
+            fleet: record.body.id.clone(),
+            inviter: admitter.public().to_string(),
+            counter: 100,
+            newcomer: newcomer.public().to_string(),
+            name: "maple".into(),
+            addrs: vec![],
+            consent: membership::consent(
+                &newcomer,
+                &record.body.id,
+                &admitter.public().to_string(),
+                "maple",
+                &[],
+            ),
+        },
+        &admitter,
+    );
+    db.apply(&founder.public(), "birch", &introduction, 12.0)
+        .unwrap();
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    let records: Vec<_> = sent
+        .records
+        .iter()
+        .map(|(_, record)| record.clone())
+        .collect();
+    let outcomes = registry
+        .apply_records(&record.body.id, &records, 101)
+        .unwrap()
+        .0;
+    assert_eq!(
+        outcomes.last(),
+        Some(&crate::relay::RecordOutcome::Refused("the network is full"))
+    );
+    let answers = outcomes
+        .into_iter()
+        .map(|answer| match answer {
+            crate::relay::RecordOutcome::Applied => RecordAnswer::Applied,
+            crate::relay::RecordOutcome::Already => RecordAnswer::Already,
+            crate::relay::RecordOutcome::Refused(_) => RecordAnswer::Refused,
+        })
+        .collect();
+    db.relay_push_done(
+        RELAY,
+        &sent,
+        &PushOutcome {
+            put: None,
+            post: Some(Ok(answers)),
+        },
+        20.0,
+        0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    remove(&mut db, &founder, &admitter);
+    assert_eq!(due(&db, 20.0).out, vec![admitter.public().to_string()]);
+}
+
+#[test]
+fn refused_batches_leave_room_for_new_records() {
+    let (_temp, mut db, founder, admitter) = attached();
+    db.change_role(
+        &founder,
+        &admitter.public().to_string(),
+        Role::Admitter,
+        true,
+    )
+    .unwrap();
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    db.relay_push_done(
+        RELAY,
+        &sent,
+        &PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Applied; sent.records.len()])),
+        },
+        20.0,
+        0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    let record = db.fleet().unwrap().unwrap();
+    for counter in 1..=257 {
+        if counter == 257 {
+            let sent = db.relay_push_due(20.0).unwrap().remove(0);
+            assert_eq!(sent.records.len(), 256);
+            db.relay_push_done(
+                RELAY,
+                &sent,
+                &PushOutcome {
+                    put: None,
+                    post: Some(Ok(vec![RecordAnswer::Refused; 256])),
+                },
+                20.0,
+                0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        }
+        let newcomer = iroh::SecretKey::generate();
+        let name = format!("computer-{counter}");
+        let intro = membership::sign(
+            RecordBody::Introduction {
+                fleet: record.body.id.clone(),
+                inviter: admitter.public().to_string(),
+                counter,
+                newcomer: newcomer.public().to_string(),
+                name: name.clone(),
+                addrs: vec![],
+                consent: membership::consent(
+                    &newcomer,
+                    &record.body.id,
+                    &admitter.public().to_string(),
+                    &name,
+                    &[],
+                ),
+            },
+            &admitter,
+        );
+        db.apply(&founder.public(), "birch", &intro, 21.0).unwrap();
+        if counter == 257 {
+            let sent = db.relay_push_due(100.0).unwrap().remove(0);
+            assert_eq!(sent.records[0].1, intro);
+        }
+    }
 }

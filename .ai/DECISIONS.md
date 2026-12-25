@@ -16,7 +16,8 @@ network's founder key signs it, for that one relay, with a number that only grow
 - **Not a field of the network's record.** Every member keeps every version of that, and there may be 1,024.
 
 A relay never leaves out the founder its own copy of the record names, whatever a list says, so a founder the recovery key names is carried at once. Someone on the
-list introduces and removes nobody at the relay either, as at every member.
+list introduces and removes nobody at the relay either, as at every member; they can still leave, and what others sign about them counts. A list ends with the founder who signed it: a relay that takes a record
+naming another founder drops it and waits for the new founder's. Otherwise a stolen founder key could leave a list with the highest number there is, which nobody could replace.
 
 As in D45, nothing is marked when a removal arrives: the founder's computer works the list out again each time it looks at its relays, and sends it when it isn't what that relay last
 took. A founder with nobody out sends nothing. A relay from before this doesn't know the request; it is asked again each hour, and until it is updated it goes on as before.

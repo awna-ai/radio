@@ -355,6 +355,7 @@ CREATE INDEX moderation_signer ON moderation (signer);
 ";
 
 const SCHEMA_27: &str = "
+ALTER TABLE relay_outbox ADD COLUMN answered INTEGER NOT NULL DEFAULT 0 CHECK (answered IN (0, 1));
 CREATE TABLE relay_out (
     relay TEXT PRIMARY KEY,
     version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
@@ -945,7 +946,6 @@ impl FleetDb {
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|_| READ)?;
         let hash = relay_out_hash(&out)?;
-        let recovery = self.recovery_founder()?;
         let mut pending = Vec::new();
         for relay in record.body.relays {
             let (version, sent, at) = self
@@ -964,22 +964,24 @@ impl FleetDb {
                 .optional()
                 .map_err(|_| READ)?
                 .unwrap_or((0, None, 0.0));
-            if sent.as_ref() == Some(&hash) || (sent.is_none() && out.is_empty() && !recovery) {
+            if sent.as_ref() == Some(&hash) || (sent.is_none() && out.is_empty()) {
                 continue;
             }
             let queued: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq
-                 WHERE o.relay = ?1 AND m.signer IN (SELECT value FROM json_each(?2)))",
+                 WHERE o.relay = ?1 AND o.answered = 0 AND m.signer IN (SELECT value FROM json_each(?2)))",
                 params![relay, serde_json::to_string(&out).map_err(|_| READ)?], |row| row.get(0),
             ).map_err(|_| READ)?;
             if queued {
                 continue;
             }
-            let version = version.checked_add(1).ok_or(READ)? as u64;
+            let Some(version) = version.checked_add(1) else {
+                continue;
+            };
             pending.push((
                 RelayOut {
                     relay,
-                    version,
+                    version: version as u64,
                     out: out.clone(),
                 },
                 at,
@@ -1118,7 +1120,7 @@ impl FleetDb {
                 .map_err(|_| READ)?;
             let Some(record_due) = due else { continue };
             let mut stmt = self.conn.prepare(
-                "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq WHERE o.relay = ?1 ORDER BY o.seq LIMIT 256",
+                "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq WHERE o.relay = ?1 ORDER BY o.answered, o.seq LIMIT 256",
             ).map_err(|_| READ)?;
             let rows = stmt
                 .query_map([relay], |row| {
@@ -1240,6 +1242,12 @@ impl FleetDb {
                             )
                             .map_err(|_| WRITE)?
                             > 0;
+                    } else {
+                        tx.execute(
+                            "UPDATE relay_outbox SET answered = 1 WHERE relay = ?1 AND seq = ?2",
+                            params![relay, seq],
+                        )
+                        .map_err(|_| WRITE)?;
                     }
                 }
             }
@@ -3957,7 +3965,7 @@ fn apply_network_verdict(
                 if is_founder_store(tx)? {
                     let fleet = load_fleet(tx)?.ok_or(READ)?;
                     for relay in &fleet.body.relays {
-                        tx.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE kind = 'removal' AND subject = ?2 AND signer = ?3 AND held = 1", params![relay, newcomer, signer]).map_err(|_| WRITE)?;
+                        tx.execute("INSERT OR IGNORE INTO relay_outbox (relay, seq) SELECT ?1, seq FROM membership_records WHERE kind = 'removal' AND subject = ?2 AND signer = ?3 AND held = 1", params![relay, newcomer, signer]).map_err(|_| WRITE)?;
                         tx.execute(
                             "INSERT OR IGNORE INTO relay_push (relay, record_due) VALUES (?1, 0)",
                             [relay],
@@ -4196,8 +4204,9 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
         keep_fleet_record(conn, record)?;
     }
     if is_founder_store(conn)? {
-        if !was_founder {
-            conn.execute("DELETE FROM relay_out", [])
+        // Across a recovery, a relay may have dropped the list for a founder in between.
+        if !was_founder || old.body.epoch != record.body.epoch {
+            conn.execute("UPDATE relay_out SET sent = ''", [])
                 .map_err(|_| WRITE)?;
         }
         for relay in &old.body.relays {
@@ -4214,7 +4223,7 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
             let existing = old.body.relays.contains(relay);
             conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due, next_at = 0", params![relay, existing]).map_err(|_| WRITE)?;
             if !existing || !was_founder {
-                conn.execute("INSERT OR IGNORE INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
+                conn.execute("INSERT OR IGNORE INTO relay_outbox (relay, seq) SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
         }
     }
@@ -4763,7 +4772,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
                     [relay],
                 )
                 .map_err(|_| WRITE)?;
-                tx.execute("INSERT INTO relay_outbox SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
+                tx.execute("INSERT INTO relay_outbox (relay, seq) SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }
         }
     }

@@ -235,7 +235,7 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             if url.ends_with("/out") {
                 let list: radio_link::relay_out::OutList = serde_json::from_slice(&body).unwrap();
-                assert!(list.body.out.is_empty());
+                assert_eq!(list.body.out.len(), 1);
                 return Ok((
                     200,
                     serde_json::to_vec(&serde_json::json!({"version":list.body.version})).unwrap(),
@@ -365,6 +365,14 @@ mod tests {
         db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
             .unwrap();
         assert!(db.recovery_founder().unwrap());
+        db.moderate(
+            &member,
+            radio_link::moderation::Act::Remove {
+                subject: founder.public().to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(db.relay_out_due(now).unwrap().len(), 1);
         let transport = Arc::new(CountingRelay(AtomicUsize::new(0)));
         let worker = Pusher {
             fleet_db: server.fleet_db_path.clone().unwrap(),

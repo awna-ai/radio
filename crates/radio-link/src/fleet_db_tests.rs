@@ -3465,7 +3465,7 @@ fn migrates_schema_twenty_one_keeping_folders_open_to_networks() {
     let before = db.delivery_folder("notes").unwrap();
     db.conn
         .execute_batch(
-            "DROP TABLE relay_out; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; PRAGMA user_version = 21;",
+            "DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; PRAGMA user_version = 21;",
         )
         .unwrap();
     drop(db);
@@ -7174,7 +7174,7 @@ fn schema_sixteen_migrates_work_together_from_fifteen() {
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("DROP TABLE relay_out; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
+    db.conn.execute_batch("DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; ALTER TABLE arrivals DROP COLUMN network; ALTER TABLE arrivals DROP COLUMN scope; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; DROP TABLE work_together; PRAGMA user_version = 15;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7381,7 +7381,7 @@ fn migrates_schema_seventeen_networks_with_direct_off() {
     assert!(before.iter().any(|row| row.scope == Scope::External));
     // The table check also names direct_port, so rebuild to remove it with the column.
     db.conn.execute_batch(SCHEMA_9).unwrap();
-    db.conn.execute_batch("DROP TABLE relay_out; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
+    db.conn.execute_batch("DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer").unwrap();
     db.conn.pragma_update(None, "user_version", 17).unwrap();
     drop(db);
     let db = temp.open();
@@ -7491,7 +7491,7 @@ fn migrates_schema_eighteen_without_a_shared_mark() {
     let (db, _) = temp.found();
     let before = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("DROP TABLE relay_out; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
+    db.conn.execute_batch("DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; DROP TABLE IF EXISTS shared_computer; PRAGMA user_version = 18;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7522,7 +7522,7 @@ fn migrates_schema_nineteen_preserving_rows_and_adding_later_personal() {
     db.set_shared_computer(true).unwrap();
     let networks = db.networks().unwrap();
     let fleet = db.fleet().unwrap();
-    db.conn.execute_batch("DROP TABLE relay_out; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
+    db.conn.execute_batch("DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; ALTER TABLE delivery_folders DROP COLUMN personal_only; ALTER TABLE computers DROP COLUMN last_seen; DROP TABLE IF EXISTS later_personal; PRAGMA user_version = 19;").unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(db.conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
@@ -7858,7 +7858,7 @@ fn keep_signed(db: &FleetDb, counter: i64, subject: &str, held: bool) {
         .unwrap();
     db.conn
         .execute(
-            "INSERT INTO relay_outbox VALUES ('relay', ?1)",
+            "INSERT INTO relay_outbox (relay, seq) VALUES ('relay', ?1)",
             [db.conn.last_insert_rowid()],
         )
         .unwrap();
