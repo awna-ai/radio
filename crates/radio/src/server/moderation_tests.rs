@@ -1419,6 +1419,33 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
 }
 
 #[test]
+fn a_hidden_author_in_a_personal_room_copy_is_read_without_a_hidden_flag() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = room_post_network(&mut server);
+    let mut push = pushed_room();
+    push.messages[0].author_kind = "hidden".into();
+    push.messages[0].author = "Hidden".into();
+    push.messages[0].body = "A moderator hid this message.".into();
+    server
+        .room_cache()
+        .unwrap()
+        .push(&radio_link::room::IncomingPush {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let answer = read_answer(&mut server, "garden");
+    let message = &answer["messages"][0];
+    assert!(message.get("hidden").is_none(), "{message}");
+    assert_eq!(message["author"]["kind"], "hidden");
+    assert_eq!(message["author"]["name"], "Hidden");
+    assert_eq!(message["body"], push.messages[0].body);
+}
+
+#[test]
 fn a_hidden_author_at_home_is_read_without_a_hidden_flag() {
     let mut fixture = shared_room();
     fixture

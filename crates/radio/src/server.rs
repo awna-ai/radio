@@ -1469,7 +1469,8 @@ impl Server {
                 }
                 .into_iter()
                 .collect();
-                let copied = self.store.is_cached(&room)?;
+                let moderated_copy =
+                    self.store.is_cached(&room)? && self.others_network(&room)?.is_some();
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
@@ -1492,7 +1493,7 @@ impl Server {
                         .into_iter()
                         .map(|mut row| {
                             let hide = hides.get(&row.seq);
-                            let (hidden, note) = hides::for_read(&mut row, hide, copied);
+                            let (hidden, note) = hides::for_read(&mut row, hide, moderated_copy);
                             Message {
                                 seq: row.seq,
                                 kind: row.kind.word().into(),

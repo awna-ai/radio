@@ -76,10 +76,11 @@ pub(super) fn classify(
 pub(super) fn for_read(
     message: &mut Message,
     hide: Option<&Hide>,
-    copied: bool,
+    moderated_copy: bool,
 ) -> (Option<bool>, Option<String>) {
-    let hidden = matches!(hide, Some(Hide::Hidden)) || (copied && is_stand_in(message));
-    let note = (copied && !hidden && matches!(hide, Some(Hide::Another))).then(|| NOTE.into());
+    let hidden = matches!(hide, Some(Hide::Hidden)) || (moderated_copy && is_stand_in(message));
+    let note =
+        (moderated_copy && !hidden && matches!(hide, Some(Hide::Another))).then(|| NOTE.into());
     if hidden {
         stand_in(message);
     }

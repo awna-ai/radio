@@ -761,7 +761,7 @@ when applying it.
   who can read that file, or runs an altered or older Radio, still has it. It doesn't reach the live line a status edit left, what a deliberation's
   result quotes from a turn, or whose turns `deliberation_state` counts; all three are still answered. A participant that only got the stand-in keeps it after an undo, and a moderator among them can't hide that message again; another can. A copy kept without its author's key can't be checked, so any hide of its number hides it. A message hidden in a room its home never shared shows again there once the network
   removes that computer; nobody else ever had it. A home, or an app on its computer, can send the stand-in for a message nobody hid, as a home can leave one
-  out, and nothing tells the reader. An honest home refuses it from a participant. A moderator can sign a hide with a wrong hash, which puts the sentence about the home beside a message on every copy
+  out, and nothing tells the reader. A home refuses it from a participant, unless its Radio is older than this. A moderator can sign a hide with a wrong hash, which puts the sentence about the home beside a message on every copy
   though the home did nothing; the record says who signed it. Two Radios that clean a text differently would hash it differently, and show that sentence too. Every accepted member may read every record, so members outside a room still learn that a moderator acted
   in some room, which records are about the same one, who signed and so holds that room, the hidden message's number, and the muted participant's key and
   the number of the room's newest message. Any other moderator may undo the founder's mute of a moderator, so it holds only as long as they all let it. A moderator

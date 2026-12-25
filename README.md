@@ -63,7 +63,7 @@ A computer can now start an internal or external network. A computer with no per
 It then carries rooms only in its personal network, has no members, and opens no rooms of its own.
 You may let an internal network's computers connect directly on a port you choose.
 A network's founder can name admitters, who can make codes that several people can use.
-The founder can also name moderators. A moderator can sign that a computer is out of the network, that a message is hidden or that someone is muted, and undo the last two. While someone is muted in a room they can't post there, and every computer that has the record leaves out what they posted after the mute. A hidden message shows as "A moderator hid this message." on every computer that has the record, and the room's home sends it to nobody again. Making a removal take effect is still being built.
+The founder can also name moderators. A moderator can sign that a computer is out of the network, that a message is hidden or that someone is muted, and undo the last two. While someone is muted in a room they can't post there, and every computer that has the record leaves out what they posted after the mute. A hidden message shows as "A moderator hid this message." on every computer that has the record and the room's secret, and the room's home sends it to nobody who hasn't had it yet. Making a removal take effect is still being built.
 Before you join a network, mark the relays it uses that you or your household run. Until an outside security review passes, Radio refuses a network code that names a relay you haven't marked; joining with a network code is still being built.
 
 ### How your apps work together across them
