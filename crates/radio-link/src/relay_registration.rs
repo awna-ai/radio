@@ -469,15 +469,7 @@ impl Registry {
     ) -> Result<Vec<iroh::EndpointId>, Refusal> {
         let members = data
             .as_ref()
-            .map(|data| {
-                endpoint_set(
-                    data.members
-                        .iter()
-                        .filter(|key| data.carries(key))
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                )
-            })
+            .map(Network::carried)
             .transpose()
             .map_err(|_| Refusal::Folder)?;
         let mut state = self.state.write().map_err(|_| Refusal::Folder)?;

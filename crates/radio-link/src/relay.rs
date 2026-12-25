@@ -162,6 +162,16 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl Network {
+    fn carried(&self) -> Result<HashSet<iroh::EndpointId>, String> {
+        endpoint_set(
+            self.members
+                .iter()
+                .filter(|key| self.carries(key))
+                .collect::<Vec<_>>()
+                .into_iter(),
+        )
+    }
+
     fn carries(&self, key: &str) -> bool {
         self.members.contains(key)
             && (!self.out.contains(key)
@@ -547,16 +557,7 @@ impl Registry {
             match Self::load(&folder, &name) {
                 Ok(data) => {
                     state.budget(id, data.limits())?;
-                    state.replace(
-                        id,
-                        Some(endpoint_set(
-                            data.members
-                                .iter()
-                                .filter(|key| data.carries(key))
-                                .collect::<Vec<_>>()
-                                .into_iter(),
-                        )?),
-                    );
+                    state.replace(id, Some(data.carried()?));
                     state.data.insert(id.to_owned(), data);
                 }
                 Err(_) => {

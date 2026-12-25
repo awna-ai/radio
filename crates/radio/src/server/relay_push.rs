@@ -130,8 +130,8 @@ impl Pusher {
         }
         let db = FleetDb::open_existing(&path)?;
         let now = now().map_err(|_| "not a time")?;
-        if db.relay_push_due(now)?.is_empty() {
-            return db.relay_push_next_at();
+        if db.relay_push_due(now)?.is_empty() && db.relay_out_due(now)?.is_empty() {
+            return next_push_at(&db);
         }
         drop(db);
         let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), id, false) else {
@@ -149,7 +149,7 @@ impl Pusher {
             return Ok(None);
         }
         let mut db = FleetDb::open_existing(&path)?;
-        let pass = radio_link::relay_push::push_marked(
+        let mut pass = radio_link::relay_push::push_marked(
             &mut db,
             &index,
             id,
@@ -159,6 +159,36 @@ impl Pusher {
             &mut radio_link::relay_push::jitter,
             self.backoff,
         )?;
+        let due = db.relay_out_due(now)?;
+        if !due.is_empty() {
+            match radio_link::key::load_network_key(&self.link_dir, id) {
+                Ok(key) => {
+                    let out = radio_link::relay_push::push_out_marked(
+                        &mut db,
+                        &index,
+                        id,
+                        &key,
+                        self.transport.as_ref(),
+                        now,
+                        now + self.tick.as_secs_f64(),
+                        &mut radio_link::relay_push::jitter,
+                        self.backoff,
+                    )?;
+                    pass.held += out.held;
+                    pass.unregistered += out.unregistered;
+                }
+                Err(_) => {
+                    self.log.event(
+                        "relay",
+                        "the network key is unavailable",
+                        &[("network", Field::Text(id))],
+                    );
+                    for sent in due {
+                        db.relay_out_hold(&sent.relay, now + self.tick.as_secs_f64())?;
+                    }
+                }
+            }
+        }
         if pass.held > 0 {
             self.log.event(
                 "relay",
@@ -173,9 +203,20 @@ impl Pusher {
                 &[("network", Field::Text(id))],
             );
         }
-        db.relay_push_next_at()
+        next_push_at(&db)
     }
 }
+
+fn next_push_at(db: &FleetDb) -> Result<Option<f64>, &'static str> {
+    Ok(match (db.relay_push_next_at()?, db.relay_out_next_at()?) {
+        (Some(records), Some(out)) => Some(records.min(out)),
+        (records, out) => records.or(out),
+    })
+}
+
+#[cfg(test)]
+#[path = "relay_out_tests.rs"]
+mod out_tests;
 
 #[cfg(test)]
 mod tests {
@@ -188,10 +229,18 @@ mod tests {
         fn send(
             &self,
             _: radio_link::relay_client::RelayMethod,
-            _: &str,
-            _: Vec<u8>,
+            url: &str,
+            body: Vec<u8>,
         ) -> Result<(u16, Vec<u8>), &'static str> {
             self.0.fetch_add(1, Ordering::SeqCst);
+            if url.ends_with("/out") {
+                let list: radio_link::relay_out::OutList = serde_json::from_slice(&body).unwrap();
+                assert!(list.body.out.is_empty());
+                return Ok((
+                    200,
+                    serde_json::to_vec(&serde_json::json!({"version":list.body.version})).unwrap(),
+                ));
+            }
             Ok((200, br#"{"registered":true}"#.to_vec()))
         }
     }
@@ -335,8 +384,10 @@ mod tests {
         assert!(db.relay_push_due(now).unwrap().is_empty());
         server.fleet_db().unwrap().mark_relay(RELAY, now).unwrap();
         db.relay_push_hold(RELAY, 0.0).unwrap();
+        db.relay_out_hold(RELAY, 0.0).unwrap();
         worker.push_network(&id).unwrap();
-        assert_eq!(transport.0.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.0.load(Ordering::SeqCst), 2);
         assert!(db.relay_push_due(next).unwrap().is_empty());
+        assert!(db.relay_out_due(next).unwrap().is_empty());
     }
 }

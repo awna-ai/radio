@@ -43,6 +43,49 @@ pub fn push_once(
     Ok(pass(store, None, network, transport, now, jitter, backoff)?.unregistered)
 }
 
+/// Sends the current lists after membership records, with the same recovery gate.
+#[allow(clippy::too_many_arguments)]
+pub fn push_out_marked(
+    store: &mut FleetDb,
+    index: &FleetDb,
+    network: &str,
+    key: &iroh::SecretKey,
+    transport: &dyn RelayTransport,
+    now: f64,
+    hold_until: f64,
+    jitter: &mut dyn FnMut() -> f64,
+    backoff: RelayBackoff,
+) -> Result<PushPass, &'static str> {
+    let recovery = store.recovery_founder()?;
+    let mut result = PushPass {
+        unregistered: 0,
+        held: 0,
+    };
+    for sent in store.relay_out_due(now)? {
+        if recovery && index.relay_gate(std::slice::from_ref(&sent.relay)).is_err() {
+            store.relay_out_hold(&sent.relay, hold_until.max(now + 1.0))?;
+            result.held += 1;
+            continue;
+        }
+        let list = crate::relay_out::sign(
+            crate::relay_out::OutBody {
+                network: network.into(),
+                relay: sent.relay.clone(),
+                version: sent.version,
+                out: sent.out.clone(),
+            },
+            key,
+        );
+        store.relay_out_sending(&sent.relay)?;
+        let outcome = relay_client::put_out(transport, &sent.relay, &list);
+        if matches!(outcome, Ok(relay_client::OutAnswer::NotRegistered)) {
+            result.unregistered += 1;
+        }
+        store.relay_out_done(&sent, &outcome, now, jitter(), backoff)?;
+    }
+    Ok(result)
+}
+
 fn pass(
     store: &mut FleetDb,
     gate: Option<(&FleetDb, f64)>,

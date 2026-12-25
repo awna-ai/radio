@@ -280,6 +280,475 @@ mod network {
         assert!(store.relay_push_due(101.0).unwrap().is_empty());
     }
 
+    struct OutAnswers {
+        status: u16,
+        calls: Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl RelayTransport for OutAnswers {
+        fn send(
+            &self,
+            _: RelayMethod,
+            url: &str,
+            body: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            self.calls.lock().unwrap().push((url.into(), body.clone()));
+            if url.ends_with("/out") {
+                if self.status == 404 {
+                    return Ok((404, b"Not Found".to_vec()));
+                }
+                return Ok((
+                    200,
+                    serde_json::to_vec(&serde_json::json!({
+                        "version": body["body"]["version"]
+                    }))
+                    .unwrap(),
+                ));
+            }
+            let answer = if url.ends_with("/records") {
+                serde_json::json!({"results": body["records"].as_array().unwrap().iter()
+                    .map(|_| "applied").collect::<Vec<_>>()})
+            } else {
+                serde_json::json!({"registered": true})
+            };
+            Ok((200, serde_json::to_vec(&answer).unwrap()))
+        }
+    }
+
+    #[test]
+    fn out_push_follows_records_and_sends_a_changed_list_once() {
+        use crate::{
+            fleet_db::Role,
+            moderation::{self, Act, ModerationBody},
+        };
+        let temp = Temp::new();
+        let (mut store, founder, member) = founder_store(&temp);
+        let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+        let id = store.fleet().unwrap().unwrap().body.id;
+        let moderator = iroh::SecretKey::generate();
+        let (code, _) = store
+            .create_network_code(&founder, None, None, None, 12.0)
+            .unwrap();
+        let consent =
+            membership::consent(&moderator, &id, &founder.public().to_string(), "cedar", &[]);
+        store
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &moderator.public(),
+                "cedar",
+                &[],
+                &consent,
+                12.0,
+            )
+            .unwrap();
+        store.admit_accept(&founder, "cedar", 12.0).unwrap();
+        store
+            .change_role(
+                &founder,
+                &moderator.public().to_string(),
+                Role::Moderator,
+                true,
+            )
+            .unwrap();
+        let record = moderation::sign(
+            ModerationBody::new(
+                id.clone(),
+                moderator.public().to_string(),
+                Act::Remove {
+                    subject: member.public().to_string(),
+                },
+            )
+            .unwrap(),
+            &moderator,
+        );
+        store
+            .apply_moderation(&record, &moderator.public())
+            .unwrap();
+        let transport = OutAnswers {
+            status: 200,
+            calls: Mutex::new(vec![]),
+        };
+        push_marked(
+            &mut store,
+            &index,
+            &id,
+            &transport,
+            100.0,
+            101.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            100.0,
+            101.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        {
+            let calls = transport.calls.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(calls[1].0.ends_with("/records"));
+            assert!(calls[2].0.ends_with("/out"));
+            let list: crate::relay_out::OutList =
+                serde_json::from_value(calls[2].1.clone()).unwrap();
+            list.verify(&founder.public().to_string()).unwrap();
+            assert_eq!(list.body.out, vec![member.public().to_string()]);
+            assert_eq!(list.body.version, 1);
+            assert_eq!(list.body.relay, URL);
+        }
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            101.0,
+            102.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 3);
+        store
+            .change_role(
+                &founder,
+                &member.public().to_string(),
+                Role::Moderator,
+                true,
+            )
+            .unwrap();
+        push_marked(
+            &mut store,
+            &index,
+            &id,
+            &transport,
+            102.0,
+            103.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            102.0,
+            103.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        let list: crate::relay_out::OutList = serde_json::from_value(calls[4].1.clone()).unwrap();
+        assert!(list.body.out.is_empty());
+        assert_eq!(list.body.version, 2);
+    }
+
+    #[cfg(feature = "relay")]
+    struct LostOutReply {
+        registry: crate::relay::Registry,
+        lose_reply: AtomicBool,
+        lists: Mutex<Vec<crate::relay_out::OutList>>,
+    }
+
+    #[cfg(feature = "relay")]
+    impl RelayTransport for LostOutReply {
+        fn send(
+            &self,
+            _: RelayMethod,
+            _: &str,
+            body: Vec<u8>,
+        ) -> Result<(u16, Vec<u8>), &'static str> {
+            let list: crate::relay_out::OutList = serde_json::from_slice(&body).unwrap();
+            let (answer, _) = self
+                .registry
+                .update_out(URL, &list.body.network, &list, 100)
+                .unwrap();
+            self.lists.lock().unwrap().push(list);
+            if self.lose_reply.swap(false, Ordering::SeqCst) {
+                return Err("the reply was lost");
+            }
+            let (status, version) = match answer {
+                crate::relay_client::OutAnswer::Taken(version) => (200, version),
+                crate::relay_client::OutAnswer::NotNewer(version) => (409, version),
+                _ => panic!("unexpected list answer"),
+            };
+            Ok((
+                status,
+                serde_json::to_vec(&serde_json::json!({"version": version})).unwrap(),
+            ))
+        }
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn a_lost_out_reply_still_sends_an_empty_list_when_the_removal_lapses() {
+        uncertain_out_reply(false);
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn an_out_send_without_done_survives_reopening_when_the_removal_lapses() {
+        uncertain_out_reply(true);
+    }
+
+    #[cfg(feature = "relay")]
+    fn uncertain_out_reply(reopen: bool) {
+        use crate::{
+            fleet_db::Role,
+            moderation::{self, Act, ModerationBody},
+            network_rule::registration_proof,
+        };
+        let temp = Temp::new();
+        let (mut store, founder, member) = founder_store(&temp);
+        let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+        let moderator = iroh::SecretKey::generate();
+        let id = store.fleet().unwrap().unwrap().body.id;
+        let (code, _) = store
+            .create_network_code(&founder, None, None, None, 12.0)
+            .unwrap();
+        let consent =
+            membership::consent(&moderator, &id, &founder.public().to_string(), "cedar", &[]);
+        store
+            .admit_network(
+                &founder,
+                "garden",
+                &code,
+                &moderator.public(),
+                "cedar",
+                &[],
+                &consent,
+                12.0,
+            )
+            .unwrap();
+        store.admit_accept(&founder, "cedar", 12.0).unwrap();
+        store
+            .change_role(
+                &founder,
+                &moderator.public().to_string(),
+                Role::Moderator,
+                true,
+            )
+            .unwrap();
+        let record = store.fleet().unwrap().unwrap();
+        let id = record.body.id.clone();
+        let registry = temp.registry();
+        let token = registry
+            .mint_token(600, 100, crate::relay::Limits::DEFAULT)
+            .unwrap();
+        registry
+            .register(
+                URL,
+                &token,
+                &record,
+                &store.relay_history().unwrap(),
+                &registration_proof(&founder, URL, &id, &token),
+                100,
+            )
+            .unwrap();
+        let removal = moderation::sign(
+            ModerationBody::new(
+                id.clone(),
+                moderator.public().to_string(),
+                Act::Remove {
+                    subject: member.public().to_string(),
+                },
+            )
+            .unwrap(),
+            &moderator,
+        );
+        store
+            .apply_moderation(&removal, &moderator.public())
+            .unwrap();
+        let transport = LostOutReply {
+            registry,
+            lose_reply: AtomicBool::new(true),
+            lists: Mutex::new(vec![]),
+        };
+        if reopen {
+            let sent = store.relay_out_due(100.0).unwrap().remove(0);
+            store.relay_out_sending(&sent.relay).unwrap();
+            let list = crate::relay_out::sign(
+                crate::relay_out::OutBody {
+                    network: id.clone(),
+                    relay: sent.relay,
+                    version: sent.version,
+                    out: sent.out,
+                },
+                &founder,
+            );
+            assert!(crate::relay_client::put_out(&transport, URL, &list).is_err());
+            drop(store);
+            store = FleetDb::open_existing(&temp.0.join("store.db")).unwrap();
+        } else {
+            push_out_marked(
+                &mut store,
+                &index,
+                &id,
+                &founder,
+                &transport,
+                100.0,
+                101.0,
+                &mut || 0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        }
+        assert!(!transport.registry.allows(&member.public()));
+        store
+            .change_role(
+                &founder,
+                &member.public().to_string(),
+                Role::Moderator,
+                true,
+            )
+            .unwrap();
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            102.0,
+            103.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            104.0,
+            105.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        let lists = transport.lists.lock().unwrap();
+        assert_eq!(lists.len(), 3);
+        assert!(lists[1..].iter().all(|list| list.body.out.is_empty()));
+        assert!(transport.registry.allows(&member.public()));
+        assert!(store.relay_out_due(104.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ordinary_founder_with_nobody_out_makes_no_list_request() {
+        let temp = Temp::new();
+        let (mut store, founder, _) = founder_store(&temp);
+        let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+        let id = store.fleet().unwrap().unwrap().body.id;
+        let transport = OutAnswers {
+            status: 200,
+            calls: Mutex::new(vec![]),
+        };
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            100.0,
+            101.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert!(transport.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn older_relays_retry_lists_in_an_hour_while_records_still_go() {
+        use crate::moderation::Act;
+        let temp = Temp::new();
+        let (mut store, founder, member) = founder_store(&temp);
+        let index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+        let id = store.fleet().unwrap().unwrap().body.id;
+        store
+            .moderate(
+                &founder,
+                Act::Remove {
+                    subject: member.public().to_string(),
+                },
+            )
+            .unwrap();
+        let transport = OutAnswers {
+            status: 404,
+            calls: Mutex::new(vec![]),
+        };
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            100.0,
+            101.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 1);
+        push_marked(
+            &mut store,
+            &index,
+            &id,
+            &transport,
+            101.0,
+            102.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            3699.0,
+            3700.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+        push_out_marked(
+            &mut store,
+            &index,
+            &id,
+            &founder,
+            &transport,
+            3700.0,
+            3701.0,
+            &mut || 0.0,
+            RelayBackoff::default(),
+        )
+        .unwrap();
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0].0.ends_with("/out"));
+        assert!(calls[1].0.ends_with("/records"));
+        assert!(calls[2].0.ends_with("/out"));
+    }
+
     #[cfg(feature = "relay")]
     #[tokio::test]
     async fn pushed_removal_disconnects_an_active_relay_member() {

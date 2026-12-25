@@ -755,6 +755,12 @@ when applying it.
   someone named a moderator after another moderator removed them is in again while the record names them; the founder's own removal of a moderator holds, and they no longer moderate; and a
   removal of the founder of now never counts. When the recovery key has replaced a founder, what the old key removed stays removed, since nothing shows whether the founder or a thief signed it, except
   for the new founder and the moderators the record names. A person put out wrongly comes back with a new key and a new code, under the same name if they like. A store that can't be read refuses everyone, and a network record that is gone or empty lets no removed key in; one edited by hand may, and whoever can do that runs as this user.
+  **Built too: a relay stops carrying them** (D46). The founder's computer sends each relay of the network the list of accepted computers that are out by a removal that counts
+  (`PUT /radio/v1/networks/<id>/out`), signed with the founder's network key for that network and that relay, with a number that only grows. The relay takes it only when the founder of the record it holds signed it, for its own
+  URL, and it is newer than the one it has: an older list, another relay's or a replaced founder's is refused. It then closes the connections of whoever is on it and refuses them, and takes
+  no introduction or removal they signed; it carries everyone else, whoever a later list leaves off, and always the founder of its own record. A key that is also a member of another network on that
+  relay is still carried for that one. A list holds at most 8,192 keys, the lowest first; the rest go on being carried, and refused by the members. It names no
+  moderator and no reason, but it tells the relay's operator which keys are out. The list isn't sent while an introduction that someone on it signed still waits to go, so the relay has it first. A relay a founder made by the recovery key hasn't marked is sent nothing (N10).
   **Not built:** the local block.
   **Still to be decided:**
   - A dishonest home can also send participants different secrets. A record made with one names, for whoever holds another, a room they don't
@@ -764,7 +770,7 @@ when applying it.
   removal. Their own Radio isn't told: it finds its links refused, and an altered one says nothing at all. The rooms they are the home of stay readable at the others and get nothing new; what is written into one waits
   until it is given up, as for a home that is off. Whom a removed admitter let in stays wherever that was heard before the removal, a second key of their own included, and nowhere else; an honest introduction that a computer hears only after its admitter was removed is refused there for good. So is a
   removal they signed as an admitter: what one computer took, another may refuse. A computer that has not heard of the removal goes on with them until it does, its founder's or a moderator's list read at the latest about ten minutes after a link is there to read
-  it over. A relay of the network goes on carrying their connections, which every member who has heard refuses: relays hold no moderation record. After a recovery, a moderator the old founder removed is in again and moderates
+  it over. A relay goes on carrying their connections, which every member who has heard refuses, until the founder's computer is on, has heard, and has sent it the list below. After a recovery, a moderator the old founder removed is in again and moderates
   while the record names them, so the new founder looks over that list first. A newcomer isn't told of a removed computer, so one that is named a moderator later is unknown to them, as they are wherever somebody else had their name before their introduction came. One whose name somebody else took meanwhile stays under a made-up name, and its computer record is refused.
   A removal signed by a replaced founder key or a former moderator, which only computers that had not heard of the change took, puts its subject out at those alone, and the founder's list doesn't show it. When a removal and a naming cross,
   a computer that heard them in one order lacks the record until it next reads the founder's.

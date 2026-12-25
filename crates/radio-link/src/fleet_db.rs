@@ -37,7 +37,7 @@ mod moderation;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 26;
+pub const SCHEMA_VERSION: i64 = 27;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -354,6 +354,16 @@ CREATE INDEX moderation_target ON moderation (kind, room, target);
 CREATE INDEX moderation_signer ON moderation (signer);
 ";
 
+const SCHEMA_27: &str = "
+CREATE TABLE relay_out (
+    relay TEXT PRIMARY KEY,
+    version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
+    sent TEXT,
+    failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    next_at REAL NOT NULL DEFAULT 0
+) STRICT;
+";
+
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
 pub const KNOWN_RELAYS_FULL: &str = "at most 64 relays are marked";
@@ -368,6 +378,13 @@ pub struct RelayPush {
     pub relay: String,
     pub record: Option<FleetRecord>,
     pub records: Vec<(i64, SignedRecord)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayOut {
+    pub relay: String,
+    pub version: u64,
+    pub out: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -892,6 +909,194 @@ impl FleetDb {
             )
             .map_err(|_| READ)?;
         Ok(joined || load_fleet(&self.conn)?.ok_or(READ)?.body.epoch > 0)
+    }
+
+    pub fn relay_out_due(&self, now: f64) -> Result<Vec<RelayOut>, &'static str> {
+        Ok(self
+            .relay_out_pending()?
+            .into_iter()
+            .filter_map(|(sent, at)| (at <= now).then_some(sent))
+            .collect())
+    }
+
+    pub fn relay_out_next_at(&self) -> Result<Option<f64>, &'static str> {
+        Ok(self
+            .relay_out_pending()?
+            .into_iter()
+            .map(|(_, at)| at)
+            .reduce(f64::min))
+    }
+
+    fn relay_out_pending(&self) -> Result<Vec<(RelayOut, f64)>, &'static str> {
+        if !is_founder_store(&self.conn)? {
+            return Ok(vec![]);
+        }
+        let record = load_fleet(&self.conn)?.ok_or(READ)?;
+        let own = own_key(&self.conn)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT key FROM computers WHERE state = 'accepted' AND key != ?1 AND {} ORDER BY key LIMIT ?2",
+            moderation::removed("computers.key"),
+        )).map_err(|_| READ)?;
+        let out = stmt
+            .query_map(
+                params![own, crate::relay_out::RELAY_OUT_MAX as i64],
+                |row| row.get::<_, String>(0),
+            )
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|_| READ)?;
+        let hash = relay_out_hash(&out)?;
+        let recovery = self.recovery_founder()?;
+        let mut pending = Vec::new();
+        for relay in record.body.relays {
+            let (version, sent, at) = self
+                .conn
+                .query_row(
+                    "SELECT version, sent, next_at FROM relay_out WHERE relay = ?1",
+                    [&relay],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, f64>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|_| READ)?
+                .unwrap_or((0, None, 0.0));
+            if sent.as_ref() == Some(&hash) || (sent.is_none() && out.is_empty() && !recovery) {
+                continue;
+            }
+            let queued: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq
+                 WHERE o.relay = ?1 AND m.signer IN (SELECT value FROM json_each(?2)))",
+                params![relay, serde_json::to_string(&out).map_err(|_| READ)?], |row| row.get(0),
+            ).map_err(|_| READ)?;
+            if queued {
+                continue;
+            }
+            let version = version.checked_add(1).ok_or(READ)? as u64;
+            pending.push((
+                RelayOut {
+                    relay,
+                    version,
+                    out: out.clone(),
+                },
+                at,
+            ));
+        }
+        Ok(pending)
+    }
+
+    pub fn relay_out_sending(&mut self, relay: &str) -> Result<(), &'static str> {
+        if is_founder_store(&self.conn)?
+            && load_fleet(&self.conn)?
+                .ok_or(READ)?
+                .body
+                .relays
+                .iter()
+                .any(|url| url == relay)
+        {
+            self.conn
+                .execute(
+                    "INSERT INTO relay_out (relay, sent) VALUES (?1, '')
+                 ON CONFLICT(relay) DO UPDATE SET sent = excluded.sent",
+                    [relay],
+                )
+                .map_err(|_| WRITE)?;
+        }
+        Ok(())
+    }
+
+    pub fn relay_out_hold(&mut self, relay: &str, until: f64) -> Result<(), &'static str> {
+        if is_founder_store(&self.conn)?
+            && load_fleet(&self.conn)?
+                .ok_or(READ)?
+                .body
+                .relays
+                .iter()
+                .any(|url| url == relay)
+        {
+            self.conn
+                .execute(
+                    "INSERT INTO relay_out (relay, next_at) VALUES (?1, ?2)
+                 ON CONFLICT(relay) DO UPDATE SET next_at = excluded.next_at",
+                    params![relay, until],
+                )
+                .map_err(|_| WRITE)?;
+        }
+        Ok(())
+    }
+
+    pub fn relay_out_done(
+        &mut self,
+        sent: &RelayOut,
+        outcome: &Result<crate::relay_client::OutAnswer, crate::relay_client::Fail>,
+        now: f64,
+        jitter: f64,
+        backoff: RelayBackoff,
+    ) -> Result<(), &'static str> {
+        use crate::relay_client::{Fail, OutAnswer};
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if !is_founder_store(&tx)?
+            || !load_fleet(&tx)?
+                .ok_or(READ)?
+                .body
+                .relays
+                .contains(&sent.relay)
+        {
+            return Ok(());
+        }
+        let (held, hash, failures) = tx
+            .query_row(
+                "SELECT version, sent, failures FROM relay_out WHERE relay = ?1",
+                [&sent.relay],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| READ)?
+            .unwrap_or((0, None, 0));
+        let failures = failures.saturating_add(1);
+        let (version, hash, failures, at) = match outcome {
+            Ok(OutAnswer::Taken(_) | OutAnswer::NotRegistered) | Err(Fail::NotRegistered) => (
+                i64::try_from(sent.version).map_err(|_| WRITE)?,
+                Some(relay_out_hash(&sent.out)?),
+                0,
+                now,
+            ),
+            Ok(OutAnswer::NotNewer(version)) => (
+                i64::try_from(*version).map_err(|_| WRITE)?,
+                hash,
+                failures,
+                if failures == 1 {
+                    now
+                } else {
+                    now + backoff.delay(failures as u64, jitter)
+                },
+            ),
+            Ok(OutAnswer::NotUnderstood) => (held, hash, failures, now + 3600.0),
+            Err(Fail::Unreachable) => (
+                held,
+                hash,
+                failures,
+                now + backoff.delay(failures as u64, jitter),
+            ),
+        };
+        tx.execute(
+            "INSERT INTO relay_out (relay, version, sent, failures, next_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(relay) DO UPDATE SET version = excluded.version, sent = excluded.sent,
+             failures = excluded.failures, next_at = excluded.next_at", params![sent.relay, version, hash, failures, at],
+        ).map_err(|_| WRITE)?;
+        tx.commit().map_err(|_| WRITE)
     }
 
     /// Snapshots the first batch for each currently named relay that is due.
@@ -3973,6 +4178,14 @@ fn next_founder_record(
     Ok(record)
 }
 
+fn relay_out_hash(out: &[String]) -> Result<String, &'static str> {
+    use sha2::{Digest, Sha256};
+    Ok(
+        data_encoding::HEXLOWER
+            .encode(&Sha256::digest(serde_json::to_vec(out).map_err(|_| WRITE)?)),
+    )
+}
+
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let old = load_fleet(conn)?.ok_or(READ)?;
     let was_founder = is_founder_store(conn)?;
@@ -3983,11 +4196,17 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
         keep_fleet_record(conn, record)?;
     }
     if is_founder_store(conn)? {
+        if !was_founder {
+            conn.execute("DELETE FROM relay_out", [])
+                .map_err(|_| WRITE)?;
+        }
         for relay in &old.body.relays {
             if !record.body.relays.contains(relay) {
                 conn.execute("DELETE FROM relay_outbox WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
                 conn.execute("DELETE FROM relay_push WHERE relay = ?1", [relay])
+                    .map_err(|_| WRITE)?;
+                conn.execute("DELETE FROM relay_out WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
             }
         }
@@ -4131,7 +4350,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -4496,7 +4715,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=25 => {}
+        3..=26 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4584,6 +4803,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 26 {
         tx.execute_batch(SCHEMA_26).map_err(|_| WRITE)?;
     }
+    if version < 27 {
+        tx.execute_batch(SCHEMA_27).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -4599,6 +4821,10 @@ mod tests {
 
     mod catch_up_tests {
         include!("fleet_db_catch_up_tests.rs");
+    }
+
+    mod relay_out_tests {
+        include!("fleet_db_relay_out_tests.rs");
     }
 
     mod moderation_tests {

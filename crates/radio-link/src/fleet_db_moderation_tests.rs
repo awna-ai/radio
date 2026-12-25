@@ -890,7 +890,7 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
         let record = db.fleet().unwrap();
         db.conn
             .execute_batch(&format!(
-                "DROP TABLE moderation; {older} PRAGMA user_version = {version};"
+                "DROP TABLE relay_out; DROP TABLE moderation; {older} PRAGMA user_version = {version};"
             ))
             .unwrap();
         drop(db);

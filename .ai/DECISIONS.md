@@ -2,6 +2,28 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D46. The founder's computer tells each relay who is out, as one signed list
+
+A removal takes effect at every computer that holds the record (D45), but a relay went on admitting the participant. Now the founder's computer, which was already the
+only one that talks to a network's relays, sends each of them the whole list of accepted computers that are out by a removal that counts. The
+network's founder key signs it, for that one relay, with a number that only grows, and the newest list replaces the one before. The relay carries every member not on it.
+
+- **Not the founder's own membership removal.** That reaches relays today, but it is for good, while a moderator's removal lapses when the
+  founder names that person a moderator, or the recovery key names them founder. A list says nothing about who is a member, so who isn't on the
+  next one is carried again, with no new introduction and no new code.
+- **Not the moderation records themselves.** A former moderator's record is believed only from the founder's computer (D38), and nothing a relay is
+  handed shows who handed it over, so a relay would come to its own answer. It would also have to hold every record, and would learn who removed whom.
+- **Not a field of the network's record.** Every member keeps every version of that, and there may be 1,024.
+
+A relay never leaves out the founder its own copy of the record names, whatever a list says, so a founder the recovery key names is carried at once. Someone on the
+list introduces and removes nobody at the relay either, as at every member.
+
+As in D45, nothing is marked when a removal arrives: the founder's computer works the list out again each time it looks at its relays, and sends it when it isn't what that relay last
+took. A founder with nobody out sends nothing. A relay from before this doesn't know the request; it is asked again each hour, and until it is updated it goes on as before.
+
+What it costs: a relay learns of a removal only while the founder's computer is on, up to about half a minute after that computer does. Until then it carries the
+connections, and every member that has heard refuses them.
+
 ## 2026-12-25: D45. A removal from the network counts by the mute's rule, and no computer marks it
 
 A moderator's removal works as a mute does (D43): whether a participant is out is asked each time, of the records held then and
