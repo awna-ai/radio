@@ -18,7 +18,7 @@ moderator in a version newer than the notice's. So an old notice changes nothing
 can only repeat what the founder did sign, and only until the newer record arrives. A moderator the founder removed gets a notice as new as the record that names them, so it counts. For that, the list
 goes to the relays again whenever the network's record changes while somebody is out.
 
-No release has sent or taken a list, so its form changed in place: a relay and a founder's computer built between D46 and this one don't take each other's. A relay's folder with an older list still opens, and keeps
+No release has sent or taken a list, so its form changed in place: a relay and a founder's computer built between D46 and this one don't take each other's. A relay's folder with an older list of up to 5,000 keys still opens, and keeps
 refusing whoever is on it, without a notice, until the next list.
 
 What it costs: the list is about three times as long, so it holds at most 5,000 keys, not 8,192, and stays within the 1 MiB a request may have. A relay learns nothing it didn't know.
