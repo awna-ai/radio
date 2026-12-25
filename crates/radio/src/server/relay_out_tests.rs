@@ -161,6 +161,10 @@ fn pusher_sends_a_moderators_removal_and_its_lapse_to_the_relay() {
             .out
             .is_empty()
     );
+    for list in transport.lists.lock().unwrap().iter() {
+        list.verify(&founder.public().to_string()).unwrap();
+        assert_eq!((&list.body.network, list.body.relay.as_str()), (&id, RELAY));
+    }
     let calls = transport.calls.lock().unwrap();
     assert!(calls.last().unwrap().ends_with("/out"));
     assert!(!calls[calls.len() - 2].ends_with("/out"));
