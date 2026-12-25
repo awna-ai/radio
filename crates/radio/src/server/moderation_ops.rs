@@ -35,15 +35,24 @@ impl Server {
             // from this computer in a minute.
             Vec::from_iter((known.as_ref() != Some(&record)).then_some(record))
         };
+        if !undo
+            && matches!(act, ModerationAct::Remove { .. })
+            && let Some(node) = self
+                .network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .node(id)
+        {
+            node.refresh_membership();
+        }
         if !records.is_empty()
             && let Ok(sync) = self.network_sync()
         {
             network_links::pass_on_moderation(&sync, id, records);
         }
+        let standing = db.moderation_standing(&target)? as u64;
         Ok(Response {
-            moderation: Some(Moderation {
-                standing: db.moderation_standing(&target)? as u64,
-            }),
+            moderation: Some(Moderation { standing }),
             ..success()
         })
     }

@@ -575,6 +575,22 @@ impl Gate {
             }
         });
     }
+
+    /// Release the admission lock before calling this, as for `close_key`.
+    pub fn close_refused(&self) {
+        let keys: HashSet<_> = self
+            .live
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.key)
+            .collect();
+        for key in keys {
+            if self.admission.standing(&key) == Standing::Refused {
+                self.close_key(&key);
+            }
+        }
+    }
 }
 
 impl EndpointHooks for Gate {

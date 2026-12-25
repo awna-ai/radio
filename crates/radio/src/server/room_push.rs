@@ -1,5 +1,6 @@
 use radio_link::{
     EndpointId,
+    admit::Standing,
     fleet::FleetRecord,
     fleet_db::{FleetDb, State},
     node::RoomPusher,
@@ -46,7 +47,7 @@ pub(super) enum Audience {
     /// The participants of each room on this one network, and nobody else.
     Participants {
         network: String,
-        /// The network's own store, for its record.
+        /// The network's own store, for its record and membership.
         members: Arc<Mutex<FleetDb>>,
     },
 }
@@ -221,6 +222,17 @@ impl Pusher {
         !self.stop.load(Ordering::Acquire) && self.link.running()
     }
 
+    fn may_send(&self, key: &EndpointId) -> bool {
+        match &self.audience {
+            Audience::Personal(_) => true,
+            Audience::Participants { members, .. } => members
+                .lock()
+                .ok()
+                .and_then(|members| members.standing(key).ok())
+                .is_some_and(|standing| standing != Standing::Refused),
+        }
+    }
+
     fn run(mut self) {
         while self.running() {
             let more = self.cycle();
@@ -351,6 +363,7 @@ impl Pusher {
                 continue;
             }
             if !self.running()
+                || !self.may_send(&key)
                 || !self.link.connected(&key)
                 || self.turn.is_some_and(|turn| started.elapsed() >= turn)
             {
@@ -471,6 +484,7 @@ impl Pusher {
         let started = Instant::now();
         while sent < BATCHES
             && self.running()
+            && self.may_send(&key)
             && ((sent == 0 && !told) || self.turn.is_none_or(|turn| started.elapsed() < turn))
         {
             let Some(push) = self.next_push(&member, network, &after_room)? else {
@@ -935,6 +949,172 @@ mod tests {
             through: push.after + push.messages.len() as u64,
             participants: Some(people.after + people.keys.len() as u64),
         }
+    }
+
+    #[test]
+    fn a_removed_participant_gets_nothing_until_named_a_moderator() {
+        use radio_link::{
+            fleet_db::Role,
+            moderation::{self, Act, ModerationBody},
+        };
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("removed", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        let network = "ab".repeat(32);
+        let signer = radio_link::SecretKey::generate();
+        let body = ModerationBody {
+            network: network.clone(),
+            signer: signer.public().to_string(),
+            nonce: "ab".repeat(16),
+            act: Act::Remove {
+                subject: removed.to_string(),
+            },
+        };
+        members_of(&worker)
+            .apply_moderation(&moderation::sign(body, &signer), &founder.public())
+            .unwrap();
+        line.connected.lock().unwrap().push(other);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), [other]);
+        assert_eq!(
+            line.secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, ..)| *key)
+                .collect::<Vec<_>>(),
+            [other]
+        );
+        assert!(!worker.failures.contains_key(&removed));
+        members_of(&worker)
+            .change_role(&founder, &removed.to_string(), Role::Moderator, true)
+            .unwrap();
+        line.connected.lock().unwrap().push(removed);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), [other, removed]);
+        assert_eq!(
+            line.secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, ..)| *key)
+                .collect::<Vec<_>>(),
+            [other, removed]
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_members_store_that_cannot_be_read_sends_nothing() {
+        let (folder, mut worker, line, both) =
+            network_worker("members-unreadable", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        rusqlite::Connection::open(folder.join("members.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE computers")
+            .unwrap();
+        worker.cycle();
+        assert!(line.sent.lock().unwrap().is_empty());
+        assert!(line.secrets.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_removal_during_a_turn_stops_its_next_batch() {
+        use radio_link::moderation::Act;
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("removed-during-turn", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        for _ in 0..70 {
+            say_more(&mut worker);
+        }
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        let members = members.clone();
+        *line.answers.lock().unwrap() = Box::new(move |key, push| {
+            if key == removed {
+                members
+                    .try_lock()
+                    .unwrap()
+                    .moderate(
+                        &founder,
+                        Act::Remove {
+                            subject: removed.to_string(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(all(push))
+        });
+        line.connected.lock().unwrap().extend([removed, other]);
+        worker.cycle();
+        assert_eq!(
+            line.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|key| **key == removed)
+                .count(),
+            1
+        );
+        assert!(
+            line.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|key| **key == other)
+                .count()
+                > 1
+        );
+        assert!(
+            line.secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(key, ..)| *key != removed)
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_network_removal_while_answering_a_secret_stops_the_next_secret() {
+        use radio_link::moderation::Act;
+        let (folder, mut worker, line, both) =
+            network_worker("removed-during-secret", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        add_secret_room(&mut worker, "birch", both);
+        line.connected.lock().unwrap().extend(both);
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        let members = members.clone();
+        *line.secret_answers.lock().unwrap() = Box::new(move |key, _| {
+            if key == both[0] {
+                members
+                    .try_lock()
+                    .unwrap()
+                    .moderate(
+                        &founder,
+                        Act::Remove {
+                            subject: key.to_string(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(())
+        });
+        worker.cycle();
+        let secrets = line.secrets.lock().unwrap();
+        assert_eq!(
+            secrets.iter().filter(|(key, ..)| *key == both[0]).count(),
+            1
+        );
+        assert_eq!(
+            secrets.iter().filter(|(key, ..)| *key == both[1]).count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

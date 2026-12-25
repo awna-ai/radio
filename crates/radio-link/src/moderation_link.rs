@@ -129,12 +129,13 @@ async fn read_from(
 ) -> Result<(), &'static str> {
     // A pooled connection would hold one of the member's inbound places between rounds.
     let peer = link.dial(key, addrs).await?;
-    let result = read_pages(db, reading, &peer).await;
+    let result = read_pages(link, db, reading, &peer).await;
     peer.connection().close(IDLE.into(), &[]);
     result
 }
 
 async fn read_pages(
+    link: &Link,
     db: &Mutex<FleetDb>,
     reading: &Reading,
     peer: &Peer,
@@ -144,9 +145,14 @@ async fn read_pages(
         let after = reading.lock().through.get(&from).copied().unwrap_or(0);
         let page = peer.moderation_after(after).await?;
         for records in page.records.chunks(AT_ONCE) {
-            db.lock()
+            let applied = db
+                .lock()
                 .map_err(|_| BUSY)?
-                .apply_moderation_page(records, &from)?;
+                .apply_moderation_page(records, &from);
+            if applied != Ok(false) {
+                link.refresh_membership(db);
+            }
+            applied?;
             tokio::task::yield_now().await;
         }
         // Only now: a store that failed is asked to take the same page again.

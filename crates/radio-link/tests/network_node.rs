@@ -2470,6 +2470,223 @@ impl Drop for Moderated {
 const ONCE: Duration = Duration::from_secs(600);
 
 #[test]
+fn a_removal_from_another_member_closes_only_the_removed_members_connections() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let node = network.starts(founder, ONCE);
+    let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
+    network.waits(async {
+        let cedar_peer = cedar_link.dial(founder.key.public(), &[]).await.unwrap();
+        let maple_peer = maple_link.dial(founder.key.public(), &[]).await.unwrap();
+        let maple_other = maple_link.dial(founder.key.public(), &[]).await.unwrap();
+        let hide = cedar.hides(1);
+        assert_eq!(cedar_peer.send_moderation(&hide).await, Ok(()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), maple_peer.connection().closed())
+                .await
+                .is_err(),
+            "a hide closed another member's connection"
+        );
+        assert!(cedar_peer.connection().close_reason().is_none());
+        assert!(maple_peer.connection().close_reason().is_none());
+        let removal = cedar
+            .db()
+            .moderate(
+                &cedar.key,
+                Act::Remove {
+                    subject: maple.key.public().to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(cedar_peer.send_moderation(&removal).await, Ok(()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), maple_peer.connection().closed())
+                .await
+                .is_ok(),
+            "the removed member's open connection stayed open"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), maple_other.connection().closed())
+                .await
+                .is_ok(),
+            "the removed member's second connection stayed open"
+        );
+        assert!(cedar_peer.connection().close_reason().is_none());
+        cedar_link.close().await;
+        maple_link.close().await;
+    });
+    drop(node);
+}
+
+#[test]
+fn a_catch_up_removal_closes_the_removed_members_open_connection() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let node = network.starts(founder, Duration::from_secs(1));
+    let maple_link = network.dials(maple);
+    let peer = network
+        .waits(maple_link.dial(founder.key.public(), &[]))
+        .unwrap();
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    let cedar_node = network.starts(cedar, ONCE);
+    network.until_holds(founder, &[&removal]);
+    network.waits(async {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.connection().closed())
+                .await
+                .is_ok(),
+            "the catch-up kept the removal but left its connection open"
+        );
+        assert!(
+            cedar_node
+                .link()
+                .dial(founder.key.public(), &[])
+                .await
+                .is_ok()
+        );
+        maple_link.close().await;
+    });
+    drop((cedar_node, node));
+}
+
+#[test]
+fn a_catch_up_closes_a_removed_member_before_a_later_record_fails() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    rusqlite::Connection::open(founder.store.dir.join("fleet.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_hides BEFORE INSERT ON moderation
+             WHEN NEW.kind = 'hide' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    let node = network.starts(founder, Duration::from_secs(1));
+    let maple_link = network.dials(maple);
+    let peer = network
+        .waits(maple_link.dial(founder.key.public(), &[]))
+        .unwrap();
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    cedar.hides(1);
+    let cedar_node = network.starts(cedar, ONCE);
+    network.until_holds(founder, &[&removal]);
+    network.waits(async {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), peer.connection().closed())
+                .await
+                .is_ok(),
+            "a later store error left the removed member's connection open"
+        );
+        maple_link.close().await;
+    });
+    drop((cedar_node, node));
+}
+
+#[test]
+fn unnaming_a_moderator_closes_a_connection_under_an_older_removal() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let removal = cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    network.changes(Role::Moderator, maple, true, &[cedar, maple]);
+    founder
+        .db()
+        .apply_moderation(&removal, &founder.key.public())
+        .unwrap();
+    let mut unnamed = founder.db().fleet().unwrap().unwrap().body;
+    unnamed.version += 1;
+    unnamed
+        .moderators
+        .retain(|key| key != &maple.key.public().to_string());
+    let unnamed =
+        radio_link::fleet::sign(unnamed, radio_link::fleet::Signer::Founder, &founder.key);
+    let node = network.starts(founder, ONCE);
+    let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
+    network.waits(async {
+        let cedar_peer = cedar_link.dial(founder.key.public(), &[]).await.unwrap();
+        let maple_peer = maple_link.dial(founder.key.public(), &[]).await.unwrap();
+        assert_eq!(cedar_peer.send_network(&unnamed).await, Ok(()));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), maple_peer.connection().closed())
+                .await
+                .is_ok(),
+            "the network record made the removal count but left its connection open"
+        );
+        assert!(cedar_peer.connection().close_reason().is_none());
+        cedar_link.close().await;
+        maple_link.close().await;
+    });
+    drop(node);
+}
+
+#[test]
+fn a_network_catch_up_closes_a_connection_under_an_older_removal() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    cedar
+        .db()
+        .moderate(
+            &cedar.key,
+            Act::Remove {
+                subject: maple.key.public().to_string(),
+            },
+        )
+        .unwrap();
+    network.changes(Role::Moderator, maple, true, &[cedar, maple]);
+    let node = network.starts(cedar, Duration::from_secs(1));
+    let maple_link = network.dials(maple);
+    let peer = network
+        .waits(maple_link.dial(cedar.key.public(), &[]))
+        .unwrap();
+    network.changes(Role::Moderator, maple, false, &[]);
+    let founder_node = network.starts(founder, ONCE);
+    network.waits(async {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), peer.connection().closed())
+                .await
+                .is_ok(),
+            "the network catch-up made the removal count but left its connection open"
+        );
+        assert!(
+            founder_node
+                .link()
+                .dial(cedar.key.public(), &[])
+                .await
+                .is_ok()
+        );
+        maple_link.close().await;
+    });
+    drop((founder_node, node));
+}
+
+#[test]
 fn a_member_that_was_off_gets_a_hide_signed_meanwhile() {
     let network = Moderated::new();
     let garden = network.starts(&network.garden, ONCE);

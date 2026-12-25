@@ -747,17 +747,28 @@ when applying it.
   push. A hide of the founder's own message counts, and any moderator may undo it. A computer that left the network, or was removed from it, keeps its records, so what was
   hidden stays hidden in the rooms it kept. A copy that holds another message under the hidden number shows it, with a sentence that says the home may have sent
   people different messages; the home itself never says so.
-  **Not built:** what a removal does. Until then one in the store changes nothing. The local block is not built either.
-  **What must be decided before a removal does anything:**
-  - A participant the network removed may be named a moderator later. What the older record then does must not
-    depend on which computer heard it, or the naming, first.
-  - A removal kept against a computer that the recovery key later names as founder must have no effect.
-  - The recovery key replaces a stolen founder key, but the records that key signed, and the moderators it named, stay.
-  - A moderator whom a kept record removes from the network still moderates by the store's check.
+  **Built too: what a removal from the network does** (D45). A removal counts by the mute's rule: not against the founder of now, nor against a moderator of now unless the founder of
+  now signed it. It is asked of the records and the network's record held then, each time, and nothing is marked, so computers that hold the same ones agree on who is out whatever they
+  heard first. A participant it counts against reads as removed in the computer list, and everything that takes an accepted computer leaves them out: links in both directions, pushes of
+  rooms, secrets and records, invitations, what they hand over, what they sign as a moderator from then on, and a newcomer they would let in as an admitter. Their open connections
+  close when the removal is kept, and when a new network record makes an older one count. No code lets their key in, and an introduction that arrives after the removal is kept and changes nothing. So
+  someone named a moderator after another moderator removed them is in again while the record names them; the founder's own removal of a moderator holds, and they no longer moderate; and a
+  removal of the founder of now never counts. When the recovery key has replaced a founder, what the old key removed stays removed, since nothing shows whether the founder or a thief signed it, except
+  for the new founder and the moderators the record names. A person put out wrongly comes back with a new key and a new code, under the same name if they like. A store that can't be read refuses everyone, and a network record that is gone or empty lets no removed key in; one edited by hand may, and whoever can do that runs as this user.
+  **Not built:** the local block.
+  **Still to be decided:**
   - A dishonest home can also send participants different secrets. A record made with one names, for whoever holds another, a room they don't
     know, so nothing it says takes effect there and no line can tell them why: they know no more than an outsider does. Comparing the secret
     with another participant's computer directly would show it. Whether to do that must be decided.
-  **Gaps that stay:** a hide takes a message out of answers and pushes, not off a disk: the text stays in each store that had it, so that an undo can show it, and anyone
+  **Gaps that stay:** a removed participant keeps what they had: every room they were sent, and its secret. What they wrote stays shown, and so does what a room's home numbered for them before it heard of the
+  removal. Their own Radio isn't told: it finds its links refused, and an altered one says nothing at all. The rooms they are the home of stay readable at the others and get nothing new; what is written into one waits
+  until it is given up, as for a home that is off. Whom a removed admitter let in stays wherever that was heard before the removal, a second key of their own included, and nowhere else; an honest introduction that a computer hears only after its admitter was removed is refused there for good. So is a
+  removal they signed as an admitter: what one computer took, another may refuse. A computer that has not heard of the removal goes on with them until it does, its founder's or a moderator's list read at the latest about ten minutes after a link is there to read
+  it over. A relay of the network goes on carrying their connections, which every member who has heard refuses: relays hold no moderation record. After a recovery, a moderator the old founder removed is in again and moderates
+  while the record names them, so the new founder looks over that list first. A newcomer isn't told of a removed computer, so one that is named a moderator later is unknown to them, as they are wherever somebody else had their name before their introduction came. One whose name somebody else took meanwhile stays under a made-up name, and its computer record is refused.
+  A removal signed by a replaced founder key or a former moderator, which only computers that had not heard of the change took, puts its subject out at those alone, and the founder's list doesn't show it. When a removal and a naming cross,
+  a computer that heard them in one order lacks the record until it next reads the founder's.
+  A hide takes a message out of answers and pushes, not off a disk: the text stays in each store that had it, so that an undo can show it, and anyone
   who can read that file, or runs an altered or older Radio, still has it. It doesn't reach the live line a status edit left, what a deliberation's
   result quotes from a turn, or whose turns `deliberation_state` counts; all three are still answered. A participant that only got the stand-in keeps it after an undo, and a moderator among them can't hide that message again; another can. A copy kept without its author's key can't be checked, so any hide of its number hides it. A message hidden in a room its home never shared shows again there once the network
   removes that computer; nobody else ever had it. A home, or an app on its computer, can send the stand-in for a message nobody hid, as a home can leave one
@@ -777,8 +788,8 @@ when applying it.
   that still holds the room, and a copy with nothing new for thirty days is dropped. A record signed while this computer's link is off
   reaches the others through the founder: once they read the founder's own, and any other once the founder has read it, which it never does when the signer stops being a moderator first. A computer that has not learned of a moderator's removal still takes a new record from them. A
   record the founder's computer never got stays only where it arrived before the removal. A founder named by the
-  recovery key vouches for whatever its computer took as a member, late ones included. Nothing lets a removed
-  participant back in, so a mistaken or hostile removal stands for good. Undoing takes one record for each record
+  recovery key vouches for whatever its computer took as a member, late ones included. Only the founder lets a removed
+  key back in, by naming it a moderator, and not one the founder removed, so a mistaken or hostile removal costs that person their key. Undoing takes one record for each record
   undone, and undos count with hidden messages, so undoing one hostile moderator's 1,000 hides and 1,000 mutes takes
   the whole cap of two others, who can then hide and undo nothing more. The caps are each
   computer's own, so a moderator who signs more than the cap leaves computers that heard the records in
@@ -803,9 +814,11 @@ when applying it.
   `network_role_refusals_preserve_record_bytes`, `each_network_role_keeps_its_own_list`;
   `crates/radio-link/src/moderation_tests.rs`; `crates/radio-link/src/fleet_db_moderation_tests.rs`;
   `crates/radio-link/src/moderation_link_tests.rs`; `crates/radio/src/server/moderation_tests.rs`;
+  `crates/radio/src/server/room_push.rs` (`a_removed_participant_gets_nothing_until_named_a_moderator`, `a_removal_during_a_turn_stops_its_next_batch`);
   `crates/radio-rooms/src/participants_tests.rs` (`a_message_is_the_same_at_its_home_and_in_a_copy`,
   `a_copy_reads_back_every_millisecond_its_home_sent`); `crates/radio-link/tests/network_node.rs`
-  (`a_member_that_was_off_gets_a_hide_signed_meanwhile`, `a_former_moderators_record_is_taken_from_the_founder_and_from_no_one_else`,
+  (`a_member_that_was_off_gets_a_hide_signed_meanwhile`, `a_removal_from_another_member_closes_only_the_removed_members_connections`, `a_catch_up_removal_closes_the_removed_members_open_connection`,
+  `unnaming_a_moderator_closes_a_connection_under_an_older_removal`, `a_former_moderators_record_is_taken_from_the_founder_and_from_no_one_else`,
   `a_computer_outside_the_network_is_sent_no_record_and_answered_none`, `a_round_reads_every_page`, `the_founder_reads_from_every_moderator`,
   `a_record_refused_before_its_signer_was_known_is_read_again`, `a_member_hands_over_and_asks_only_so_often`).
 - **N14. Rates are capped per participant, under a ceiling of this computer's own.** 20 posts a
@@ -1646,3 +1659,4 @@ missing objects, and reads ref names.
 - 2026-12-24: a room's home makes a secret for each room and sends it to the room's participants (`Request::RoomSecret`, still link minor 16, which no release has), and a moderation record's two hashes include it (D42), so a member outside the room can no longer check a guess of its id or of a hidden text. `network_moderate` and its undo refuse a room whose secret has not arrived. No protocol minor. Someone taken out of the room keeps the secret, and a home that sends participants different ones can't be told from a room they are not in.
 - 2026-12-25: a mute takes effect (N13, D43). The record carries the number its moderator's computer had reached (`fleet.db` version 26, and no release has kept a record of the older form). The room's home and the muted computer refuse its writes, and every `read` leaves out what it wrote after that number. No protocol minor and no link minor changes.
 - 2026-12-25: a hidden message takes effect (N13, D44, protocol minor 51). A `read` answers it without its text or its author's name, and the room's home sends the same in its place, which an older Radio takes as an ordinary message. A copy that holds another message under the hidden number shows it with a sentence about the home. A computer the network removes keeps the moderation records it had. No link minor and no store version changes.
+- 2026-12-25: a moderator's removal takes effect (N13, D45). A participant it counts against is out at every computer that holds the record: no link, no room, no push, no post, no code and no way back under that key. It is worked out from the records each time and marked nowhere. A relay is told nothing of it. No store version, protocol minor or link minor changes.

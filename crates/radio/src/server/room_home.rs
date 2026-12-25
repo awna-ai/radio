@@ -1,5 +1,6 @@
 use super::rate_ops::stored_rate;
 use radio_link::{
+    admit::Standing,
     fleet::FleetBody,
     fleet_db::FleetDb,
     room::{Incoming, IncomingStatus, RoomHome},
@@ -13,6 +14,22 @@ use std::{
     sync::{Arc, Mutex, mpsc::SyncSender},
     time::{Duration, Instant},
 };
+
+pub(super) fn require_standing(
+    members: &Mutex<FleetDb>,
+    from: &radio_link::EndpointId,
+) -> Result<(), &'static str> {
+    if members
+        .lock()
+        .map_err(|_| ROOM_STORE)?
+        .standing(from)
+        .map_err(|_| ROOM_STORE)?
+        == Standing::Refused
+    {
+        return Err(NO_ROOM);
+    }
+    Ok(())
+}
 
 pub(super) struct Home {
     store: Mutex<RoomStore>,
@@ -182,7 +199,7 @@ pub(super) struct NetworkHome {
     opener: String,
     /// Wakes the worker that pushes this network's rooms to their participants.
     wake: SyncSender<()>,
-    /// The network's own store, for the rate its founder set.
+    /// The network's own store, for membership and the rate its founder set.
     members: Arc<Mutex<FleetDb>>,
 }
 
@@ -211,11 +228,17 @@ impl NetworkHome {
             .map_err(|_| ROOM_STORE)
     }
 
-    /// Refuses another network or an author reserved for this computer or a hidden message.
-    fn admit(&self, arrived_on: &str, author_kind: &str) -> Result<(), &'static str> {
+    /// Refuses a removed sender, another network, or an author reserved for this computer or a hidden message.
+    fn admit(
+        &self,
+        arrived_on: &str,
+        from: &radio_link::EndpointId,
+        author_kind: &str,
+    ) -> Result<(), &'static str> {
         if arrived_on != self.network {
             return Err(NO_ROOM);
         }
+        require_standing(&self.members, from)?;
         if author_kind == HUMAN || author_kind == super::hides::HIDDEN {
             return Err(BAD_POST);
         }
@@ -226,7 +249,7 @@ impl NetworkHome {
 impl RoomHome for NetworkHome {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let post = incoming.post;
-        self.admit(incoming.network, &post.author_kind)?;
+        self.admit(incoming.network, &incoming.from, &post.author_kind)?;
         let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
@@ -256,7 +279,7 @@ impl RoomHome for NetworkHome {
 
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
         let edit = incoming.edit;
-        self.admit(incoming.network, &edit.author_kind)?;
+        self.admit(incoming.network, &incoming.from, &edit.author_kind)?;
         let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&edit.author_kind, &edit.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;

@@ -72,6 +72,235 @@ fn shared_room() -> RecordPushFixture {
     fixture
 }
 
+#[test]
+fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
+    use radio_link::{
+        room::{Incoming, IncomingPush, IncomingSecret, IncomingStatus, RoomCache, RoomHome},
+        wire::{NO_ROOM, RoomSecret, RoomStatusEdit},
+    };
+    let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    room_invite(&mut server, "garden", &cedar_id, true).unwrap();
+    let members = members(&server, &network);
+    let (wake, _) = std::sync::mpsc::sync_channel(1);
+    let home = room_home::NetworkHome::open(
+        room_home::LinkStore::new(&fixture.db(), None),
+        server.host.clone(),
+        network.clone(),
+        own.clone(),
+        wake,
+        members.clone(),
+    );
+    let cache = room_cache::NetworkCache::open(
+        &fixture.db(),
+        server.network_sync().unwrap().deliveries,
+        members,
+        network.clone(),
+        (own.clone(), "maple".into()),
+    );
+    let mut push = participant_push(&cedar_id, &own);
+    push.room = "birch".into();
+    cache
+        .push(&IncomingPush {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    assert_eq!(
+        act(
+            &mut server,
+            &network,
+            serde_json::json!({"kind":"remove","computer":cedar_id})
+        ),
+        Ok(1)
+    );
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    assert_eq!(
+        home.post(&Incoming {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: &network,
+            post: &post,
+        }),
+        Err(NO_ROOM)
+    );
+    let edit = RoomStatusEdit {
+        room: "garden".into(),
+        id: "cd".repeat(16),
+        author_kind: "helper".into(),
+        author: "wren".into(),
+        key: "work".into(),
+        line: Some("ready".into()),
+        expires: None,
+        sent: post.sent,
+        at: post.at,
+    };
+    assert_eq!(
+        home.status(&IncomingStatus {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: &network,
+            edit: &edit,
+        }),
+        Err(NO_ROOM)
+    );
+    push.participants = None;
+    assert_eq!(
+        cache.push(&IncomingPush {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: &network,
+            push: &push,
+        }),
+        Err(NO_ROOM)
+    );
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: cedar.public(),
+            network: &network,
+            secret: &RoomSecret {
+                room: "birch".into(),
+                secret: "ab".repeat(32),
+            },
+        }),
+        Err(NO_ROOM)
+    );
+    assert!(server.store.since("garden", 0, 10).unwrap().is_empty());
+    assert_eq!(server.store.room_secret(&network, "birch"), Ok(None));
+}
+
+#[test]
+fn a_network_removal_closes_the_link_and_keeps_both_room_histories() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public();
+    let home = fixture.founder_key.public();
+    let pusher = fixture
+        .member
+        .network_links_for_test()
+        .node_for_test(&network)
+        .unwrap()
+        .room_pusher();
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    assert_eq!(pusher.post(home, &post), Ok(2));
+    fixture.wait_for(|| fixture.member.store.since("garden", 0, 10).unwrap().len() == 2);
+    assert!(
+        fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .link()
+            .connected_to(&member)
+    );
+    assert_eq!(
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"remove","computer":member.to_string()})
+        ),
+        Ok(1)
+    );
+    assert!(
+        !fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .link()
+            .connected_to(&member)
+    );
+    post.id = "cd".repeat(16);
+    assert!(pusher.post(home, &post).is_err());
+    assert_eq!(fixture.founder.store.last_number("garden"), Ok(2));
+    assert_eq!(
+        room_invite(&mut fixture.founder, "garden", &member.to_string(), true),
+        Err(NOT_NETWORK_MEMBER.into())
+    );
+    let listed = fixture
+        .founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_computer_list","network":network}))
+        .unwrap()
+        .computers
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .find(|computer| computer.id == member.to_string())
+            .unwrap()
+            .state,
+        "removed"
+    );
+    say(&mut fixture.founder, "garden", "after the removal");
+    fixture.founder.network_links_for_test().wake_rooms();
+    assert_eq!(
+        read_numbers(&mut fixture.founder, "garden"),
+        Ok(vec![1, 2, 3])
+    );
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1, 2]));
+    assert!(fixture.founder.store.room("garden").unwrap().is_some());
+    assert!(fixture.member.store.room("garden").unwrap().is_some());
+}
+
+#[test]
+fn unnaming_a_moderator_closes_the_link_when_an_older_removal_counts() {
+    let mut fixture = shared_room();
+    name_the_member(&mut fixture);
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public();
+    let signer = radio_link::SecretKey::generate();
+    let record = radio_link::moderation::sign(
+        radio_link::moderation::ModerationBody {
+            network: network.clone(),
+            signer: signer.public().to_string(),
+            nonce: "ab".repeat(16),
+            act: Act::Remove {
+                subject: member.to_string(),
+            },
+        },
+        &signer,
+    );
+    fixture
+        .founder
+        .network_store_and_key(&network)
+        .unwrap()
+        .0
+        .apply_moderation(&record, &fixture.founder_key.public())
+        .unwrap();
+    let pusher = fixture
+        .member
+        .network_links_for_test()
+        .node_for_test(&network)
+        .unwrap()
+        .room_pusher();
+    let mut post = member_room_post();
+    post.author_kind = "helper".into();
+    assert_eq!(pusher.post(fixture.founder_key.public(), &post), Ok(2));
+    assert!(
+        fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .link()
+            .connected_to(&member)
+    );
+    fixture.founder.dispatch(serde_json::json!({"v":1,"op":"network_moderator_remove","network":network,"computer":member.to_string()})).unwrap();
+    assert!(
+        !fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .link()
+            .connected_to(&member)
+    );
+}
+
 fn name_the_member(fixture: &mut RecordPushFixture) {
     let computer = fixture.member_key.public().to_string();
     let request = serde_json::json!({
@@ -1485,4 +1714,51 @@ fn a_moderator_can_hide_a_stand_in_written_at_home() {
         ),
         Ok(1)
     );
+}
+
+#[test]
+fn moderation_count_failure_does_not_keep_a_removed_link_open() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public();
+    let conn =
+        rusqlite::Connection::open(fixture.founder.network_store_file(&network).unwrap()).unwrap();
+    conn.execute_batch("CREATE TRIGGER damage_count AFTER INSERT ON moderation BEGIN UPDATE moderation SET record = '{}' WHERE id = NEW.id; END").unwrap();
+    assert!(
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"remove","computer":member.to_string()})
+        )
+        .is_err()
+    );
+    assert!(
+        !fixture
+            .founder
+            .network_links_for_test()
+            .node_for_test(&network)
+            .unwrap()
+            .link()
+            .connected_to(&member)
+    );
+}
+
+#[test]
+fn moderation_count_failure_does_not_hold_back_the_record() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public();
+    let conn =
+        rusqlite::Connection::open(fixture.founder.network_store_file(&network).unwrap()).unwrap();
+    conn.execute_batch("CREATE TRIGGER damage_count AFTER INSERT ON moderation BEGIN UPDATE moderation SET record = '{}' WHERE id = NEW.id; END").unwrap();
+    assert!(
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"mute","room":"garden","computer":member.to_string()})
+        )
+        .is_err()
+    );
+    fixture.wait_for(|| !kept(&fixture.member, &network).is_empty());
+    assert_eq!(kept(&fixture.member, &network).len(), 1);
 }

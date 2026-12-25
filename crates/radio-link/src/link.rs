@@ -367,6 +367,12 @@ impl Link {
         }
     }
 
+    /// Never call this with the store locked.
+    pub(crate) fn refresh_membership(&self, db: &std::sync::Mutex<crate::fleet_db::FleetDb>) {
+        self.refresh_together_from(db);
+        self.gate.close_refused();
+    }
+
     pub(crate) fn rooms_only(&self) -> bool {
         self.local.rooms_only
     }

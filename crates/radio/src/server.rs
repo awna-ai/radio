@@ -2538,6 +2538,15 @@ impl Server {
         let (mut db, key) = self.network_store_and_key(id)?;
         let record = db.change_role(&key, computer, role, add)?;
         drop(db);
+        if matches!(role, Role::Moderator)
+            && let Some(node) = self
+                .network_links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .node(id)
+        {
+            node.refresh_membership();
+        }
         if let Ok(sync) = self.network_sync() {
             network_links::start_network_push(&sync, id, &record);
         }

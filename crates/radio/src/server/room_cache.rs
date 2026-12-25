@@ -1,4 +1,4 @@
-use super::rate_ops::stored_rate;
+use super::{rate_ops::stored_rate, room_home::require_standing};
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
@@ -107,7 +107,11 @@ impl NetworkCache {
 }
 
 impl NetworkCache {
-    fn require_member(&self, network: &str) -> Result<(), &'static str> {
+    fn require_member(
+        &self,
+        network: &str,
+        from: &radio_link::EndpointId,
+    ) -> Result<(), &'static str> {
         let member = self
             .index
             .lock()
@@ -117,13 +121,13 @@ impl NetworkCache {
         if !member || network != self.network {
             return Err(NO_ROOM);
         }
-        Ok(())
+        require_standing(&self.members, from)
     }
 }
 
 impl RoomCache for NetworkCache {
     fn secret(&self, incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
-        self.require_member(incoming.network)?;
+        self.require_member(incoming.network, &incoming.from)?;
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
@@ -142,7 +146,7 @@ impl RoomCache for NetworkCache {
     }
 
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
-        self.require_member(incoming.network)?;
+        self.require_member(incoming.network, &incoming.from)?;
         let people = incoming.push.participants.as_ref().ok_or(BAD_POST)?;
         let push = ParticipantPush {
             batch: batch(incoming.push)?,

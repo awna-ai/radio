@@ -1675,7 +1675,7 @@ impl FleetDb {
 
     pub fn standing(&self, key: &iroh::EndpointId) -> Result<Standing, &'static str> {
         let key = key.to_string();
-        if tombstoned(&self.conn, &key)? {
+        if gone(&self.conn, &key)? {
             return Ok(Standing::Refused);
         }
         Ok(match find_computer(&self.conn, &key)?.map(|c| c.state) {
@@ -1818,7 +1818,7 @@ impl FleetDb {
             return Err("that is this computer's own record");
         }
         let signer = fleet::public_key(&record.body.key).ok_or("not a member")?;
-        if tombstoned(&tx, &signer.to_string())?
+        if gone(&tx, &signer.to_string())?
             || !find_computer(&tx, &signer.to_string())?
                 .is_some_and(|computer| computer.state == State::Accepted)
         {
@@ -2030,7 +2030,7 @@ impl FleetDb {
         key: &iroh::EndpointId,
     ) -> Result<Option<ComputerRecord>, &'static str> {
         let text = key.to_string();
-        if tombstoned(&self.conn, &text)? {
+        if gone(&self.conn, &text)? {
             return Ok(None);
         }
         if key == own {
@@ -2059,12 +2059,14 @@ impl FleetDb {
         let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT record FROM computer_records AS held
                  WHERE key > ?1 AND (key = ?2 OR EXISTS (
                      SELECT 1 FROM computers WHERE key = held.key AND state = 'accepted'))
+                   AND NOT ({})
                  ORDER BY key LIMIT ?3",
-            )
+                moderation::removed("held.key")
+            ))
             .map_err(|_| READ)?;
         let rows = stmt
             .query_map(params![after.unwrap_or(""), own, limit], |row| {
@@ -2144,7 +2146,7 @@ impl FleetDb {
         if announcement.key == node.to_string() {
             return Err("the announcement is this computer's own");
         }
-        if tombstoned(&tx, &announcement.key)? {
+        if gone(&tx, &announcement.key)? {
             return Err("the computer was removed");
         }
         find_computer(&tx, &announcement.key)?.ok_or("no such computer")?;
@@ -2231,7 +2233,7 @@ impl FleetDb {
         }
         let current = find_computer(&tx, &key)?;
         if newcomer == &node.public()
-            || tombstoned(&tx, &key)?
+            || gone(&tx, &key)?
             || current.as_ref().is_some_and(|c| c.state == State::Blocked)
         {
             return Err("not let in");
@@ -2258,6 +2260,10 @@ impl FleetDb {
                 _ => Err("not let in"),
             };
         }
+        if reserved_removed_name(name) {
+            return Err("the name is taken");
+        }
+        release_removed_name(&tx, name, &key)?;
         if name == own_name || name_taken(&tx, name, &key)? {
             return Err("the name is taken");
         }
@@ -2307,7 +2313,8 @@ impl FleetDb {
         }
         let record = load_fleet(&tx)?.ok_or("not in a fleet")?;
         let own = node.public().to_string();
-        if own != record.body.founder && !record.body.admitters.contains(&own) {
+        if gone(&tx, &own)? || (own != record.body.founder && !record.body.admitters.contains(&own))
+        {
             return Err("only the founder or an admitter lets a computer into a network");
         }
         let mut computer = resolve(&tx, target)?;
@@ -3197,9 +3204,7 @@ impl FleetDb {
 }
 
 fn still_accepted(conn: &Connection, key: &str) -> Result<(), &'static str> {
-    if tombstoned(conn, key)?
-        || !find_computer(conn, key)?.is_some_and(|c| c.state == State::Accepted)
-    {
+    if gone(conn, key)? || !find_computer(conn, key)?.is_some_and(|c| c.state == State::Accepted) {
         return Err("the computer is not accepted");
     }
     Ok(())
@@ -3219,7 +3224,7 @@ fn apply_computer_record(
     if body.key == node.to_string() {
         return Err("the record is this computer's own");
     }
-    if tombstoned(tx, &body.key)? {
+    if gone(tx, &body.key)? {
         return Err("the computer was removed");
     }
     let computer = find_computer(tx, &body.key)?.ok_or("no such computer")?;
@@ -3310,7 +3315,10 @@ fn work_together_members(conn: &Connection) -> Result<Vec<String>, &'static str>
         .filter(|computer| computer.state == State::Accepted)
         .map(|computer| computer.key)
         .collect();
-    keys.push(own_key(conn)?);
+    let own = own_key(conn)?;
+    if !gone(conn, &own)? {
+        keys.push(own);
+    }
     keys.sort();
     keys.dedup();
     Ok(keys)
@@ -3476,6 +3484,7 @@ fn computer_row(row: &Row<'_>) -> rusqlite::Result<Computer> {
         "accepted" => State::Accepted,
         "pending" => State::Pending,
         "blocked" => State::Blocked,
+        "removed" => State::Removed,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     let text: String = row.get(5)?;
@@ -3502,22 +3511,40 @@ fn computer_row(row: &Row<'_>) -> rusqlite::Result<Computer> {
             .transpose()?,
     })
 }
+/// Selects computer rows with effective moderation removals reflected in their state.
+fn computer_select() -> String {
+    format!(
+        "SELECT key, name, CASE WHEN {} THEN 'removed' ELSE state END,
+        invited_by, trusted, addrs, last_addr, last_seen FROM computers",
+        moderation::removed("computers.key")
+    )
+}
+
 fn all_computers(conn: &Connection) -> Result<Vec<Computer>, &'static str> {
     let mut stmt = conn
-        .prepare("SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers ORDER BY name")
+        .prepare(&format!("{} ORDER BY name", computer_select()))
         .map_err(|_| READ)?;
     stmt.query_map([], computer_row)
         .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(|_| READ)
 }
 fn find_computer(conn: &Connection, key: &str) -> Result<Option<Computer>, &'static str> {
-    conn.prepare_cached(
-        "SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers WHERE key = ?1",
-    )
-    .and_then(|mut stmt| stmt.query_row([key], computer_row))
-    .optional()
-    .map_err(|_| READ)
+    conn.prepare_cached(&format!("{} WHERE key = ?1", computer_select()))
+        .and_then(|mut stmt| stmt.query_row([key], computer_row))
+        .optional()
+        .map_err(|_| READ)
 }
+/// Includes moderation removals. A membership record's signer and inviter must not be out either:
+/// `member` reads the computer list. Whether its subject was already removed goes by
+/// `tombstoned`, as the relay does.
+fn gone(conn: &Connection, key: &str) -> Result<bool, &'static str> {
+    Ok(tombstoned(conn, key)?
+        || conn
+            .prepare_cached(&format!("SELECT {}", moderation::removed("?1")))
+            .and_then(|mut stmt| stmt.query_row([key], |row| row.get(0)))
+            .map_err(|_| READ)?)
+}
+
 fn tombstoned(conn: &Connection, key: &str) -> Result<bool, &'static str> {
     conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM tombstones WHERE key = ?1)")
         .and_then(|mut stmt| stmt.query_row([key], |r| r.get(0)))
@@ -3701,8 +3728,15 @@ fn apply_network_verdict(
             else {
                 return Err(READ);
             };
-            let current = find_computer(tx, newcomer)?;
-            if let Some(computer) = &current {
+            let current: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT state, name FROM computers WHERE key = ?1",
+                    [newcomer],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|_| READ)?;
+            if let Some((state, held_name)) = &current {
                 let asked: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
@@ -3710,10 +3744,7 @@ fn apply_network_verdict(
                         |r| r.get(0),
                     )
                     .map_err(|_| READ)?;
-                if computer.state != State::Pending
-                    || !asked
-                    || computer.name.as_deref() != Some(name)
-                {
+                if state != "pending" || !asked || held_name.as_deref() != Some(name) {
                     return Err("the computer is already known");
                 }
             }
@@ -3782,9 +3813,10 @@ fn apply_network_add(
     current: bool,
     now: f64,
 ) -> Result<Applied, &'static str> {
-    if name == own_name {
+    if name == own_name || reserved_removed_name(name) {
         return Err("the name is taken here");
     }
+    release_removed_name(tx, name, newcomer)?;
     let holder: Option<(String, bool)> = tx.query_row(
         "SELECT key, state = 'pending' AND EXISTS(SELECT 1 FROM join_requests WHERE join_requests.key = computers.key) FROM computers WHERE name = ?1 AND key != ?2",
         params![name, newcomer], |r| Ok((r.get(0)?, r.get(1)?)),
@@ -4118,13 +4150,51 @@ fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
         return Err("not a computer");
     }
     conn.query_row(
-        "SELECT key, name, state, invited_by, trusted, addrs, last_addr, last_seen FROM computers WHERE name = ?1",
+        &format!("{} WHERE name = ?1", computer_select()),
         [target],
         computer_row,
     )
     .optional()
     .map_err(|_| READ)?
     .ok_or("no such computer")
+}
+
+/// The reserved name for a removed key, built only from lowercase hexadecimal.
+fn removed_name(key: &str) -> Option<String> {
+    let prefix = key.get(..24)?;
+    prefix
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        .then(|| format!("removed-{prefix}"))
+}
+
+fn reserved_removed_name(name: &str) -> bool {
+    name.strip_prefix("removed-")
+        .and_then(removed_name)
+        .as_deref()
+        == Some(name)
+}
+
+/// Frees a removed computer's name but keeps its row because relay history counts it.
+fn release_removed_name(conn: &Connection, name: &str, newcomer: &str) -> Result<(), &'static str> {
+    let holder: Option<String> = conn
+        .query_row(
+            "SELECT key FROM computers WHERE name = ?1 AND key != ?2",
+            params![name, newcomer],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| READ)?;
+    if let Some(key) = holder
+        && gone(conn, &key)?
+    {
+        conn.execute(
+            "UPDATE computers SET name = ?2 WHERE key = ?1",
+            params![key, removed_name(&key).ok_or(READ)?],
+        )
+        .map_err(|_| WRITE)?;
+    }
+    Ok(())
 }
 
 fn name_taken(conn: &Connection, name: &str, key: &str) -> Result<bool, &'static str> {

@@ -249,6 +249,11 @@ impl Node {
         self.link.refresh_together_from(&self.db);
     }
 
+    /// Re-reads membership and closes refused links after the daemon changes the store.
+    pub fn refresh_membership(&self) {
+        self.link.refresh_membership(&self.db);
+    }
+
     pub fn room_pusher(&self) -> RoomPusher {
         RoomPusher {
             runtime: self.runtime.handle().clone(),
@@ -1040,8 +1045,11 @@ async fn drive(
                     link.refresh_together_from(&db);
                 }
                 Some(Event::Network { record, held, .. }) => {
-                    let stored = store_network_record(&link, &db, &record);
+                    let stored = store_network_record(&db, &record);
                     let _ = held.send(stored || !newer_than_held(&db, &record));
+                    if stored {
+                        link.refresh_membership(&db);
+                    }
                     if stored && let Some(hook) = &on_record {
                         hook();
                     }
@@ -1056,10 +1064,16 @@ async fn drive(
                     link.refresh_together_from(&db);
                 }
                 Some(Event::Moderation { from, record, held }) => {
-                    let kept = db
+                    let applied = db
                         .lock()
-                        .is_ok_and(|mut db| db.apply_moderation(&record, &from).is_ok());
-                    let _ = held.send(kept);
+                        .ok()
+                        .and_then(|mut db| db.apply_moderation(&record, &from).ok());
+                    let _ = held.send(applied.is_some());
+                    if applied == Some(true)
+                        && matches!(record.body.act, crate::moderation::Act::Remove { .. })
+                    {
+                        link.refresh_membership(&db);
+                    }
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     let key = from.to_string();
@@ -1094,18 +1108,13 @@ async fn drive(
 }
 
 /// Stores a network record another member sent, when `fleet::accept` takes it.
-fn store_network_record(
-    link: &Link,
-    db: &Mutex<FleetDb>,
-    record: &crate::fleet::FleetRecord,
-) -> bool {
+fn store_network_record(db: &Mutex<FleetDb>, record: &crate::fleet::FleetRecord) -> bool {
     let Ok(mut db) = db.lock() else {
         return false;
     };
     if db.store_record(record).is_err() {
         return false;
     }
-    link.refresh_together(&db);
     true
 }
 
@@ -1196,7 +1205,10 @@ async fn catch_up_round(
             answer
         },
         |newer| {
-            let stored = store_network_record(link, db, newer);
+            let stored = store_network_record(db, newer);
+            if stored {
+                link.refresh_membership(db);
+            }
             if stored && let Some(hook) = on_record {
                 hook();
             }
@@ -1588,12 +1600,12 @@ mod tests {
             &SecretKey::generate(),
         );
         for refused in [&foreign, &forged, &stranger, &original] {
-            assert!(!store_network_record(&link, &db, refused));
+            assert!(!store_network_record(&db, refused));
             assert_eq!(db.lock().unwrap().fleet().unwrap(), Some(original.clone()));
         }
-        assert!(store_network_record(&link, &db, &newer));
+        assert!(store_network_record(&db, &newer));
         assert_eq!(db.lock().unwrap().fleet().unwrap(), Some(newer.clone()));
-        assert!(!store_network_record(&link, &db, &newer));
+        assert!(!store_network_record(&db, &newer));
         link.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

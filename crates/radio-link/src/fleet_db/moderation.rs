@@ -17,8 +17,20 @@ const NOTHING_UNDID: &str = "(acts.kind = 'remove' OR NOT EXISTS (
     SELECT 1 FROM moderation AS undo WHERE undo.kind = 'lift' AND undo.room = ''
         AND undo.target = acts.id AND NOT (acts.kind = 'mute' AND undo.signer = acts.target)))";
 
-const EFFECTIVE_MUTE: &str = "target <> ?2
-    AND (signer = ?2 OR target NOT IN (SELECT value FROM json_each(?3)))";
+/// Against the network record held now, an act counts unless it targets the founder,
+/// or targets a moderator without the founder signing it.
+const EFFECTIVE_ACT: &str = "acts.target IS NOT (SELECT json_extract(record, '$.body.founder') FROM fleet)
+    AND (acts.signer = (SELECT json_extract(record, '$.body.founder') FROM fleet)
+        OR acts.target NOT IN (SELECT value FROM fleet, json_each(fleet.record, '$.body.moderators')))";
+
+/// Whether a network removal counts against the record held now; `key` is an SQL
+/// expression from this crate, never a value from outside.
+pub(super) fn removed(key: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM moderation AS acts
+        WHERE kind = 'remove' AND room = '' AND target = {key} AND {EFFECTIVE_ACT})"
+    )
+}
 
 const HIDDEN_NUMBERS: &str = "SELECT value FROM json_each(?2) AS numbers WHERE EXISTS (
     SELECT 1 FROM moderation AS acts WHERE kind = 'hide' AND room = ?1
@@ -28,7 +40,7 @@ const HIDDEN_MESSAGE: &str = "SELECT 1 FROM moderation AS acts
     WHERE kind = 'hide' AND room = ?1 AND target = ?2";
 
 const MUTE_SUBJECT: &str = "SELECT 1 FROM moderation AS acts
-    WHERE kind = 'mute' AND room = ?1 AND target = ?4";
+    WHERE kind = 'mute' AND room = ?1 AND target = ?2";
 
 impl FleetDb {
     /// Signs an act with this computer's own network key and keeps it, or answers its own record of
@@ -115,17 +127,21 @@ impl FleetDb {
 
     /// Checks and keeps what it can of the records `from` answered a catch-up with. A refused one is
     /// left out, since two honest computers may hold different records; only a store that fails stops it.
+    /// True when a removal was newly kept.
     pub fn apply_moderation_page(
         &mut self,
         records: &[ModerationRecord],
         from: &iroh::EndpointId,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
+        let mut removed = false;
         for record in records {
-            if let Err(error @ (READ | WRITE)) = self.apply_moderation(record, from) {
-                return Err(error);
+            match self.apply_moderation(record, from) {
+                Ok(true) => removed |= matches!(record.body.act, Act::Remove { .. }),
+                Err(error @ (READ | WRITE)) => return Err(error),
+                _ => {}
             }
         }
-        Ok(())
+        Ok(removed)
     }
 
     /// The records kept after place `after`, at most `PAGE_MAX`. A place this store has not reached
@@ -226,20 +242,19 @@ impl FleetDb {
 
     /// Muted participants and the number after which their messages do not count.
     pub fn mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
-        let Some(fleet) = load_fleet(&self.conn)? else {
+        if load_fleet(&self.conn)?.is_none() {
             return Ok(Vec::new());
-        };
-        let moderators = serde_json::to_string(&fleet.body.moderators).map_err(|_| READ)?;
+        }
         let sql = format!(
             "SELECT target, MIN(after) FROM moderation AS acts
-            WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_MUTE}
+            WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_ACT}
                 AND {NOTHING_UNDID}
             GROUP BY target ORDER BY target"
         );
         self.conn
             .prepare(&sql)
             .and_then(|mut stmt| {
-                stmt.query_map(params![room, fleet.body.founder, moderators], |row| {
+                stmt.query_map([room], |row| {
                     let after: i64 = row.get(1)?;
                     let after = u64::try_from(after)
                         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, after))?;
@@ -252,14 +267,13 @@ impl FleetDb {
 
     /// Whether a mute of this subject has an effect in this room.
     pub fn muted(&self, room: &str, subject: &str) -> Result<bool, &'static str> {
-        let Some(fleet) = load_fleet(&self.conn)? else {
+        if load_fleet(&self.conn)?.is_none() {
             return Ok(false);
-        };
-        let moderators = serde_json::to_string(&fleet.body.moderators).map_err(|_| READ)?;
+        }
         self.conn
             .query_row(
-                &format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"),
-                params![room, fleet.body.founder, moderators, subject],
+                &format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_ACT} AND {NOTHING_UNDID})"),
+                params![room, subject],
                 |row| row.get(0),
             )
             .map_err(|_| READ)
@@ -456,7 +470,7 @@ fn records(
 
 /// Whether `key` is this computer or an accepted one, and not removed.
 fn accepted(conn: &Connection, key: &str, own: Option<&str>) -> Result<bool, &'static str> {
-    Ok(!tombstoned(conn, key)?
+    Ok(!gone(conn, key)?
         && (own == Some(key)
             || find_computer(conn, key)?.is_some_and(|computer| computer.state == State::Accepted)))
 }
@@ -481,11 +495,20 @@ mod tests {
         conn.execute_batch("CREATE TABLE moderation (unused);")
             .unwrap();
         conn.execute_batch(SCHEMA_26).unwrap();
-        let lookups = [
-            (
-                format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_MUTE} AND {NOTHING_UNDID})"),
-                vec!["room", "founder", "[]", "subject"],
-            ),
+        conn.execute_batch(SCHEMA_1).unwrap();
+        conn.execute_batch("CREATE TABLE computers (key TEXT)")
+            .unwrap();
+        let mute = format!("SELECT EXISTS({MUTE_SUBJECT} AND {EFFECTIVE_ACT} AND {NOTHING_UNDID})");
+        let mutes = format!(
+            "SELECT target, MIN(after) FROM moderation AS acts WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_ACT} AND {NOTHING_UNDID} GROUP BY target ORDER BY target"
+        );
+        let removal = format!("SELECT {}", removed("?1"));
+        let column = format!("SELECT {} FROM computers", removed("computers.key"));
+        for (sql, values) in [
+            (mute, vec!["room", "subject"]),
+            (mutes, vec!["room"]),
+            (removal, vec!["subject"]),
+            (column, vec![]),
             (
                 format!("{HIDDEN_NUMBERS} AND {NOTHING_UNDID})"),
                 vec!["room", "[\"1\"]"],
@@ -497,23 +520,61 @@ mod tests {
                 ),
                 vec!["room", "1", "message"],
             ),
-        ];
-        for (sql, params) in lookups {
-            let plan: Vec<String> = conn
+        ] {
+            let rows: Vec<(i64, i64, String)> = conn
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                 .unwrap()
-                .query(rusqlite::params_from_iter(params))
+                .query(rusqlite::params_from_iter(values))
                 .unwrap()
-                .mapped(|row| row.get(3))
+                .mapped(|row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))
                 .collect::<Result<_, _>>()
                 .unwrap();
+            for (_, parent, detail) in &rows {
+                if detail.contains(" fleet") || detail.contains("json_each") {
+                    let mut parent = *parent;
+                    while let Some((_, next, detail)) = rows.iter().find(|(id, _, _)| *id == parent)
+                    {
+                        if detail.contains("SUBQUERY") {
+                            assert!(!detail.contains("CORRELATED"), "{sql}: {rows:?}");
+                            break;
+                        }
+                        parent = *next;
+                    }
+                }
+            }
+            let plan: Vec<_> = rows.iter().map(|(_, _, detail)| detail).collect();
+            let search = if sql.starts_with("SELECT target,") {
+                "USING INDEX moderation_target (kind=? AND room=?)"
+            } else {
+                "USING INDEX moderation_target (kind=? AND room=? AND target=?)"
+            };
             assert!(
-                plan.iter().any(|step| step.starts_with("SEARCH acts ")
-                    && step.contains(
-                        "USING INDEX moderation_target (kind=? AND room=? AND target=?)"
-                    )),
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH acts ") && step.contains(search)),
                 "{plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_removal_reads_the_network_record_only_for_its_target() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE moderation (unused);")
+            .unwrap();
+        conn.execute_batch(SCHEMA_26).unwrap();
+        conn.execute_batch(SCHEMA_1).unwrap();
+        conn.execute("INSERT INTO fleet VALUES (1, 'not json')", [])
+            .unwrap();
+        let sql = format!("SELECT {}", removed("?1"));
+        let removed = |key: &str| conn.query_row(&sql, [key], |row| row.get::<_, bool>(0));
+        assert!(!removed("maple").unwrap());
+        conn.execute(
+            "INSERT INTO moderation (id, kind, room, target, signer, record)
+            VALUES ('one', 'remove', '', 'cedar', 'birch', '{}')",
+            [],
+        )
+        .unwrap();
+        assert!(!removed("maple").unwrap());
+        assert!(removed("cedar").is_err());
     }
 }

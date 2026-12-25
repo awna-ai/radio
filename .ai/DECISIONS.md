@@ -2,6 +2,35 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D45. A removal from the network counts by the mute's rule, and no computer marks it
+
+A moderator's removal works as a mute does (D43): whether a participant is out is asked each time, of the records held then and
+the network's record held then, and nothing is marked when a record arrives. A removal counts unless its subject is the
+founder of now, or a moderator of now whom the founder of now didn't remove. That settles four cases by itself:
+
+- **Someone named a moderator after another moderator removed them is in again**, for as long as the record names them. A computer
+  that learns of the naming first refuses that removal from everyone but the founder, so a rule that let it count would
+  give two computers two networks. The founder who names them sees whom they name.
+- **A moderator whom the founder removed no longer moderates**, though the record may still name them. What they signed before
+  stands, as a removed name's records do.
+- **A computer that the recovery key names founder is never out**, whoever signed its removal.
+- **What a replaced founder key removed stays removed.** A record can't prove whether the founder or a thief signed it, or when.
+  Letting all of it lapse would let back in everyone the founder had ever put out. The new founder undoes a thief's removal by naming
+  that person a moderator, and anyone else comes back with a new key and a new code. The other side of the same rule: a moderator the
+  old founder removed is back, and moderates, while the record names them, so a new founder looks over that list first.
+
+The computer list is the one place that is asked: a computer that is out reads as removed there, so everything that takes only an
+accepted computer leaves it out. Its row stays, and so does an introduction that arrives after the removal, so it doesn't
+matter which came first. The history a relay replays sees none of this: it goes by membership records alone, and a relay holds no moderation record. A name isn't
+kept from others by a computer that is out: its row is renamed when somebody asks for it.
+
+What an admitter who is out signed is the exception. A computer that has heard of the removal takes no introduction and no removal of theirs any more, and
+one that took it before keeps it, exactly as when an admitter leaves the list. Taking it afterwards would be the way back in: a second key of
+their own, handed over by a friend who is still a member. Undoing what was taken before would put out everyone they had ever let in. Nothing in an introduction
+shows when it was signed.
+
+What the participant wrote stays, as it does when a room's home takes them out: a removal is about who is in, and a hide about what is shown.
+
 ## 2026-12-25: D44. A hidden message is answered as a stand-in, and the home sends the same
 
 What a hide does is worked out as a mute's is (D43): when a room is read or a push is made, from the records held then, never marked in the
