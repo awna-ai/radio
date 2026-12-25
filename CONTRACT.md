@@ -156,7 +156,7 @@ or drops it with `outbox_decline`.
   at that moment; Cancel, the alert's 2-minute timeout or an alert that fails changes nothing, and
   the write stays held. A refusal at that moment changes
   nothing either, and is in Radio's log, not in any answer. What can be checked first is checked
-  when asked (`no such held post`, `an edited post needs its leak check again`, a leak check
+  when asked (`no such held post`, from minor 52 the refusals of a network that was left, that this computer was removed from, or that has no row here, `an edited post needs its leak check again`, a leak check
   word, and `that network's rooms are full on this computer` for a held write). Radio shows one alert at a time and keeps at most 16 more steps waiting, in memory only,
   so they are dropped when Radio stops. Refused with nothing changed:
   `this computer cannot show Radio's confirmation` where Radio cannot show an alert (only macOS
@@ -416,9 +416,9 @@ except that leaving still succeeds when its store or key cannot be opened or its
 `network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
 `network_work_together_set`, `network_direct_set` and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
-A network this computer was removed from, by a moderator, the founder or an admitter, answers `state: "removed"` from minor 52, once its Radio has heard. A member that refuses its link tells it of a moderator's removal; a founder's or an admitter's own removal reaches it as a record. It has the same limits as a
+A network this computer was removed from answers `state: "removed"` from minor 52, once its Radio has heard. A member that refuses its link tells it of a removal signed with `network_moderate`, the founder's included; a membership removal reaches it as a record. It has the same limits as a
 left row, except that `network_leave` and `network_code_revoke` still work on it, and they answer `this computer was removed from that network`, as `network_join` with a code of that network does. Its rooms stay readable. A write queued before stays queued for
-its day. If a moderator signed the removal and the founder then names this computer a moderator, the network is a `member` one again and what still waits is sent. To come back otherwise, the person leaves the network, forgets it and joins with a new code.
+its day. If a moderator other than the founder signed the removal and the founder then names this computer a moderator, the network is a `member` one again and what still waits is sent. To come back otherwise, the person leaves the network, forgets it and joins with a new code.
 `network_relay_known` lists or changes marks on this computer without network membership.
 `network_join` with a valid `rn1.` code first checks that it names relay hints; otherwise it answers
 `the join code has no address to dial`, without writing anything. It checks those hints against this

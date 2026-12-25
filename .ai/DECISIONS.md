@@ -15,8 +15,8 @@ computer checks the record as it checks any other, keeps it, and from then on an
 - **It is told once by being kept once.** A member can't know whether a close arrived, so each refusal carries the record, and a computer that holds it takes no notice.
 - **A computer that is on may have no connection open to anyone.** So the one that signs the removal dials it once, and closes with the record.
 
-What it doesn't reach: a relay that holds the founder's list (D46) refuses the computer before any member can. One that was on when it was removed has been told by then, by the dial or by a
-connection it had; one that was off may never be, where such relays are the only way. A relay holds no signed removal to show it.
+What it doesn't reach: a relay that holds the founder's list (D46) refuses the computer before any member can. One that was on when it was removed has usually been told by then, by the dial or by a
+connection it had, but the dial is tried once and not while the signer's own link is off. Where such relays are the only way, one that was off, or that the dial missed, may never be told. A relay holds no signed removal to show it.
 
 As in D45 nothing is marked. Whether this computer is out is worked out from its own store at each answer, by the rule it uses for everybody else. Its link goes on running, and about every ten minutes it asks the
 founder for a newer network record, as every member does. While it is out that ask is refused. Once the founder has named it a moderator it is answered, and this computer is in again by itself. That is as in D45: naming doesn't undo a removal the founder signed.
