@@ -116,6 +116,9 @@ impl Server {
         let Some((network, members)) = self.moderation_store(room)? else {
             return Ok(());
         };
+        if members.fleet()?.is_none() {
+            return Ok(());
+        }
         let own = if self.store.is_cached(room)? {
             radio_link::key::load_network_key(
                 self.link_dir.as_deref().ok_or("the link is not set up")?,

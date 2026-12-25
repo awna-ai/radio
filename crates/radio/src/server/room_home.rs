@@ -211,12 +211,12 @@ impl NetworkHome {
             .map_err(|_| ROOM_STORE)
     }
 
-    /// Refuses a write from another network, or one that claims to be the person at this computer.
+    /// Refuses another network or an author reserved for this computer or a hidden message.
     fn admit(&self, arrived_on: &str, author_kind: &str) -> Result<(), &'static str> {
         if arrived_on != self.network {
             return Err(NO_ROOM);
         }
-        if author_kind == HUMAN {
+        if author_kind == HUMAN || author_kind == super::hides::HIDDEN {
             return Err(BAD_POST);
         }
         Ok(())

@@ -660,9 +660,8 @@ fn a_room_read_fails_when_its_network_store_cannot_be_read() {
     assert!(read_numbers(&mut server, "garden").is_err());
 }
 
-#[test]
-fn a_removed_members_kept_room_stays_readable() {
-    let mut fixture = shared_room();
+fn removed_member() -> RecordPushFixture {
+    let fixture = shared_room();
     let network = fixture.network.clone();
     let log = fixture.member.log.clone();
     fixture
@@ -683,7 +682,46 @@ fn a_removed_members_kept_room_stays_readable() {
         Ok(radio_link::fleet_db::Applied::LeftFleet)
     );
     assert_eq!(member.fleet().unwrap(), None);
+    fixture
+}
+
+#[test]
+fn a_removed_members_kept_room_stays_readable() {
+    let mut fixture = removed_member();
     assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+}
+
+#[test]
+fn a_removed_members_post_answers_the_same_without_its_key() {
+    let mut fixture = removed_member();
+    let mut registration = serde_json::to_value(register(vec![helper()])).unwrap();
+    registration["v"] = 1.into();
+    fixture.member.dispatch(registration).unwrap();
+    let author = serde_json::to_value(helper()).unwrap();
+    let request = bound_write("post", "garden", &author);
+    let before = fixture
+        .member
+        .dispatch(request.clone())
+        .map(|answer| answer.queued);
+    assert_eq!(before, Ok(Some(true)));
+    remove_network_key(&fixture.member, &fixture.network);
+    assert_eq!(
+        fixture.member.dispatch(request).map(|answer| answer.queued),
+        before
+    );
+}
+
+#[test]
+fn a_read_fails_when_only_the_hidden_lookup_cannot_be_read() {
+    let mut fixture = removed_member();
+    assert_eq!(mutes(&mut fixture.member, "garden"), Ok(Vec::new()));
+    let path = fixture.member.network_store_file(&fixture.network).unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch("DROP TABLE moderation;")
+        .unwrap();
+    assert_eq!(mutes(&mut fixture.member, "garden"), Ok(Vec::new()));
+    assert!(read_numbers(&mut fixture.member, "garden").is_err());
 }
 
 #[test]
@@ -1279,7 +1317,7 @@ fn a_moderator_with_only_a_stand_in_refuses_to_sign_its_hash() {
             &network,
             serde_json::json!({"kind":"hide","room":"garden","seq":1})
         ),
-        Err("a moderator already hid that message".into())
+        Err("this computer only has that message as hidden".into())
     );
     assert_eq!(kept(&fixture.member, &network), before);
     assert_hidden_answer(&read_answer(&mut fixture.member, "garden"));
@@ -1369,7 +1407,7 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
     let before = kept(&fixture.member, &network);
     assert_eq!(
         act(&mut fixture.member, &network, hide.clone()),
-        Err("a moderator already hid that message".into())
+        Err("this computer only has that message as hidden".into())
     );
     assert_eq!(kept(&fixture.member, &network), before);
     assert_eq!(undo(&mut fixture.member, &network, hide), Ok(0));
@@ -1377,5 +1415,47 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
     assert_eq!(
         read_answer(&mut fixture.founder, "birch")["messages"][0]["body"],
         original.body
+    );
+}
+
+#[test]
+fn a_hidden_author_at_home_is_read_without_a_hidden_flag() {
+    let mut fixture = shared_room();
+    fixture
+        .founder
+        .store
+        .post(
+            "garden",
+            &fixture.founder.host,
+            &Author::member("hidden", "Hidden"),
+            "A moderator hid this message.",
+            now().unwrap(),
+        )
+        .unwrap();
+    let answer = read_answer(&mut fixture.founder, "garden");
+    assert!(answer["messages"][1].get("hidden").is_none());
+}
+
+#[test]
+fn a_moderator_can_hide_a_stand_in_written_at_home() {
+    let mut fixture = shared_room();
+    fixture
+        .founder
+        .store
+        .post(
+            "garden",
+            &fixture.founder.host,
+            &Author::member("hidden", "Hidden"),
+            "A moderator hid this message.",
+            now().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        act(
+            &mut fixture.founder,
+            &fixture.network,
+            serde_json::json!({"kind":"hide","room":"garden","seq":2})
+        ),
+        Ok(1)
     );
 }

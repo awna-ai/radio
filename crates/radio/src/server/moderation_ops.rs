@@ -80,13 +80,14 @@ impl Server {
                     .store
                     .numbered(network, own, room, *seq)?
                     .ok_or(NO_SUCH_MESSAGE)?;
-                if self
-                    .store
-                    .since(room, seq.saturating_sub(1), 1)?
-                    .first()
-                    .is_some_and(|message| message.seq == *seq && hides::is_stand_in(message))
+                if self.store.is_cached(room)?
+                    && self
+                        .store
+                        .since(room, seq.saturating_sub(1), 1)?
+                        .first()
+                        .is_some_and(|message| message.seq == *seq && hides::is_stand_in(message))
                 {
-                    return Err("a moderator already hid that message".into());
+                    return Err("this computer only has that message as hidden".into());
                 }
                 let message = hides::message_hash(&moderated.secret, room, *seq, &held);
                 Act::Hide {

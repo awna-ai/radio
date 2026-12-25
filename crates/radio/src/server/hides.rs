@@ -4,17 +4,19 @@ use super::mutes::room_for_records;
 use radio_link::{fleet_db::FleetDb, moderation::SharedMessage};
 use radio_rooms::{Author, Batch, Message, Numbered, RoomStore};
 
+pub(super) const HIDDEN: &str = "hidden";
+
 const BODY: &str = "A moderator hid this message.";
 const NOTE: &str = "A moderator hid another message under this number: the room's home may have sent people different messages.";
 
 fn stand_in(message: &mut Message) {
-    message.author = Author::member("hidden", "Hidden");
+    message.author = Author::member(HIDDEN, "Hidden");
     message.body = BODY.into();
 }
 
 /// Whether a message already carries the hidden-message author and text.
 pub(super) fn is_stand_in(message: &Message) -> bool {
-    message.author.kind == "hidden" && message.author.name == "Hidden" && message.body == BODY
+    message.author.kind == HIDDEN && message.author.name == "Hidden" && message.body == BODY
 }
 
 /// Whether the standing hide names the held message or another under the same number.
@@ -76,7 +78,7 @@ pub(super) fn for_read(
     hide: Option<&Hide>,
     copied: bool,
 ) -> (Option<bool>, Option<String>) {
-    let hidden = matches!(hide, Some(Hide::Hidden)) || is_stand_in(message);
+    let hidden = matches!(hide, Some(Hide::Hidden)) || (copied && is_stand_in(message));
     let note = (copied && !hidden && matches!(hide, Some(Hide::Another))).then(|| NOTE.into());
     if hidden {
         stand_in(message);

@@ -15132,6 +15132,14 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         Err(radio_link::wire::BAD_POST),
         "another network's author is never the person here"
     );
+    post.author_kind = "hidden".into();
+    let incoming = Incoming {
+        from: cedar.public(),
+        from_name: "cedar",
+        network: &network,
+        post: &post,
+    };
+    assert_eq!(home.post(&incoming), Err(radio_link::wire::BAD_POST));
     assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
     assert!(woken.try_recv().is_err(), "a refused post wakes nothing");
     post.author_kind = "helper".into();
@@ -15229,6 +15237,8 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
         Err(BAD_POST),
         "another network's author is never the person here"
     );
+    let hidden = changed(|edit| edit.author_kind = "hidden".into());
+    assert_eq!(send(&hidden, cedar.public(), &network), Err(BAD_POST));
     assert!(woken.try_recv().is_err(), "a refused edit wakes nothing");
     assert!(server.store.since("garden", 0, 500).unwrap().is_empty());
     assert_eq!(send(&edit, cedar.public(), &network), Ok(Some(1)));

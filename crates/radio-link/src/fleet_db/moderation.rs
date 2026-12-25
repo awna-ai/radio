@@ -202,7 +202,7 @@ impl FleetDb {
         let seqs: Vec<_> = seqs.iter().map(u64::to_string).collect();
         let seqs = serde_json::to_string(&seqs).map_err(|_| READ)?;
         self.conn
-            .prepare(&format!("{HIDDEN_NUMBERS} AND {NOTHING_UNDID})"))
+            .prepare_cached(&format!("{HIDDEN_NUMBERS} AND {NOTHING_UNDID})"))
             .and_then(|mut stmt| {
                 stmt.query_map(params![room, seqs], |row| row.get::<_, String>(0))?
                     .map(|number| number?.parse().map_err(|_| rusqlite::Error::InvalidQuery))
@@ -214,14 +214,13 @@ impl FleetDb {
     /// Whether a standing hide names this exact message under this number.
     pub fn hides(&self, room: &str, seq: u64, message: &str) -> Result<bool, &'static str> {
         self.conn
-            .query_row(
-                &format!(
-                    "SELECT EXISTS({HIDDEN_MESSAGE} AND {NOTHING_UNDID}
+            .prepare_cached(&format!(
+                "SELECT EXISTS({HIDDEN_MESSAGE} AND {NOTHING_UNDID}
                     AND json_extract(record, '$.body.act.message') = ?3)"
-                ),
-                params![room, seq.to_string(), message],
-                |row| row.get(0),
-            )
+            ))
+            .and_then(|mut stmt| {
+                stmt.query_row(params![room, seq.to_string(), message], |row| row.get(0))
+            })
             .map_err(|_| READ)
     }
 

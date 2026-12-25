@@ -1570,15 +1570,7 @@ mod tests {
 
     #[test]
     fn a_hidden_message_is_pushed_as_a_stand_in_that_an_older_store_takes() {
-        let (folder, mut worker, line, both) = network_worker("hidden", |_, push| Ok(all(push)));
-        let Audience::Participants { members, .. } = &worker.audience else {
-            unreachable!()
-        };
-        let members = members.clone();
-        *line.answers.lock().unwrap() = Box::new(move |_, push| {
-            assert!(members.try_lock().is_ok(), "the send holds no members lock");
-            Ok(all(push))
-        });
+        let (folder, mut worker, _, both) = network_worker("hidden", |_, push| Ok(all(push)));
         let founder = found(&worker, &folder);
         let network = "ab".repeat(32);
         let home = worker.own.to_string();

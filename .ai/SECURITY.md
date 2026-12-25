@@ -740,7 +740,7 @@ when applying it.
   record and the message came first, and lifting it brings back what it left out. The mutes held when a network was left go on counting in its kept rooms. A mute of the founder counts for nothing, and so does one of a moderator
   of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone or emptied counts as one with none, since whoever can do that runs as this user, and a computer the network removed has no founder on record to judge one by, so its kept rooms show what a mute left out. The
   person at a room's home may still clear its status lines while muted there.
-  **Built too: what a hide does** (D44). While one stands whose hash is the message's own, a `read` on every computer that holds the record answers that
+  **Built too: what a hide does** (D44). While one stands whose hash is the message's own, a `read` on every computer that holds the record and the room's secret answers that
   message without its text or its author's name, and the room's home puts the same words in its place in every push, chosen after the record came; so at most one push already chosen
   still carries it. It is worked out at each read and push as a mute is, so it holds whichever of the record, the message and the room's secret came first, and an undo shows the message
   again wherever it is still held. A message that can't be checked under a hidden number is not shown. A store of records that can't be read fails the read and the
@@ -758,10 +758,10 @@ when applying it.
     know, so nothing it says takes effect there and no line can tell them why: they know no more than an outsider does. Comparing the secret
     with another participant's computer directly would show it. Whether to do that must be decided.
   **Gaps that stay:** a hide takes a message out of answers and pushes, not off a disk: the text stays in each store that had it, so that an undo can show it, and anyone
-  who can read that file, or runs an altered or older Radio, still has it. It doesn't reach the live line a status edit left, or what a deliberation's
-  result quotes from a turn; both are still answered. A participant that only got the stand-in keeps it after an undo. A message hidden in a room its home never shared shows again there once the network
-  removes that computer; nobody else ever had it. A home can send the stand-in for a message nobody hid, as it can leave one
-  out, and nothing tells the reader. A moderator can sign a hide with a wrong hash, which puts the sentence about the home beside a message on every copy
+  who can read that file, or runs an altered or older Radio, still has it. It doesn't reach the live line a status edit left, what a deliberation's
+  result quotes from a turn, or whose turns `deliberation_state` counts; all three are still answered. A participant that only got the stand-in keeps it after an undo, and a moderator among them can't hide that message again; another can. A copy kept without its author's key can't be checked, so any hide of its number hides it. A message hidden in a room its home never shared shows again there once the network
+  removes that computer; nobody else ever had it. A home, or an app on its computer, can send the stand-in for a message nobody hid, as a home can leave one
+  out, and nothing tells the reader. An honest home refuses it from a participant. A moderator can sign a hide with a wrong hash, which puts the sentence about the home beside a message on every copy
   though the home did nothing; the record says who signed it. Two Radios that clean a text differently would hash it differently, and show that sentence too. Every accepted member may read every record, so members outside a room still learn that a moderator acted
   in some room, which records are about the same one, who signed and so holds that room, the hidden message's number, and the muted participant's key and
   the number of the room's newest message. Any other moderator may undo the founder's mute of a moderator, so it holds only as long as they all let it. A moderator

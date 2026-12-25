@@ -10,10 +10,10 @@ again on every computer that still holds it. The text stays in the store for tha
 
 A `read` answers a hidden message without its text or its author's name, in the words `A moderator hid this message.` by `Hidden`, with
 `hidden: true`. A push must stay in number order, and a Radio from before this must take it, so the home puts the same words in the
-message's place: an ordinary message to an older Radio. It keeps the author's key, the kind and the times, because the receiver's rate, a mute
+message's place: an ordinary message to an older Radio. It keeps the author's key, the kind and the times, because the receiver's rate counts by them, and a mute
 and the thirty-day prune go by them. A receiver knows the stand-in by its author and its words, not by a field an older Radio
-would refuse. A participant could post exactly that themselves; it would say nothing but that. No moderator can hide a stand-in: the hash would be the
-stand-in's, which matches the message nowhere.
+would refuse. Only a home can put it there, so a home refuses a participant's write by the kind `hidden`, and in a room homed here the words mean nothing. A moderator
+whose computer only has the stand-in can't hide the message: the hash would be the stand-in's, which matches the message nowhere.
 
 A hide counts for the message whose hash it carries, whoever wrote it, the founder included: the record names no author, so no store could
 refuse one, and any moderator may undo it. As with a mute, whether its signer still moderates isn't asked.
