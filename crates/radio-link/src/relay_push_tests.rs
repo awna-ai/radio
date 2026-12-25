@@ -508,6 +508,22 @@ mod network {
 
     #[cfg(feature = "relay")]
     fn uncertain_out_reply(reopen: bool) {
+        fn record_taken(store: &mut FleetDb) {
+            let sent = store.relay_push_due(100.0).unwrap().remove(0);
+            store
+                .relay_push_done(
+                    URL,
+                    &sent,
+                    &crate::relay_client::PushOutcome {
+                        put: Some(Ok(crate::relay_client::PutAnswer::Taken)),
+                        post: None,
+                    },
+                    100.0,
+                    0.0,
+                    RelayBackoff::default(),
+                )
+                .unwrap();
+        }
         use crate::{
             fleet_db::Role,
             moderation::{self, Act, ModerationBody},
@@ -560,6 +576,7 @@ mod network {
                 100,
             )
             .unwrap();
+        record_taken(&mut store);
         let removal = moderation::sign(
             ModerationBody::new(
                 id.clone(),
@@ -617,6 +634,12 @@ mod network {
                 true,
             )
             .unwrap();
+        let record = store.fleet().unwrap().unwrap();
+        transport
+            .registry
+            .update_record(URL, &id, &record, 100)
+            .unwrap();
+        record_taken(&mut store);
         push_out_marked(
             &mut store,
             &index,

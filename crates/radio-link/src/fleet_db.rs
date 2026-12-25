@@ -967,6 +967,17 @@ impl FleetDb {
             if sent.as_ref() == Some(&hash) || (sent.is_none() && out.is_empty()) {
                 continue;
             }
+            let record_due: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM relay_push WHERE relay = ?1 AND record_due = 1)",
+                    [&relay],
+                    |row| row.get(0),
+                )
+                .map_err(|_| READ)?;
+            if record_due {
+                continue;
+            }
             let queued: bool = self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq
                  WHERE o.relay = ?1 AND o.answered = 0 AND m.signer IN (SELECT value FROM json_each(?2)))",
@@ -1133,6 +1144,7 @@ impl FleetDb {
                 let signed = serde_json::from_str(&text).map_err(|_| READ)?;
                 records.push((seq, signed));
             }
+            records.sort_by_key(|(seq, _)| *seq);
             if record_due || !records.is_empty() {
                 pushes.push(RelayPush {
                     relay: relay.clone(),

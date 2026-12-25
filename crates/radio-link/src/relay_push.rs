@@ -147,3 +147,7 @@ pub fn jitter() -> f64 {
 #[cfg(test)]
 #[path = "relay_push_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "relay"))]
+#[path = "relay_push_registry_tests.rs"]
+mod registry_tests;

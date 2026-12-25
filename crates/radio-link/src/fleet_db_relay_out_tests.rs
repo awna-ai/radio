@@ -33,6 +33,25 @@ fn done(db: &mut FleetDb, sent: &RelayOut, answer: Result<OutAnswer, Fail>, now:
         .unwrap();
 }
 
+fn records_taken(db: &mut FleetDb) {
+    for sent in db.relay_push_due(20.0).unwrap() {
+        if sent.record.is_some() {
+            db.relay_push_done(
+                &sent.relay,
+                &sent,
+                &PushOutcome {
+                    put: Some(Ok(crate::relay_client::PutAnswer::Taken)),
+                    post: None,
+                },
+                20.0,
+                0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
 fn due(db: &FleetDb, now: f64) -> RelayOut {
     let mut due = db.relay_out_due(now).unwrap();
     assert_eq!(due.len(), 1);
@@ -67,6 +86,7 @@ fn moderator_removal_sends_the_current_accepted_list_once_and_reopens() {
         &moderator,
     );
     db.apply_moderation(&record, &founder.public()).unwrap();
+    records_taken(&mut db);
     let sent = due(&db, 20.0);
     assert_eq!(sent.relay, RELAY);
     assert_eq!(sent.version, 1);
@@ -83,6 +103,7 @@ fn moderator_removal_sends_the_current_accepted_list_once_and_reopens() {
         true,
     )
     .unwrap();
+    records_taken(&mut db);
     let sent = due(&db, 20.0);
     assert_eq!(sent.version, 2);
     assert!(sent.out.is_empty());
@@ -201,7 +222,7 @@ fn a_removed_admitters_queued_introduction_is_sent_before_the_list() {
         RELAY,
         &sent,
         &PushOutcome {
-            put: None,
+            put: Some(Ok(crate::relay_client::PutAnswer::Taken)),
             post: Some(Ok(answers)),
         },
         20.0,
@@ -353,6 +374,7 @@ fn a_founder_recovered_back_clears_its_old_list_once() {
     body.founder = founder.public().to_string();
     db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
         .unwrap();
+    records_taken(&mut db);
     db.remove(&founder, "cedar", 20.0).unwrap();
     let sent = due(&db, 20.0);
     assert_eq!(sent.version, 2);
@@ -378,6 +400,7 @@ fn a_recovery_that_names_this_founder_again_sends_the_list_again() {
     body.epoch += 2;
     db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
         .unwrap();
+    records_taken(&mut db);
     let again = due(&db, 20.0);
     assert_eq!((again.version, again.out), (2, sent.out));
 }
@@ -390,6 +413,7 @@ fn an_exhausted_relay_does_not_stop_another_relays_changed_list() {
         .relay_record(&founder, vec![RELAY.into(), other.into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
+    records_taken(&mut db);
     remove(&mut db, &founder, &member);
     let sent = db
         .relay_out_due(20.0)
@@ -457,6 +481,7 @@ fn a_full_relays_refused_introduction_does_not_hold_the_list() {
             100,
         )
         .unwrap();
+    records_taken(&mut db);
     let introduction = membership::sign(
         RecordBody::Introduction {
             fleet: record.body.id.clone(),
@@ -579,7 +604,38 @@ fn refused_batches_leave_room_for_new_records() {
         db.apply(&founder.public(), "birch", &intro, 21.0).unwrap();
         if counter == 257 {
             let sent = db.relay_push_due(100.0).unwrap().remove(0);
-            assert_eq!(sent.records[0].1, intro);
+            assert_eq!(sent.records.len(), 256);
+            assert!(sent.records.iter().any(|(_, record)| record == &intro));
+            assert!(sent.records.windows(2).all(|pair| pair[0].0 < pair[1].0));
         }
     }
+}
+
+#[test]
+fn changed_record_holds_the_list_until_its_own_retry() {
+    let (_temp, mut db, founder, member) = attached();
+    remove(&mut db, &founder, &member);
+    assert_eq!(due(&db, 20.0).out, vec![member.public().to_string()]);
+    let record = db.bumped_record(&founder, 1).unwrap();
+    db.store_record(&record).unwrap();
+    db.relay_push_hold(RELAY, 40.0).unwrap();
+    assert!(db.relay_out_due(20.0).unwrap().is_empty());
+    assert!(db.relay_out_due(40.0).unwrap().is_empty());
+    assert_eq!(db.relay_out_next_at().unwrap(), None);
+    assert_eq!(db.relay_push_next_at().unwrap(), Some(40.0));
+    let sent = db.relay_push_due(40.0).unwrap().remove(0);
+    db.relay_push_done(
+        RELAY,
+        &sent,
+        &PushOutcome {
+            put: Some(Ok(crate::relay_client::PutAnswer::Taken)),
+            post: None,
+        },
+        40.0,
+        0.0,
+        RelayBackoff::default(),
+    )
+    .unwrap();
+    assert_eq!(due(&db, 40.0).out, vec![member.public().to_string()]);
+    assert_eq!(db.relay_out_next_at().unwrap(), Some(0.0));
 }

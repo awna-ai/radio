@@ -372,7 +372,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(db.relay_out_due(now).unwrap().len(), 1);
+        assert!(db.relay_out_due(now).unwrap().is_empty());
+        assert_eq!(db.relay_out_next_at().unwrap(), None);
+        assert!(db.relay_push_next_at().unwrap().is_some());
         let transport = Arc::new(CountingRelay(AtomicUsize::new(0)));
         let worker = Pusher {
             fleet_db: server.fleet_db_path.clone().unwrap(),

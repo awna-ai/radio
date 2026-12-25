@@ -5,18 +5,16 @@ use radio_link::{
     fleet_db::Role,
     membership,
     moderation::{self, Act, ModerationBody},
-    network_rule::registration_proof,
-    relay::{Limits, RecordOutcome, Registry},
-    relay_client::{OutAnswer, RelayMethod},
+    relay_client::RelayMethod,
     relay_out::OutList,
 };
 
 const RELAY: &str = "https://relay.example/";
 
+#[derive(Default)]
 struct LocalRelay {
-    registry: Registry,
-    network: String,
     calls: Mutex<Vec<String>>,
+    lists: Mutex<Vec<OutList>>,
 }
 
 impl RelayTransport for LocalRelay {
@@ -30,45 +28,17 @@ impl RelayTransport for LocalRelay {
         let answer = if url.ends_with("/out") {
             assert!(matches!(method, RelayMethod::Put));
             let list: OutList = serde_json::from_slice(&body).unwrap();
-            let (answer, _) = self
-                .registry
-                .update_out(RELAY, &self.network, &list, 100)
-                .unwrap();
-            let (status, version) = match answer {
-                OutAnswer::Taken(version) => (200, version),
-                OutAnswer::NotNewer(version) => (409, version),
-                _ => panic!("the registered relay must understand the list"),
-            };
-            return Ok((
-                status,
-                serde_json::to_vec(&serde_json::json!({"version":version})).unwrap(),
-            ));
+            let answer = serde_json::json!({"version": list.body.version});
+            self.lists.lock().unwrap().push(list);
+            answer
         } else if url.ends_with("/records") {
             assert!(matches!(method, RelayMethod::Post));
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let records: Vec<membership::SignedRecord> =
-                serde_json::from_value(body["records"].clone()).unwrap();
-            let (answers, _) = self
-                .registry
-                .apply_records(&self.network, &records, 100)
-                .unwrap();
-            let answers: Vec<_> = answers
-                .into_iter()
-                .map(|answer| match answer {
-                    RecordOutcome::Applied => "applied".to_owned(),
-                    RecordOutcome::Already => "already".to_owned(),
-                    RecordOutcome::Refused(reason) => format!("refused: {reason}"),
-                })
-                .collect();
-            serde_json::json!({"results":answers})
+            serde_json::json!({"results": body["records"].as_array().unwrap().iter()
+                .map(|_| "applied").collect::<Vec<_>>()})
         } else {
             assert!(matches!(method, RelayMethod::Put));
-            let record = serde_json::from_slice(&body).unwrap();
-            let (registered, _) = self
-                .registry
-                .update_record(RELAY, &self.network, &record, 100)
-                .unwrap();
-            serde_json::json!({"registered":registered})
+            serde_json::json!({"registered": true})
         };
         Ok((200, serde_json::to_vec(&answer).unwrap()))
     }
@@ -132,29 +102,10 @@ fn pusher_sends_a_moderators_removal_and_its_lapse_to_the_relay() {
         .relay_record(&founder, vec![RELAY.into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
-    let registry = Registry::open(&server.link_dir.as_ref().unwrap().join("registry")).unwrap();
-    let token = registry.mint_token(600, 100, Limits::DEFAULT).unwrap();
-    let proof = registration_proof(&founder, RELAY, &id, &token);
-    registry
-        .register(
-            RELAY,
-            &token,
-            &record,
-            &db.relay_history().unwrap(),
-            &proof,
-            100,
-        )
-        .unwrap();
-    let transport = Arc::new(LocalRelay {
-        registry,
-        network: id.clone(),
-        calls: Mutex::new(vec![]),
-    });
+    let transport = Arc::new(LocalRelay::default());
     let worker = worker(&server, transport.clone());
     worker.push_network(&id).unwrap();
-    assert!(transport.registry.allows(&founder.public()));
-    assert!(transport.registry.allows(&moderator.public()));
-    assert!(transport.registry.allows(&member.public()));
+    assert!(transport.lists.lock().unwrap().is_empty());
     let remove = moderation::sign(
         ModerationBody {
             network: id.clone(),
@@ -180,13 +131,14 @@ fn pusher_sends_a_moderators_removal_and_its_lapse_to_the_relay() {
     let next = worker.push_network(&id).unwrap().unwrap();
     assert!(next > now().unwrap());
     assert!(db.relay_push_due(next).unwrap().is_empty());
-    assert!(transport.registry.allows(&member.public()));
+    assert!(transport.lists.lock().unwrap().is_empty());
     fs::rename(&held_key, &key_path).unwrap();
     db.relay_out_hold(RELAY, 0.0).unwrap();
     worker.push_network(&id).unwrap();
-    assert!(!transport.registry.allows(&member.public()));
-    assert!(transport.registry.allows(&founder.public()));
-    assert!(transport.registry.allows(&moderator.public()));
+    assert_eq!(
+        transport.lists.lock().unwrap().last().unwrap().body.out,
+        vec![member.public().to_string()]
+    );
     let calls = transport.calls.lock().unwrap().len();
     worker.push_network(&id).unwrap();
     assert_eq!(transport.calls.lock().unwrap().len(), calls);
@@ -198,7 +150,17 @@ fn pusher_sends_a_moderators_removal_and_its_lapse_to_the_relay() {
     )
     .unwrap();
     worker.push_network(&id).unwrap();
-    assert!(transport.registry.allows(&member.public()));
+    assert!(
+        transport
+            .lists
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .body
+            .out
+            .is_empty()
+    );
     let calls = transport.calls.lock().unwrap();
     assert!(calls.last().unwrap().ends_with("/out"));
     assert!(!calls[calls.len() - 2].ends_with("/out"));
@@ -221,18 +183,6 @@ fn an_idle_out_list_does_not_need_the_network_key_to_push_records() {
         .relay_record(&founder, vec![RELAY.into()], vec![])
         .unwrap();
     db.store_record(&record).unwrap();
-    let registry = Registry::open(&server.link_dir.as_ref().unwrap().join("registry")).unwrap();
-    let token = registry.mint_token(600, 100, Limits::DEFAULT).unwrap();
-    registry
-        .register(
-            RELAY,
-            &token,
-            &record,
-            &db.relay_history().unwrap(),
-            &registration_proof(&founder, RELAY, &id, &token),
-            100,
-        )
-        .unwrap();
     let mut body = record.body;
     body.version += 1;
     db.store_record(&fleet::sign(body, fleet::Signer::Founder, &founder))
@@ -244,11 +194,7 @@ fn an_idle_out_list_does_not_need_the_network_key_to_push_records() {
         .join("networks")
         .join(format!("{id}.key"));
     fs::remove_file(&key_path).unwrap();
-    let transport = Arc::new(LocalRelay {
-        registry,
-        network: id.clone(),
-        calls: Mutex::new(vec![]),
-    });
+    let transport = Arc::new(LocalRelay::default());
     let worker = worker(&server, transport.clone());
     assert_eq!(worker.push_network(&id).unwrap(), None);
     assert_eq!(transport.calls.lock().unwrap().len(), 1);
