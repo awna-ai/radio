@@ -735,3 +735,84 @@ fn moderation_frames_round_trip_and_refuse_unknown_fields() {
         assert!(serde_json::from_value::<Answer>(extra).is_err(), "{place}");
     }
 }
+
+fn room_secret() -> RoomSecret {
+    RoomSecret {
+        room: "garden-1".into(),
+        secret: "b".repeat(64),
+    }
+}
+
+#[test]
+fn a_room_secret_round_trips_at_minor_sixteen() {
+    let secret = room_secret();
+    assert!(valid_room_secret(&secret));
+    let request = Request::RoomSecret { secret };
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        value,
+        json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64)}})
+    );
+    assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
+    assert_eq!(LINK_MINOR, 16);
+}
+
+#[test]
+fn a_room_secret_refuses_unknown_fields() {
+    let mut value = serde_json::to_value(Request::RoomSecret {
+        secret: room_secret(),
+    })
+    .unwrap();
+    value["secret"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<Request>(value).is_err());
+    let mut value = serde_json::to_value(Request::RoomSecret {
+        secret: room_secret(),
+    })
+    .unwrap();
+    value["extra"] = json!(true);
+    assert!(serde_json::from_value::<Request>(value).is_err());
+}
+
+#[test]
+fn a_room_secret_refuses_malformed_rooms_and_secrets() {
+    assert!(valid_room_secret(&room_secret()));
+    for secret in [
+        "B".repeat(64),
+        "b".repeat(63),
+        "b".repeat(65),
+        "g".repeat(64),
+        String::new(),
+    ] {
+        assert!(!valid_room_secret(&RoomSecret {
+            secret,
+            ..room_secret()
+        }));
+    }
+    for room in [String::new(), "garden/1".into(), "a".repeat(65)] {
+        assert!(!valid_room_secret(&RoomSecret {
+            room,
+            ..room_secret()
+        }));
+    }
+    assert!(valid_room_secret(&RoomSecret {
+        room: "a".repeat(64),
+        ..room_secret()
+    }));
+}
+
+#[test]
+fn a_room_secrets_debug_hides_the_secret() {
+    let secret = room_secret();
+    let debug = format!("{secret:?}");
+    assert!(debug.contains(&secret.room));
+    assert!(!debug.contains(&secret.secret));
+    assert!(
+        !format!(
+            "{:?}",
+            Request::RoomSecret {
+                secret: secret.clone()
+            }
+        )
+        .contains(&secret.secret)
+    );
+}

@@ -16289,3 +16289,117 @@ fn alert_shows_status_parameters() {
     );
     assert!(ask.message.ends_with("\n\non call"));
 }
+
+#[test]
+fn a_network_cache_keeps_only_its_rooms_home_secret_while_a_member() {
+    use radio_link::{
+        room::{IncomingPush, IncomingSecret, RoomCache},
+        wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomSecret},
+    };
+    let (fixture, mut server, network, own, birch) = invite_fixture();
+    let home = birch.public();
+    let index = server.network_sync().unwrap().deliveries;
+    let cache = room_cache::NetworkCache::open(
+        &fixture.db(),
+        index.clone(),
+        members(&server, &network),
+        network.clone(),
+        (own.clone(), "test-host".into()),
+    );
+    let mut push = participant_push(&home.to_string(), &own);
+    push.room = "meadow".into();
+    cache
+        .push(&IncomingPush {
+            from: home,
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let mut secret = RoomSecret {
+        room: "meadow".into(),
+        secret: "a".repeat(64),
+    };
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        fixture.reader().room_secret(&network, "meadow").unwrap(),
+        Some(secret.secret.clone())
+    );
+    let wrong = radio_link::SecretKey::generate().public();
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: wrong,
+            network: &network,
+            secret: &secret
+        }),
+        Err(NO_ROOM)
+    );
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &"b".repeat(64),
+            secret: &secret
+        }),
+        Err(NO_ROOM)
+    );
+    secret.secret = "b".repeat(64);
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Err(BAD_POST)
+    );
+    secret.secret = "bad".into();
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Err(BAD_POST)
+    );
+    secret.room = "garden".into();
+    secret.secret = "a".repeat(64);
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Err(NO_ROOM)
+    );
+    secret.room = "meadow".into();
+    index.lock().unwrap().leave_network(&network).unwrap();
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Err(NO_ROOM)
+    );
+    let conn = rusqlite::Connection::open(fixture.0.join("fleet.db")).unwrap();
+    conn.execute("UPDATE networks SET state='member' WHERE id=?1", [&network])
+        .unwrap();
+    rusqlite::Connection::open(fixture.db())
+        .unwrap()
+        .execute_batch("DROP TABLE room_secrets")
+        .unwrap();
+    assert_eq!(
+        cache.secret(&IncomingSecret {
+            from: home,
+            network: &network,
+            secret: &secret
+        }),
+        Err(ROOM_STORE)
+    );
+}

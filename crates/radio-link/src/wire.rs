@@ -35,6 +35,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 16 adds `Request::Moderation` and `Request::ModerationAfter` on network links: a moderator
 /// hands a member one signed record, and a member that was off reads the ones it lacks. An older
 /// computer resets either, so it holds no moderation record until it upgrades.
+/// `Request::RoomSecret` on network links sends a participant its room's secret from the home.
+/// An older computer resets the stream, and the home sends it the rooms all the same.
 pub const LINK_MINOR: u32 = 16;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
@@ -90,6 +92,9 @@ impl std::fmt::Debug for JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RoomSecret {
+        secret: RoomSecret,
+    },
     RoomPush {
         push: RoomPush,
     },
@@ -441,6 +446,26 @@ fn valid_room_write(room: &str, id: &str, author_kind: &str, author: &str) -> bo
         && message_id(id)
         && (1..=40).contains(&author_kind.len())
         && (1..=64).contains(&author.len())
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomSecret {
+    pub room: String,
+    pub secret: String,
+}
+
+impl std::fmt::Debug for RoomSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomSecret")
+            .field("room", &self.room)
+            .field("secret", &"<hidden>")
+            .finish()
+    }
+}
+
+pub fn valid_room_secret(secret: &RoomSecret) -> bool {
+    room_id(&secret.room) && hex64(&secret.secret)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

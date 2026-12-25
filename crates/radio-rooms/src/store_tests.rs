@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::space::tests::UNSIZED;
+use crate::store::space::tests::BEFORE_SIZES;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2209,7 +2209,7 @@ fn a_version_three_store_migrates_to_the_newest_keeping_its_rows() {
     store
         .post("room", "node-a", &Author::human("Wren"), "kept", 2.0)
         .unwrap();
-    store.conn().execute_batch(&format!("{UNSIZED} DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP INDEX messages_counted; ALTER TABLE room_status DROP COLUMN set_by_key; ALTER TABLE messages DROP COLUMN author_key; DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS remote_edits; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TABLE IF EXISTS held; DROP TABLE IF EXISTS room_participants; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network; ALTER TABLE members DROP COLUMN network;")).unwrap();
+    store.conn().execute_batch(&format!("{BEFORE_SIZES} DELETE FROM schema_version; INSERT INTO schema_version VALUES (3); DROP INDEX messages_counted; ALTER TABLE room_status DROP COLUMN set_by_key; ALTER TABLE messages DROP COLUMN author_key; DROP TABLE IF EXISTS room_cache; DROP TABLE IF EXISTS room_pushes; DROP TABLE IF EXISTS remote_posts; DROP TABLE IF EXISTS remote_edits; DROP TABLE IF EXISTS imports; DROP TABLE IF EXISTS deliberations; DROP TABLE IF EXISTS held; DROP TABLE IF EXISTS room_participants; DROP TRIGGER room_network_immutable; ALTER TABLE rooms DROP COLUMN network; ALTER TABLE members DROP COLUMN network;")).unwrap();
     drop(store);
     let store = target.open();
     assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
@@ -3704,7 +3704,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
     store
         .conn()
         .execute_batch(&format!(
-            "{UNSIZED} DROP INDEX messages_counted;
+            "{BEFORE_SIZES} DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
@@ -3714,7 +3714,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
              INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
              INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
-            MIGRATIONS.len() - 9
+            MIGRATIONS.len() - 10
         ))
         .unwrap();
     drop(store);
@@ -3870,13 +3870,13 @@ fn a_store_from_before_participants_gains_an_empty_participant_table() {
     store
         .conn()
         .execute_batch(&format!(
-            "{UNSIZED} DROP INDEX messages_counted;
+            "{BEFORE_SIZES} DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
              DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 6
+            MIGRATIONS.len() - 7
         ))
         .unwrap();
     drop(store);

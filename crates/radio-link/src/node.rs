@@ -637,6 +637,17 @@ impl RoomPusher {
         )
     }
 
+    pub fn secret(
+        &self,
+        key: EndpointId,
+        secret: &crate::wire::RoomSecret,
+    ) -> Result<(), &'static str> {
+        let secret = secret.clone();
+        self.request(key, move |peer| async move {
+            peer.send_room_secret(&secret).await
+        })
+    }
+
     pub fn post(&self, key: EndpointId, post: &crate::wire::RoomPost) -> Result<u64, &'static str> {
         let post = post.clone();
         self.request(

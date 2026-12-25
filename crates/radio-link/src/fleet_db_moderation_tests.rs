@@ -138,7 +138,7 @@ impl Garden {
 /// The name of a room this store has no other word of.
 fn room() -> String {
     let home = public(&iroh::SecretKey::from_bytes(&[6; 32]));
-    room_name(&"a".repeat(64), &home, "garden-1")
+    room_name("", &"a".repeat(64), &home, "garden-1")
 }
 
 fn hide(n: u8) -> Act {
@@ -486,7 +486,10 @@ fn a_moderator_undoes_every_record_of_an_act_and_can_do_it_again() {
     // Theirs stand after they stop moderating, so they are undone like any other.
     garden.name(&cedar, false);
     assert!(!garden.apply(&first, &maple));
-    let undos = garden.db.undo_moderation(&founder, &mute(&maple).target()).unwrap();
+    let undos = garden
+        .db
+        .undo_moderation(&founder, &mute(&maple).target())
+        .unwrap();
     let acts: Vec<_> = undos.iter().map(|undo| undo.body.act.clone()).collect();
     assert_eq!(acts, [lift(&first), lift(&again)]);
     for undo in &undos {
@@ -523,7 +526,9 @@ fn a_removal_is_never_undone() {
     let mut garden = Garden::new();
     let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
     let removal = garden.db.moderate(&founder, remove(&maple)).unwrap();
-    let undone = garden.db.undo_moderation(&founder, &remove(&maple).target());
+    let undone = garden
+        .db
+        .undo_moderation(&founder, &remove(&maple).target());
     assert_eq!(undone, Err(NOT_UNDONE));
     assert_eq!(garden.db.moderation().unwrap(), [removal]);
 }
@@ -693,7 +698,10 @@ fn an_undo_past_its_signers_cap_leaves_the_rest_standing() {
         assert!(garden.apply(record, &founder));
     }
     garden.fill(&public(&founder), "lift", MODERATION_PER_SIGNER - 5);
-    let undos = garden.db.undo_moderation(&founder, &hide(1).target()).unwrap();
+    let undos = garden
+        .db
+        .undo_moderation(&founder, &hide(1).target())
+        .unwrap();
     assert_eq!(undos.len(), 2);
     assert_eq!(garden.stands(&hide(1)), hidden[2..]);
     assert_eq!(
@@ -714,7 +722,10 @@ fn an_undo_past_the_networks_cap_leaves_the_rest_standing() {
     garden.fill("a former moderator", "hide", MODERATION_MAX - 2);
     let sql = "UPDATE local SET own_key = ?1";
     garden.db.conn.execute(sql, [public(&cedar)]).unwrap();
-    let undos = garden.db.undo_moderation(&cedar, &hide(1).target()).unwrap();
+    let undos = garden
+        .db
+        .undo_moderation(&cedar, &hide(1).target())
+        .unwrap();
     assert_eq!(undos.len(), 2);
     assert_eq!(garden.stands(&hide(1)), hidden[2..]);
     assert_eq!(
@@ -787,8 +798,12 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
     assert_eq!(seq, 2);
 
     // Versions 23 and 24 kept records of another form, in tables of another shape.
-    let kept = format!("{SCHEMA_23} INSERT INTO moderation VALUES ('hide', 'home', 'room', '1', 'birch', '{{}}');");
-    let every = format!("{SCHEMA_23} {SCHEMA_24} INSERT INTO moderation VALUES (1, 'one', 'hide', 'home', 'room', '1', 'birch', '{{}}');");
+    let kept = format!(
+        "{SCHEMA_23} INSERT INTO moderation VALUES ('hide', 'home', 'room', '1', 'birch', '{{}}');"
+    );
+    let every = format!(
+        "{SCHEMA_23} {SCHEMA_24} INSERT INTO moderation VALUES (1, 'one', 'hide', 'home', 'room', '1', 'birch', '{{}}');"
+    );
     for (version, older) in [(22, ""), (23, kept.as_str()), (24, every.as_str())] {
         let temp = Temp::new();
         let (db, founder) = network_store(&temp);
@@ -837,7 +852,10 @@ fn a_page_reads_on_from_a_place_and_says_when_there_is_more() {
     assert_eq!(last.records.len(), 1);
     assert_eq!((last.through, last.more), (PAGE_MAX as u64 + 1, false));
     let none = garden.db.moderation_page(last.through).unwrap();
-    assert_eq!((none.records.len(), none.through, none.more), (0, last.through, false));
+    assert_eq!(
+        (none.records.len(), none.through, none.more),
+        (0, last.through, false)
+    );
     let full = garden.db.moderation_page(1).unwrap();
     assert_eq!((full.records.len(), full.more), (PAGE_MAX, false));
 }
@@ -870,7 +888,12 @@ fn a_page_keeps_what_it_can_and_stops_only_for_a_store_that_fails() {
         garden.signed(hide(3), &maple),
         forged,
         garden.signed(hide(4), &cedar),
-        garden.signed(Act::Remove { subject: public(&founder) }, &cedar),
+        garden.signed(
+            Act::Remove {
+                subject: public(&founder),
+            },
+            &cedar,
+        ),
         garden.signed(hide(5), &founder),
     ];
     let kept = [page[2].clone(), page[4].clone()];
@@ -879,7 +902,11 @@ fn a_page_keeps_what_it_can_and_stops_only_for_a_store_that_fails() {
         assert_eq!(garden.db.apply_moderation_page(&page, &from), Ok(()));
         assert_eq!(garden.db.moderation().unwrap(), kept);
     }
-    garden.db.conn.execute_batch("DROP TABLE moderation").unwrap();
+    garden
+        .db
+        .conn
+        .execute_batch("DROP TABLE moderation")
+        .unwrap();
     assert_eq!(
         garden.db.apply_moderation_page(&page, &maple.public()),
         Err(READ)

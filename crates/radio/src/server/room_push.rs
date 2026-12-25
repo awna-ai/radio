@@ -5,8 +5,8 @@ use radio_link::{
     node::RoomPusher,
     room::Cached,
     wire::{
-        BAD_POST, BAD_REPLY, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD,
-        ROOM_STORE, Request, RoomPost, RoomPush, RoomStatusEdit, valid_network_push,
+        BAD_POST, BAD_REPLY, NO_ROOM, PushedMessage, PushedParticipants, PushedStatus, ROOM_HELD,
+        ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret, RoomStatusEdit, valid_network_push,
         valid_room_push,
     },
 };
@@ -55,6 +55,7 @@ trait Line: Send {
     fn connected(&self, key: &EndpointId) -> bool;
     fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str>;
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str>;
+    fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str>;
     fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str>;
     fn status(&self, key: EndpointId, edit: &RoomStatusEdit) -> Result<Option<u64>, &'static str>;
 }
@@ -71,6 +72,9 @@ impl Line for RoomPusher {
     }
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
         self.push(key, push)
+    }
+    fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
+        self.secret(key, secret)
     }
     fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str> {
         self.post(key, post)
@@ -122,6 +126,7 @@ impl Worker {
                 failures: HashMap::new(),
                 outbox: super::room_outbox::Outbox::default(),
                 refused: HashMap::new(),
+                secrets_refused: HashMap::new(),
                 went_back: HashMap::new(),
                 told: HashMap::new(),
                 pruned: Instant::now(),
@@ -195,6 +200,8 @@ struct Pusher {
     outbox: super::room_outbox::Outbox,
     /// Rooms a member refused, each backing off on its own.
     refused: HashMap<(EndpointId, String), Failure>,
+    /// Secret refusals; a `None` room backs off every secret for that member.
+    secrets_refused: HashMap<(EndpointId, Option<String>), Failure>,
     /// When a participant last held less of a room than it had said, as one that lost its cache does.
     went_back: HashMap<(EndpointId, String), Instant>,
     /// The network record each participant holds or could not take.
@@ -227,6 +234,7 @@ impl Pusher {
             Audience::Participants { network, .. } => {
                 let network = network.clone();
                 let more = self.participant_cycle(&network);
+                self.secret_cycle(&network);
                 return self.running() && (self.outbox_step(&network) || more);
             }
             Audience::Personal(fleet) => fleet.clone(),
@@ -282,6 +290,88 @@ impl Pusher {
             }
         }
         false
+    }
+
+    /// Never dials; runs after room pushes so a participant gets the room before its secret.
+    fn secret_cycle(&mut self, network: &str) {
+        let own = self.own.to_string();
+        let Ok(owed) = self.store.owed_secrets(network, &self.host, &own) else {
+            return;
+        };
+        for member in owed {
+            if !self.running() {
+                return;
+            }
+            let Ok(key) = member.parse::<EndpointId>() else {
+                continue;
+            };
+            self.send_secrets(key, network);
+        }
+    }
+
+    fn send_secrets(&mut self, key: EndpointId, network: &str) {
+        if self
+            .secrets_refused
+            .get(&(key, None))
+            .is_some_and(|failure| Instant::now() < failure.next)
+        {
+            return;
+        }
+        let member = key.to_string();
+        let started = Instant::now();
+        let mut after_room = String::new();
+        let mut sent = 0;
+        while sent < BATCHES {
+            let Ok(Some((room, secret))) =
+                self.store
+                    .secret_owed(&member, network, &self.host, &after_room)
+            else {
+                break;
+            };
+            after_room = room.clone();
+            let room = (key, Some(room));
+            if self
+                .secrets_refused
+                .get(&room)
+                .is_some_and(|failure| Instant::now() < failure.next)
+            {
+                continue;
+            }
+            if !self.running()
+                || !self.link.connected(&key)
+                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+            {
+                break;
+            }
+            sent += 1;
+            let secret = RoomSecret {
+                room: after_room.clone(),
+                secret,
+            };
+            match self.link.secret(key, &secret) {
+                Ok(()) => {
+                    self.secrets_refused.remove(&room);
+                    self.secrets_refused.remove(&(key, None));
+                    if self.store.secret_held(&member, &secret.room).is_err() {
+                        break;
+                    }
+                }
+                Err(reason) => {
+                    let refused = if matches!(reason, NO_ROOM | BAD_POST) {
+                        room
+                    } else {
+                        (key, None)
+                    };
+                    let failure =
+                        Failure::advance(self.secrets_refused.get(&refused), Instant::now());
+                    let whole_member = refused.1.is_none();
+                    self.secrets_refused.insert(refused, failure);
+                    if whole_member {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     /// Sends what waits for the homes of `network`'s rooms, answering whether another step must
@@ -500,6 +590,7 @@ impl Pusher {
             return Err(BAD_REPLY.into());
         }
         if held.through < before.through || held.participants < before.participants {
+            self.secrets_refused.remove(&(key, Some(push.room.clone())));
             let now = Instant::now();
             self.went_back
                 .retain(|_, at| now.duration_since(*at) < MAX_BACKOFF);
@@ -666,6 +757,8 @@ mod tests {
 
     type Answers = dyn FnMut(EndpointId, &RoomPush) -> Result<Cached, &'static str> + Send;
     type Meanwhile = dyn FnMut(EndpointId) + Send;
+    type SecretAnswers = dyn FnMut(EndpointId, &RoomSecret) -> Result<(), &'static str> + Send;
+    type SentSecret = (EndpointId, String, String, usize);
     /// A link that records every push and answers as told.
     #[derive(Clone)]
     struct FakeLine {
@@ -674,12 +767,15 @@ mod tests {
         /// The writes sent to a room's home, by what they say.
         written: Arc<Mutex<Vec<(EndpointId, String)>>>,
         answers: Arc<Mutex<Box<Answers>>>,
+        secrets: Arc<Mutex<Vec<SentSecret>>>,
+        secret_answers: Arc<Mutex<Box<SecretAnswers>>>,
         /// The records sent, by version, and how many pushes had gone out before each.
         told: Arc<Mutex<Vec<(EndpointId, u64, usize)>>>,
         /// The participants that can't read a record.
         deaf: Arc<Mutex<Vec<EndpointId>>>,
         /// What happens at this home while a record is answered.
         meanwhile: Arc<Mutex<Box<Meanwhile>>>,
+        connected_meanwhile: Arc<Mutex<Box<Meanwhile>>>,
     }
 
     impl Line for FakeLine {
@@ -687,6 +783,7 @@ mod tests {
             true
         }
         fn connected(&self, key: &EndpointId) -> bool {
+            self.connected_meanwhile.lock().unwrap()(*key);
             self.connected.lock().unwrap().contains(key)
         }
         fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str> {
@@ -708,6 +805,22 @@ mod tests {
         fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
             self.sent.lock().unwrap().push(key);
             self.answers.lock().unwrap()(key, push)
+        }
+        fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
+            let sent = self
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|to| **to == key)
+                .count();
+            self.secrets.lock().unwrap().push((
+                key,
+                secret.room.clone(),
+                secret.secret.clone(),
+                sent,
+            ));
+            self.secret_answers.lock().unwrap()(key, secret)
         }
         fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str> {
             let mut written = self.written.lock().unwrap();
@@ -767,10 +880,13 @@ mod tests {
             told: Arc::default(),
             deaf: Arc::default(),
             meanwhile: Arc::new(Mutex::new(Box::new(|_| ()))),
+            connected_meanwhile: Arc::new(Mutex::new(Box::new(|_| ()))),
             connected: Arc::default(),
             sent: Arc::default(),
             written: Arc::default(),
             answers: Arc::new(Mutex::new(Box::new(answers))),
+            secrets: Arc::default(),
+            secret_answers: Arc::new(Mutex::new(Box::new(|_, _| Ok(())))),
         };
         let pusher = Pusher {
             store,
@@ -783,6 +899,7 @@ mod tests {
             failures: HashMap::new(),
             outbox: super::super::room_outbox::Outbox::default(),
             refused: HashMap::new(),
+            secrets_refused: HashMap::new(),
             went_back: HashMap::new(),
             told: HashMap::new(),
             pruned: Instant::now(),
@@ -826,6 +943,445 @@ mod tests {
         worker.cycle();
         assert_eq!(line.sent.lock().unwrap()[2..], [off]);
         assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_connected_participant_gets_the_rooms_secret_after_the_room_once() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-once", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        worker.cycle();
+        let secret = worker
+            .store
+            .room_secret(&"ab".repeat(32), "garden")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *line.secrets.lock().unwrap(),
+            both.map(|key| (key, "garden".to_owned(), secret.clone(), 1)),
+            "the room arrives before its secret"
+        );
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(
+            line.secrets.lock().unwrap().len(),
+            2,
+            "each participant holds it already"
+        );
+        assert!(worker.secrets_refused.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_disconnected_participant_is_never_dialed_for_a_rooms_secret() {
+        let (folder, mut worker, line, [there, _]) =
+            network_worker("secret-off", |_, push| Ok(all(push)));
+        worker.cycle();
+        assert!(line.secrets.lock().unwrap().is_empty());
+        assert!(
+            !worker
+                .store
+                .owed_secrets(&"ab".repeat(32), "maple", &worker.own.to_string())
+                .unwrap()
+                .is_empty()
+        );
+        line.connected.lock().unwrap().push(there);
+        worker.cycle();
+        let keys: Vec<_> = line
+            .secrets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _, _, _)| *key)
+            .collect();
+        assert_eq!(keys, [there], "only the connected computer gets a secret");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_reset_secret_frame_does_not_hold_back_room_messages() {
+        let (folder, mut worker, line, [older, other]) =
+            network_worker("secret-reset", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([older, other]);
+        *line.secret_answers.lock().unwrap() =
+            Box::new(
+                move |key, _| {
+                    if key == older { Err(BAD_REPLY) } else { Ok(()) }
+                },
+            );
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 2);
+        let failure = &worker.secrets_refused[&(older, None)];
+        assert_eq!(failure.delay, FIRST_BACKOFF);
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), [older, other, older, other]);
+        assert_eq!(
+            line.secrets.lock().unwrap().len(),
+            2,
+            "the old computer waits for its backoff"
+        );
+        assert!(worker.failures.is_empty());
+        assert!(worker.refused.is_empty());
+        worker.secrets_refused.get_mut(&(older, None)).unwrap().next = Instant::now();
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 3);
+        assert_eq!(
+            worker.secrets_refused[&(older, None)].delay,
+            FIRST_BACKOFF * 2
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn add_secret_room(worker: &mut Pusher, room: &str, keys: [EndpointId; 2]) {
+        let now = crate::server::now().unwrap();
+        let network = "ab".repeat(32);
+        worker
+            .store
+            .create_room(room, "maple", "Room", now, &network)
+            .unwrap();
+        for key in keys {
+            worker
+                .store
+                .add_participant(
+                    room,
+                    &network,
+                    "maple",
+                    &worker.own.to_string(),
+                    &key.to_string(),
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_refused_rooms_secret_does_not_hold_back_another_rooms_secret() {
+        for reason in [NO_ROOM, BAD_POST] {
+            let (folder, mut worker, line, both) =
+                network_worker("secret-refused", |_, push| Ok(all(push)));
+            add_secret_room(&mut worker, "meadow", both);
+            line.connected.lock().unwrap().extend(both);
+            *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+                if key == both[0] && secret.room == "garden" {
+                    Err(reason)
+                } else {
+                    Ok(())
+                }
+            });
+            worker.cycle();
+            let sent: Vec<_> = line
+                .secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, room, _, _)| (*key, room.clone()))
+                .collect();
+            assert_eq!(
+                sent,
+                both.into_iter()
+                    .flat_map(|key| ["garden", "meadow"].map(|room| (key, room.to_owned())))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                worker
+                    .secrets_refused
+                    .contains_key(&(both[0], Some("garden".into())))
+            );
+            assert!(!worker.secrets_refused.contains_key(&(both[0], None)));
+            worker.cycle();
+            assert_eq!(
+                line.secrets.lock().unwrap().len(),
+                4,
+                "only the refused room still waits"
+            );
+            assert!(worker.failures.is_empty());
+            assert!(worker.refused.is_empty());
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn a_room_store_error_holds_back_a_members_secrets_but_not_its_messages() {
+        let (folder, mut worker, line, [waiting, other]) =
+            network_worker("secret-store", |_, push| Ok(all(push)));
+        add_secret_room(&mut worker, "meadow", [waiting, other]);
+        line.connected.lock().unwrap().extend([waiting, other]);
+        *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+            if key == waiting && secret.room == "garden" {
+                Err(ROOM_STORE)
+            } else {
+                Ok(())
+            }
+        });
+        worker.cycle();
+        let rooms_sent = || {
+            line.secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _, _, _)| *key == waiting)
+                .map(|(_, room, _, _)| room.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rooms_sent(),
+            ["garden"],
+            "ROOM_STORE backs off every secret for the member"
+        );
+        assert_eq!(line.secrets.lock().unwrap().len(), 3);
+        assert_eq!(
+            worker.secrets_refused[&(waiting, None)].delay,
+            FIRST_BACKOFF
+        );
+        let messages = line.sent.lock().unwrap().len();
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(
+            &line.sent.lock().unwrap()[messages..],
+            [waiting, other],
+            "room messages still go out during the secret backoff"
+        );
+        assert_eq!(rooms_sent(), ["garden"]);
+        assert_eq!(line.secrets.lock().unwrap().len(), 3);
+        assert!(worker.failures.is_empty());
+        assert!(worker.refused.is_empty());
+        worker
+            .secrets_refused
+            .get_mut(&(waiting, None))
+            .unwrap()
+            .next = Instant::now();
+        *line.secret_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+        worker.cycle();
+        assert_eq!(rooms_sent(), ["garden", "garden", "meadow"]);
+        assert!(worker.secrets_refused.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_removed_participant_gets_no_room_secret() {
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("secret-removed", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([removed, other]);
+        worker
+            .store
+            .remove_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &removed.to_string(),
+            )
+            .unwrap();
+        worker.cycle();
+        let keys: Vec<_> = line
+            .secrets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _, _, _)| *key)
+            .collect();
+        assert_eq!(keys, [other]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_participant_removed_while_answering_a_secret_gets_no_more_secrets() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-during", |_, push| Ok(all(push)));
+        add_secret_room(&mut worker, "meadow", both);
+        line.connected.lock().unwrap().extend(both);
+        let rooms = folder.join("rooms.db");
+        let own = worker.own.to_string();
+        *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+            if key == both[0] && secret.room == "garden" {
+                RoomStore::open(&rooms)
+                    .unwrap()
+                    .remove_participant("meadow", &"ab".repeat(32), "maple", &own, &key.to_string())
+                    .unwrap();
+            }
+            Ok(())
+        });
+        worker.cycle();
+        let sent: Vec<_> = line
+            .secrets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, room, _, _)| (*key, room.clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (both[0], "garden".into()),
+                (both[1], "garden".into()),
+                (both[1], "meadow".into())
+            ]
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_lost_room_clears_its_secret_refusal() {
+        let (folder, mut worker, line, [lost, other]) =
+            network_worker("secret-lost", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([lost, other]);
+        *line.secret_answers.lock().unwrap() =
+            Box::new(
+                move |key, _| {
+                    if key == lost { Err(BAD_POST) } else { Ok(()) }
+                },
+            );
+        worker.cycle();
+        let mut lost_once = false;
+        *line.answers.lock().unwrap() = Box::new(move |key, push| {
+            if key == lost && !lost_once {
+                lost_once = true;
+                Ok(Cached {
+                    through: 0,
+                    participants: Some(0),
+                })
+            } else {
+                Ok(all(push))
+            }
+        });
+        *line.secret_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(
+            line.secrets
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(key, _, _, _)| *key == lost)
+                .count(),
+            2,
+            "losing the room gives its secret another try at once"
+        );
+        assert!(worker.secrets_refused.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn sending_room_secrets_stops_at_the_turns_end() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-turn", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        worker.turn = Some(Duration::ZERO);
+        worker.cycle();
+        assert!(
+            line.secrets.lock().unwrap().is_empty(),
+            "the turn has ended before the first secret"
+        );
+        worker.turn = Some(TURN);
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_secret_waiting_for_the_store_is_not_sent_after_its_turn() {
+        let (folder, mut worker, line, [there, other]) =
+            network_worker("secret-store-wait", |_, push| Ok(all(push)));
+        for key in [there, other] {
+            worker
+                .store
+                .participant_pushed(
+                    &key.to_string(),
+                    "garden",
+                    Positions {
+                        through: 1,
+                        participants: 3,
+                    },
+                )
+                .unwrap();
+        }
+        line.connected.lock().unwrap().push(there);
+        let turn = Duration::from_millis(50);
+        worker.turn = Some(turn);
+        let writer = rusqlite::Connection::open(folder.join("rooms.db")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(turn * 3);
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        worker.send_secrets(there, &"ab".repeat(32));
+        release.join().unwrap();
+        assert!(
+            line.secrets.lock().unwrap().is_empty(),
+            "waiting for the store used up the secret's turn"
+        );
+        worker.turn = Some(TURN);
+        worker.cycle();
+        let keys: Vec<_> = line
+            .secrets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _, _, _)| *key)
+            .collect();
+        assert_eq!(keys, [there], "the next turn sends the secret");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn one_turn_sends_at_most_the_batch_limit_of_secrets_per_participant() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-batches", |_, push| Ok(all(push)));
+        for index in 0..BATCHES {
+            add_secret_room(&mut worker, &format!("meadow-{index:02}"), both);
+        }
+        let rooms: Vec<_> = std::iter::once("garden".to_owned())
+            .chain((0..BATCHES).map(|index| format!("meadow-{index:02}")))
+            .collect();
+        for key in both {
+            for room in &rooms {
+                worker
+                    .store
+                    .participant_pushed(
+                        &key.to_string(),
+                        room,
+                        Positions {
+                            through: u64::from(room == "garden"),
+                            participants: 3,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        line.connected.lock().unwrap().extend(both);
+        worker.cycle();
+        for key in both {
+            assert_eq!(
+                line.secrets
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(to, _, _, _)| *to == key)
+                    .count(),
+                BATCHES
+            );
+        }
+        worker.cycle();
+        assert_eq!(
+            line.secrets.lock().unwrap().len(),
+            (BATCHES + 1) * both.len()
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_stopped_worker_sends_no_further_secrets() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-stop", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let stop = worker.stop.clone();
+        *line.secret_answers.lock().unwrap() = Box::new(move |_, _| {
+            stop.store(true, Ordering::Release);
+            Ok(())
+        });
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(folder);
     }
 

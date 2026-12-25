@@ -59,6 +59,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::NetworkVersion { .. } => true,
                 Request::Moderation { record } => record.verify().is_ok(),
                 Request::ModerationAfter { .. } => true,
+                Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
                 Request::CatchUp { .. } => true,
                 Request::CatchUpEntries { buckets, .. } => {
                     radio_link::catch_up::valid_buckets(&buckets)
@@ -244,7 +245,7 @@ mod tests {
                 signer: key.clone(),
                 nonce: "cd".repeat(16),
                 act: Act::Hide {
-                    room: moderation::room_name(&"ab".repeat(32), &key, "lobby"),
+                    room: moderation::room_name("", &"ab".repeat(32), &key, "lobby"),
                     seq: 1,
                     message: "ef".repeat(32),
                 },
@@ -352,6 +353,13 @@ mod tests {
             .unwrap(),
             serde_json::to_vec(&Request::Moderation { record: hide() }).unwrap(),
             serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Request::RoomSecret {
+                secret: radio_link::wire::RoomSecret {
+                    room: "garden-1".into(),
+                    secret: "ef".repeat(32),
+                },
+            })
+            .unwrap(),
             serde_json::to_vec(&Answer::Moderation {
                 page: moderation::Page {
                     records: vec![hide()],

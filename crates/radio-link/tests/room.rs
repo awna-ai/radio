@@ -617,13 +617,24 @@ fn push_frames_round_trip_and_hide_message_and_status_text() {
 }
 
 type PushCall = (radio_link::EndpointId, String, String, wire::RoomPush);
+type SecretCall = (radio_link::EndpointId, String, wire::RoomSecret);
 #[derive(Default)]
 struct FakeCache {
     calls: std::sync::Mutex<Vec<PushCall>>,
+    secrets: std::sync::Mutex<Vec<SecretCall>>,
     refusal: std::sync::Mutex<Option<&'static str>>,
     pause: std::sync::atomic::AtomicBool,
 }
 impl radio_link::room::RoomCache for FakeCache {
+    fn secret(&self, incoming: &radio_link::room::IncomingSecret<'_>) -> Result<(), &'static str> {
+        self.secrets.lock().unwrap().push((
+            incoming.from,
+            incoming.network.into(),
+            incoming.secret.clone(),
+        ));
+        self.refusal.lock().unwrap().map_or(Ok(()), Err)
+    }
+
     fn push(
         &self,
         incoming: &radio_link::room::IncomingPush<'_>,
@@ -1189,6 +1200,99 @@ async fn the_room_client_maps_status_answers() {
     *fake.refusal.lock().unwrap() = Some("unknown");
     assert_eq!(
         bounded(peer.send_room_status(&set)).await,
+        Err(wire::BAD_REPLY)
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+fn secret_frame() -> serde_json::Value {
+    serde_json::json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64)}})
+}
+
+#[tokio::test]
+async fn a_network_room_secret_uses_the_authenticated_sender_and_network() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_cache(Some(fake.clone()), true, true).await;
+    assert_eq!(
+        request(&connection, &secret_frame()).await,
+        Ok(serde_json::json!({"type":"ok"}))
+    );
+    {
+        let calls = fake.secrets.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].1, common::FLEET);
+        assert_eq!(calls[0].2.room, "garden-1");
+        assert_eq!(calls[0].2.secret, "b".repeat(64));
+    }
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_personal_link_resets_room_secrets_without_calling_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
+    assert_reset(&connection, &secret_frame()).await;
+    assert!(fake.secrets.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn room_secrets_without_a_cache_or_admission_name_are_refused() {
+    for (cache, named) in [(false, true), (true, false)] {
+        let fake = Arc::new(FakeCache::default());
+        let (target, sender, connection, _, _) =
+            fixture_cache(cache.then(|| fake.clone()), named, true).await;
+        assert_eq!(
+            request(&connection, &secret_frame()).await,
+            Ok(serde_json::json!({"type":"refused", "reason":"no_room"}))
+        );
+        assert!(fake.secrets.lock().unwrap().is_empty());
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+}
+
+#[tokio::test]
+async fn malformed_room_secrets_reset_without_calling_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    for (field, value) in [
+        ("secret", "B".repeat(64)),
+        ("secret", "b".repeat(63)),
+        ("room", "garden/1".into()),
+    ] {
+        let mut invalid = secret_frame();
+        invalid["secret"][field] = value.into();
+        assert_reset(&connection, &invalid).await;
+    }
+    assert!(fake.secrets.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn the_room_secret_client_maps_success_and_refusals() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, _, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let secret: wire::RoomSecret =
+        serde_json::from_value(secret_frame()["secret"].clone()).unwrap();
+    assert_eq!(bounded(peer.send_room_secret(&secret)).await, Ok(()));
+    for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+        *fake.refusal.lock().unwrap() = Some(reason);
+        assert_eq!(bounded(peer.send_room_secret(&secret)).await, Err(reason));
+    }
+    *fake.refusal.lock().unwrap() = Some("unknown");
+    assert_eq!(
+        bounded(peer.send_room_secret(&secret)).await,
         Err(wire::BAD_REPLY)
     );
     bounded(target.close()).await;

@@ -14,7 +14,7 @@ fn home() -> String {
 }
 
 fn room() -> String {
-    room_name(&"a".repeat(64), &home(), "garden-1")
+    room_name("", &"a".repeat(64), &home(), "garden-1")
 }
 
 fn message() -> String {
@@ -245,7 +245,7 @@ fn a_records_id_is_the_hash_of_what_was_signed() {
     let record = sign(body(hide), &key());
     assert_eq!(
         record.id(),
-        "0c9203c77d7b8e45e758a78243bfb52344f04d2d8c3b02e2cd164da485e6b7ed"
+        "6b9dc72cbd2c076812705c096728813f99c6d628e3fb7c8073bdb4d5cba5e00e"
     );
     let mut again = record.body.clone();
     again.nonce = "f".repeat(32);
@@ -299,36 +299,18 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
     assert!(bytes <= crate::frame::RECORD_CAP, "{bytes}");
 }
 
-/// Every computer computes both for itself, so once a release signs a record they may never change.
 #[test]
-fn a_rooms_name_and_a_messages_hash_are_fixed_and_each_part_changes_them() {
+fn a_rooms_name_and_a_messages_hash_change_with_each_part() {
     let network = "a".repeat(64);
-    let name = room_name(&network, &home(), "garden-1");
-    assert_eq!(
-        name,
-        "7dc8d8d03b446a77480b6135c99dbe5eecb4b41c9965a6d9a9c0b4fb7022ab28"
-    );
+    let said = shared_message();
+    let name = room_name(said.secret, &network, said.home, said.room);
     for (network, home, room) in [
-        ("b".repeat(64), home(), "garden-1"),
-        (network.clone(), subject(), "garden-1"),
-        (network, home(), "garden-2"),
+        ("b".repeat(64), said.home.to_owned(), said.room),
+        (network.clone(), subject(), said.room),
+        (network, said.home.to_owned(), "garden-2"),
     ] {
-        assert_ne!(room_name(&network, &home, room), name);
+        assert_ne!(room_name(said.secret, &network, &home, room), name);
     }
-    let (home, author) = (home(), subject());
-    let said = SharedMessage {
-        home: &home,
-        room: "garden-1",
-        seq: 7,
-        author: &author,
-        kind: "post",
-        sent_at: 1_700_000_000_123,
-        body: "hello",
-    };
-    assert_eq!(
-        said.hash(),
-        "89a5cbaa166e229cb0bace5ebc4dc8ef1ea514beaa5fec74fdb2063b900e5fb8"
-    );
     let changed: [fn(&mut SharedMessage); 7] = [
         |said| said.home = said.author,
         |said| said.room = "garden-2",
@@ -343,4 +325,65 @@ fn a_rooms_name_and_a_messages_hash_are_fixed_and_each_part_changes_them() {
         change(&mut other);
         assert_ne!(other.hash(), said.hash(), "{field}");
     }
+}
+
+fn shared_message() -> SharedMessage<'static> {
+    SharedMessage {
+        secret: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        home: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        room: "garden-1",
+        seq: 7,
+        author: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        kind: "post",
+        sent_at: 1_700_000_000_123,
+        body: "hello",
+    }
+}
+
+#[test]
+fn a_rooms_name_requires_its_secret() {
+    let message = shared_message();
+    let network = "a".repeat(64);
+    let name = room_name(message.secret, &network, message.home, message.room);
+    for secret in [
+        "",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    ] {
+        assert_ne!(
+            room_name(secret, &network, message.home, message.room),
+            name
+        );
+    }
+}
+
+#[test]
+fn a_messages_hash_requires_its_secret() {
+    let message = shared_message();
+    for secret in [
+        "",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    ] {
+        let changed = SharedMessage {
+            secret,
+            ..message.clone()
+        };
+        assert_ne!(changed.hash(), message.hash());
+    }
+}
+
+#[test]
+fn a_rooms_secret_digest_is_fixed() {
+    let message = shared_message();
+    assert_eq!(
+        room_name(message.secret, &"a".repeat(64), message.home, message.room),
+        "b0ed25f3041ff42b9e003ce7c08b4d8b411e2276bf5fefb9475ad4a0d16c71cb"
+    );
+}
+
+#[test]
+fn a_messages_secret_digest_is_fixed() {
+    assert_eq!(
+        shared_message().hash(),
+        "bdae07a1f4078b53778c28e03a2bd3c431778d242a95a29b9e2d909d40effa0f"
+    );
 }

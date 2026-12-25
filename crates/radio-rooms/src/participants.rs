@@ -230,7 +230,9 @@ impl RoomStore {
                     MIN(?4, (SELECT COUNT(*) FROM room_participants WHERE room = rooms.id))
                 FROM rooms WHERE id = ?2
                 ON CONFLICT (member, room) DO UPDATE
-                    SET through = excluded.through, participants = excluded.participants",
+                    SET secret = CASE WHEN excluded.through < room_pushes.through
+                            OR excluded.participants < room_pushes.participants THEN 0 ELSE room_pushes.secret END,
+                        through = excluded.through, participants = excluded.participants",
             )
             .and_then(|mut stmt| {
                 stmt.execute(params![

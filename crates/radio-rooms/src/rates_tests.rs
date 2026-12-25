@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::space::tests::UNSIZED;
+use crate::store::space::tests::BEFORE_SIZES;
 use crate::store::tests::{RATE, Store};
 
 /// The first second of a clock minute and of a clock day.
@@ -525,10 +525,10 @@ fn a_store_from_before_the_rates_counts_what_it_holds() {
     store
         .conn
         .execute_batch(&format!(
-            "{UNSIZED} ALTER TABLE room_participants DROP COLUMN removed;
+            "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 3
+            MIGRATIONS.len() - 4
         ))
         .unwrap();
     drop(store);

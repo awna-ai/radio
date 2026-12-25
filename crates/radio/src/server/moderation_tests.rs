@@ -28,6 +28,14 @@ fn kept(server: &Server, network: &str) -> Vec<ModerationRecord> {
     db.moderation().unwrap()
 }
 
+fn secret(server: &Server, network: &str) -> String {
+    server
+        .store
+        .room_secret(network, "garden")
+        .unwrap()
+        .unwrap()
+}
+
 fn say(server: &mut Server, room: &str, body: &str) {
     let host = server.host.clone();
     let author = Author::member("helper", "wren");
@@ -47,6 +55,12 @@ fn shared_room() -> RecordPushFixture {
     fixture.wait_for(|| {
         let held = fixture.member.store.since("garden", 0, 10);
         held.is_ok_and(|messages| messages.len() == 1)
+            && fixture
+                .member
+                .store
+                .room_secret(&network, "garden")
+                .unwrap()
+                .is_some()
     });
     fixture
 }
@@ -88,7 +102,18 @@ fn a_moderators_hide_reaches_a_members_store_and_an_undo_lifts_it_on_both() {
     let Act::Hide { room, seq, .. } = &record.body.act else {
         panic!("a hide")
     };
-    assert_eq!((room, *seq), (&room_name(&network, &home, "garden"), 1));
+    assert_eq!(
+        (room, *seq),
+        (
+            &room_name(
+                &secret(&fixture.founder, &network),
+                &network,
+                &home,
+                "garden"
+            ),
+            1
+        )
+    );
     let text = serde_json::to_string(record).unwrap();
     assert!(!text.contains("garden") && !text.contains("hello") && !text.contains(&home));
 
@@ -182,7 +207,12 @@ fn a_removal_and_a_mute_reach_a_members_store() {
         .map(|record| record.body.act)
         .collect();
     let home = fixture.founder_key.public().to_string();
-    let room = room_name(&network, &home, "garden");
+    let room = room_name(
+        &secret(&fixture.founder, &network),
+        &network,
+        &home,
+        "garden",
+    );
     let subject = someone.clone();
     assert_eq!(acts[0], Act::Mute { room, subject });
     assert_eq!(acts[1], Act::Remove { subject: someone });
@@ -331,4 +361,128 @@ fn records_signed_while_a_push_runs_wait_for_it_and_a_repeat_adds_none() {
     assert_eq!(kept(&fixture.member, &network), signed);
     let links = fixture.founder.network_links_for_test();
     assert_eq!(links.waiting_for_test(&network), None, "the push ended");
+}
+
+#[test]
+fn a_copy_without_its_secret_refuses_room_acts_and_signs_nothing() {
+    let (fixture, mut server, network) = relay_fixture();
+    let home = radio_link::SecretKey::generate().public().to_string();
+    let at = now().unwrap();
+    let push = radio_rooms::CachedPush {
+        room: "garden".into(),
+        title: "Garden".into(),
+        created: at,
+        after: 0,
+        from_start: true,
+        messages: vec![radio_rooms::Message {
+            seq: 1,
+            kind: radio_rooms::MessageKind::Post,
+            author_host: home.clone(),
+            author: Author::member("helper", "wren"),
+            body: "hello".into(),
+            sent_at: at,
+            delivered_at: None,
+        }],
+        status: vec![],
+    };
+    server
+        .store
+        .cache_push(&network, "birch", &home, &push, at)
+        .unwrap();
+    let secret = "a".repeat(64);
+    server
+        .store
+        .keep_secret(&network, &home, "garden", &secret)
+        .unwrap();
+    let conn = rusqlite::Connection::open(fixture.db()).unwrap();
+    conn.execute("DELETE FROM room_secrets WHERE room='garden'", [])
+        .unwrap();
+    let someone = radio_link::SecretKey::generate().public().to_string();
+    for act in [
+        serde_json::json!({"kind":"hide","room":"garden","seq":1}),
+        serde_json::json!({"kind":"mute","room":"garden","computer":someone}),
+    ] {
+        for op in ["network_moderate", "network_moderate_undo"] {
+            assert_eq!(
+                moderate(&mut server, op, &network, act.clone()),
+                Err("the room's home has not sent this computer the room's secret yet".into()),
+                "{op}: {act}"
+            );
+            assert!(kept(&server, &network).is_empty());
+        }
+    }
+}
+
+#[test]
+fn both_moderation_hashes_need_the_rooms_secret() {
+    use radio_link::moderation::SharedMessage;
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    say(&mut server, "garden", "hello");
+    let own = server
+        .network_store_and_key(&network)
+        .unwrap()
+        .1
+        .public()
+        .to_string();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    assert_eq!(act(&mut server, &network, hide), Ok(1));
+    let records = kept(&server, &network);
+    let Act::Hide { room, message, .. } = &records[0].body.act else {
+        panic!("a hide")
+    };
+    let secret = secret(&server, &network);
+    let held = server
+        .store
+        .numbered(&network, &own, "garden", 1)
+        .unwrap()
+        .unwrap();
+    let message_hash = |secret: &str| {
+        SharedMessage {
+            secret,
+            home: &held.home,
+            room: "garden",
+            seq: 1,
+            author: &held.author,
+            kind: held.kind,
+            sent_at: held.sent_at,
+            body: &held.body,
+        }
+        .hash()
+    };
+    for wrong in ["", &"b".repeat(64)] {
+        assert_ne!(*room, room_name(wrong, &network, &own, "garden"));
+        assert_ne!(*message, message_hash(wrong));
+    }
+    assert_eq!(*room, room_name(&secret, &network, &own, "garden"));
+    assert_eq!(*message, message_hash(&secret));
+}
+
+#[test]
+fn reopening_the_home_keeps_the_same_moderated_room_name() {
+    let (fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
+        .unwrap();
+    say(&mut server, "garden", "hello");
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    assert_eq!(act(&mut server, &network, hide.clone()), Ok(1));
+    let before = kept(&server, &network)[0].body.act.clone();
+    assert_eq!(undo(&mut server, &network, hide.clone()), Ok(0));
+    server.store = RoomStore::open(&fixture.db()).unwrap();
+    assert_eq!(act(&mut server, &network, hide), Ok(1));
+    assert_eq!(kept(&server, &network).last().unwrap().body.act, before);
+    let secret = secret(&server, &network);
+    let own = server
+        .network_store_and_key(&network)
+        .unwrap()
+        .1
+        .public()
+        .to_string();
+    let Act::Hide { room, .. } = before else {
+        panic!("a hide")
+    };
+    assert_eq!(room, room_name(&secret, &network, &own, "garden"));
 }

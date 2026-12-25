@@ -2256,7 +2256,7 @@ impl Computer {
     /// The name of a room this computer is the home of.
     fn room(&self) -> String {
         let network = self.db().fleet().unwrap().unwrap().body.id;
-        radio_link::moderation::room_name(&network, &self.key.public().to_string(), "garden-1")
+        radio_link::moderation::room_name("", &network, &self.key.public().to_string(), "garden-1")
     }
 
     /// Mutes a new key in that room.

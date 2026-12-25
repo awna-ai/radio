@@ -2,12 +2,35 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-24: D42. A room has a secret that only its participants know
+
+Every member of a network receives every moderation record, and D41's two hashes held nothing an outsider could not
+know or guess. A member outside the room who knew its id could try short texts, authors and times until one matched the
+message a moderator had hidden, which is the text most worth keeping from them. So a room's home makes 32 random bytes for each
+room, and both hashes include them.
+
+The home makes the secret when it is first needed and never changes it: another one would leave every earlier hide naming a
+room nobody knows. Someone taken out of the room therefore still knows it, and can still recognise the room and check
+a guess. That is accepted; the alternative, a new secret at each removal, would need every earlier one kept and sent for as long as
+the room lasts.
+
+It goes to each participant in a frame of its own (`Request::RoomSecret`, link minor 16), after the room, and again only when it has lost its copy. In the room's push it
+would have been simpler, but a Radio released before it refuses a push with a field it does not know, and would get no room at all.
+A participant keeps the first secret its copy is sent. Until it has one, a moderator there can hide or mute nothing in that room,
+and the ops say so.
+
+The price is one that no form of the record avoids. A dishonest home can send participants different secrets. A record made with one is, to
+someone who holds another, about a room they don't know: they can't tell that it is theirs, for if they could, so could an outsider. D41's case, one number
+and two messages, can be seen by the hash that doesn't match; this one can't (SECURITY N13).
+
+One module makes, keeps and reads it (`crates/radio-rooms/src/room_secret.rs`), and no release has carried a record, so it can still be taken out.
+
 ## 2026-12-24: D41. A moderation record names its room and its message by hashes
 
 Every member of a network receives every moderation record, those outside the room included, and a room's id is often made
 from its title. So a record names its room by one hash of the network, the home's key and the room's id. A
 computer that holds the room computes the same hash; to the others it is a room they don't know, unless they were in it
-before or guess its id. One function makes the name (`moderation::room_name`), and no release has
+before or guess its id (D42 ends the guessing). One function makes the name (`moderation::room_name`), and no release has
 carried a record, so it can still change.
 
 A hide also carries a hash of the message it hides, and counts only for that message: a number alone could be hidden

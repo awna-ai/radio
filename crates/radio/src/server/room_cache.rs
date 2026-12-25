@@ -2,12 +2,12 @@ use super::rate_ops::stored_rate;
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
-    room::{Cached, IncomingPush, RoomCache},
+    room::{Cached, IncomingPush, IncomingSecret, RoomCache},
     wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE, RoomPush},
 };
 use radio_rooms::{
     Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
-    StatusLine,
+    SECRET_DIFFERS, StatusLine,
 };
 use std::{
     collections::HashMap,
@@ -106,17 +106,43 @@ impl NetworkCache {
     }
 }
 
-impl RoomCache for NetworkCache {
-    fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
+impl NetworkCache {
+    fn require_member(&self, network: &str) -> Result<(), &'static str> {
         let member = self
             .index
             .lock()
             .map_err(|_| ROOM_STORE)?
             .network(&self.network)
             .is_ok_and(|row| row.state == "member");
-        if !member || incoming.network != self.network {
+        if !member || network != self.network {
             return Err(NO_ROOM);
         }
+        Ok(())
+    }
+}
+
+impl RoomCache for NetworkCache {
+    fn secret(&self, incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
+        self.require_member(incoming.network)?;
+        self.store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .get()?
+            .keep_secret(
+                &self.network,
+                &incoming.from.to_string(),
+                &incoming.secret.room,
+                &incoming.secret.secret,
+            )
+            .map_err(|error| match error.as_str() {
+                "no such room" => NO_ROOM,
+                SECRET_DIFFERS | MESSAGE_INVALID => BAD_POST,
+                _ => ROOM_STORE,
+            })
+    }
+
+    fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
+        self.require_member(incoming.network)?;
         let people = incoming.push.participants.as_ref().ok_or(BAD_POST)?;
         let push = ParticipantPush {
             batch: batch(incoming.push)?,

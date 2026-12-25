@@ -5,9 +5,10 @@ use crate::store::{
     tests::{RATE, Store},
 };
 
-/// Takes the sizes away, as a store from before them.
-pub(in crate::store) const UNSIZED: &str =
-    "DROP TRIGGER message_added; DROP TRIGGER message_removed;
+/// Takes away secrets and sizes, as a store from before them.
+pub(in crate::store) const BEFORE_SIZES: &str =
+    "DROP TABLE room_secrets; ALTER TABLE room_pushes DROP COLUMN secret;
+    DROP TRIGGER message_added; DROP TRIGGER message_removed;
     DROP TRIGGER participant_added; DROP TRIGGER participant_removed;
     DROP TRIGGER room_added; DROP TRIGGER room_removed; DROP TRIGGER room_resized;
     DROP TABLE network_space; ALTER TABLE rooms DROP COLUMN size;";
@@ -124,8 +125,8 @@ fn a_store_from_before_the_cap_counts_what_it_holds() {
     store
         .conn
         .execute_batch(&format!(
-            "{UNSIZED} DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 1
+            "{BEFORE_SIZES} DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);
@@ -305,7 +306,7 @@ fn what_is_counted_is_what_the_file_takes() {
             store
                 .conn
                 .execute(
-                    "INSERT INTO room_pushes SELECT key, room, 0, 0 FROM room_participants",
+                    "INSERT INTO room_pushes (member, room, through, participants) SELECT key, room, 0, 0 FROM room_participants",
                     [],
                 )
                 .unwrap();

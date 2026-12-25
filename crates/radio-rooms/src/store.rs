@@ -271,6 +271,13 @@ const MIGRATIONS: &[&str] = &[
         CHECK (removed IN (0, 1));
 ",
     space::SIZES,
+    "
+    CREATE TABLE room_secrets (
+        room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+        secret TEXT NOT NULL CHECK (length(secret) = 64 AND secret NOT GLOB '*[^0-9a-f]*')
+    ) STRICT, WITHOUT ROWID;
+    ALTER TABLE room_pushes ADD COLUMN secret INTEGER NOT NULL DEFAULT 0 CHECK (secret IN (0, 1));
+",
 ];
 
 /// The most participants one room keeps.
@@ -422,6 +429,10 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 #[path = "held.rs"]
 mod held;
 pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
+
+#[path = "room_secret.rs"]
+mod room_secret;
+pub use room_secret::SECRET_DIFFERS;
 
 #[path = "numbered.rs"]
 mod numbered;

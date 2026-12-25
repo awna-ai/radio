@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::space::tests::UNSIZED;
+use crate::store::space::tests::BEFORE_SIZES;
 use crate::store::tests::{RATE, Store};
 
 const NOW: f64 = 4_000_000.0;
@@ -445,11 +445,11 @@ fn a_store_from_before_line_keys_keeps_its_lines_as_its_own() {
     store
         .conn
         .execute_batch(&format!(
-            "{UNSIZED} ALTER TABLE room_participants DROP COLUMN removed;
+            "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              ALTER TABLE room_status DROP COLUMN set_by_key;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 4
+            MIGRATIONS.len() - 5
         ))
         .unwrap();
     drop(store);
