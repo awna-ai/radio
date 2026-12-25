@@ -313,7 +313,7 @@ impl Pusher {
             return;
         };
         for member in owed {
-            if !self.running() {
+            if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
                 return;
             }
             let Ok(key) = member.parse::<EndpointId>() else {
@@ -371,16 +371,21 @@ impl Pusher {
                     }
                 }
                 Err(reason) => {
-                    let now = Instant::now();
+                    let mut from = Instant::now();
                     let of_the_room = matches!(reason, NO_ROOM | BAD_POST);
+                    let whole_member = !of_the_room || sending.elapsed() > SLOW;
+                    if whole_member {
+                        let member = (key, None);
+                        let failure = Failure::advance(self.secrets_refused.get(&member), from);
+                        from = failure.next;
+                        self.secrets_refused.insert(member, failure);
+                    }
                     if of_the_room {
-                        let failure = Failure::advance(self.secrets_refused.get(&room), now);
+                        // The room waits longer so another room gets the member's next turn.
+                        let failure = Failure::advance(self.secrets_refused.get(&room), from);
                         self.secrets_refused.insert(room, failure);
                     }
-                    if !of_the_room || sending.elapsed() > SLOW {
-                        let member = (key, None);
-                        let failure = Failure::advance(self.secrets_refused.get(&member), now);
-                        self.secrets_refused.insert(member, failure);
+                    if whole_member {
                         break;
                     }
                 }
@@ -1014,8 +1019,8 @@ mod tests {
                 network_worker("secret-slow-refusal", |_, push| Ok(all(push)));
             add_secret_room(&mut worker, "meadow", both);
             line.connected.lock().unwrap().extend(both);
-            *line.secret_answers.lock().unwrap() = Box::new(move |key, _| {
-                if key == both[0] {
+            *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+                if key == both[0] && secret.room == "garden" {
                     std::thread::sleep(Duration::from_millis(2100));
                     Err(reason)
                 } else {
@@ -1040,9 +1045,9 @@ mod tests {
                 1,
                 "the slow member cannot refuse another room this cycle"
             );
-            let member = (both[0], None);
-            worker.secrets_refused.get_mut(&member).unwrap().next = Instant::now();
-            *line.secret_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+            for failure in worker.secrets_refused.values_mut() {
+                failure.next -= FIRST_BACKOFF;
+            }
             worker.cycle();
             assert_eq!(line.secrets.lock().unwrap()[sent].1, "meadow");
             let _ = std::fs::remove_dir_all(folder);
@@ -1442,9 +1447,9 @@ mod tests {
         worker.turn = Some(turn);
         let writer = rusqlite::Connection::open(folder.join("rooms.db")).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        // The turn is already over while the writer still holds the lock.
-        let started = Instant::now() - turn;
+        let started = Instant::now();
         let release = std::thread::spawn(move || {
+            std::thread::sleep((started + turn * 3).saturating_duration_since(Instant::now()));
             writer.execute_batch("COMMIT").unwrap();
         });
         worker.send_secrets(there, &"ab".repeat(32), started);
