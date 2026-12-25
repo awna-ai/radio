@@ -112,6 +112,18 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE.into())
     }
 
+    /// Forgets which secrets were sent on this network, so a restarted worker sends them again.
+    pub fn forget_sent_secrets(&mut self, network: &str) -> Result<(), String> {
+        self.conn
+            .prepare_cached(
+                "UPDATE room_pushes SET secret = 0
+                WHERE room IN (SELECT id FROM rooms WHERE network = ?1)",
+            )
+            .and_then(|mut stmt| stmt.execute([network]))
+            .map(|_| ())
+            .map_err(|_| UNWRITABLE.into())
+    }
+
     /// Keeps the first secret sent by this copy's home, refusing a different one later.
     pub fn keep_secret(
         &mut self,
@@ -120,37 +132,51 @@ impl RoomStore {
         room: &str,
         secret: &str,
     ) -> Result<(), String> {
+        if !needs_secret(&self.conn, network, home_key, room, secret)? {
+            return Ok(());
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        let held: Option<Option<String>> = tx
-            .prepare_cached(
-                "SELECT secret FROM rooms JOIN room_cache ON room_cache.room = rooms.id
-                LEFT JOIN room_secrets ON room_secrets.room = rooms.id
-                WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local' AND home_key = ?3",
-            )
-            .and_then(|mut stmt| {
-                stmt.query_map(params![room, network, home_key], |row| row.get(0))?
-                    .next()
-                    .transpose()
-            })
-            .map_err(|_| UNREADABLE)?;
-        let held = held.ok_or("no such room")?;
-        if !is_network_id(secret) {
-            return Err(MESSAGE_INVALID.into());
-        }
-        if let Some(held) = held {
-            return if held == secret {
-                Ok(())
-            } else {
-                Err(SECRET_DIFFERS.into())
-            };
+        if !needs_secret(&tx, network, home_key, room, secret)? {
+            return Ok(());
         }
         tx.prepare_cached("INSERT INTO room_secrets (room, secret) VALUES (?1, ?2)")
             .and_then(|mut stmt| stmt.execute(params![room, secret]))
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE.into())
+    }
+}
+
+/// Checks both before and inside the write transaction; only a copy missing its secret needs it.
+fn needs_secret(
+    conn: &Connection,
+    network: &str,
+    home_key: &str,
+    room: &str,
+    secret: &str,
+) -> Result<bool, String> {
+    let held: Option<Option<String>> = conn
+        .prepare_cached(
+            "SELECT secret FROM rooms JOIN room_cache ON room_cache.room = rooms.id
+            LEFT JOIN room_secrets ON room_secrets.room = rooms.id
+            WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local' AND home_key = ?3",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![room, network, home_key], |row| row.get(0))?
+                .next()
+                .transpose()
+        })
+        .map_err(|_| UNREADABLE)?;
+    let held = held.ok_or("no such room")?;
+    if !is_network_id(secret) {
+        return Err(MESSAGE_INVALID.into());
+    }
+    match held {
+        None => Ok(true),
+        Some(held) if held == secret => Ok(false),
+        Some(_) => Err(SECRET_DIFFERS.into()),
     }
 }
 

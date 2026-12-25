@@ -14,7 +14,7 @@ room nobody knows. Someone taken out of the room therefore still knows it, and c
 a guess. That is accepted; the alternative, a new secret at each removal, would need every earlier one kept and sent for as long as
 the room lasts.
 
-It goes to each participant in a frame of its own (`Request::RoomSecret`, link minor 16), after the room, and again only when it has lost its copy. In the room's push it
+It goes to each participant in a frame of its own (`Request::RoomSecret`, link minor 16), after the room, until it says it holds it; again when it has lost its copy, and once each time the home's link starts. In the room's push it
 would have been simpler, but a Radio released before it refuses a push with a field it does not know, and would get no room at all.
 A participant keeps the first secret its copy is sent. Until it has one, a moderator there can hide or mute nothing in that room,
 and the ops say so.
@@ -23,7 +23,8 @@ The price is one that no form of the record avoids. A dishonest home can send pa
 someone who holds another, about a room they don't know: they can't tell that it is theirs, for if they could, so could an outsider. D41's case, one number
 and two messages, can be seen by the hash that doesn't match; this one can't (SECURITY N13).
 
-One module makes, keeps and reads it (`crates/radio-rooms/src/room_secret.rs`), and no release has carried a record, so it can still be taken out.
+One module makes, keeps and reads it (`crates/radio-rooms/src/room_secret.rs`), and no release has carried a record, so it can still be taken out. The record's form is as it was, so
+`fleet.db` keeps its version; a hide or a mute that a build between D41 and this one signed names no room any more.
 
 ## 2026-12-24: D41. A moderation record names its room and its message by hashes
 

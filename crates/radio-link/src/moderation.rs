@@ -31,16 +31,18 @@ pub enum Act {
     Lift { record: String },
 }
 
-/// How a record names a room: only participants hold its secret, so an outsider cannot compute
-/// the hash. The home's key keeps another computer's room under the same id a different room.
+/// How a record names a room: only current or former participants hold its secret, so an outsider
+/// who never participated cannot compute the hash. The home's key distinguishes rooms with the
+/// same id.
 pub fn room_name(secret: &str, network: &str, home: &str, room: &str) -> String {
     hash(ROOM_DOMAIN, &(secret, network, home, room))
 }
 
-/// A message as each computer that holds its room has it.
-#[derive(Clone, Debug, Serialize)]
+/// A message as each computer that holds its room has it. Only current or former participants
+/// hold its secret.
+#[derive(Clone, Serialize)]
 pub struct SharedMessage<'a> {
-    /// The room's secret, shared only with its participants.
+    /// The room's secret, known to current and former participants.
     pub secret: &'a str,
     /// The key of the room's home, and the room's id.
     pub home: &'a str,

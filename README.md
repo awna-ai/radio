@@ -589,7 +589,8 @@ section per app.
 - Link minor 16 passes on what a network's moderators sign. A computer that was off asks the
   founder for the records it lacks, or a moderator or an admitter when the founder can't be asked,
   and checks each one before it keeps it. Protocol minor 50 signs them, and nothing acts on one
-  yet.
+  yet. A room's home also sends its participants a secret for the room, which the records are made
+  with, so that members outside the room can't tell which room or message one is about.
 
 ### Sending files
 

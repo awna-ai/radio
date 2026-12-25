@@ -31,6 +31,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const FRAME_MAX: usize = 48 * 1024;
 /// How long one participant's turn may last before the next has theirs.
 const TURN: Duration = Duration::from_secs(10);
+/// A refusal slower than this backs off all of a member's secrets.
+const SLOW: Duration = Duration::from_secs(2);
 const FRAME_FAILED: &str = "the room push could not be framed";
 /// How many turns in a row a connected participant may fail to take the network's record before it is
 /// sent the rooms without it.
@@ -217,6 +219,11 @@ impl Pusher {
     }
 
     fn run(mut self) {
+        if let Audience::Participants { network, .. } = &self.audience {
+            while self.running() && self.store.forget_sent_secrets(network).is_err() {
+                let _ = self.receiver.recv_timeout(TICK);
+            }
+        }
         while self.running() {
             let more = self.cycle();
             if !self.running() {
@@ -292,24 +299,27 @@ impl Pusher {
         false
     }
 
-    /// Never dials; runs after room pushes so a participant gets the room before its secret.
+    /// Sends only to a computer with a connection open; the send may dial once if this computer
+    /// did not open that connection or it closes meanwhile. Runs after rooms so a participant
+    /// holds the room before its secret.
     fn secret_cycle(&mut self, network: &str) {
+        let started = Instant::now();
         let own = self.own.to_string();
         let Ok(owed) = self.store.owed_secrets(network, &self.host, &own) else {
             return;
         };
         for member in owed {
-            if !self.running() {
+            if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
                 return;
             }
             let Ok(key) = member.parse::<EndpointId>() else {
                 continue;
             };
-            self.send_secrets(key, network);
+            self.send_secrets(key, network, started);
         }
     }
 
-    fn send_secrets(&mut self, key: EndpointId, network: &str) {
+    fn send_secrets(&mut self, key: EndpointId, network: &str, started: Instant) {
         if self
             .secrets_refused
             .get(&(key, None))
@@ -318,7 +328,6 @@ impl Pusher {
             return;
         }
         let member = key.to_string();
-        let started = Instant::now();
         let mut after_room = String::new();
         let mut sent = 0;
         while sent < BATCHES {
@@ -348,6 +357,7 @@ impl Pusher {
                 room: after_room.clone(),
                 secret,
             };
+            let sending = Instant::now();
             match self.link.secret(key, &secret) {
                 Ok(()) => {
                     self.secrets_refused.remove(&room);
@@ -357,11 +367,12 @@ impl Pusher {
                     }
                 }
                 Err(reason) => {
-                    let refused = if matches!(reason, NO_ROOM | BAD_POST) {
-                        room
-                    } else {
-                        (key, None)
-                    };
+                    let refused =
+                        if matches!(reason, NO_ROOM | BAD_POST) && sending.elapsed() <= SLOW {
+                            room
+                        } else {
+                            (key, None)
+                        };
                     let failure =
                         Failure::advance(self.secrets_refused.get(&refused), Instant::now());
                     let whole_member = refused.1.is_none();
@@ -775,7 +786,6 @@ mod tests {
         deaf: Arc<Mutex<Vec<EndpointId>>>,
         /// What happens at this home while a record is answered.
         meanwhile: Arc<Mutex<Box<Meanwhile>>>,
-        connected_meanwhile: Arc<Mutex<Box<Meanwhile>>>,
     }
 
     impl Line for FakeLine {
@@ -783,7 +793,6 @@ mod tests {
             true
         }
         fn connected(&self, key: &EndpointId) -> bool {
-            self.connected_meanwhile.lock().unwrap()(*key);
             self.connected.lock().unwrap().contains(key)
         }
         fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str> {
@@ -880,7 +889,6 @@ mod tests {
             told: Arc::default(),
             deaf: Arc::default(),
             meanwhile: Arc::new(Mutex::new(Box::new(|_| ()))),
-            connected_meanwhile: Arc::new(Mutex::new(Box::new(|_| ()))),
             connected: Arc::default(),
             sent: Arc::default(),
             written: Arc::default(),
@@ -943,6 +951,99 @@ mod tests {
         worker.cycle();
         assert_eq!(line.sent.lock().unwrap()[2..], [off]);
         assert!(worker.failures.is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn room_secrets_share_one_time_budget_across_members() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-cycle-budget", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let network = "ab".repeat(32);
+        worker.participant_cycle(&network);
+        worker.store.room_secret(&network, "garden").unwrap();
+        let turn = Duration::from_secs(1);
+        worker.turn = Some(turn);
+        *line.secret_answers.lock().unwrap() = Box::new(move |_, _| {
+            std::thread::sleep(turn);
+            Ok(())
+        });
+        worker.secret_cycle(&network);
+        assert_eq!(
+            line.secrets.lock().unwrap().len(),
+            1,
+            "one slow member uses the whole secret cycle's budget"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_slow_room_secret_refusal_backs_off_the_whole_member() {
+        for reason in [NO_ROOM, BAD_POST] {
+            let (folder, mut worker, line, both) =
+                network_worker("secret-slow-refusal", |_, push| Ok(all(push)));
+            add_secret_room(&mut worker, "meadow", both);
+            line.connected.lock().unwrap().extend(both);
+            *line.secret_answers.lock().unwrap() = Box::new(move |key, _| {
+                if key == both[0] {
+                    std::thread::sleep(Duration::from_millis(2100));
+                    Err(reason)
+                } else {
+                    Ok(())
+                }
+            });
+            worker.cycle();
+            assert!(
+                worker.secrets_refused.contains_key(&(both[0], None)),
+                "a slow {reason} backs off the whole member"
+            );
+            let sent = line.secrets.lock().unwrap().len();
+            worker.cycle();
+            assert_eq!(line.secrets.lock().unwrap().len(), sent);
+            assert_eq!(
+                line.secrets
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(key, _, _, _)| *key == both[0])
+                    .count(),
+                1,
+                "the slow member cannot refuse another room this cycle"
+            );
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn a_started_network_worker_sends_held_secrets_again() {
+        let (folder, mut worker, line, both) =
+            network_worker("secret-restart", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        worker.cycle();
+        assert_eq!(line.secrets.lock().unwrap().len(), 2);
+        let secret = line.secrets.lock().unwrap()[0].2.clone();
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        worker.receiver = receiver;
+        let (sent, received) = std::sync::mpsc::channel();
+        *line.secret_answers.lock().unwrap() = Box::new(move |_, _| {
+            sent.send(()).unwrap();
+            Ok(())
+        });
+        let stop = worker.stop.clone();
+        let running = std::thread::spawn(move || worker.run());
+        let first = received.recv_timeout(Duration::from_secs(20));
+        let second = received.recv_timeout(Duration::from_secs(20));
+        stop.store(true, Ordering::Release);
+        let _ = wake.try_send(());
+        running.join().unwrap();
+        assert!(
+            first.is_ok() && second.is_ok(),
+            "a started worker must resend both held secrets"
+        );
+        let sent = line.secrets.lock().unwrap();
+        assert_eq!(sent.len(), 4, "each secret is sent once more");
+        assert!(sent.iter().all(|(_, _, held, _)| *held == secret));
+        drop(sent);
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -1305,7 +1406,7 @@ mod tests {
             std::thread::sleep(turn * 3);
             writer.execute_batch("COMMIT").unwrap();
         });
-        worker.send_secrets(there, &"ab".repeat(32));
+        worker.send_secrets(there, &"ab".repeat(32), Instant::now());
         release.join().unwrap();
         assert!(
             line.secrets.lock().unwrap().is_empty(),

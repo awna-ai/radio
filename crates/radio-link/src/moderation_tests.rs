@@ -371,6 +371,7 @@ fn a_messages_hash_requires_its_secret() {
     }
 }
 
+// Once a release signs a record, these fixed digests must never change.
 #[test]
 fn a_rooms_secret_digest_is_fixed() {
     let message = shared_message();

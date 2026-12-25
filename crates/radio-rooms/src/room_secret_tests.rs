@@ -313,3 +313,219 @@ fn two_connections_that_make_a_secret_together_read_the_same_one() {
     assert!(first.is_some(), "the racing connections must make a secret");
     assert_eq!(first, other);
 }
+
+#[test]
+fn a_participant_holding_nothing_is_owed_no_secret_until_it_holds_the_room_again() {
+    let fixture = Store::new("secret-holds-nothing");
+    let mut store = home(&fixture);
+    holds(&mut store, "garden", 0, 2);
+    store.secret_held(&key('b'), "garden").unwrap();
+    holds(&mut store, "garden", 0, 0);
+    assert_eq!(owed(&store, ""), None);
+    assert_eq!(
+        store.owed_secrets(&network(), "maple", &key('a')),
+        Ok(Vec::new())
+    );
+    holds(&mut store, "garden", 0, 2);
+    assert!(
+        owed(&store, "").is_some(),
+        "holding the room again restores its secret debt"
+    );
+}
+
+#[test]
+fn a_copy_with_a_matching_home_name_and_push_row_is_never_owed_to_anyone() {
+    let (home_dir, copy_dir) = (
+        Store::new("secret-copy-home"),
+        Store::new("secret-copy-owed"),
+    );
+    let store = home(&home_dir);
+    let cache = copy(&store, &copy_dir);
+    cache.conn.execute(
+        "INSERT INTO room_pushes (member, room, through, participants) VALUES (?1, 'garden', 0, 2)",
+        [key('b')],
+    ).unwrap();
+    assert_eq!(owed(&cache, ""), None);
+    assert_eq!(
+        cache.owed_secrets(&network(), "maple", &key('a')),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_pruned_copy_gets_its_room_and_secret_back_through_the_home() {
+    let (home_dir, copy_dir) = (
+        Store::new("secret-prune-home"),
+        Store::new("secret-prune-copy"),
+    );
+    let mut store = home(&home_dir);
+    let author = Author::member("helper", "wren");
+    store
+        .post("garden", "maple", &author, "hello", NOW)
+        .unwrap();
+    let mut cache = copy(&store, &copy_dir);
+    holds(&mut store, "garden", 1, 2);
+    let (room, secret) = owed(&store, "").unwrap();
+    cache
+        .keep_secret(&network(), &key('a'), &room, &secret)
+        .unwrap();
+    store.secret_held(&key('b'), &room).unwrap();
+    assert_eq!(owed(&store, ""), None);
+    assert_eq!(
+        cache.room_secret(&network(), &room),
+        Ok(Some(secret.clone()))
+    );
+
+    let later = NOW + 31.0 * 86400.0;
+    assert_eq!(cache.prune_cache(later), Ok(1));
+    assert_eq!(cache.room(&room), Ok(None));
+    assert_eq!(cache.room_secret(&network(), &room), Ok(None));
+    let secrets: i64 = cache
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM room_secrets WHERE room = ?1",
+            [&room],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(secrets, 0, "pruning the room removes the secret itself");
+    store.post(&room, "maple", &author, "again", later).unwrap();
+
+    // The first push starts where the home last heard; the empty cache reports its loss.
+    let push = store
+        .participant_batch(&key('b'), &network(), "maple", later, 32, "")
+        .unwrap()
+        .unwrap();
+    let held = cache
+        .cache_participant_push(
+            &network(),
+            &key('b'),
+            "maple",
+            &key('a'),
+            &push,
+            |_| None,
+            RATE,
+            later,
+        )
+        .unwrap();
+    assert_eq!(
+        held,
+        Positions {
+            through: 0,
+            participants: 0
+        }
+    );
+    store.participant_pushed(&key('b'), &room, held).unwrap();
+    assert_eq!(
+        owed(&store, ""),
+        None,
+        "the room must arrive before its secret"
+    );
+
+    let push = store
+        .participant_batch(&key('b'), &network(), "maple", later, 32, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(push.batch.room, room);
+    let held = cache
+        .cache_participant_push(
+            &network(),
+            &key('b'),
+            "maple",
+            &key('a'),
+            &push,
+            |_| None,
+            RATE,
+            later,
+        )
+        .unwrap();
+    assert_eq!(
+        held,
+        Positions {
+            through: 2,
+            participants: 2
+        }
+    );
+    store.participant_pushed(&key('b'), &room, held).unwrap();
+    assert_eq!(owed(&store, ""), Some((room.clone(), secret.clone())));
+    cache
+        .keep_secret(&network(), &key('a'), &room, &secret)
+        .unwrap();
+    store.secret_held(&key('b'), &room).unwrap();
+    assert_eq!(cache.room_secret(&network(), &room), Ok(Some(secret)));
+    assert_eq!(owed(&store, ""), None);
+}
+
+fn secret_answer_while_write_locked(room: &str, secret: &str, expected: Result<(), String>) {
+    let (home_dir, copy_dir) = (
+        Store::new("secret-lock-home"),
+        Store::new("secret-lock-copy"),
+    );
+    let store = home(&home_dir);
+    let mut cache = copy(&store, &copy_dir);
+    cache
+        .keep_secret(&network(), &key('a'), "garden", &key('1'))
+        .unwrap();
+    cache.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let writer = copy_dir.open();
+    writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(
+        cache.keep_secret(&network(), &key('a'), room, secret),
+        expected,
+        "the answer must not wait for or take the write lock"
+    );
+}
+
+#[test]
+fn an_absent_rooms_secret_never_waits_for_the_write_lock() {
+    secret_answer_while_write_locked("absent", &key('1'), Err("no such room".into()));
+}
+
+#[test]
+fn a_malformed_secret_never_waits_for_the_write_lock() {
+    secret_answer_while_write_locked("garden", "malformed", Err(MESSAGE_INVALID.into()));
+}
+
+#[test]
+fn the_same_secret_never_waits_for_the_write_lock() {
+    secret_answer_while_write_locked("garden", &key('1'), Ok(()));
+}
+
+#[test]
+fn a_different_secret_never_waits_for_the_write_lock() {
+    secret_answer_while_write_locked("garden", &key('2'), Err(SECRET_DIFFERS.into()));
+}
+
+#[test]
+fn forgetting_sent_secrets_owes_only_that_networks_held_rooms_again() {
+    let fixture = Store::new("secret-forget");
+    let mut store = home(&fixture);
+    let other = key('f');
+    store
+        .create_room("meadow", "maple", "Meadow", NOW, &other)
+        .unwrap();
+    store
+        .add_participant("meadow", &other, "maple", &key('a'), &key('b'))
+        .unwrap();
+    for room in ["garden", "meadow"] {
+        holds(&mut store, room, 0, 2);
+        store.secret_held(&key('b'), room).unwrap();
+    }
+    let secret = store.room_secret(&network(), "garden").unwrap();
+    store.forget_sent_secrets(&network()).unwrap();
+    assert!(
+        owed(&store, "").is_some(),
+        "the restarted network owes its held rooms' secrets again"
+    );
+    assert_eq!(
+        owed(&store, "garden"),
+        None,
+        "an unheld room is still not owed"
+    );
+    assert_eq!(store.secret_owed(&key('b'), &other, "maple", ""), Ok(None));
+    assert_eq!(
+        store.owed_secrets(&other, "maple", &key('a')),
+        Ok(Vec::new())
+    );
+    assert_eq!(store.room_secret(&network(), "garden").unwrap(), secret);
+}
