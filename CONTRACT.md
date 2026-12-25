@@ -319,7 +319,8 @@ or drops it with `outbox_decline`.
   `deliberation_turn` there answers `a moderator muted this computer in that room`, writes and queues nothing, and asks the
   person nothing; the approval of a held one keeps it held. The person at the room's home may still clear a line. What was
   already waiting in the outbox is refused by the room's home and shown as `unreachable`. `read` skips the numbers a muted
-  participant wrote after the mute, so an app that reads on with `since` goes on from the last number it got, as it does past the rate.
+  participant wrote after the mute, so an app that reads on with `since` goes on from the last number it got, as it does past the rate. A room's `last_seq` still counts the numbers left out, so an
+  empty `messages` is the end, whatever `last_seq` says. `status` still answers the lines a muted participant set before.
 - The rooms of one internal or external network, those kept here and those cached, take at most about 1 GiB on this
   computer. Each room counts 16 KiB, each participant of it 512 bytes, and each message 1 KiB, with 4 KiB more for every
   4 KiB, or part of it, that its text and names hold past the first 512 bytes. Once they take that much, Radio stores no

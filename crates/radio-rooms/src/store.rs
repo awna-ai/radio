@@ -1,5 +1,6 @@
-use rusqlite::{Connection, OpenFlags, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{
+    collections::HashMap,
     fs,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -1064,53 +1065,104 @@ impl RoomStore {
 
     /// Returns the newest `limit` messages, capped at `READ_MAX`, in ascending sequence order.
     pub fn tail(&self, room: &str, limit: usize) -> Result<Vec<Message>, String> {
-        self.tail_except(room, limit, "[]")
+        self.tail_except(room, limit, &HashMap::new())
     }
 
     fn tail_except(
         &self,
         room: &str,
         limit: usize,
-        left_out: &str,
+        left_out: &HashMap<String, u64>,
     ) -> Result<Vec<Message>, String> {
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM (SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND {included} ORDER BY seq DESC LIMIT ?2) ORDER BY seq", included = Self::INCLUDED))
-            .map_err(|_| UNREADABLE)?;
-        stmt.query_map(
-            params![room, limit.min(READ_MAX) as i64, left_out],
-            message_row,
-        )
-        .and_then(|rows| rows.collect())
-        .map_err(|_| UNREADABLE.to_owned())
+        if left_out.is_empty() {
+            let mut stmt = self.conn.prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM (SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 ORDER BY seq DESC LIMIT ?2) ORDER BY seq")
+                .map_err(|_| UNREADABLE)?;
+            return stmt
+                .query_map(params![room, limit.min(READ_MAX) as i64], message_row)
+                .and_then(|rows| rows.collect())
+                .map_err(|_| UNREADABLE.to_owned());
+        }
+        let mut messages = self.messages_except(room, None, limit, left_out)?;
+        messages.reverse();
+        Ok(messages)
     }
 
     /// Returns messages strictly after `after`, oldest first, up to `limit` capped at `READ_MAX`.
     pub fn since(&self, room: &str, after: u64, limit: usize) -> Result<Vec<Message>, String> {
-        self.since_except(room, after, limit, "[]")
+        self.since_except(room, after, limit, &HashMap::new())
     }
-
-    // A message without an author's key belongs to the room's home.
-    const INCLUDED: &str = "NOT EXISTS (
-        SELECT 1 FROM json_each(?3) omitted
-        WHERE json_extract(omitted.value, '$[0]') = COALESCE(messages.author_key,
-            (SELECT key FROM room_participants WHERE room = messages.room AND position = 0))
-            AND messages.seq > json_extract(omitted.value, '$[1]'))";
 
     fn since_except(
         &self,
         room: &str,
         after: u64,
         limit: usize,
-        left_out: &str,
+        left_out: &HashMap<String, u64>,
     ) -> Result<Vec<Message>, String> {
-        let after = i64::try_from(after).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare_cached(&format!("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND seq > ?2 AND {included} ORDER BY seq LIMIT ?4", included = Self::INCLUDED))
+        if left_out.is_empty() {
+            let after = i64::try_from(after).unwrap_or(i64::MAX);
+            let mut stmt = self.conn.prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at FROM messages WHERE room = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
+                .map_err(|_| UNREADABLE)?;
+            return stmt
+                .query_map(
+                    params![room, after, limit.min(READ_MAX) as i64],
+                    message_row,
+                )
+                .and_then(|rows| rows.collect())
+                .map_err(|_| UNREADABLE.to_owned());
+        }
+        self.messages_except(room, Some(after), limit, left_out)
+    }
+
+    /// The messages after `after`, oldest first, or the newest when there is none, newest first. A
+    /// message without an author's key is its home's. Filtered row by row: a page holds `limit`
+    /// messages while that many remain.
+    fn messages_except(
+        &self,
+        room: &str,
+        after: Option<u64>,
+        limit: usize,
+        left_out: &HashMap<String, u64>,
+    ) -> Result<Vec<Message>, String> {
+        let home: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM room_participants WHERE room = ?1 AND position = 0",
+                [room],
+                |row| row.get(0),
+            )
+            .optional()
             .map_err(|_| UNREADABLE)?;
-        stmt.query_map(
-            params![room, after, left_out, limit.min(READ_MAX) as i64],
-            message_row,
-        )
-        .and_then(|rows| rows.collect())
-        .map_err(|_| UNREADABLE.to_owned())
+        let order = if after.is_some() { "ASC" } else { "DESC" };
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at,
+                COALESCE(author_key, ?3) FROM messages
+                WHERE room = ?1 AND seq > ?2 ORDER BY seq {order}"
+            ))
+            .map_err(|_| UNREADABLE)?;
+        let after = after.map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
+        let mut rows = stmt
+            .query(params![room, after, home])
+            .map_err(|_| UNREADABLE)?;
+        let mut messages = Vec::new();
+        while messages.len() < limit.min(READ_MAX) {
+            let Some(row) = rows.next().map_err(|_| UNREADABLE)? else {
+                break;
+            };
+            let key: Option<String> = row.get(8).map_err(|_| UNREADABLE)?;
+            let seq = row.get::<_, i64>(0).map_err(|_| UNREADABLE)? as u64;
+            if key
+                .as_ref()
+                .and_then(|key| left_out.get(key))
+                .is_some_and(|after| seq > *after)
+            {
+                continue;
+            }
+            messages.push(message_row(row).map_err(|_| UNREADABLE)?);
+        }
+        Ok(messages)
     }
 
     /// Lists unexpired status lines in key order, using seconds since the Unix epoch for `now`.

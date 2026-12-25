@@ -534,28 +534,6 @@ fn a_mute_refuses_own_and_wire_writes_but_leaves_the_earlier_message() {
     assert_eq!(act(&mut fixture.founder, &network, mute.clone()), Ok(1));
     fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
-    let conn = rusqlite::Connection::open(fixture._member_dir.db()).unwrap();
-    assert_eq!(
-        conn.execute(
-            "UPDATE network_space SET size = size + ?2 WHERE network = ?1",
-            rusqlite::params![network, 1_i64 << 30],
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        fixture
-            .member
-            .dispatch(bound_write("post", "garden", &wren)),
-        Err("a moderator muted this computer in that room".into()),
-        "a mute is checked before the cache's capacity"
-    );
-    conn.execute(
-        "UPDATE network_space SET size = size - ?2 WHERE network = ?1",
-        rusqlite::params![network, 1_i64 << 30],
-    )
-    .unwrap();
-    drop(conn);
     for op in ["post", "status_set", "status_clear"] {
         assert_eq!(
             fixture.member.dispatch(bound_write(op, "garden", &wren)),
@@ -574,6 +552,23 @@ fn a_mute_refuses_own_and_wire_writes_but_leaves_the_earlier_message() {
         pusher.post(fixture.founder_key.public(), &post),
         Err(radio_link::wire::BAD_POST)
     );
+    for line in [Some("working".into()), None] {
+        let edit = radio_link::wire::RoomStatusEdit {
+            room: "garden".into(),
+            id: "ef".repeat(16),
+            author_kind: "helper".into(),
+            author: "wren".into(),
+            key: "work".into(),
+            line,
+            expires: None,
+            sent: post.sent,
+            at: post.at,
+        };
+        assert_eq!(
+            pusher.status(fixture.founder_key.public(), &edit),
+            Err(radio_link::wire::BAD_POST)
+        );
+    }
     for server in [&mut fixture.founder, &mut fixture.member] {
         assert_eq!(read_numbers(server, "garden"), Ok(vec![1, 2]));
     }
@@ -815,31 +810,160 @@ fn removing_a_participant_keeps_their_later_messages_muted() {
     assert_eq!(read_numbers(&mut server, "garden"), Ok(vec![1]));
 }
 
+fn leave_room_network(fixture: &mut RecordPushFixture) {
+    fixture
+        .member
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_leave","network":fixture.network
+        }))
+        .unwrap();
+}
+
+fn older_moderation_store(server: &Server, network: &str) {
+    let conn = rusqlite::Connection::open(server.network_store_file(network).unwrap()).unwrap();
+    // The version 25 table, before a mute carried its message number.
+    conn.execute_batch(
+        "DROP TABLE moderation;
+        CREATE TABLE moderation (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            id TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL CHECK (kind IN ('remove', 'hide', 'mute', 'lift')),
+            room TEXT NOT NULL CHECK ((room = '') = (kind IN ('remove', 'lift'))),
+            target TEXT NOT NULL,
+            signer TEXT NOT NULL,
+            record TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX moderation_target ON moderation (kind, room, target);
+        CREATE INDEX moderation_signer ON moderation (signer);
+        PRAGMA user_version = 25;",
+    )
+    .unwrap();
+}
+
 #[test]
-fn leaving_a_network_keeps_its_room_copy_readable_without_a_key() {
+fn leaving_a_network_keeps_its_room_copy_readable() {
+    let mut fixture = shared_room();
+    leave_room_network(&mut fixture);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+}
+
+#[test]
+fn a_left_networks_older_store_is_migrated_on_read() {
+    let mut fixture = shared_room();
+    leave_room_network(&mut fixture);
+    older_moderation_store(&fixture.member, &fixture.network);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+}
+
+#[test]
+fn a_joined_networks_older_store_is_migrated_on_read() {
+    let mut fixture = shared_room();
+    let log = fixture.member.log.clone();
+    fixture
+        .member
+        .network_links_for_test()
+        .stop_one(&fixture.network, &log);
+    older_moderation_store(&fixture.member, &fixture.network);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+}
+
+#[test]
+fn leaving_a_network_keeps_its_mutes_on_reads() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public().to_string();
+    let mute = serde_json::json!({"kind":"mute","room":"garden","computer":member});
+    assert_eq!(act(&mut fixture.founder, &network, mute), Ok(1));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    // A numbered message already in flight when the mute arrived is still kept.
+    let post = member_room_post();
+    let at = now().unwrap();
+    fixture
+        .founder
+        .store
+        .post_from_participant(
+            "garden",
+            &network,
+            &fixture.founder.host,
+            &member,
+            &post.id,
+            "birch",
+            &Author::member("helper", "wren"),
+            "in flight",
+            at,
+            at,
+            &fixture.founder_key.public().to_string(),
+            radio_rooms::Rate {
+                minute: 20,
+                day: 200,
+            },
+            false,
+        )
+        .unwrap();
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| fixture.member.store.since("garden", 0, 10).unwrap().len() == 2);
+    leave_room_network(&mut fixture);
+    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
+}
+
+#[test]
+fn a_mute_after_the_ask_refuses_a_cached_approval_and_keeps_it_held() {
     let mut fixture = shared_room();
     let network = fixture.network.clone();
     fixture
         .member
-        .fleet_db()
-        .unwrap()
-        .leave_network(&network)
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"maple","app_version":"1.0",
+            "members":[{"kind":"helper","name":"wren","network":network}]
+        }))
         .unwrap();
-    fixture
-        .member
-        .network_store_and_key(&network)
-        .unwrap()
-        .0
-        .forget()
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let mut request = held_write("post", "garden", &wren);
+    request["drafted_from"] = serde_json::json!("local");
+    let id = held_id(fixture.member.dispatch(request).unwrap());
+    let held = held_list(&mut fixture.member);
+    let (shown_tx, shown) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    fixture.member.confirm = Some(Arc::new(move |_: &Ask| {
+        shown_tx.send(()).unwrap();
+        if released.lock().unwrap().recv().is_ok() {
+            Answer::Confirmed
+        } else {
+            Answer::Cancelled
+        }
+    }));
+    assert_eq!(
+        fixture
+            .member
+            .dispatch(approve_request(&id))
+            .unwrap()
+            .confirming,
+        Some(true)
+    );
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(fixture.member.store.outbox("garden").unwrap().is_empty());
+    let mute = serde_json::json!({"kind":"mute","room":"garden","computer":fixture.member_key.public().to_string()});
+    assert_eq!(act(&mut fixture.founder, &network, mute), Ok(1));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    release.send(()).unwrap();
+    assert_eq!(
+        fixture.member.settle_confirmations(),
+        vec![Err(radio_rooms::MUTED.into())]
+    );
+    assert!(fixture.member.store.outbox("garden").unwrap().is_empty());
+    assert_eq!(held_list(&mut fixture.member), held);
+}
+
+#[test]
+fn a_read_drops_a_muted_key_that_was_never_in_the_room() {
+    let (_fixture, mut server, network) = relay_fixture();
+    server
+        .dispatch(room_network_open("create_room", "garden", &network))
         .unwrap();
-    let key = fixture
-        .member
-        .link_dir
-        .as_ref()
-        .unwrap()
-        .join(radio_link::key::NETWORKS_DIR)
-        .join(format!("{network}.key"));
-    fs::remove_file(key).unwrap();
-    assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
-    assert_eq!(fixture.member.require_unmuted("garden"), Ok(()));
+    let outsider = radio_link::SecretKey::generate().public().to_string();
+    let mute = serde_json::json!({"kind":"mute","room":"garden","computer":outsider});
+    assert_eq!(act(&mut server, &network, mute), Ok(1));
+    assert_eq!(kept(&server, &network).len(), 1);
+    assert_eq!(server.mutes("garden"), Ok(Vec::new()));
 }

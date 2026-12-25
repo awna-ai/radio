@@ -13,7 +13,7 @@ For a mute that needs one thing more. "Leave out what the muted participant writ
 they wrote after. Leaving out everything of theirs would take away a history nobody objected to, and leaving out only what
 arrives after the record would show each computer a different room. So a mute carries the number of the newest message its moderator's
 computer had. While it stands, what the participant wrote in that room after that number is left out of a `read`, on every
-computer, and the room's home and the participant's own computer refuse new writes. When it is lifted they may write again, and
+computer that holds the record, and the room's home and the participant's own computer refuse new writes. When it is lifted they may write again, and
 what was left out shows. Of several mutes the smallest number counts.
 
 A message the home numbered before it heard the mute still goes out in its pushes, since a push must stay in number order; each

@@ -3344,6 +3344,7 @@ impl Server {
     ) -> Result<Option<String>, String> {
         let post_id = if networks && self.store.is_cached(room)? {
             let post_id = self.queued_write(room, author)?;
+            self.require_cache_space(room)?;
             Some(post_id)
         } else {
             self.require_writable_room(room, networks)?;
@@ -3351,9 +3352,6 @@ impl Server {
         };
         self.require_bound_here(room, author)?;
         self.require_unmuted(room)?;
-        if post_id.is_some() {
-            self.require_cache_space(room)?;
-        }
         Ok(post_id)
     }
 

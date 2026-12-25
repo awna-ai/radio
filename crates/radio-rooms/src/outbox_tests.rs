@@ -736,3 +736,72 @@ fn a_tail_fills_its_page_before_the_muted_messages() {
         vec![1, 2, 3]
     );
 }
+
+#[test]
+fn a_read_finds_three_messages_among_twenty_thousand_from_muted_authors() {
+    let fixture = Store::new("many-muted-authors");
+    let mut store = fixture.open();
+    store
+        .create_room("garden", "maple", "Garden", NOW, NETWORK)
+        .unwrap();
+    store
+        .conn
+        .execute_batch(
+            "WITH RECURSIVE numbers(n) AS (
+        VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 20003
+    ) INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body,
+        sent_at, delivered_at, author_key)
+    SELECT 'garden', n, 'post', 'maple', 'helper', 'wren', 'hello', 4000000.0, NULL,
+        CASE WHEN n IN (1, 10002, 20003) THEN printf('%064x', 999) ELSE printf('%064x', n % 999) END
+        FROM numbers;",
+        )
+        .unwrap();
+    let left_out: Vec<_> = (0..999).map(|n| (format!("{n:064x}"), 0)).collect();
+    for since in [Some(0), None] {
+        let (messages, _) = store
+            .read_with_outbox("garden", since, 3, &left_out)
+            .unwrap();
+        assert_eq!(
+            messages
+                .into_iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            vec![1, 10002, 20003]
+        );
+    }
+}
+
+#[test]
+fn the_message_at_a_mutes_after_stays_readable_but_the_next_does_not() {
+    let fixture = Store::new("mute-boundary");
+    let mut store = fixture.open();
+    store
+        .create_room("garden", "maple", "Garden", NOW, NETWORK)
+        .unwrap();
+    store
+        .add_participant("garden", NETWORK, "maple", &key(), &"c".repeat(64))
+        .unwrap();
+    for _ in 0..2 {
+        store
+            .post(
+                "garden",
+                "maple",
+                &Author::member("helper", "wren"),
+                "hello",
+                NOW,
+            )
+            .unwrap();
+    }
+    for since in [Some(0), None] {
+        let (messages, _) = store
+            .read_with_outbox("garden", since, 10, &[(key(), 1)])
+            .unwrap();
+        assert_eq!(
+            messages
+                .into_iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+}

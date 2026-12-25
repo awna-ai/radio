@@ -735,10 +735,10 @@ when applying it.
   link to the network starts, since a participant whose store was put back from an older copy may hold the room and not its secret.
   **Built too: what a mute does** (D43). A mute carries the number of the newest message its moderator's computer had. While it
   stands, the muted participant's new posts and status edits are refused by the room's home, after the check that they are in the room and never for a retry of
-  one already numbered, and by their own Radio, a held write's approval included; and a `read` on every computer leaves out what they wrote
-  in that room after that number. It is worked out at each write and read from the records held then, so it is the same whichever of the
-  record and the message came first, and lifting it brings back what it left out. A mute of the founder counts for nothing, and so does one of a moderator
-  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. The
+  one already numbered, and by their own Radio, a held write's approval included; and a `read` on every computer that holds the record leaves out what they wrote
+  in that room after that number. It is worked out at each write and read from the records held then, so on computers that hold the same records it is the same whichever of the
+  record and the message came first, and lifting it brings back what it left out. The mutes held when a network was left go on counting in its kept rooms. A mute of the founder counts for nothing, and so does one of a moderator
+  of now unless the founder of now signed it. A store of records that can't be read makes the write and the read fail; it is never taken for a store with no mute. A store file that is gone counts as one with none: whoever can delete it runs as this user. The
   person at a room's home may still clear its status lines while muted there.
   **Not built:** what a hide and a removal do. Until then one in the store changes nothing. The local block is not built either.
   **What must be decided before a hide or a removal does anything:**
@@ -760,7 +760,11 @@ when applying it.
   in some room, which records are about the same one, who signed and so holds that room, the hidden message's number, and the muted participant's key and
   the number of the room's newest message. Any other moderator may undo the founder's mute of a moderator, so it holds only as long as they all let it. A moderator
   may sign a mute with a number lower than their computer had, so a mute can leave out older messages too: a moderator could hide each of them anyway. A muted
-  participant's status line set before the mute stays until it is cleared or expires, and so does one the home took before it heard the mute. A
+  participant's status line set before the mute stays until it is cleared or expires, and so does one the home took before it heard the mute. The lines a home
+  pushes don't say whose computer set them, so a muted participant who is the room's home and runs an altered Radio can go on setting some. A dishonest home can also
+  give the moderator's computer a copy with numbers far above everyone else's: a mute signed there leaves out nothing elsewhere, though an honest Radio still refuses its own writes. A mute signed just before its
+  signer was taken off the list, which the founder's computer never got, counts for good at the computers it reached and nowhere else; if one is the room's home, it refuses a participant whose own computer
+  shows no mute, until a moderator whose computer holds the record undoes it. A
   participant taken out of the room keeps its secret, so they recognise its later records and can check a guess of a text hidden after they left; so can anyone a participant gives the secret to. A home whose
   rooms store is put back from a copy older than the secret makes another, which its participants refuse: what it signs in that room then takes effect at none of them. An undo lifts the hides of a number oldest first, those with
   a wrong hash too, so a hostile moderator's 1,000 wrong ones use up another's undos before the one that counts. A hide or a mute is undone only on a computer

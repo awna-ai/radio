@@ -174,7 +174,7 @@ impl RoomStore {
         limit: usize,
         left_out: &[(String, u64)],
     ) -> Result<(Vec<Message>, Option<Vec<Queued>>), String> {
-        let left_out = serde_json::to_string(left_out).map_err(|_| UNREADABLE)?;
+        let left_out: HashMap<_, _> = left_out.iter().cloned().collect();
         let tx = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
         let messages = match since {
             Some(after) => self.since_except(room, after, limit, &left_out)?,
