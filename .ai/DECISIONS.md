@@ -337,7 +337,7 @@ code it reviewed is its own lock file, which records the commit the tag named. T
 and `.ts` sources and has no build step and no install script, so an app's own Vite compiles it,
 and installing it runs no code from this repo. Vue is a peer dependency. The name `radio-ui` belongs
 to someone else on the npm registry, so an app never installs it by name or version range. The
-package keeps its own lock file, and the gate installs from it unchanged, with pnpm 11 or later,
+package keeps its own lock file, and the gate installs from it unchanged, with pnpm 11.5.3 or later,
 and runs its tests. If an app's pnpm can't take a subfolder from git, the fallback is a packed
 `.tgz` of `ui/` attached to the GitHub release.
 

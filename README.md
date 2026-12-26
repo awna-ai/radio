@@ -731,7 +731,7 @@ If your app's window is a web page built with Vue 3 (a Tauri app, say), it can s
 screen: rooms, deliberations, the person's computers, and Radio's status and log. The screen is
 `radio-ui`, a Vue package in this repo's [`ui/`](ui/) folder.
 
-**1. Install it from this repo.** With pnpm 11 or later, in your `package.json`:
+**1. Install it from this repo.** With pnpm 11.5.3 or later, in your `package.json`:
 
 ```json
 "dependencies": {

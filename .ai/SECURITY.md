@@ -1329,7 +1329,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 - Lockfile committed; every cargo command runs `--locked`.
 - The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
-  `--frozen-lockfile`, and only with pnpm 11 or later (an older pnpm counts as missing). Its
+  `--frozen-lockfile`, and only with pnpm 11.5.3 or later (an older pnpm counts as missing). Its
   install settings (`ui/pnpm-workspace.yaml`) wait a day before taking a newly published version
   from the npm registry only, and fail the install when any dependency has a build script nobody
   reviewed. The two git dependencies are held by their commit pins in the lock and by the package's

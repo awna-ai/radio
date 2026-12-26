@@ -63,7 +63,7 @@ cat > "$tmp/bin/pnpm" <<'STUB'
 if [ "${1:-}" = --version ]; then
     printf '%s\n' --version >> "$STUB_ROOT/calls/pnpm-version"
     [ "${STUB_PNPM_VERSION:-}" != fail ] || exit 1
-    printf '%s\n' "${STUB_PNPM_VERSION:-11.1.1}"
+    printf '%s\n' "${STUB_PNPM_VERSION-11.5.3}"
     exit 0
 fi
 printf 'pnpm %s\n' "$*" >> "$STUB_ROOT/calls/pnpm"
@@ -351,7 +351,7 @@ grep -F -q 'the radio app builds the relay server' "$tmp/err" || fail 'server fe
 (cd "$repo" && STUB_CHECKS=pass RADIO_CI_BASE=HEAD bash scripts/ci-local.sh --tier touched \
     > "$tmp/out" 2> "$tmp/err") || fail "no server feature: exit $?"
 
-# The screen package is installed only by pnpm 11 or later, which reads its install settings.
+# The screen package is installed only by pnpm 11.5.3 or later, which reads its install settings.
 # The term check scans the fixture, which holds this file and the other cases' term, so these runs
 # use a term of their own, built here so that no file ever holds it whole.
 printf '%s%s\n' zqx vbn > "$tmp/ui-terms.txt"
@@ -387,19 +387,19 @@ for dir in /usr/bin /bin; do
     done
 done
 PATH="$tmp/nopnpm" command -v pnpm > /dev/null 2>&1 && fail 'nopnpm: a pnpm is on the stand-in PATH'
-ui_run 11.1.1 1 "$tmp/nopnpm"
+ui_run 11.5.3 1 "$tmp/nopnpm"
 [ "$status" -eq 1 ] || fail "strict no pnpm: exit $status, want 1"
 grep -F -q 'pnpm is missing (RADIO_STRICT=1)' "$tmp/err" || fail 'strict no pnpm: no reason'
-ui_run 11.1.1 '' "$tmp/nopnpm"
+ui_run 11.5.3 '' "$tmp/nopnpm"
 [ "$status" -eq 0 ] || fail "no pnpm: exit $status, want 0"
 grep -F -q 'pnpm is missing, skipping the screen package tests' "$tmp/out" || fail 'no pnpm: no skip'
-ui_run 11.1.1 1
+ui_run 11.5.3 1
 [ "$status" -eq 0 ] || fail "pnpm 11: exit $status, want 0"
 grep -F -x -q 'pnpm --dir ui install --frozen-lockfile' "$tmp/calls/pnpm" || fail 'pnpm 11: no install'
 grep -F -x -q "$ui_types" "$tmp/calls/pnpm" || fail 'pnpm 11: no type check'
 grep -F -x -q 'pnpm --dir ui test' "$tmp/calls/pnpm" || fail 'pnpm 11: no test'
 [ "$(cat "$tmp/calls/daemon")" = /built/here/radio ] || fail 'pnpm 11: the tests are not told where the daemon is'
-STUB_DAEMON='' ui_run 11.1.1 1
+STUB_DAEMON='' ui_run 11.5.3 1
 [ "$status" -eq 1 ] || fail "no daemon built: exit $status, want 1"
 grep -F -q 'cargo names no radio it built' "$tmp/err" || fail 'no daemon built: no reason'
 [ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail 'pnpm 11: did not ask its version once'
@@ -408,18 +408,25 @@ cp -R "$tmp/nopnpm/." "$tmp/nocargo"
 rm "$tmp/nocargo/cargo"
 ln -s "$tmp/bin/pnpm" "$tmp/nocargo/pnpm"
 PATH="$tmp/nocargo" command -v cargo > /dev/null 2>&1 && fail 'nocargo: a cargo is on the stand-in PATH'
-RADIO_UI_DAEMON=/caller/radio ui_run 11.1.1 '' "$tmp/nocargo"
+RADIO_UI_DAEMON=/caller/radio ui_run 11.5.3 '' "$tmp/nocargo"
 [ "$status" -eq 0 ] || fail "no cargo: exit $status, want 0"
 [ -z "$(cat "$tmp/calls/daemon")" ] || fail 'no cargo: the smoke test runs a daemon the gate did not build'
-for old in 10.28.0 9.15.9 'not a version' fail; do
+for version in 11.10.0 12.0.0 00011.0005.0003 11.5.000000000000000000000000000003 999999999999999999999999999999.0.0; do
+    ui_run "$version" 1
+    [ "$status" -eq 0 ] || fail "pnpm $version: exit $status, want 0"
+    grep -F -x -q "$ui_install" "$tmp/calls/pnpm" || fail "pnpm $version: no install"
+    [ "$(wc -l < "$tmp/calls/pnpm-version")" -eq 1 ] || fail "pnpm $version: did not ask its version once"
+done
+for old in 11.5.2 11.1.1 10.28.0 9.15.9 'not a version' fail '' 11.5.3-rc.1 11.5 11.5.3.0 \
+    00011.0005.0002 000000000000000000000000000001.99.99; do
     ui_run "$old" 1
     [ "$status" -eq 1 ] || fail "strict pnpm '$old': exit $status, want 1"
-    grep -F -q 'pnpm 11 or later is missing (RADIO_STRICT=1)' "$tmp/err" || fail "strict pnpm '$old': no reason"
+    grep -F -q 'pnpm 11.5.3 or later is missing (RADIO_STRICT=1)' "$tmp/err" || fail "strict pnpm '$old': no reason"
     [ ! -s "$tmp/calls/pnpm" ] || fail "strict pnpm '$old': ran $(head -n 1 "$tmp/calls/pnpm")"
 done
 ui_run 10.28.0 ''
 [ "$status" -eq 0 ] || fail "pnpm 10: exit $status, want 0"
-grep -F -q 'pnpm 11 or later is missing, skipping the screen package tests' "$tmp/out" || fail 'pnpm 10: no skip'
+grep -F -q 'pnpm 11.5.3 or later is missing, skipping the screen package tests' "$tmp/out" || fail 'pnpm 10: no skip'
 [ ! -s "$tmp/calls/pnpm" ] || fail "pnpm 10: ran $(head -n 1 "$tmp/calls/pnpm")"
 
 # Run the gate with made-up limits, without changing this shell's real limits.
@@ -632,12 +639,12 @@ for tool in shellcheck gitleaks cargo pnpm; do
     cannot_run "$tool missing" "$tool is missing (RADIO_STRICT=1)"
 done
 
-for version in 10.28.0 fail; do
+for version in 11.5.2 11.1.1 10.28.0 fail; do
     reset
     printf 'x\n' > "$repo/NOTES.md"
     only
     STUB_PNPM_VERSION="$version" STUB_UNAME=Linux RADIO_STRICT=1 RADIO_TERMS_FILE="$tmp/terms.txt" gate --tier touched
-    cannot_run "pnpm $version" 'pnpm 11 or later is missing (RADIO_STRICT=1)'
+    cannot_run "pnpm $version" 'pnpm 11.5.3 or later is missing (RADIO_STRICT=1)'
 done
 reset
 only

@@ -30,14 +30,38 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-# The major version pnpm reports, or nothing when it reports no plain version or fails.
-pnpm_major() {
-    local version
-    version=$(pnpm --version 2> /dev/null) || return 0
-    version=${version%%.*}
-    if [[ "$version" =~ ^[0-9]+$ ]]; then
-        printf '%s\n' "$version"
+readonly PNPM_MIN_VERSION=11.5.3
+pnpm_status=''
+# Accept only a plain version at or above the floor, asking pnpm once per run.
+pnpm_is_new_enough() {
+    if [ -n "$pnpm_status" ]; then
+        return "$pnpm_status"
     fi
+    pnpm_status=1
+    local version part required index
+    local -a parts minimum
+    version=$(pnpm --version 2> /dev/null) || return 1
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    IFS=. read -r -a parts <<< "$version" || return 1
+    IFS=. read -r -a minimum <<< "$PNPM_MIN_VERSION" || return 1
+    for index in 0 1 2; do
+        part=${parts[$index]}
+        # Remove leading zeros; compare digit counts before using bounded integer comparisons.
+        part=${part#"${part%%[!0]*}"}
+        part=${part:-0}
+        required=${minimum[$index]}
+        if [ "${#part}" -gt "${#required}" ]; then
+            pnpm_status=0
+            return 0
+        fi
+        [ "${#part}" -ge "${#required}" ] || return 1
+        if [ "$part" -gt "$required" ]; then
+            pnpm_status=0
+            return 0
+        fi
+        [ "$part" -ge "$required" ] || return 1
+    done
+    pnpm_status=0
 }
 
 # Exit 75 means this host cannot run the gate, so a remote gate moves on to a Mac.
@@ -54,9 +78,8 @@ if [ "$listing" -eq 0 ]; then
                 fi
             done
             if [ -z "$reason" ]; then
-                major=$(pnpm_major)
-                if [ -z "$major" ] || [ "$major" -lt 11 ]; then
-                    reason='pnpm 11 or later is missing (RADIO_STRICT=1)'
+                if ! pnpm_is_new_enough; then
+                    reason="pnpm $PNPM_MIN_VERSION or later is missing (RADIO_STRICT=1)"
                 fi
             fi
             if [ -z "$reason" ]; then
@@ -329,17 +352,12 @@ else
 fi
 
 # The screen package, installed from its own lock file, so a dependency change it does not record fails here.
-# Only pnpm 11 or later installs it: the settings in ui/pnpm-workspace.yaml, which refuse unreviewed build
-# scripts and too-new releases, are fully enforced from that version.
+# Only pnpm 11.5.3 or later installs it: older ones refuse a build script allowed by its git address.
 if [ "$ui" -eq 1 ]; then
     if ! command -v pnpm > /dev/null 2>&1; then
         missing pnpm 'the screen package tests'
     else
-        ui_pnpm_major=11
-        if [ "$listing" -eq 0 ]; then
-            ui_pnpm_major=$(pnpm_major)
-        fi
-        if [[ "$ui_pnpm_major" =~ ^[0-9]+$ ]] && [ "$ui_pnpm_major" -ge 11 ]; then
+        if [ "$listing" -eq 1 ] || pnpm_is_new_enough; then
             run pnpm --dir ui install --frozen-lockfile
             # An app's own type check reads these sources, so an error here fails that app's build.
             run pnpm --dir ui exec vue-tsc --noEmit
@@ -359,7 +377,7 @@ if [ "$ui" -eq 1 ]; then
             fi
             run pnpm --dir ui test
         else
-            missing 'pnpm 11 or later' 'the screen package tests'
+            missing "pnpm $PNPM_MIN_VERSION or later" 'the screen package tests'
         fi
     fi
 fi
