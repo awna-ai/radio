@@ -60,6 +60,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Moderation { record } => record.verify().is_ok(),
                 Request::ModerationAfter { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
+                Request::RoomCheck { check } => radio_link::wire::valid_room_check(&check),
                 Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
                 Request::CatchUp { .. } => true,
                 Request::CatchUpEntries { buckets, .. } => {
@@ -96,7 +97,8 @@ pub fn frame(data: &[u8]) -> u32 {
                 Answer::Moderation { page } => {
                     page.records.iter().all(|record| record.verify().is_ok())
                 }
-                Answer::Reply { .. }
+                Answer::RoomCheck { .. }
+                | Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
                 | Answer::Cached { .. }
@@ -383,6 +385,14 @@ mod tests {
                 },
             })
             .unwrap(),
+            serde_json::to_vec(&Request::RoomCheck {
+                check: radio_link::wire::RoomCheck {
+                    room: "garden-1".into(),
+                    home: "ab".repeat(32),
+                    proof: radio_link::wire::Proof("ef".repeat(32)),
+                },
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::RoomSecret {
                 secret: radio_link::wire::RoomSecret {
                     room: "garden-1".into(),
@@ -396,6 +406,10 @@ mod tests {
                     through: 7,
                     more: true,
                 },
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::RoomCheck {
+                proof: radio_link::wire::Proof("ef".repeat(32)),
             })
             .unwrap(),
             serde_json::to_vec(&Answer::Ok).unwrap(),

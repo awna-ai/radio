@@ -7,6 +7,7 @@ mod rate_ops;
 mod relay_ops;
 mod relay_push;
 mod room_cache;
+mod room_checks;
 mod room_home;
 mod room_outbox;
 mod room_push;
@@ -1472,6 +1473,9 @@ impl Server {
                 .collect();
                 let moderated_copy =
                     self.store.is_cached(&room)? && self.others_network(&room)?.is_some();
+                if moderated_copy && self.store.secrets_differ(&room)? {
+                    response.note = Some(room_checks::NOTE.into());
+                }
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {

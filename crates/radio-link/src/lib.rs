@@ -28,6 +28,7 @@ pub mod relay_out;
 pub mod relay_push;
 pub use peers::{KeptPeer, KeptState};
 pub mod room;
+pub mod room_check;
 pub mod sim;
 pub mod status;
 pub mod topic;

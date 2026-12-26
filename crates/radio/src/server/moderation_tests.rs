@@ -1937,7 +1937,7 @@ fn another_network_member_cannot_replace_the_homes_stand_in() {
         .stop_one(&network, &fixture.member.log);
     let sync = fixture.member.network_sync().unwrap();
     let together = Arc::new(Together::new(network.clone(), true));
-    let (node, pushes) = sync
+    let (node, pushes, checks) = sync
         .start(
             &network,
             fixture.member_key.clone(),
@@ -1950,7 +1950,7 @@ fn another_network_member_cannot_replace_the_homes_stand_in() {
     let addrs = node.addrs();
     fixture.member.network_links_for_test().insert_for_test(
         network.clone(),
-        (node, pushes),
+        (node, pushes, checks),
         view.fleet.body.relays,
         vec![],
         together,
@@ -2571,4 +2571,321 @@ fn moderation_relay_notice_removes_this_computer_until_named_a_moderator() {
         listed.iter().find(|row| row.id == network).unwrap().state,
         "member"
     );
+}
+
+struct CheckFixture {
+    cache: room_cache::NetworkCache,
+    server: Server,
+    fixture: Fixture,
+    network: String,
+    own: String,
+    home: radio_link::SecretKey,
+    member: radio_link::SecretKey,
+}
+
+impl CheckFixture {
+    fn new() -> Self {
+        use radio_link::room::{IncomingPush, RoomCache};
+        let (fixture, mut server, network, own, home) = invite_fixture();
+        let member = network_waiter(&mut server, &network, "birch");
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+            }))
+            .unwrap();
+        let cache = room_cache::NetworkCache::open(
+            &fixture.db(),
+            server.network_sync().unwrap().deliveries,
+            members(&server, &network),
+            network.clone(),
+            (own.clone(), "maple".into()),
+        );
+        let mut push = participant_push(&home.public().to_string(), &own);
+        push.room = "maple".into();
+        push.participants
+            .as_mut()
+            .unwrap()
+            .keys
+            .push(member.public().to_string());
+        cache
+            .push(&IncomingPush {
+                from: home.public(),
+                from_name: "maple",
+                network: &network,
+                push: &push,
+            })
+            .unwrap();
+        server
+            .store
+            .keep_secret(
+                &network,
+                &home.public().to_string(),
+                "maple",
+                &"ab".repeat(32),
+            )
+            .unwrap();
+        Self {
+            cache,
+            server,
+            fixture,
+            network,
+            own,
+            home,
+            member,
+        }
+    }
+
+    fn check(
+        &self,
+        from: &radio_link::SecretKey,
+        room: &str,
+        home: &str,
+        proof: radio_link::wire::Proof,
+    ) -> Result<radio_link::wire::Proof, &'static str> {
+        use radio_link::room::{IncomingCheck, RoomCache};
+        self.cache.check(&IncomingCheck {
+            from: from.public(),
+            network: &self.network,
+            check: &radio_link::wire::RoomCheck {
+                room: room.into(),
+                home: home.into(),
+                proof,
+            },
+        })
+    }
+
+    fn proof(&self, secret: &str, by: &str, to: &str) -> radio_link::wire::Proof {
+        radio_link::room_check::proof(
+            secret,
+            &self.network,
+            &self.home.public().to_string(),
+            "maple",
+            by,
+            to,
+        )
+    }
+
+    fn rows(&self) -> i64 {
+        rusqlite::Connection::open(self.fixture.db())
+            .unwrap()
+            .query_row("SELECT count(*) FROM room_checks", [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn room_checks_compare_each_secret_and_answer_the_receivers_own_proof() {
+    let fixture = CheckFixture::new();
+    let member = fixture.member.public().to_string();
+    let home = fixture.home.public().to_string();
+    for (secret, differs) in [("ab".repeat(32), false), ("cd".repeat(32), true)] {
+        let answer = fixture.check(
+            &fixture.member,
+            "maple",
+            &home,
+            fixture.proof(&secret, &member, &fixture.own),
+        );
+        assert!(
+            answer.is_ok_and(
+                |answer| answer == fixture.proof(&"ab".repeat(32), &fixture.own, &member)
+            )
+        );
+        assert_eq!(fixture.server.store.secrets_differ("maple"), Ok(differs));
+        assert_eq!(fixture.rows(), 1);
+    }
+    let echoed = fixture.proof(&"ab".repeat(32), &fixture.own, &member);
+    assert!(
+        fixture
+            .check(&fixture.member, "maple", &home, echoed)
+            .is_ok()
+    );
+    assert_eq!(fixture.server.store.secrets_differ("maple"), Ok(true));
+}
+
+#[test]
+fn room_checks_refuse_every_unheld_copy_in_the_same_way_without_writing() {
+    use radio_link::wire::NO_ROOM;
+    let fixture = CheckFixture::new();
+    let home = fixture.home.public().to_string();
+    let stranger = radio_link::SecretKey::generate();
+    for (from, room, home) in [
+        (&stranger, "maple", home.as_str()),
+        (&fixture.member, "birch", home.as_str()),
+        (&fixture.member, "maple", fixture.own.as_str()),
+        (&fixture.home, "maple", home.as_str()),
+    ] {
+        assert!(matches!(
+            fixture.check(from, room, home, radio_link::wire::Proof("ab".repeat(32))),
+            Err(NO_ROOM)
+        ));
+        assert_eq!(fixture.rows(), 0);
+    }
+    let conn = rusqlite::Connection::open(fixture.fixture.db()).unwrap();
+    conn.execute(
+        "UPDATE room_participants SET removed = 1 WHERE room = 'maple' AND key = ?1",
+        [fixture.member.public().to_string()],
+    )
+    .unwrap();
+    assert!(matches!(
+        fixture.check(
+            &fixture.member,
+            "maple",
+            &home,
+            radio_link::wire::Proof("ab".repeat(32))
+        ),
+        Err(NO_ROOM)
+    ));
+    assert_eq!(fixture.rows(), 0);
+    conn.execute(
+        "UPDATE room_participants SET removed = 0 WHERE room = 'maple'",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM room_secrets WHERE room = 'maple'", [])
+        .unwrap();
+    assert!(matches!(
+        fixture.check(
+            &fixture.member,
+            "maple",
+            &home,
+            radio_link::wire::Proof("ab".repeat(32))
+        ),
+        Err(NO_ROOM)
+    ));
+    assert_eq!(fixture.rows(), 0);
+}
+
+#[test]
+fn room_checks_refuse_a_removed_member_before_reading_the_copy() {
+    use radio_link::wire::NO_ROOM;
+    let mut fixture = CheckFixture::new();
+    let member = fixture.member.public().to_string();
+    act(
+        &mut fixture.server,
+        &fixture.network,
+        serde_json::json!({"kind":"remove","computer":member}),
+    )
+    .unwrap();
+    assert!(matches!(
+        fixture.check(
+            &fixture.member,
+            "maple",
+            &fixture.home.public().to_string(),
+            radio_link::wire::Proof("ab".repeat(32))
+        ),
+        Err(NO_ROOM)
+    ));
+    assert_eq!(fixture.rows(), 0);
+}
+
+#[test]
+fn room_checks_answer_no_proof_when_the_outcome_cannot_be_stored() {
+    use radio_link::wire::ROOM_STORE;
+    let fixture = CheckFixture::new();
+    let conn = rusqlite::Connection::open(fixture.fixture.db()).unwrap();
+    conn.execute_batch("CREATE TRIGGER refuse_check BEFORE INSERT ON room_checks BEGIN SELECT RAISE(ABORT, 'unwritable'); END;").unwrap();
+    assert!(matches!(
+        fixture.check(
+            &fixture.member,
+            "maple",
+            &fixture.home.public().to_string(),
+            radio_link::wire::Proof("ab".repeat(32))
+        ),
+        Err(ROOM_STORE)
+    ));
+    assert_eq!(fixture.rows(), 0);
+}
+
+#[test]
+fn room_checks_show_a_read_note_on_both_copies_only_after_a_mismatch() {
+    use radio_link::room::{IncomingCheck, IncomingPush, RoomCache};
+    for second_secret in [Some("ab".repeat(32)), Some("cd".repeat(32)), None] {
+        let mut first = CheckFixture::new();
+        let second_dir = Fixture::new();
+        let second_store = second_dir.reader();
+        let mut second = Server::new(
+            None,
+            fs::File::create(second_dir.0.join("dispatch.lock")).unwrap(),
+            second_store,
+            &second_dir.db(),
+            "birch".into(),
+        )
+        .with_link_dir(first.fixture.0.join("link"))
+        .with_fleet_db(first.fixture.0.join("fleet.db"));
+        let member = first.member.public().to_string();
+        let home = first.home.public().to_string();
+        let mut push = participant_push(&home, &member);
+        push.room = "maple".into();
+        push.participants
+            .as_mut()
+            .unwrap()
+            .keys
+            .push(first.own.clone());
+        let cache = room_cache::NetworkCache::open(
+            &second_dir.db(),
+            first.server.network_sync().unwrap().deliveries,
+            members(&first.server, &first.network),
+            first.network.clone(),
+            (member.clone(), "birch".into()),
+        );
+        cache
+            .push(&IncomingPush {
+                from: first.home.public(),
+                from_name: "maple",
+                network: &first.network,
+                push: &push,
+            })
+            .unwrap();
+        if let Some(secret) = &second_secret {
+            second
+                .store
+                .keep_secret(&first.network, &home, "maple", secret)
+                .unwrap();
+        }
+        assert!(
+            read_answer(&mut first.server, "maple")
+                .get("note")
+                .is_none()
+        );
+        assert!(read_answer(&mut second, "maple").get("note").is_none());
+        let own = first
+            .server
+            .network_store_and_key(&first.network)
+            .unwrap()
+            .1;
+        let result = cache.check(&IncomingCheck {
+            from: own.public(),
+            network: &first.network,
+            check: &radio_link::wire::RoomCheck {
+                room: "maple".into(),
+                home: home.clone(),
+                proof: first.proof(&"ab".repeat(32), &first.own, &member),
+            },
+        });
+        if second_secret.is_some() {
+            let answer = result.unwrap();
+            assert!(first.check(&first.member, "maple", &home, answer).is_ok());
+        } else {
+            assert!(matches!(result, Err(radio_link::wire::NO_ROOM)));
+        }
+        let differs = second_secret
+            .as_ref()
+            .is_some_and(|secret| secret != &"ab".repeat(32));
+        for answer in [
+            read_answer(&mut first.server, "maple"),
+            read_answer(&mut second, "maple"),
+        ] {
+            if differs {
+                assert_eq!(answer["note"], room_checks::NOTE);
+            } else {
+                assert!(answer.get("note").is_none());
+            }
+        }
+        first.server.store.checked("garden", &member, true).unwrap();
+        assert!(
+            read_answer(&mut first.server, "garden")
+                .get("note")
+                .is_none()
+        );
+    }
 }

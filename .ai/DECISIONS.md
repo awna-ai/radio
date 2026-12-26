@@ -2,6 +2,25 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D50. Participants compare a room's secret with each other, and keep what they found
+
+A home can send two participants different secrets (D42), and what a moderator hides or mutes then does nothing on some computers without a word. The people it was done to can't tell alone, and the
+home is the one computer that can't be asked. So two participants compare over the link between them, which the home can't read or change.
+
+One asks with a proof made from its secret: a hash of the secret, the network, the home, the room, who made the proof and for whom. The other makes the same proof from its own secret, keeps
+whether it matched, and answers with a proof of its own, which the first checks the same way. So one exchange tells both, and neither takes the other's word: "it matches" can't be said without the
+secret, and a proof sent back to its maker names the wrong two computers. The secret is 32 random bytes, so nobody who sees a proof can guess it, and a proof covers no message. A fresh number in each
+proof was left out: a proof is good only between the two computers it names, and the link has already proven both.
+
+A computer asks and answers only the participants its own copy of the room lists. Everyone else gets one refusal, whatever the reason, and so does a participant while either side has no secret yet, so
+a secret that is late shows no line. The home is never asked and never answered.
+
+The outcome is kept with the copy, so two computers settle a room once and are not dialed again for it. Most participants have no connection to each other, so asking means dialing; it runs beside the
+pushes, never in front of them, and a computer that is off is tried again after ten minutes and then ever less often, up to six hours.
+
+The line says that the home *may* have sent different secrets. A participant whose Radio was altered can answer nonsense, which puts the line on the other's screen, and nobody can tell that from a home
+that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed.
+
 ## 2026-12-25: D49. A lifted message is sent once, in a frame of its own, to those who only got the stand-in
 
 A push only adds to the end of a room, so a participant that was sent a stand-in (D44) kept it after the hide was undone. Now the room's home sends them the message itself. A push that goes back would

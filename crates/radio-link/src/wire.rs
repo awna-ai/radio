@@ -39,6 +39,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// An older computer resets the stream, and the home sends it the rooms all the same.
 /// `Request::Lifted` on network links replaces a stand-in after the home lifts its hide.
 /// An older computer resets the stream, and keeps the stand-in until it upgrades.
+/// `Request::RoomCheck` compares participants' copies; an older computer resets the stream, and
+/// nothing is learned about the room.
 pub const LINK_MINOR: u32 = 16;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
@@ -94,6 +96,9 @@ impl std::fmt::Debug for JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RoomCheck {
+        check: RoomCheck,
+    },
     Lifted {
         message: LiftedMessage,
     },
@@ -174,6 +179,9 @@ pub enum Request {
     from = "AnswerFields"
 )]
 pub enum Answer {
+    RoomCheck {
+        proof: Proof,
+    },
     Cached {
         through: u64,
         /// How many of the room's participants the member holds; only on a network link.
@@ -214,9 +222,12 @@ pub enum Answer {
     Ok,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AnswerFields {
+    RoomCheck {
+        proof: Proof,
+    },
     Cached {
         through: u64,
         #[serde(default)]
@@ -259,6 +270,7 @@ enum AnswerFields {
 impl From<AnswerFields> for Answer {
     fn from(fields: AnswerFields) -> Self {
         match fields {
+            AnswerFields::RoomCheck { proof } => Self::RoomCheck { proof },
             AnswerFields::Cached {
                 through,
                 participants,
@@ -451,6 +463,29 @@ fn valid_room_write(room: &str, id: &str, author_kind: &str, author: &str) -> bo
         && message_id(id)
         && (1..=40).contains(&author_kind.len())
         && (1..=64).contains(&author.len())
+}
+
+/// A room comparison proof whose Debug output hides its value.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Proof(pub String);
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomCheck {
+    pub room: String,
+    pub home: String,
+    pub proof: Proof,
+}
+
+pub fn valid_room_check(check: &RoomCheck) -> bool {
+    room_id(&check.room) && hex64(&check.home) && hex64(&check.proof.0)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

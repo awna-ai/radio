@@ -5,15 +5,30 @@ use std::net::SocketAddr;
 
 const REBIND_GRACE: Duration = Duration::from_secs(2);
 
+type StartedLink = (
+    Node,
+    Option<super::room_push::Worker>,
+    Option<super::room_checks::Worker>,
+);
+
 struct RunningLink {
-    // Dropped before `pushes`, which ends a push still waiting for its answer.
+    // Dropped before the workers, ending their outstanding requests.
     node: Node,
     /// Pushes this computer's rooms to their participants; none on a shared computer.
     pushes: Option<super::room_push::Worker>,
+    checks: Option<super::room_checks::Worker>,
     relays: Vec<String>,
     weights: Vec<u16>,
     direct: Option<Vec<SocketAddr>>,
     together: Arc<radio_link::link::Together>,
+}
+
+impl Drop for RunningLink {
+    fn drop(&mut self) {
+        if let Some(checks) = &self.checks {
+            checks.stop();
+        }
+    }
 }
 
 struct LaterLink {
@@ -68,7 +83,7 @@ impl NetworkLinks {
     pub(super) fn insert_for_test(
         &mut self,
         id: String,
-        (node, pushes): (Node, Option<super::room_push::Worker>),
+        (node, pushes, checks): StartedLink,
         relays: Vec<String>,
         weights: Vec<u16>,
         together: Arc<radio_link::link::Together>,
@@ -78,6 +93,7 @@ impl NetworkLinks {
             RunningLink {
                 node,
                 pushes,
+                checks,
                 relays,
                 weights,
                 direct: None,
@@ -226,7 +242,7 @@ impl NetworkSync {
         direct: Option<Vec<SocketAddr>>,
         db: radio_link::fleet_db::FleetDb,
         together: Arc<radio_link::link::Together>,
-    ) -> Result<(Node, Option<super::room_push::Worker>), &'static str> {
+    ) -> Result<StartedLink, &'static str> {
         let db = Arc::new(Mutex::new(db));
         let own = key.public();
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
@@ -276,7 +292,7 @@ impl NetworkSync {
                     path,
                     super::room_push::Audience::Participants {
                         network: id.to_owned(),
-                        members: db,
+                        members: db.clone(),
                     },
                     self.host.clone(),
                     own,
@@ -286,7 +302,13 @@ impl NetworkSync {
                 ),
             )
         });
-        Ok((node, pushes))
+        let checks = path.and_then(|path| {
+            self.rooms_on(
+                id,
+                super::room_checks::Worker::start(path, id.to_owned(), db, own, node.room_pusher()),
+            )
+        });
+        Ok((node, pushes, checks))
     }
 
     /// Passes on a part of a network's rooms, or logs why it is off.
@@ -548,7 +570,7 @@ impl NetworkLinks {
                 config.start(id, key, parsed, direct.clone(), db, together.clone())
             });
             match started {
-                Ok((node, pushes)) => {
+                Ok((node, pushes, checks)) => {
                     config.log.event(
                         "network",
                         "link_start",
@@ -579,6 +601,7 @@ impl NetworkLinks {
                         RunningLink {
                             node,
                             pushes,
+                            checks,
                             relays,
                             weights,
                             direct,

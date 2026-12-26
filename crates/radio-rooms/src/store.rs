@@ -290,6 +290,15 @@ const MIGRATIONS: &[&str] = &[
         FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
     ) STRICT, WITHOUT ROWID;
 ",
+    // Whether this participant's computer holds another secret for the room than this one does.
+    "
+    CREATE TABLE room_checks (
+        room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        member TEXT NOT NULL CHECK (length(member) = 64 AND member NOT GLOB '*[^0-9a-f]*'),
+        differs INTEGER NOT NULL CHECK (differs IN (0, 1)),
+        PRIMARY KEY (room, member)
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 /// The most participants one room keeps.
@@ -441,6 +450,10 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 #[path = "held.rs"]
 mod held;
 pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
+
+#[path = "room_checks.rs"]
+mod room_checks;
+pub use room_checks::UncheckedRoom;
 
 #[path = "stand_ins.rs"]
 mod stand_ins;

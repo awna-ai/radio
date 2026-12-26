@@ -928,3 +928,112 @@ fn a_lifted_messages_debug_hides_its_body() {
         .contains(&message.body)
     );
 }
+
+fn room_check() -> RoomCheck {
+    RoomCheck {
+        room: "garden-1".into(),
+        home: "a".repeat(64),
+        proof: Proof("b".repeat(64)),
+    }
+}
+
+#[test]
+fn a_room_check_round_trips_at_minor_sixteen() {
+    let request = Request::RoomCheck {
+        check: room_check(),
+    };
+    let value = serde_json::to_value(&request).unwrap();
+    assert!(serde_json::from_value::<Request>(value.clone()).unwrap() == request);
+    assert_eq!(value["type"], "room_check");
+    assert_eq!(value["check"]["proof"], "b".repeat(64));
+    let answer = Answer::RoomCheck {
+        proof: room_check().proof,
+    };
+    assert!(
+        serde_json::from_value::<Answer>(serde_json::to_value(&answer).unwrap()).unwrap() == answer
+    );
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap()["proof"],
+        "b".repeat(64)
+    );
+    assert_eq!(LINK_MINOR, 16);
+}
+
+#[test]
+fn a_room_check_refuses_unknown_fields() {
+    let request = serde_json::to_value(Request::RoomCheck {
+        check: room_check(),
+    })
+    .unwrap();
+    for nested in [true, false] {
+        let mut extra = request.clone();
+        if nested {
+            extra["check"]["extra"] = json!(true);
+        } else {
+            extra["extra"] = json!(true);
+        }
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+    assert!(
+        serde_json::from_value::<Answer>(
+            json!({"type":"room_check", "proof":"b".repeat(64), "extra":true})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_room_check_enforces_rooms_and_both_hex_fields() {
+    assert!(valid_room_check(&room_check()));
+    for room in [String::new(), "garden/1".into(), "a".repeat(65), "é".into()] {
+        assert!(!valid_room_check(&RoomCheck {
+            room,
+            ..room_check()
+        }));
+    }
+    for value in [
+        String::new(),
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        assert!(!valid_room_check(&RoomCheck {
+            home: value.clone(),
+            ..room_check()
+        }));
+        assert!(!valid_room_check(&RoomCheck {
+            proof: Proof(value),
+            ..room_check()
+        }));
+    }
+    assert!(valid_room_check(&RoomCheck {
+        room: "a".repeat(64),
+        ..room_check()
+    }));
+}
+
+#[test]
+fn a_room_checks_debug_hides_every_proof() {
+    let check = room_check();
+    assert_eq!(format!("{:?}", check.proof), "<hidden>");
+    assert!(!format!("{check:?}").contains(&check.proof.0));
+    assert!(
+        !format!(
+            "{:?}",
+            Request::RoomCheck {
+                check: check.clone()
+            }
+        )
+        .contains(&check.proof.0)
+    );
+    assert!(
+        !format!(
+            "{:?}",
+            Answer::RoomCheck {
+                proof: check.proof.clone()
+            }
+        )
+        .contains(&check.proof.0)
+    );
+}

@@ -68,7 +68,7 @@ impl SharedMessage<'_> {
     }
 }
 
-fn hash(domain: &[u8], value: &impl Serialize) -> String {
+pub(crate) fn hash(domain: &[u8], value: &impl Serialize) -> String {
     let mut bytes = domain.to_vec();
     bytes.extend(serde_json::to_vec(value).expect("text and numbers serialize"));
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))

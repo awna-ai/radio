@@ -670,6 +670,17 @@ impl RoomPusher {
         )
     }
 
+    pub fn check(
+        &self,
+        key: EndpointId,
+        check: &crate::wire::RoomCheck,
+    ) -> Result<crate::wire::Proof, &'static str> {
+        let check = check.clone();
+        self.request(key, move |peer| async move {
+            peer.send_room_check(&check).await
+        })
+    }
+
     pub fn secret(
         &self,
         key: EndpointId,

@@ -10,7 +10,7 @@ const ROLE_OPS: [&str; 4] = [
 
 #[test]
 fn network_codes_minor_and_ops_are_available() {
-    assert_eq!(PROTOCOL_MINOR, 52);
+    assert_eq!(PROTOCOL_MINOR, 53);
     for op in ROLE_OPS {
         assert!(OPS.contains(&op), "{op}");
     }
@@ -111,7 +111,7 @@ fn network_relay_answers_preserve_lists_and_removal_outcomes() {
 
 #[test]
 fn network_join_waiting_is_an_additive_answer() {
-    assert_eq!(PROTOCOL_MINOR, 52);
+    assert_eq!(PROTOCOL_MINOR, 53);
     let answer: Response =
         serde_json::from_value(serde_json::json!({"ok":true,"waiting":true})).unwrap();
     assert_eq!(

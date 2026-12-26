@@ -976,6 +976,46 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::RoomCheck { check } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                if !wire::valid_room_check(&check) {
+                    return Err(UNANSWERED);
+                }
+                let answer = if let (Some(_), Some(cache)) =
+                    (gate.admission.name(&from), local.room_cache.as_ref())
+                {
+                    let network = gate.admission.fleet().unwrap_or_default();
+                    let cache = cache.clone();
+                    match crate::room::deliver(local.shared.clone(), gate.limits.frame, move || {
+                        cache.check(&crate::room::IncomingCheck {
+                            from,
+                            network: &network,
+                            check: &check,
+                        })
+                    })
+                    .await
+                    {
+                        Ok(proof) => Answer::RoomCheck { proof },
+                        Err(reason) => Answer::Refused {
+                            reason: reason.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::NO_ROOM.into(),
+                    }
+                };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::RoomSecret { secret } => {
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
@@ -1945,6 +1985,18 @@ impl Peer {
         }
     }
 
+    pub async fn send_room_check(
+        &self,
+        check: &wire::RoomCheck,
+    ) -> Result<wire::Proof, &'static str> {
+        room_check_answer(
+            self.request(&Request::RoomCheck {
+                check: check.clone(),
+            })
+            .await?,
+        )
+    }
+
     pub async fn send_room_secret(&self, secret: &wire::RoomSecret) -> Result<(), &'static str> {
         match self
             .request(&Request::RoomSecret {
@@ -2215,6 +2267,7 @@ fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
         | Request::RoomStatus { .. }
         | Request::RoomPush { .. }
         | Request::RoomSecret { .. }
+        | Request::RoomCheck { .. }
         | Request::Lifted { .. }
         | Request::CatchUp { .. }
         | Request::CatchUpEntries { .. }
@@ -2228,6 +2281,14 @@ fn catch_up_refusal(answer: Answer) -> &'static str {
     match answer {
         Answer::Refused { reason } if reason == wire::BUSY => wire::BUSY,
         _ => UNANSWERED,
+    }
+}
+
+fn room_check_answer(answer: Answer) -> Result<wire::Proof, &'static str> {
+    match answer {
+        Answer::RoomCheck { proof } if wire::hex64(&proof.0) => Ok(proof),
+        Answer::RoomCheck { .. } => Err(UNANSWERED),
+        other => room_refusal(other),
     }
 }
 
@@ -3041,6 +3102,41 @@ mod room_tests {
     use super::*;
 
     #[test]
+    fn room_check_answers_validate_the_proof_and_fixed_refusals() {
+        assert!(
+            room_check_answer(Answer::RoomCheck {
+                proof: wire::Proof("b".repeat(64))
+            }) == Ok(wire::Proof("b".repeat(64)))
+        );
+        for proof in [
+            String::new(),
+            "b".repeat(63),
+            "b".repeat(65),
+            "B".repeat(64),
+            "g".repeat(64),
+        ] {
+            assert!(
+                room_check_answer(Answer::RoomCheck {
+                    proof: wire::Proof(proof)
+                }) == Err(UNANSWERED)
+            );
+        }
+        for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+            assert!(
+                room_check_answer(Answer::Refused {
+                    reason: reason.into()
+                }) == Err(reason)
+            );
+        }
+        assert!(
+            room_check_answer(Answer::Refused {
+                reason: "unknown".into()
+            }) == Err(wire::BAD_REPLY)
+        );
+        assert!(room_check_answer(Answer::Ok) == Err(wire::BAD_REPLY));
+    }
+
+    #[test]
     fn room_request_wait_matches_server_budget() {
         let limits = Limits::default();
         let room: Request = serde_json::from_value(serde_json::json!({
@@ -3079,6 +3175,14 @@ mod room_tests {
             },
         };
         assert_eq!(request_wait(&secret, &limits), limits.frame * 3);
+        let check = Request::RoomCheck {
+            check: wire::RoomCheck {
+                room: "garden-1".into(),
+                home: "a".repeat(64),
+                proof: wire::Proof("b".repeat(64)),
+            },
+        };
+        assert_eq!(request_wait(&check, &limits), limits.frame * 3);
         let lifted = Request::Lifted {
             message: wire::LiftedMessage {
                 room: "garden".into(),

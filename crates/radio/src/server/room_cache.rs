@@ -2,8 +2,8 @@ use super::{rate_ops::stored_rate, room_home::require_standing};
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
-    room::{Cached, IncomingLifted, IncomingPush, IncomingSecret, RoomCache},
-    wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE, RoomPush},
+    room::{Cached, IncomingCheck, IncomingLifted, IncomingPush, IncomingSecret, RoomCache},
+    wire::{BAD_POST, NO_ROOM, Proof, ROOM_HELD, ROOM_STORE, RoomPush},
 };
 use radio_rooms::{
     Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
@@ -126,6 +126,26 @@ impl NetworkCache {
 }
 
 impl RoomCache for NetworkCache {
+    fn check(&self, incoming: &IncomingCheck<'_>) -> Result<Proof, &'static str> {
+        self.require_member(incoming.network, &incoming.from)?;
+        let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = held.get()?;
+        let check = incoming.check;
+        let member = incoming.from.to_string();
+        let secret = store
+            .check_secret(&self.network, &check.home, &check.room, &member)
+            .map_err(|_| ROOM_STORE)?
+            .ok_or(NO_ROOM)?;
+        let proof = |by: &str, to: &str| {
+            radio_link::room_check::proof(&secret, &self.network, &check.home, &check.room, by, to)
+        };
+        let differs = check.proof != proof(&member, &self.own.0);
+        store
+            .checked(&check.room, &member, differs)
+            .map_err(|_| ROOM_STORE)?;
+        Ok(proof(&self.own.0, &member))
+    }
+
     fn lifted(&self, incoming: &IncomingLifted<'_>) -> Result<(), &'static str> {
         self.require_member(incoming.network, &incoming.from)?;
         let rate = stored_rate(&self.members, FleetBody::highest_rate)?;

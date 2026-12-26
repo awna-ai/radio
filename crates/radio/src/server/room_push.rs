@@ -58,18 +58,22 @@ impl Audience {
     fn may_send(&self, own: &EndpointId, key: &EndpointId) -> bool {
         match self {
             Audience::Personal(_) => true,
-            Audience::Participants { members, .. } => members
-                .lock()
-                .ok()
-                .and_then(|members| {
-                    if members.standing(own).ok()? == Standing::Refused {
-                        return None;
-                    }
-                    members.standing(key).ok()
-                })
-                .is_some_and(|standing| standing != Standing::Refused),
+            Audience::Participants { members, .. } => may_send(members, own, key),
         }
     }
+}
+
+pub(super) fn may_send(members: &Mutex<FleetDb>, own: &EndpointId, key: &EndpointId) -> bool {
+    members
+        .lock()
+        .ok()
+        .and_then(|members| {
+            if members.standing(own).ok()? == Standing::Refused {
+                return None;
+            }
+            members.standing(key).ok()
+        })
+        .is_some_and(|standing| standing != Standing::Refused)
 }
 
 /// What a worker asks of its link.
@@ -194,7 +198,7 @@ impl Drop for Worker {
 }
 
 /// `store`, or the one at `path` as soon as it opens; none once `stopped`.
-fn opened(
+pub(super) fn opened(
     mut store: Option<RoomStore>,
     path: &Path,
     receiver: &Receiver<()>,
@@ -913,9 +917,16 @@ pub(super) struct Failure {
 
 impl Failure {
     pub(super) fn advance(previous: Option<&Self>, now: Instant) -> Self {
-        let delay = previous.map_or(FIRST_BACKOFF, |failure| {
-            (failure.delay * 2).min(MAX_BACKOFF)
-        });
+        Self::with_backoff(previous, now, FIRST_BACKOFF, MAX_BACKOFF)
+    }
+
+    pub(super) fn with_backoff(
+        previous: Option<&Self>,
+        now: Instant,
+        first: Duration,
+        maximum: Duration,
+    ) -> Self {
+        let delay = previous.map_or(first, |failure| (failure.delay * 2).min(maximum));
         Self {
             delay,
             next: now + delay,

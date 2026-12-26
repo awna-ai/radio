@@ -1,4 +1,7 @@
-use crate::{EndpointId, wire::RoomPost};
+use crate::{
+    EndpointId,
+    wire::{Proof, RoomPost},
+};
 use std::{sync::Arc, time::Duration};
 
 pub struct Incoming<'a> {
@@ -45,6 +48,14 @@ pub struct IncomingPush<'a> {
     pub push: &'a crate::wire::RoomPush,
 }
 
+pub struct IncomingCheck<'a> {
+    /// The asker's key, from the admitted link.
+    pub from: EndpointId,
+    /// The id of the network the link serves, from admission.
+    pub network: &'a str,
+    pub check: &'a crate::wire::RoomCheck,
+}
+
 pub struct IncomingSecret<'a> {
     /// The room home's key, from the admitted link.
     pub from: EndpointId,
@@ -62,6 +73,11 @@ pub struct IncomingLifted<'a> {
 }
 
 pub trait RoomCache: Send + Sync + 'static {
+    /// Answers this computer's proof, or a refusal phrase from wire.rs.
+    fn check(&self, _incoming: &IncomingCheck<'_>) -> Result<Proof, &'static str> {
+        Err(crate::wire::NO_ROOM)
+    }
+
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str>;
 
     fn lifted(&self, _incoming: &IncomingLifted<'_>) -> Result<(), &'static str> {
