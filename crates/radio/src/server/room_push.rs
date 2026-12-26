@@ -521,7 +521,9 @@ impl Pusher {
             let Ok(key) = member.parse::<EndpointId>() else {
                 continue;
             };
-            self.send_secrets(key, network, started);
+            if self.link.connected(&key) {
+                self.send_secrets(key, network, started);
+            }
         }
     }
 

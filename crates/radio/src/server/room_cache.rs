@@ -173,27 +173,25 @@ impl RoomCache for NetworkCache {
         let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = held.get()?;
         let home = incoming.from.to_string();
-        store
-            .keep_removed(
-                &self.network,
-                &home,
-                &self.own.0,
-                &incoming.secret.room,
-                &incoming.secret.removed,
-            )
-            .and_then(|()| {
-                store.keep_secret(
-                    &self.network,
-                    &home,
-                    &incoming.secret.room,
-                    &incoming.secret.secret,
-                )
-            })
-            .map_err(|error| match error.as_str() {
-                "no such room" => NO_ROOM,
-                SECRET_DIFFERS | MESSAGE_INVALID => BAD_POST,
-                _ => ROOM_STORE,
-            })
+        let removed = store.keep_removed(
+            &self.network,
+            &home,
+            &self.own.0,
+            &incoming.secret.room,
+            &incoming.secret.removed,
+        );
+        // Kept even when the list is refused: a copy put back from an older store may know fewer places.
+        let secret = store.keep_secret(
+            &self.network,
+            &home,
+            &incoming.secret.room,
+            &incoming.secret.secret,
+        );
+        removed.and(secret).map_err(|error| match error.as_str() {
+            "no such room" => NO_ROOM,
+            SECRET_DIFFERS | MESSAGE_INVALID => BAD_POST,
+            _ => ROOM_STORE,
+        })
     }
 
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {

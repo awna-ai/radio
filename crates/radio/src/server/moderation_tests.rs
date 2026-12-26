@@ -2950,6 +2950,34 @@ fn a_refused_secret_still_keeps_its_homes_removal_list() {
 }
 
 #[test]
+fn a_copy_that_knows_fewer_places_keeps_the_secret_and_refuses_the_list() {
+    use radio_link::room::{IncomingSecret, RoomCache};
+    let fixture = CheckFixture::new();
+    rusqlite::Connection::open(fixture.fixture.db())
+        .unwrap()
+        .execute("DELETE FROM room_secrets", [])
+        .unwrap();
+    let frame = radio_link::wire::RoomSecret {
+        room: "maple".into(),
+        secret: "cd".repeat(32),
+        removed: vec![2, 3],
+    };
+    let answer = fixture.cache.secret(&IncomingSecret {
+        from: fixture.home.public(),
+        network: &fixture.network,
+        secret: &frame,
+    });
+    assert_eq!(answer, Err(radio_link::wire::BAD_POST));
+    let store = &fixture.server.store;
+    assert_eq!(
+        store.held_secret(&fixture.network, "maple"),
+        Ok(Some("cd".repeat(32)))
+    );
+    let member = fixture.member.public().to_string();
+    assert_eq!(store.is_participant("maple", &member), Ok(true));
+}
+
+#[test]
 fn another_computers_secret_frame_changes_neither_secret_nor_participants() {
     use radio_link::room::{IncomingSecret, RoomCache};
     let fixture = CheckFixture::new();

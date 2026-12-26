@@ -1699,7 +1699,11 @@ fn keys(conn: &Connection, room: &str, query: &str) -> Result<Vec<String>, Strin
 
 /// Marks whether a key with a place in the room is out of it, answering false for one with none.
 fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Result<bool, String> {
-    let changed = conn.prepare_cached("UPDATE room_participants SET removed = ?3 WHERE room = ?1 AND key = ?2 AND removed <> ?3")
+    let changed = conn
+        .prepare_cached(
+            "UPDATE room_participants SET removed = ?3
+            WHERE room = ?1 AND key = ?2 AND removed <> ?3",
+        )
         .and_then(|mut stmt| stmt.execute(params![room, key, removed]))
         .map_err(|_| UNWRITABLE)?;
     if changed == 1 {
