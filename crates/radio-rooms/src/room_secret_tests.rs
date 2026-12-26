@@ -2,7 +2,7 @@ use super::*;
 use crate::store::tests::{RATE, Store};
 
 const NOW: f64 = 4_000_000.0;
-const BEFORE_SECRETS: &str = "DROP TABLE room_secrets; ALTER TABLE room_pushes DROP COLUMN secret;";
+const BEFORE_SECRETS: &str = "DROP TABLE room_stand_ins; DROP TABLE room_secrets; ALTER TABLE room_pushes DROP COLUMN secret;";
 
 fn key(letter: char) -> String {
     letter.to_string().repeat(64)
@@ -280,7 +280,7 @@ fn a_store_from_before_secrets_keeps_rooms_and_owes_secrets_for_held_rooms() {
         .conn
         .execute_batch(&format!(
             "{BEFORE_SECRETS} UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);

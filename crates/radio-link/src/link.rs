@@ -936,6 +936,46 @@ async fn serve_stream(
         let from = connection.remote_id();
         match request {
             Request::File { .. } => unreachable!(),
+            Request::Lifted { message } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                if !wire::valid_lifted_message(&message) {
+                    return Err(UNANSWERED);
+                }
+                let answer = if let (Some(_), Some(cache)) =
+                    (gate.admission.name(&from), local.room_cache.as_ref())
+                {
+                    let network = gate.admission.fleet().unwrap_or_default();
+                    let cache = cache.clone();
+                    match crate::room::deliver(local.shared.clone(), gate.limits.frame, move || {
+                        cache.lifted(&crate::room::IncomingLifted {
+                            from,
+                            network: &network,
+                            message: &message,
+                        })
+                    })
+                    .await
+                    {
+                        Ok(()) => Answer::Ok,
+                        Err(reason) => Answer::Refused {
+                            reason: reason.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::NO_ROOM.into(),
+                    }
+                };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::RoomSecret { secret } => {
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
@@ -1893,6 +1933,18 @@ impl Peer {
         )
     }
 
+    pub async fn send_lifted(&self, message: &wire::LiftedMessage) -> Result<(), &'static str> {
+        match self
+            .request(&Request::Lifted {
+                message: message.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            other => room_refusal(other),
+        }
+    }
+
     pub async fn send_room_secret(&self, secret: &wire::RoomSecret) -> Result<(), &'static str> {
         match self
             .request(&Request::RoomSecret {
@@ -2163,6 +2215,7 @@ fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
         | Request::RoomStatus { .. }
         | Request::RoomPush { .. }
         | Request::RoomSecret { .. }
+        | Request::Lifted { .. }
         | Request::CatchUp { .. }
         | Request::CatchUpEntries { .. }
         | Request::CatchUpRecords { .. }
@@ -3026,6 +3079,16 @@ mod room_tests {
             },
         };
         assert_eq!(request_wait(&secret, &limits), limits.frame * 3);
+        let lifted = Request::Lifted {
+            message: wire::LiftedMessage {
+                room: "garden".into(),
+                seq: 1,
+                author_kind: "helper".into(),
+                author: "wren".into(),
+                body: "hello".into(),
+            },
+        };
+        assert_eq!(request_wait(&lifted, &limits), limits.frame * 3);
         let app = Request::App {
             to: String::new(),
             app: String::new(),

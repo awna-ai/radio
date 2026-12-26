@@ -75,8 +75,11 @@ fn shared_room() -> RecordPushFixture {
 #[test]
 fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
     use radio_link::{
-        room::{Incoming, IncomingPush, IncomingSecret, IncomingStatus, RoomCache, RoomHome},
-        wire::{NO_ROOM, RoomSecret, RoomStatusEdit},
+        room::{
+            Incoming, IncomingLifted, IncomingPush, IncomingSecret, IncomingStatus, RoomCache,
+            RoomHome,
+        },
+        wire::{LiftedMessage, NO_ROOM, RoomSecret, RoomStatusEdit},
     };
     let (fixture, mut server, network, own, cedar) = invite_fixture();
     let cedar_id = cedar.public().to_string();
@@ -164,6 +167,20 @@ fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
             secret: &RoomSecret {
                 room: "birch".into(),
                 secret: "ab".repeat(32),
+            },
+        }),
+        Err(NO_ROOM)
+    );
+    assert_eq!(
+        cache.lifted(&IncomingLifted {
+            from: cedar.public(),
+            network: &network,
+            message: &LiftedMessage {
+                room: "birch".into(),
+                seq: 1,
+                author_kind: "helper".into(),
+                author: "wren".into(),
+                body: "hello".into(),
             },
         }),
         Err(NO_ROOM)
@@ -1649,6 +1666,292 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
         read_answer(&mut fixture.founder, "birch")["messages"][0]["body"],
         original.body
     );
+    fixture
+        .wait_for(|| fixture.member.store.since("birch", 0, 10).unwrap()[0].body == original.body);
+    let restored = fixture.member.store.since("birch", 0, 10).unwrap();
+    assert_eq!(restored[0].author, Author::member("helper", "wren"));
+    assert_eq!(restored[1], messages[1]);
+    let answer = read_answer(&mut fixture.member, "birch");
+    assert_eq!(answer["messages"][0]["body"], original.body);
+    assert_eq!(answer["messages"][0]["author"]["name"], "wren");
+    assert!(answer["messages"][0].get("hidden").is_none());
+    assert!(answer["messages"][0].get("note").is_none());
+}
+
+fn invited_stand_in() -> RecordPushFixture {
+    let mut fixture = shared_room();
+    name_the_member(&mut fixture);
+    let network = fixture.network.clone();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    say(&mut fixture.founder, "birch", "hidden before invitation");
+    assert_eq!(
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"hide","room":"birch","seq":1})
+        ),
+        Ok(1)
+    );
+    fixture
+        .founder
+        .store
+        .post(
+            "birch",
+            &fixture.founder.host,
+            &Author::member("helper", "birch"),
+            "later",
+            now().unwrap(),
+        )
+        .unwrap();
+    let member = fixture.member_key.public().to_string();
+    room_invite(&mut fixture.founder, "birch", &member, true).unwrap();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .since("birch", 0, 10)
+            .is_ok_and(|messages| messages.len() == 2)
+            && fixture
+                .member
+                .store
+                .held_secret(&network, "birch")
+                .unwrap()
+                .is_some()
+            && kept(&fixture.member, &network).len() == 1
+    });
+    assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+    fixture
+}
+
+#[test]
+fn a_lifted_message_and_its_undo_arrive_in_either_order_and_can_be_hidden_again() {
+    for record_first in [false, true] {
+        let mut fixture = invited_stand_in();
+        let network = fixture.network.clone();
+        let hide = serde_json::json!({"kind":"hide","room":"birch","seq":1});
+        let later = fixture.member.store.since("birch", 0, 10).unwrap()[1].clone();
+        let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+        if record_first {
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        } else {
+            fixture
+                .founder
+                .network_links_for_test()
+                .hold_moderation_for_test(&network);
+        }
+        assert_eq!(undo(&mut fixture.founder, &network, hide.clone()), Ok(0));
+        fixture.founder.network_links_for_test().wake_rooms();
+        if record_first {
+            fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+            assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        fixture.wait_for(|| {
+            fixture.member.store.since("birch", 0, 10).unwrap()[0].body
+                == "hidden before invitation"
+        });
+        if !record_first {
+            assert_eq!(kept(&fixture.member, &network).len(), 1);
+            assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+            let sync = fixture.founder.network_sync().unwrap();
+            while super::super::network_links::hand_over_waiting(&sync, &network) {}
+            fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+        }
+        let messages = fixture.member.store.since("birch", 0, 10).unwrap();
+        assert_eq!(messages[0].author, Author::member("helper", "wren"));
+        assert_eq!(messages[1], later);
+        let answer = read_answer(&mut fixture.member, "birch");
+        assert_eq!(answer["messages"][0]["body"], "hidden before invitation");
+        assert_eq!(answer["messages"][0]["author"]["name"], "wren");
+        assert!(answer["messages"][0].get("hidden").is_none());
+        assert!(answer["messages"][0].get("note").is_none());
+        assert_eq!(act(&mut fixture.member, &network, hide), Ok(1));
+        fixture.wait_for(|| kept(&fixture.founder, &network).len() == 3);
+        assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+        assert_hidden_answer(&read_answer(&mut fixture.founder, "birch"));
+    }
+}
+
+#[test]
+fn a_participant_removed_before_the_undo_never_gets_the_lifted_text() {
+    let mut fixture = invited_stand_in();
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public().to_string();
+    room_remove(&mut fixture.founder, "birch", &member, true).unwrap();
+    assert_eq!(
+        undo(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"hide","room":"birch","seq":1})
+        ),
+        Ok(0)
+    );
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+    fixture.founder.store.forget_sent_secrets(&network).unwrap();
+    say(&mut fixture.founder, "garden", "later");
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| {
+        fixture.member.store.since("garden", 0, 10).unwrap().len() == 2
+            && fixture
+                .founder
+                .store
+                .owed_secrets(
+                    &network,
+                    &fixture.founder.host,
+                    &fixture.founder_key.public().to_string(),
+                )
+                .unwrap()
+                .is_empty()
+    });
+    assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
+    let path = &fixture.member.rooms_db_path;
+    let wal = path.with_extension("db-wal");
+    for path in [path, &wal] {
+        if path == &wal && !path.exists() {
+            continue;
+        }
+        let bytes = fs::read(path).unwrap();
+        assert!(
+            !bytes
+                .windows("hidden before invitation".len())
+                .any(|part| part == b"hidden before invitation")
+        );
+    }
+}
+
+#[test]
+fn another_network_member_cannot_replace_the_homes_stand_in() {
+    use radio_link::{
+        admit::Limits,
+        endpoint::NetworkRelays,
+        fleet_db::FleetDb,
+        handler::NoHandlers,
+        link::{Link, Local, Together},
+        membership::{self, NetworkJoinAnswer},
+        wire::LiftedMessage,
+    };
+    let mut fixture = invited_stand_in();
+    let network = fixture.network.clone();
+    let third = radio_link::SecretKey::generate();
+    let time = now().unwrap();
+    let (mut founder, _) = fixture.founder.network_store_and_key(&network).unwrap();
+    let (code, _) = founder
+        .create_network_code(&fixture.founder_key, None, None, None, time)
+        .unwrap();
+    let consent = membership::consent(
+        &third,
+        &network,
+        &fixture.founder_key.public().to_string(),
+        "birch",
+        &[],
+    );
+    founder
+        .admit_network(
+            &fixture.founder_key,
+            "garden",
+            &code,
+            &third.public(),
+            "birch",
+            &[],
+            &consent,
+            time,
+        )
+        .unwrap();
+    let (_, introduction) = founder
+        .admit_accept(&fixture.founder_key, "birch", time)
+        .unwrap();
+    let NetworkJoinAnswer::Admitted { view } = founder
+        .admit_network(
+            &fixture.founder_key,
+            "garden",
+            &code,
+            &third.public(),
+            "birch",
+            &[],
+            &consent,
+            time,
+        )
+        .unwrap()
+    else {
+        panic!("an admitted member")
+    };
+    let mut third_store = FleetDb::open(&fixture._member_dir.0.join("birch.db")).unwrap();
+    third_store
+        .joined_network(&third.public(), &code, &view, time)
+        .unwrap();
+    let (mut member, _) = fixture.member.network_store_and_key(&network).unwrap();
+    member
+        .apply(&fixture.member_key.public(), "maple", &introduction, time)
+        .unwrap();
+    fixture
+        .member
+        .network_links_for_test()
+        .stop_one(&network, &fixture.member.log);
+    let sync = fixture.member.network_sync().unwrap();
+    let together = Arc::new(Together::new(network.clone(), true));
+    let (node, pushes) = sync
+        .start(
+            &network,
+            fixture.member_key.clone(),
+            NetworkRelays::new(&fixture.transports, &[]).unwrap(),
+            Some(vec!["127.0.0.1:0".parse().unwrap()]),
+            member,
+            together.clone(),
+        )
+        .unwrap();
+    let addrs = node.addrs();
+    fixture.member.network_links_for_test().insert_for_test(
+        network.clone(),
+        (node, pushes),
+        view.fleet.body.relays,
+        vec![],
+        together,
+    );
+    let before = fixture.member.store.since("birch", 0, 10).unwrap();
+    let message = LiftedMessage {
+        room: "birch".into(),
+        seq: 1,
+        author_kind: "helper".into(),
+        author: "wren".into(),
+        body: "another text".into(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let sender = Link::bind_network(
+            third,
+            NetworkRelays::new(&fixture.transports, &[]).unwrap(),
+            Some(vec!["127.0.0.1:0".parse().unwrap()]),
+            Arc::new(Mutex::new(third_store)),
+            Limits::default(),
+            Local {
+                rooms: None,
+                room_cache: None,
+                rooms_only: false,
+                shared: Arc::default(),
+                deliveries: None,
+                name: "birch".into(),
+                sha: "a".repeat(64),
+                clients: None,
+            },
+            Arc::new(NoHandlers),
+            Arc::new(Together::new(network, true)),
+        )
+        .await
+        .unwrap();
+        let peer = sender
+            .dial(fixture.member_key.public(), &addrs)
+            .await
+            .unwrap();
+        assert_eq!(peer.send_lifted(&message).await, Ok(()));
+        sender.close().await;
+    });
+    assert_eq!(fixture.member.store.since("birch", 0, 10).unwrap(), before);
 }
 
 #[test]

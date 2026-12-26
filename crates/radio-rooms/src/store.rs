@@ -281,6 +281,15 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     ALTER TABLE room_pushes ADD COLUMN secret INTEGER NOT NULL DEFAULT 0 CHECK (secret IN (0, 1));
 ",
+    // This participant was sent a stand-in for this message.
+    "
+    CREATE TABLE room_stand_ins (
+        room TEXT NOT NULL, seq INTEGER NOT NULL,
+        member TEXT NOT NULL CHECK (length(member) = 64 AND member NOT GLOB '*[^0-9a-f]*'),
+        PRIMARY KEY (room, seq, member),
+        FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 /// The most participants one room keeps.
@@ -432,6 +441,9 @@ pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
 #[path = "held.rs"]
 mod held;
 pub use held::{HELD_FULL, HELD_MAX, Held, HeldKind, HeldRoom, HeldWrite, LeakCheck, NO_SUCH_HELD};
+
+#[path = "stand_ins.rs"]
+mod stand_ins;
 
 #[path = "room_secret.rs"]
 mod room_secret;

@@ -816,3 +816,115 @@ fn a_room_secrets_debug_hides_the_secret() {
         .contains(&secret.secret)
     );
 }
+
+#[test]
+fn a_lifted_message_round_trips_at_minor_sixteen() {
+    let value = json!({"type":"lifted", "message":{
+        "room":"garden-1", "seq":7, "author_kind":"helper", "author":"wren", "body":"hello"
+    }});
+    let request = serde_json::from_value::<Request>(value.clone());
+    assert!(request.is_ok(), "a lifted message is part of the wire");
+    assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
+    assert_eq!(LINK_MINOR, 16);
+}
+
+fn lifted_message() -> LiftedMessage {
+    LiftedMessage {
+        room: "garden-1".into(),
+        seq: 7,
+        author_kind: "helper".into(),
+        author: "wren".into(),
+        body: "private message text".into(),
+    }
+}
+
+#[test]
+fn a_lifted_message_has_the_network_push_message_bounds() {
+    assert!(valid_lifted_message(&lifted_message()));
+    for room in [String::new(), "garden/1".into(), "a".repeat(65)] {
+        assert!(!valid_lifted_message(&LiftedMessage {
+            room,
+            ..lifted_message()
+        }));
+    }
+    for author_kind in [String::new(), "x".repeat(41), "human".into()] {
+        assert!(!valid_lifted_message(&LiftedMessage {
+            author_kind,
+            ..lifted_message()
+        }));
+    }
+    for author in [String::new(), "🌲".repeat(65)] {
+        assert!(!valid_lifted_message(&LiftedMessage {
+            author,
+            ..lifted_message()
+        }));
+    }
+    for body in [String::new(), "x".repeat(4097)] {
+        assert!(!valid_lifted_message(&LiftedMessage {
+            body,
+            ..lifted_message()
+        }));
+    }
+    assert!(!valid_lifted_message(&LiftedMessage {
+        seq: 0,
+        ..lifted_message()
+    }));
+    assert!(valid_lifted_message(&LiftedMessage {
+        room: "a".repeat(64),
+        seq: u64::MAX,
+        author_kind: "x".repeat(40),
+        author: "🌲".repeat(64),
+        body: "x".repeat(4096),
+    }));
+}
+
+#[test]
+fn a_lifted_message_refuses_extra_or_missing_fields() {
+    let value = serde_json::to_value(Request::Lifted {
+        message: lifted_message(),
+    })
+    .unwrap();
+    for field in ["room", "seq", "author_kind", "author", "body"] {
+        let mut missing = value.clone();
+        missing["message"].as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<Request>(missing).is_err(),
+            "{field}"
+        );
+    }
+    for field in [
+        "extra",
+        "author_host",
+        "author_key",
+        "kind",
+        "sent_at",
+        "delivered_at",
+    ] {
+        let mut extra = value.clone();
+        extra["message"][field] = json!(true);
+        assert!(serde_json::from_value::<Request>(extra).is_err(), "{field}");
+    }
+    let mut extra = value.clone();
+    extra["extra"] = json!(true);
+    assert!(serde_json::from_value::<Request>(extra).is_err());
+    let mut negative = value;
+    negative["message"]["seq"] = json!(-1);
+    assert!(serde_json::from_value::<Request>(negative).is_err());
+}
+
+#[test]
+fn a_lifted_messages_debug_hides_its_body() {
+    let message = lifted_message();
+    let debug = format!("{message:?}");
+    assert!(debug.contains(&message.room));
+    assert!(!debug.contains(&message.body));
+    assert!(
+        !format!(
+            "{:?}",
+            Request::Lifted {
+                message: message.clone()
+            }
+        )
+        .contains(&message.body)
+    );
+}

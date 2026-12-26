@@ -658,6 +658,18 @@ impl RoomPusher {
         )
     }
 
+    pub fn lifted(
+        &self,
+        key: EndpointId,
+        message: &crate::wire::LiftedMessage,
+    ) -> Result<(), &'static str> {
+        let message = message.clone();
+        self.request(
+            key,
+            move |peer| async move { peer.send_lifted(&message).await },
+        )
+    }
+
     pub fn secret(
         &self,
         key: EndpointId,

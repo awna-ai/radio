@@ -2,6 +2,22 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-25: D49. A lifted message is sent once, in a frame of its own, to those who only got the stand-in
+
+A push only adds to the end of a room, so a participant that was sent a stand-in (D44) kept it after the hide was undone. Now the room's home sends them the message itself. A push that goes back would
+have sent the whole room again from there, and an older Radio would have taken it as a room that lost its place.
+
+The home keeps one row for each participant it is about to send a stand-in for a message, written before the push goes out, since the answer can be lost. A row says only that. Whether the
+hide still stands is asked as everywhere else (D43, D44), from the records held then, and once more just before the message goes; so a message hidden again meanwhile, or one for
+somebody taken out of the room, isn't sent. The row goes when the participant has answered.
+
+The frame carries what a stand-in replaced and nothing else: the author's kind and name, and the text. The author's key, the kind of message and the times are the ones the participant already holds, because the rate, the mutes and the
+thirty-day prune go by them, and a home must not be able to move them later. The participant puts the message only where it holds the stand-in, only when the link's own key is that of the room's home, and
+only while the text fits what its author may write in a day; a message it holds is never changed. When there is nothing to replace it answers as if it had, so another member can't
+learn whether a room is held there.
+
+A participant that is off is reached like one owed a new message. An older Radio resets the frame, keeps the stand-in and is asked again at most every five minutes, and its rooms go on meanwhile.
+
 ## 2026-12-25: D48. A relay hands a removed computer the founder's word that it is out
 
 A member that refuses a removed computer hands it the signed removal (D47), but a relay that holds the founder's list (D46) refuses it first and said only `not authorized`. One that

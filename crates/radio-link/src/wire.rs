@@ -37,6 +37,8 @@ pub const LINK_MAJOR: u32 = 1;
 /// computer resets either, so it holds no moderation record until it upgrades.
 /// `Request::RoomSecret` on network links sends a participant its room's secret from the home.
 /// An older computer resets the stream, and the home sends it the rooms all the same.
+/// `Request::Lifted` on network links replaces a stand-in after the home lifts its hide.
+/// An older computer resets the stream, and keeps the stand-in until it upgrades.
 pub const LINK_MINOR: u32 = 16;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
@@ -92,6 +94,9 @@ impl std::fmt::Debug for JoinRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Lifted {
+        message: LiftedMessage,
+    },
     RoomSecret {
         secret: RoomSecret,
     },
@@ -468,6 +473,35 @@ pub fn valid_room_secret(secret: &RoomSecret) -> bool {
     room_id(&secret.room) && hex64(&secret.secret)
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiftedMessage {
+    pub room: String,
+    pub seq: u64,
+    pub author_kind: String,
+    pub author: String,
+    pub body: String,
+}
+
+pub fn valid_lifted_message(message: &LiftedMessage) -> bool {
+    room_id(&message.room)
+        && message.seq != 0
+        && message.author_kind != "human"
+        && sound_message(&message.author_kind, &message.author, &message.body)
+}
+
+impl std::fmt::Debug for LiftedMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiftedMessage")
+            .field("room", &self.room)
+            .field("seq", &self.seq)
+            .field("author_kind", &self.author_kind)
+            .field("author", &self.author)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomPush {
@@ -593,7 +627,7 @@ fn sound_push(push: &RoomPush) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     };
-    key(&push.room, 64)
+    room_id(&push.room)
         && !push.title.is_empty()
         && push.title.len() <= TITLE_BYTES
         && push.messages.len() <= 32
@@ -604,9 +638,7 @@ fn sound_push(push: &RoomPush) -> bool {
                     "post" | "status_set" | "status_clear"
                 )
                 && (1..=64).contains(&message.author_host.len())
-                && (1..=40).contains(&message.author_kind.len())
-                && name(&message.author)
-                && (1..=4096).contains(&message.body.len())
+                && sound_message(&message.author_kind, &message.author, &message.body)
         })
         && push.status.len() <= 20
         && push.status.iter().all(|line| {
@@ -615,4 +647,10 @@ fn sound_push(push: &RoomPush) -> bool {
                 && (1..=40).contains(&line.set_by_kind.len())
                 && name(&line.set_by)
         })
+}
+
+fn sound_message(author_kind: &str, author: &str, body: &str) -> bool {
+    (1..=40).contains(&author_kind.len())
+        && (1..=64).contains(&author.chars().count())
+        && (1..=4096).contains(&body.len())
 }

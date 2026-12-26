@@ -7,7 +7,7 @@ use crate::store::{
 
 /// Takes away secrets and sizes, as a store from before them.
 pub(in crate::store) const BEFORE_SIZES: &str =
-    "DROP TABLE room_secrets; ALTER TABLE room_pushes DROP COLUMN secret;
+    "DROP TABLE room_stand_ins; DROP TABLE room_secrets; ALTER TABLE room_pushes DROP COLUMN secret;
     DROP TRIGGER message_added; DROP TRIGGER message_removed;
     DROP TRIGGER participant_added; DROP TRIGGER participant_removed;
     DROP TRIGGER room_added; DROP TRIGGER room_removed; DROP TRIGGER room_resized;
@@ -126,7 +126,7 @@ fn a_store_from_before_the_cap_counts_what_it_holds() {
         .conn
         .execute_batch(&format!(
             "{BEFORE_SIZES} DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);

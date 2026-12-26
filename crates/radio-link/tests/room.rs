@@ -62,12 +62,16 @@ async fn fixture_home(
 ) -> Fixture {
     fixture_rooms(home, None, named, network, limits).await
 }
-async fn fixture_cache(cache: Option<Arc<FakeCache>>, named: bool, network: bool) -> Fixture {
+async fn fixture_cache(
+    cache: Option<Arc<dyn radio_link::room::RoomCache>>,
+    named: bool,
+    network: bool,
+) -> Fixture {
     fixture_rooms(None, cache, named, network, Limits::default()).await
 }
 async fn fixture_rooms(
     home: Option<Arc<Fake>>,
-    cache: Option<Arc<FakeCache>>,
+    cache: Option<Arc<dyn radio_link::room::RoomCache>>,
     named: bool,
     network: bool,
     limits: Limits,
@@ -110,7 +114,7 @@ async fn fixture_rooms(
     let book = Book::new();
     let local = Local {
         rooms: home.map(|home| home as Arc<dyn RoomHome>),
-        room_cache: cache.map(|cache| cache as Arc<dyn radio_link::room::RoomCache>),
+        room_cache: cache,
         rooms_only: false,
         shared: Arc::default(),
         deliveries: None,
@@ -617,15 +621,29 @@ fn push_frames_round_trip_and_hide_message_and_status_text() {
 }
 
 type PushCall = (radio_link::EndpointId, String, String, wire::RoomPush);
+type LiftedCall = (radio_link::EndpointId, String, wire::LiftedMessage);
 type SecretCall = (radio_link::EndpointId, String, wire::RoomSecret);
 #[derive(Default)]
 struct FakeCache {
     calls: std::sync::Mutex<Vec<PushCall>>,
     secrets: std::sync::Mutex<Vec<SecretCall>>,
+    lifted: std::sync::Mutex<Vec<LiftedCall>>,
     refusal: std::sync::Mutex<Option<&'static str>>,
     pause: std::sync::atomic::AtomicBool,
 }
 impl radio_link::room::RoomCache for FakeCache {
+    fn lifted(&self, incoming: &radio_link::room::IncomingLifted<'_>) -> Result<(), &'static str> {
+        self.lifted.lock().unwrap().push((
+            incoming.from,
+            incoming.network.into(),
+            incoming.message.clone(),
+        ));
+        if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        self.refusal.lock().unwrap().map_or(Ok(()), Err)
+    }
+
     fn secret(&self, incoming: &radio_link::room::IncomingSecret<'_>) -> Result<(), &'static str> {
         self.secrets.lock().unwrap().push((
             incoming.from,
@@ -1246,8 +1264,12 @@ async fn a_personal_link_resets_room_secrets_without_calling_the_cache() {
 async fn room_secrets_without_a_cache_or_admission_name_are_refused() {
     for (cache, named) in [(false, true), (true, false)] {
         let fake = Arc::new(FakeCache::default());
-        let (target, sender, connection, _, _) =
-            fixture_cache(cache.then(|| fake.clone()), named, true).await;
+        let (target, sender, connection, _, _) = fixture_cache(
+            cache.then(|| fake.clone() as Arc<dyn radio_link::room::RoomCache>),
+            named,
+            true,
+        )
+        .await;
         assert_eq!(
             request(&connection, &secret_frame()).await,
             Ok(serde_json::json!({"type":"refused", "reason":"no_room"}))
@@ -1295,6 +1317,160 @@ async fn the_room_secret_client_maps_success_and_refusals() {
         bounded(peer.send_room_secret(&secret)).await,
         Err(wire::BAD_REPLY)
     );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+fn lifted_frame() -> serde_json::Value {
+    serde_json::json!({"type":"lifted", "message":{
+        "room":"garden-1", "seq":7, "author_kind":"helper", "author":"wren", "body":"hello"
+    }})
+}
+
+#[tokio::test]
+async fn a_lifted_message_uses_the_authenticated_sender_and_network() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_cache(Some(fake.clone()), true, true).await;
+    assert_eq!(
+        request(&connection, &lifted_frame()).await,
+        Ok(serde_json::json!({"type":"ok"}))
+    );
+    {
+        let calls = fake.lifted.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sender.id());
+        assert_eq!(calls[0].1, common::FLEET);
+        assert_eq!(calls[0].2.room, "garden-1");
+        assert_eq!(calls[0].2.body, "hello");
+    }
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_personal_link_resets_lifted_messages_without_calling_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
+    assert_reset(&connection, &lifted_frame()).await;
+    assert!(fake.lifted.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn lifted_messages_without_a_cache_or_admission_name_are_refused() {
+    for (cache, named) in [(false, true), (true, false)] {
+        let fake = Arc::new(FakeCache::default());
+        let (target, sender, connection, _, _) = fixture_cache(
+            cache.then(|| fake.clone() as Arc<dyn radio_link::room::RoomCache>),
+            named,
+            true,
+        )
+        .await;
+        assert_eq!(
+            request(&connection, &lifted_frame()).await,
+            Ok(serde_json::json!({"type":"refused", "reason":"no_room"}))
+        );
+        assert!(fake.lifted.lock().unwrap().is_empty());
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+}
+
+#[tokio::test]
+async fn malformed_lifted_messages_reset_without_calling_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    for (field, value) in [
+        ("room", serde_json::json!("garden/1")),
+        ("seq", serde_json::json!(0)),
+        ("author_kind", serde_json::json!("human")),
+        ("author", serde_json::json!("")),
+        ("body", serde_json::json!("x".repeat(4097))),
+    ] {
+        let mut invalid = lifted_frame();
+        invalid["message"][field] = value;
+        assert_reset(&connection, &invalid).await;
+    }
+    assert!(fake.lifted.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn the_lifted_client_maps_success_and_refusals() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, _, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let message: wire::LiftedMessage =
+        serde_json::from_value(lifted_frame()["message"].clone()).unwrap();
+    assert_eq!(bounded(peer.send_lifted(&message)).await, Ok(()));
+    for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+        *fake.refusal.lock().unwrap() = Some(reason);
+        assert_eq!(bounded(peer.send_lifted(&message)).await, Err(reason));
+    }
+    *fake.refusal.lock().unwrap() = Some("unknown");
+    assert_eq!(
+        bounded(peer.send_lifted(&message)).await,
+        Err(wire::BAD_REPLY)
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn the_default_room_cache_refuses_lifted_messages() {
+    struct DefaultCache;
+    impl radio_link::room::RoomCache for DefaultCache {
+        fn push(
+            &self,
+            _incoming: &radio_link::room::IncomingPush<'_>,
+        ) -> Result<radio_link::room::Cached, &'static str> {
+            Err(wire::NO_ROOM)
+        }
+    }
+    let (target, sender, connection, _, _) =
+        fixture_cache(Some(Arc::new(DefaultCache)), true, true).await;
+    assert_eq!(
+        request(&connection, &lifted_frame()).await,
+        Ok(serde_json::json!({"type":"refused", "reason":"no_room"}))
+    );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_member_revoked_before_a_lifted_message_never_reaches_the_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, book, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    book.set(sender.id(), Standing::Refused);
+    assert!(request(&connection, &lifted_frame()).await.is_err());
+    common::closed(&connection, radio_link::link::REFUSED).await;
+    assert!(fake.lifted.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_member_revoked_while_the_lifted_cache_runs_gets_no_answer() {
+    let fake = Arc::new(FakeCache::default());
+    fake.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (target, sender, connection, book, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    let attempt_connection = connection.clone();
+    let attempt = tokio::spawn(async move { request(&attempt_connection, &lifted_frame()).await });
+    bounded(async {
+        while fake.lifted.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    book.set(sender.id(), Standing::Refused);
+    assert!(bounded(attempt).await.unwrap().is_err());
+    common::closed(&connection, radio_link::link::REFUSED).await;
     bounded(target.close()).await;
     bounded(sender.close()).await;
 }

@@ -191,8 +191,7 @@ impl RoomStore {
             })
             .map_err(|_| UNREADABLE)?;
         for (message, author) in messages.iter_mut().zip(authors) {
-            message.author_host = author.unwrap_or_else(|| own.clone());
-            as_person(&mut message.author, &room.home);
+            push_author(message, author, own, &room.home);
         }
         let mut status = self.status(&room.id, now)?;
         for line in &mut status {
@@ -274,6 +273,11 @@ impl RoomStore {
         };
         self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
     }
+}
+
+pub(super) fn push_author(message: &mut Message, author: Option<String>, own: &str, home: &str) {
+    message.author_host = author.unwrap_or_else(|| own.to_owned());
+    as_person(&mut message.author, home);
 }
 
 /// The person at this computer is `human` only here; everywhere else they are a [`PERSON`]. One who

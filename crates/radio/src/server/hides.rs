@@ -87,20 +87,22 @@ pub(super) fn for_read(
     (hidden.then_some(true), note)
 }
 
-/// Replaces hidden messages in a batch before it is pushed to a participant.
+/// Replaces hidden messages before a push and returns their numbers.
 pub(super) fn for_push(
     rooms: &RoomStore,
     members: &FleetDb,
     network: &str,
     batch: &mut Batch,
-) -> Result<(), String> {
+) -> Result<Vec<u64>, String> {
     let numbers: Vec<_> = batch.messages.iter().map(|message| message.seq).collect();
+    let mut replaced = Vec::new();
     for (seq, hide) in classify(rooms, members, network, &batch.room, &numbers)? {
         if matches!(hide, Hide::Hidden)
             && let Some(message) = batch.messages.iter_mut().find(|message| message.seq == seq)
         {
             stand_in(message);
+            replaced.push(seq);
         }
     }
-    Ok(())
+    Ok(replaced)
 }

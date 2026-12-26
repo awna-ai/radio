@@ -2,7 +2,7 @@ use super::{rate_ops::stored_rate, room_home::require_standing};
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
-    room::{Cached, IncomingPush, IncomingSecret, RoomCache},
+    room::{Cached, IncomingLifted, IncomingPush, IncomingSecret, RoomCache},
     wire::{BAD_POST, NO_ROOM, ROOM_HELD, ROOM_STORE, RoomPush},
 };
 use radio_rooms::{
@@ -126,6 +126,28 @@ impl NetworkCache {
 }
 
 impl RoomCache for NetworkCache {
+    fn lifted(&self, incoming: &IncomingLifted<'_>) -> Result<(), &'static str> {
+        self.require_member(incoming.network, &incoming.from)?;
+        let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
+        let message = incoming.message;
+        self.store
+            .lock()
+            .map_err(|_| ROOM_STORE)?
+            .get()?
+            .replace_stand_in(
+                &self.network,
+                &incoming.from.to_string(),
+                &message.room,
+                message.seq,
+                &Author::member(&message.author_kind, &message.author),
+                &message.body,
+                super::hides::is_stand_in,
+                rate,
+                super::now().map_err(|_| ROOM_STORE)?,
+            )
+            .map_err(|error| refusal(&error))
+    }
+
     fn secret(&self, incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
         self.require_member(incoming.network, &incoming.from)?;
         self.store

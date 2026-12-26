@@ -53,8 +53,20 @@ pub struct IncomingSecret<'a> {
     pub secret: &'a crate::wire::RoomSecret,
 }
 
+pub struct IncomingLifted<'a> {
+    /// The room home's key, from the admitted link.
+    pub from: EndpointId,
+    /// The id of the network the link serves, from admission.
+    pub network: &'a str,
+    pub message: &'a crate::wire::LiftedMessage,
+}
+
 pub trait RoomCache: Send + Sync + 'static {
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str>;
+
+    fn lifted(&self, _incoming: &IncomingLifted<'_>) -> Result<(), &'static str> {
+        Err(crate::wire::NO_ROOM)
+    }
 
     /// Keeps a room's secret from its home, or answers a refusal phrase from wire.rs.
     fn secret(&self, _incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {

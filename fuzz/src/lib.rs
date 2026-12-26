@@ -60,6 +60,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::Moderation { record } => record.verify().is_ok(),
                 Request::ModerationAfter { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
+                Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
                 Request::CatchUp { .. } => true,
                 Request::CatchUpEntries { buckets, .. } => {
                     radio_link::catch_up::valid_buckets(&buckets)
@@ -372,6 +373,16 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Request::Lifted {
+                message: radio_link::wire::LiftedMessage {
+                    room: "garden-1".into(),
+                    seq: 7,
+                    author_kind: "helper".into(),
+                    author: "wren".into(),
+                    body: "hello".into(),
+                },
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::RoomSecret {
                 secret: radio_link::wire::RoomSecret {
                     room: "garden-1".into(),
