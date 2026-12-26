@@ -16,9 +16,9 @@ thirty-day prune go by them, and a home must not be able to move them later. The
 only while the text fits what its author may write in a day; a message it holds is never changed. When there is nothing to replace it answers as if it had, so another member can't
 learn whether a room is held there.
 
-Everybody's new room messages go first in each cycle, then the lifted ones, all of them within one turn, so many lifted at once hold back nobody's rooms. The home looks at 128 stand-ins a cycle, about five seconds when it is idle, so one behind many that are still hidden waits longer.
+New room messages go first in each cycle, then the lifted ones, all of them within one turn. The rooms' part of a cycle ends at the first participant that can't be reached, so the rooms of those after it can wait for one such turn. The lifted ones aren't held back until all rooms are out: with many participants off, they would never go. The home looks at 128 stand-ins a cycle, about five seconds when it is idle, and goes on to the next ones also when a participant couldn't be reached, so one behind many that are still hidden, or for a computer it has no connection to, waits longer.
 
-A participant that is off is reached like one owed a new message. An older Radio resets the frame and keeps the stand-in. It is asked again after 30 seconds, then less and less often, down to every five minutes, and its rooms go on meanwhile. So is one that takes more than two seconds to answer.
+A participant that is off is reached like one owed a new message. An older Radio resets the frame and keeps the stand-in. It is asked again after 30 seconds, then less and less often, down to every five minutes, and its rooms go on meanwhile. So is one that takes more than two seconds to be reached and answer.
 
 ## 2026-12-25: D48. A relay hands a removed computer the founder's word that it is out
 

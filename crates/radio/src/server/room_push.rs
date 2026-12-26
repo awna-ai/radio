@@ -30,9 +30,11 @@ const PRUNE: Duration = Duration::from_secs(3600);
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const FRAME_MAX: usize = 48 * 1024;
-/// How long one participant's turn may last before the next has theirs.
+/// How long one participant's turn may last before the next has theirs, and the whole pass over
+/// lifted messages.
 const TURN: Duration = Duration::from_secs(10);
-/// A refusal slower than this backs off all of a member's secrets.
+/// A refusal slower than this backs off all of a member's secrets, and any answer slower than this
+/// its lifted messages.
 const SLOW: Duration = Duration::from_secs(2);
 const FRAME_FAILED: &str = "the room push could not be framed";
 /// How many turns in a row a connected participant may fail to take the network's record before it is
