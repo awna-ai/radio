@@ -7892,8 +7892,10 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
             }
             server.dispatch(request)
         });
-        entered.recv_timeout(Duration::from_secs(1)).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Stay under the store's 5-second busy limit so an op that waits for the store
+        // before reserving its network still fails.
+        let deadline = Instant::now() + Duration::from_secs(4);
         let reserved = loop {
             if changes.lock().unwrap().held.contains(&id) {
                 break true;
@@ -7906,7 +7908,7 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
         let pusher_refused = relay_ops::RelayGuard::take(changes.clone(), &id, false).err();
         blocker.execute_batch("ROLLBACK").unwrap();
         let answer = worker.join().unwrap();
-        assert!(reserved, "{op} did not reserve its network");
+        assert!(reserved, "{op} did not reserve its network: {answer:?}");
         assert_eq!(
             pusher_refused,
             Some("a relay change for this network is still running")
