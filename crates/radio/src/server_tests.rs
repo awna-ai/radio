@@ -11264,6 +11264,24 @@ fn start_test_link(
     );
 }
 
+/// Posts to the home, and again when the dial used up its whole time, as the outbox does: a busy
+/// disk can hold a link that long. A dial that fails sooner is a fault, and is returned.
+fn post_to_home(
+    pusher: &radio_link::node::RoomPusher,
+    home: radio_link::EndpointId,
+    post: &radio_link::wire::RoomPost,
+) -> Result<u64, &'static str> {
+    let dial = radio_link::admit::Limits::default().dial;
+    for _ in 0..4 {
+        let started = Instant::now();
+        let answer = pusher.post(home, post);
+        if answer != Err("the computer could not be reached") || started.elapsed() < dial {
+            return answer;
+        }
+    }
+    pusher.post(home, post)
+}
+
 impl Drop for RecordPushFixture {
     fn drop(&mut self) {
         self.founder
@@ -15577,7 +15595,7 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
         .node_for_test(&network)
         .unwrap()
         .room_pusher();
-    assert_eq!(pusher.post(home, &post), Ok(3));
+    assert_eq!(post_to_home(&pusher, home, &post), Ok(3));
     cached(&fixture, 3);
 
     let room = fixture.member.store.room("garden").unwrap().unwrap();

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Book, SHA, bounded, closed, raw_bind};
+use common::{Book, SHA, WAIT, bounded, closed, raw_bind};
 use radio_link::{
     EndpointId, SecretKey,
     admit::{Admission, Limits, Standing},
@@ -1976,9 +1976,10 @@ async fn a_neighbor_counts_toward_the_first_contacts() {
 
 #[tokio::test]
 async fn the_inviter_comes_first_again_in_the_next_fleet() {
-    // A leave dials each sleeping computer in turn.
+    const DIAL: Duration = Duration::from_millis(500);
+    const ASLEEP: usize = 5;
     let limits = || Limits {
-        dial: Duration::from_millis(500),
+        dial: DIAL,
         ..Limits::default()
     };
     let a = computer("garden", limits()).await;
@@ -1987,16 +1988,16 @@ async fn the_inviter_comes_first_again_in_the_next_fleet() {
     let asleep = [asleep.local_addr().unwrap()];
     found(&a);
     // More than one pick's worth, so the first pick leaves the inviter marked as tried.
-    add_accepted(&a, 5, &asleep);
+    add_accepted(&a, ASLEEP, &asleep);
     enter(&a, &b).await;
     for computer in [&b, &a] {
-        bounded(join::leave(
-            &computer.link,
-            &computer.key,
-            &computer.db,
-            now(),
-        ))
+        // A leave dials each sleeping computer in turn, so it gets that time on top.
+        timeout(
+            WAIT + DIAL * ASLEEP as u32,
+            join::leave(&computer.link, &computer.key, &computer.db, now()),
+        )
         .await
+        .expect("the leave timed out")
         .unwrap();
     }
     // The first fleet's recovery key is still in its folder, so this one gets another.

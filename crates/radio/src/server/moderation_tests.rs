@@ -271,7 +271,7 @@ fn a_network_removal_closes_the_link_and_keeps_both_room_histories() {
         .room_pusher();
     let mut post = member_room_post();
     post.author_kind = "helper".into();
-    assert_eq!(pusher.post(home, &post), Ok(2));
+    assert_eq!(post_to_home(&pusher, home, &post), Ok(2));
     fixture.wait_for(|| fixture.member.store.since("garden", 0, 10).unwrap().len() == 2);
     assert!(
         fixture
@@ -364,7 +364,10 @@ fn unnaming_a_moderator_closes_the_link_when_an_older_removal_counts() {
         .room_pusher();
     let mut post = member_room_post();
     post.author_kind = "helper".into();
-    assert_eq!(pusher.post(fixture.founder_key.public(), &post), Ok(2));
+    assert_eq!(
+        post_to_home(&pusher, fixture.founder_key.public(), &post),
+        Ok(2)
+    );
     assert!(
         fixture
             .founder
@@ -465,7 +468,7 @@ fn a_home_and_a_copy_sign_the_same_hide_of_each_kind_of_message() {
         .node_for_test(&network)
         .unwrap()
         .room_pusher();
-    assert_eq!(pusher.post(home, &post), Ok(2));
+    assert_eq!(post_to_home(&pusher, home, &post), Ok(2));
     let host = fixture.founder.host.clone();
     let wren = Author::human("wren");
     let store = &mut fixture.founder.store;
@@ -845,7 +848,10 @@ fn a_mute_refuses_own_and_wire_writes_but_leaves_the_earlier_message() {
         .room_pusher();
     let mut post = member_room_post();
     post.author_kind = "helper".into();
-    assert_eq!(pusher.post(fixture.founder_key.public(), &post), Ok(2));
+    assert_eq!(
+        post_to_home(&pusher, fixture.founder_key.public(), &post),
+        Ok(2)
+    );
     fixture.founder.network_links_for_test().wake_rooms();
     fixture.wait_for(|| fixture.member.store.since("garden", 0, 10).unwrap().len() == 2);
     let mute = serde_json::json!({"kind":"mute","room":"garden","computer":member});

@@ -80,10 +80,14 @@ impl Admission for Book {
     }
 }
 
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    timeout(WAIT, future)
-        .await
-        .expect("the operation timed out")
+#[track_caller]
+pub fn bounded<T>(future: impl Future<Output = T>) -> impl Future<Output = T> {
+    let caller = std::panic::Location::caller();
+    async move {
+        timeout(WAIT, future)
+            .await
+            .unwrap_or_else(|_| panic!("the operation timed out at {caller}"))
+    }
 }
 
 pub async fn bind(book: Arc<Book>, limits: Limits) -> (Link, mpsc::Receiver<Event>) {
