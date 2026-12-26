@@ -201,12 +201,12 @@ fn term_checkpoints_the_rooms_store() {
     let started = Instant::now();
     daemon.signal(libc::SIGTERM);
     daemon.wait_for_stop(started);
-    assert_eq!(
-        fs::metadata(home.0.join(".local/state/radio/rooms.db-wal"))
-            .unwrap()
-            .len(),
-        0
-    );
+    // SQLite may remove the empty WAL when the last connection closes.
+    match fs::metadata(home.0.join(".local/state/radio/rooms.db-wal")) {
+        Ok(metadata) => assert_eq!(metadata.len(), 0, "WAL still contains data after stop"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("could not read WAL metadata after stop: {error}"),
+    }
     let conn = rusqlite::Connection::open_with_flags(
         home.0.join(".local/state/radio/rooms.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
