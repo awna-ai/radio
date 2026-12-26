@@ -180,14 +180,19 @@ impl RoomCache for NetworkCache {
             &incoming.secret.room,
             &incoming.secret.removed,
         );
-        // Kept even when the list is refused: a copy put back from an older store may know fewer places.
-        let secret = store.keep_secret(
-            &self.network,
-            &home,
-            &incoming.secret.room,
-            &incoming.secret.secret,
-        );
-        removed.and(secret).map_err(|error| match error.as_str() {
+        // A copy put back from an older store may know fewer places than the list names. Refusing
+        // the list doesn't hold back the secret; failing to store it does.
+        let kept = if matches!(&removed, Err(error) if error != MESSAGE_INVALID) {
+            removed
+        } else {
+            removed.and(store.keep_secret(
+                &self.network,
+                &home,
+                &incoming.secret.room,
+                &incoming.secret.secret,
+            ))
+        };
+        kept.map_err(|error| match error.as_str() {
             "no such room" => NO_ROOM,
             SECRET_DIFFERS | MESSAGE_INVALID => BAD_POST,
             _ => ROOM_STORE,

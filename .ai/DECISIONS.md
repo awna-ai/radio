@@ -19,7 +19,9 @@ copy that has it neither asks nor answers someone who is out, and what it found 
 The home sends it to those it has a connection to, as it does the secret, and dials nobody for it. So in a quiet room a copy may hear only with the next message, and until then it asks and answers the one taken out as before. That
 computer usually knew who was there. One that was off, or was taken out before it was sent the room at all, can still learn from such a copy that it is in the room. Whoever comes later hears from the start.
 
-Nobody tells the computer that was taken out. Its own copy goes on asking the others, ever less often, for the thirty days it keeps it, and gets `no_room` from everyone who has heard.
+Nobody tells the computer that was taken out. For the thirty days it keeps its copy, that goes on asking whoever it hasn't settled with, down to every six hours, and gets `no_room` from everyone who has heard.
+
+One copy can hold the secret without the list: one put back from an older store, which knows fewer places than the list names. It refuses the list and keeps the secret, since a hide needs it, and may ask somebody who is out until the room's next message or participant brings it the rest.
 
 What it opens: a home that lied about the secret can now also say that whoever differed is out, and the sentence goes. It could already keep two participants from comparing by leaving them off each other's lists (SECURITY N13).
 
