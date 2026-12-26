@@ -670,14 +670,17 @@ impl RoomPusher {
         )
     }
 
-    pub fn check(
-        &self,
-        key: EndpointId,
-        check: &crate::wire::RoomCheck,
-    ) -> Result<crate::wire::Proof, &'static str> {
-        let check = check.clone();
-        self.request(key, move |peer| async move {
-            peer.send_room_check(&check).await
+    /// Opens one connection for a participant's comparison turn.
+    pub fn checks(&self, key: EndpointId) -> Result<RoomChecks, &'static str> {
+        let addrs = self.accepted_addrs(key)?;
+        let link = self.link.clone();
+        let pusher = self.clone();
+        self.bounded(async move {
+            let peer = link.dial(key, &addrs).await?;
+            Ok(RoomChecks {
+                pusher,
+                peer: Arc::new(peer),
+            })
         })
     }
 
@@ -732,26 +735,36 @@ impl RoomPusher {
         F: FnOnce(crate::link::Peer) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T, &'static str>> + Send,
     {
+        let addrs = self.accepted_addrs(key)?;
+        let link = self.link.clone();
+        self.bounded(async move {
+            let peer = link.peer(key, &addrs).await?;
+            send(peer).await
+        })
+    }
+
+    fn accepted_addrs(&self, key: EndpointId) -> Result<Vec<SocketAddr>, &'static str> {
         if !self.running() {
             return Err("the link stopped");
         }
-        let addrs = {
-            let db = self.db.lock().map_err(|_| crate::wire::ROOM_STORE)?;
-            let computer = db.computer(&key.to_string())?;
-            if computer.state != State::Accepted {
-                return Err("the computer is not let in");
-            }
-            computer.addrs
-        };
+        let db = self.db.lock().map_err(|_| crate::wire::ROOM_STORE)?;
+        let computer = db.computer(&key.to_string())?;
+        if computer.state != State::Accepted {
+            return Err("the computer is not let in");
+        }
+        Ok(computer.addrs)
+    }
+
+    fn bounded<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, &'static str>> + Send + 'static,
+    ) -> Result<T, &'static str> {
         let (sender, receiver) = sync_channel(1);
-        let (link, timeout) = (self.link.clone(), self.timeout);
+        let timeout = self.timeout;
         let task = self.runtime.spawn(async move {
-            let result = tokio::time::timeout(timeout, async {
-                let peer = link.peer(key, &addrs).await?;
-                send(peer).await
-            })
-            .await
-            .unwrap_or(Err(crate::wire::ROOM_STORE));
+            let result = tokio::time::timeout(timeout, work)
+                .await
+                .unwrap_or(Err(crate::wire::ROOM_STORE));
             let _ = sender.send(result);
         });
         let result = wait(receiver, timeout, crate::wire::ROOM_STORE);
@@ -767,6 +780,30 @@ impl RoomPusher {
 
     pub fn running(&self) -> bool {
         !self.ended.load(Ordering::Acquire)
+    }
+}
+
+/// A comparison turn's connection, closed as soon as the turn ends.
+pub struct RoomChecks {
+    pusher: RoomPusher,
+    peer: Arc<crate::link::Peer>,
+}
+
+impl RoomChecks {
+    pub fn check(
+        &self,
+        check: &crate::wire::RoomCheck,
+    ) -> Result<crate::wire::Proof, &'static str> {
+        let peer = self.peer.clone();
+        let check = check.clone();
+        self.pusher
+            .bounded(async move { peer.send_room_check(&check).await })
+    }
+}
+
+impl Drop for RoomChecks {
+    fn drop(&mut self) {
+        self.peer.connection().close(crate::link::IDLE.into(), &[]);
     }
 }
 

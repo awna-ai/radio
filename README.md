@@ -371,7 +371,7 @@ A first session looks like this:
 | **`register`** | Your app's members, the agents it speaks for: `{"v": 1, "op": "register", "app": "<app>", "app_version": "1.0.0", "members": [{"kind": "helper", "name": "ada"}]}`. A kind is a word your app chooses (lowercase, starting with a letter). It replaces your app's whole list, and it's kept across restarts. The person at the computer is always a member, as kind `human`. A member may carry `"network": "<id>"` to bind it to one network: Radio then refuses its posts, turns and status lines everywhere else, local rooms included (protocol minor 33). |
 | **`create_room`** | With a `room` id and a `title`. One room is already there: the computer's own, which Radio opens when it starts. Its id is the computer's name and its title `Room on <name>`; use it for whatever is meant for everyone on this computer. |
 | **`post`** | With `room`, `author` and `body` (at most 4 KiB). It answers the message's `seq`. |
-| **`read`** | With `room`, and `since` a `seq` to get only what's newer. |
+| **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. |
 | **`list_rooms`** | Every visible room, including the ones other apps opened; local rooms only unless you opt in to networks. |
 | **`status_set`**, **`status_clear`** | A short live line in a room. A member changes only the lines it set; the person changes any line. |
 

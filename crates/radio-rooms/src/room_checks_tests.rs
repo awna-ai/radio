@@ -60,11 +60,17 @@ fn unchecked_members_exclude_own_and_home_and_sort_and_deduplicate() {
     let fixture = Store::new("check-members");
     let copy = copies(&fixture);
     assert_eq!(
-        copy.unchecked_members(&network(), &key('b')),
+        copy.unchecked_members(&network(), &key('b'), &accepted()),
         Ok(vec![key('c'), key('d')])
     );
-    assert_eq!(copy.unchecked_members(&key('f'), &key('b')), Ok(vec![]));
-    assert_eq!(copy.unchecked_members("local", &key('b')), Ok(vec![]));
+    assert_eq!(
+        copy.unchecked_members(&key('f'), &key('b'), &accepted()),
+        Ok(vec![])
+    );
+    assert_eq!(
+        copy.unchecked_members("local", &key('b'), &accepted()),
+        Ok(vec![])
+    );
 }
 
 #[test]
@@ -112,13 +118,16 @@ fn discovery_requires_a_copy_and_its_secret_and_an_active_participant() {
         )
         .unwrap();
     assert_eq!(
-        copy.unchecked_members(&network(), &key('b')),
+        copy.unchecked_members(&network(), &key('b'), &accepted()),
         Ok(vec![key('d')])
     );
     assert_eq!(next(&copy, &key('c'), &network(), ""), None);
     assert_eq!(next(&copy, &key('d'), &network(), ""), Some("maple".into()));
     copy.checked("maple", &key('d'), false).unwrap();
-    assert_eq!(copy.unchecked_members(&network(), &key('b')), Ok(vec![]));
+    assert_eq!(
+        copy.unchecked_members(&network(), &key('b'), &accepted()),
+        Ok(vec![])
+    );
     assert_eq!(next(&copy, &key('d'), &network(), ""), None);
 }
 
@@ -178,16 +187,40 @@ fn check_secret_refuses_every_wrong_scope_without_a_reason() {
 fn checked_upserts_each_pair_and_any_difference_is_reported() {
     let fixture = Store::new("check-outcome");
     let mut copy = copies(&fixture);
-    assert_eq!(copy.secrets_differ("garden"), Ok(false));
+    assert_eq!(
+        copy.differing_members("garden")
+            .map(|members| !members.is_empty()),
+        Ok(false)
+    );
     copy.checked("garden", &key('c'), false).unwrap();
     assert_eq!(rows(&copy), 1);
-    assert_eq!(copy.secrets_differ("garden"), Ok(false));
+    assert_eq!(
+        copy.differing_members("garden")
+            .map(|members| !members.is_empty()),
+        Ok(false)
+    );
     copy.checked("garden", &key('d'), true).unwrap();
-    assert_eq!(copy.secrets_differ("garden"), Ok(true));
-    assert_eq!(copy.secrets_differ("birch"), Ok(false));
-    assert_eq!(copy.secrets_differ("wren"), Ok(false));
+    assert_eq!(
+        copy.differing_members("garden")
+            .map(|members| !members.is_empty()),
+        Ok(true)
+    );
+    assert_eq!(
+        copy.differing_members("birch")
+            .map(|members| !members.is_empty()),
+        Ok(false)
+    );
+    assert_eq!(
+        copy.differing_members("wren")
+            .map(|members| !members.is_empty()),
+        Ok(false)
+    );
     copy.checked("garden", &key('d'), false).unwrap();
-    assert_eq!(copy.secrets_differ("garden"), Ok(false));
+    assert_eq!(
+        copy.differing_members("garden")
+            .map(|members| !members.is_empty()),
+        Ok(false)
+    );
     assert_eq!(rows(&copy), 2);
     assert_eq!(
         next(&copy, &key('c'), &network(), "birch"),
@@ -266,4 +299,34 @@ fn check_rows_require_a_room_a_key_and_a_boolean() {
         );
     }
     assert_eq!(rows(&copy), 0);
+}
+
+fn accepted() -> std::collections::HashSet<String> {
+    [key('c'), key('d')].into()
+}
+
+#[test]
+fn a_directly_stored_local_copy_is_never_listed_asked_or_answered() {
+    let fixture = Store::new("check-local");
+    let copy = copies(&fixture);
+    copy.conn.execute_batch("INSERT INTO rooms (id, home, title, created, network)
+        SELECT 'local-copy', home, title, created, 'local' FROM rooms WHERE id = 'garden';
+        INSERT INTO room_cache (room, home_key, through, cached_at) SELECT 'local-copy', home_key, through, cached_at FROM room_cache WHERE room = 'garden';
+        INSERT INTO room_secrets SELECT 'local-copy', secret FROM room_secrets WHERE room = 'garden';
+        INSERT INTO room_participants SELECT 'local-copy', key, position, removed FROM room_participants WHERE room = 'garden';").unwrap();
+    assert_eq!(
+        copy.unchecked_members("local", &key('b'), &accepted())
+            .unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(
+        copy.next_unchecked(&key('c'), "local", "")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        copy.check_secret("local", &key('a'), "local-copy", &key('c'))
+            .unwrap()
+            .is_none()
+    );
 }

@@ -76,6 +76,16 @@ async fn fixture_rooms(
     network: bool,
     limits: Limits,
 ) -> Fixture {
+    fixture_rooms_observed(home, cache, named, network, limits, None).await
+}
+async fn fixture_rooms_observed(
+    home: Option<Arc<Fake>>,
+    cache: Option<Arc<dyn radio_link::room::RoomCache>>,
+    named: bool,
+    network: bool,
+    limits: Limits,
+    observed: Option<Arc<std::sync::atomic::AtomicUsize>>,
+) -> Fixture {
     async fn bind(
         book: Arc<dyn radio_link::admit::Admission>,
         local: Local,
@@ -126,6 +136,7 @@ async fn fixture_rooms(
         Arc::new(NamedBook {
             book: book.clone(),
             named,
+            observed,
         }),
         local.clone(),
         network,
@@ -235,10 +246,15 @@ impl RoomHome for Fake {
 struct NamedBook {
     book: Arc<Book>,
     named: bool,
+    observed: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 impl radio_link::admit::Admission for NamedBook {
     fn standing(&self, key: &radio_link::EndpointId) -> Standing {
-        self.book.standing(key)
+        let standing = self.book.standing(key);
+        if let Some(observed) = &self.observed {
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        standing
     }
     fn join_open(&self) -> bool {
         false
@@ -644,6 +660,9 @@ impl radio_link::room::RoomCache for FakeCache {
             incoming.network.into(),
             incoming.check.clone(),
         ));
+        if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
         if let Some(reason) = *self.refusal.lock().unwrap() {
             return Err(reason);
         }
@@ -1581,7 +1600,7 @@ async fn the_room_check_client_maps_success_and_refusals() {
         .unwrap();
     let check: wire::RoomCheck = serde_json::from_value(check_frame()["check"].clone()).unwrap();
     assert!(bounded(peer.send_room_check(&check)).await == Ok(wire::Proof("c".repeat(64))));
-    for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+    for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE, wire::BUSY] {
         *fake.refusal.lock().unwrap() = Some(reason);
         assert!(bounded(peer.send_room_check(&check)).await == Err(reason));
     }
@@ -1599,4 +1618,165 @@ async fn the_room_check_client_maps_success_and_refusals() {
     }
     bounded(target.close()).await;
     bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn room_checks_allow_two_hundred_forty_per_member_across_connections() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    for _ in 0..240 {
+        assert_eq!(
+            request(&connection, &check_frame()).await.unwrap()["type"],
+            "room_check"
+        );
+    }
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let check: wire::RoomCheck = serde_json::from_value(check_frame()["check"].clone()).unwrap();
+    assert!(bounded(peer.send_room_check(&check)).await == Err(wire::BUSY));
+    assert_eq!(fake.checks.lock().unwrap().len(), 240);
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_member_revoked_while_the_check_frame_arrives_never_reaches_the_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let observed = Arc::new(AtomicUsize::new(0));
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, book, _) = fixture_rooms_observed(
+        None,
+        Some(fake.clone()),
+        true,
+        true,
+        Limits::default(),
+        Some(observed.clone()),
+    )
+    .await;
+    assert_eq!(
+        request(&connection, &check_frame()).await.unwrap()["type"],
+        "room_check"
+    );
+    fake.checks.lock().unwrap().clear();
+    let before = observed.load(Ordering::SeqCst);
+    let (mut send, mut recv) = bounded(connection.open_bi()).await.unwrap();
+    let bytes = serde_json::to_vec(&check_frame()).unwrap();
+    send.write_all(&(bytes.len() as u32).to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(&bytes[..bytes.len() - 1]).await.unwrap();
+    bounded(async {
+        while observed.load(Ordering::SeqCst) == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    book.set(sender.id(), Standing::Refused);
+    send.write_all(&bytes[bytes.len() - 1..]).await.unwrap();
+    send.finish().unwrap();
+    assert!(bounded(recv.read_to_end(CONTROL_CAP)).await.is_err());
+    common::closed(&connection, radio_link::link::REFUSED).await;
+    assert!(fake.checks.lock().unwrap().is_empty());
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_member_revoked_while_the_check_cache_runs_gets_no_answer() {
+    let fake = Arc::new(FakeCache::default());
+    fake.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (target, sender, connection, book, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    let attempt_connection = connection.clone();
+    let attempt = tokio::spawn(async move { request(&attempt_connection, &check_frame()).await });
+    bounded(async {
+        while fake.checks.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    book.set(sender.id(), Standing::Refused);
+    assert!(bounded(attempt).await.unwrap().is_err());
+    common::closed(&connection, radio_link::link::REFUSED).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn a_two_room_turn_uses_one_connection_and_closes_it() {
+    use radio_link::{fleet_db::FleetDb, node::Node};
+    use std::sync::Mutex;
+    let book = Book::new();
+    let target = bounded(Link::bind_network(
+        SecretKey::generate(),
+        radio_link::endpoint::NetworkRelays::new(&["http://127.0.0.1:1".into()], &[]).unwrap(),
+        Some(vec!["127.0.0.1:0".parse().unwrap()]),
+        book.clone(),
+        Limits::default(),
+        Local {
+            rooms: None,
+            room_cache: None,
+            rooms_only: false,
+            shared: Arc::default(),
+            deliveries: None,
+            name: "garden".into(),
+            sha: SHA.into(),
+            clients: None,
+        },
+        Arc::new(NoHandlers),
+        Arc::new(radio_link::link::Together::new(common::FLEET.into(), false)),
+    ))
+    .await
+    .unwrap();
+    let own = SecretKey::generate();
+    book.set(own.public(), Standing::Accepted);
+    let endpoint = target.endpoint().clone();
+    let (closed, observed_close) = std::sync::mpsc::sync_channel(1);
+    let responder = tokio::spawn(async move {
+        let connection = bounded(endpoint.accept()).await.unwrap().await.unwrap();
+        for room in ["garden", "maple"] {
+            let (mut send, mut recv) = bounded(connection.accept_bi()).await.unwrap();
+            let ask: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
+            assert_eq!(ask["type"], "room_check");
+            assert_eq!(ask["check"]["room"], room);
+            frame::write(
+                &mut send,
+                &serde_json::json!({"type":"room_check", "proof":"c".repeat(64)}),
+                CONTROL_CAP,
+            )
+            .await
+            .unwrap();
+            send.finish().unwrap();
+        }
+        tokio::select! {
+            _ = common::closed(&connection, radio_link::link::IDLE) => (),
+            _ = endpoint.accept() => panic!("a turn opened a second connection"),
+        }
+        closed.send(()).unwrap();
+    });
+    let to = target.id();
+    let addrs = target.addrs();
+    bounded(tokio::task::spawn_blocking(move || {
+        let path = std::env::temp_dir().join(format!("radio-check-connection-{}", own.public()));
+        let db = Arc::new(Mutex::new(FleetDb::open(&path.join("members.db")).unwrap()));
+        db.lock().unwrap().found_network(&own, common::FLEET, "garden", &path.join("recovery.key")).unwrap();
+        let node = Node::start_network(own, radio_link::endpoint::NetworkRelays::new(&["http://127.0.0.1:1".into()], &[]).unwrap(),
+            Some(vec!["127.0.0.1:0".parse().unwrap()]), db, "maple".into(), SHA.into(), Limits::default(),
+            Arc::new(radio_link::link::Together::new(common::FLEET.into(), false)), Arc::new(NoHandlers), None, None,
+            Arc::default(), None, None, None).unwrap();
+        let conn = rusqlite::Connection::open(path.join("members.db")).unwrap();
+        conn.execute("INSERT INTO computers (key, name, state, trusted, addrs, added) VALUES (?1, 'birch', 'accepted', 0, ?2, 1)",
+            rusqlite::params![to.to_string(), serde_json::to_string(&addrs).unwrap()]).unwrap();
+        let checks = node.room_pusher().checks(to).unwrap();
+        for room in ["garden", "maple"] {
+            assert!(checks.check(&wire::RoomCheck { room: room.into(), home: "a".repeat(64), proof: wire::Proof("b".repeat(64)) }) == Ok(wire::Proof("c".repeat(64))));
+        }
+        drop(checks);
+        observed_close.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        drop(node);
+        drop(conn);
+        std::fs::remove_dir_all(path).unwrap();
+    })).await.unwrap();
+    bounded(responder).await.unwrap();
+    bounded(target.close()).await;
 }

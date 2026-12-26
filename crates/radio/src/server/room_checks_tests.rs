@@ -22,9 +22,19 @@ impl Line for FakeLine {
     fn connected(&self, key: &EndpointId) -> bool {
         self.connected.lock().unwrap().contains(key)
     }
-    fn check(&self, key: EndpointId, check: &RoomCheck) -> Result<Proof, &'static str> {
-        self.sent.lock().unwrap().push((key, check.room.clone()));
-        self.answer.lock().unwrap()(key, check)
+    fn checks(&self, key: EndpointId) -> Result<Box<dyn Checks>, &'static str> {
+        Ok(Box::new(FakeChecks(self.clone(), key)))
+    }
+}
+struct FakeChecks(FakeLine, EndpointId);
+impl Checks for FakeChecks {
+    fn check(&self, check: &RoomCheck) -> Result<Proof, &'static str> {
+        self.0
+            .sent
+            .lock()
+            .unwrap()
+            .push((self.1, check.room.clone()));
+        self.0.answer.lock().unwrap()(self.1, check)
     }
 }
 
@@ -94,6 +104,7 @@ impl Fixture {
         }
     }
     fn room(&mut self, room: &str, keys: &[EndpointId], secret: bool) {
+        self.accept(keys);
         let push = ParticipantPush {
             batch: Batch {
                 room: room.into(),
@@ -138,6 +149,12 @@ impl Fixture {
                 .unwrap();
         }
     }
+    fn accept(&self, keys: &[EndpointId]) {
+        let db = rusqlite::Connection::open(self.path.join("members.db")).unwrap();
+        for key in keys {
+            db.execute("INSERT OR IGNORE INTO computers (key, name, state, trusted, addrs, added) VALUES (?1, ?1, 'accepted', 0, '[]', 1)", [key.to_string()]).unwrap();
+        }
+    }
     fn sent(&self) -> Vec<(EndpointId, String)> {
         self.line.sent.lock().unwrap().clone()
     }
@@ -176,11 +193,21 @@ fn same_secrets_settle_once_and_the_home_is_never_asked() {
     f.room("garden", &[f.member], true);
     f.checker.cycle();
     assert_eq!(f.sent(), [(f.member, "garden".into())]);
-    assert!(!f.checker.store.secrets_differ("garden").unwrap());
+    assert!(
+        !f.checker
+            .store
+            .differing_members("garden")
+            .map(|members| !members.is_empty())
+            .unwrap()
+    );
     assert!(
         f.checker
             .store
-            .unchecked_members(&f.checker.network, &f.checker.own.to_string())
+            .unchecked_members(
+                &f.checker.network,
+                &f.checker.own.to_string(),
+                &HashSet::from([f.member.to_string()])
+            )
             .unwrap()
             .is_empty()
     );
@@ -211,7 +238,13 @@ fn different_wrong_and_echoed_answers_are_mismatches() {
             })
         });
         f.checker.cycle();
-        assert!(f.checker.store.secrets_differ("garden").unwrap());
+        assert!(
+            f.checker
+                .store
+                .differing_members("garden")
+                .map(|members| !members.is_empty())
+                .unwrap()
+        );
         f.checker.cycle();
         assert_eq!(f.sent().len(), 1);
     }
@@ -339,7 +372,7 @@ fn connected_members_precede_dials_and_only_thirty_two_are_dialed() {
     f.room("garden", &keys, true);
     *f.line.answer.lock().unwrap() = Box::new(|_, _| Err(NO_ROOM));
     f.checker.cycle();
-    assert_eq!(f.sent().len(), 33);
+    assert_eq!(f.sent().len(), 32);
     assert_eq!(f.sent()[0].0, f.member);
 }
 
@@ -478,4 +511,343 @@ fn a_slow_continuation_keeps_its_failure_history() {
             .delay,
         FIRST_BACKOFF * 2
     );
+}
+
+#[test]
+fn unaccepted_keys_do_not_consume_the_first_cycle() {
+    let mut f = Fixture::new();
+    let mut keys: Vec<_> = (0..1001).map(|_| SecretKey::generate().public()).collect();
+    keys.sort();
+    let accepted = *keys.last().unwrap();
+    f.room("garden", &[accepted], true);
+    let rooms = rusqlite::Connection::open(f.path.join("rooms.db")).unwrap();
+    for (position, key) in keys[..1000].iter().enumerate() {
+        rooms.execute("INSERT INTO room_participants (room, key, removed, position) VALUES ('garden', ?1, 0, ?2)", rusqlite::params![key.to_string(), position as i64 + 3]).unwrap();
+    }
+    let db = rusqlite::Connection::open(f.path.join("members.db")).unwrap();
+    db.execute(
+        "DELETE FROM computers WHERE key <> ?1 AND key <> ?2",
+        rusqlite::params![accepted.to_string(), f.home.public().to_string()],
+    )
+    .unwrap();
+    f.checker.cycle();
+    assert_eq!(f.sent(), [(accepted, "garden".into())]);
+    assert!(f.checker.attempts.is_empty());
+}
+
+#[test]
+fn busy_after_an_answer_resumes_at_the_refused_room_without_backoff() {
+    let mut f = Fixture::new();
+    for room in ["birch", "garden", "maple"] {
+        f.room(room, &[f.member], true);
+    }
+    let mut asks = 0;
+    *f.line.answer.lock().unwrap() = Box::new(move |_, _| {
+        asks += 1;
+        if asks == 2 {
+            Err(radio_link::wire::BUSY)
+        } else {
+            Err(NO_ROOM)
+        }
+    });
+    f.checker.cycle();
+    assert_eq!(
+        f.sent()
+            .iter()
+            .map(|(_, room)| room.as_str())
+            .collect::<Vec<_>>(),
+        ["birch", "garden"]
+    );
+    assert_eq!(f.checker.attempts[&f.member].after, "birch");
+    assert!(f.checker.attempts[&f.member].failure.is_none());
+    f.checker.cycle();
+    assert_eq!(
+        f.sent()
+            .iter()
+            .map(|(_, room)| room.as_str())
+            .collect::<Vec<_>>(),
+        ["birch", "garden", "garden", "maple"]
+    );
+}
+
+#[test]
+fn busy_on_the_first_room_backs_off() {
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    *f.line.answer.lock().unwrap() = Box::new(|_, _| Err(radio_link::wire::BUSY));
+    f.checker.cycle();
+    assert!(f.checker.attempts[&f.member].continued.is_none());
+    assert!(f.checker.attempts[&f.member].failure.is_some());
+    f.checker.cycle();
+    assert_eq!(f.sent().len(), 1);
+}
+
+#[test]
+fn never_tried_ties_start_after_own_key_and_wrap() {
+    let mut f = Fixture::new();
+    let mut keys: Vec<_> = (0..5).map(|_| SecretKey::generate().public()).collect();
+    keys.sort();
+    f.checker.own = keys.remove(2);
+    f.room("garden", &keys, true);
+    *f.line.answer.lock().unwrap() = Box::new(|_, _| Err(NO_ROOM));
+    f.checker.cycle();
+    assert_eq!(
+        f.sent().iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+        [keys[2], keys[3], keys[0], keys[1]]
+    );
+}
+
+#[test]
+fn attempts_forget_a_failed_member_who_left_the_list() {
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    *f.line.answer.lock().unwrap() = Box::new(|_, _| Err(ROOM_STORE));
+    f.checker.cycle();
+    assert!(f.checker.attempts[&f.member].failure.is_some());
+    let rooms = rusqlite::Connection::open(f.path.join("rooms.db")).unwrap();
+    rooms
+        .execute(
+            "UPDATE room_participants SET removed = 1 WHERE key = ?1",
+            [f.member.to_string()],
+        )
+        .unwrap();
+    f.checker.cycle();
+    assert!(f.checker.attempts.is_empty());
+}
+
+#[test]
+fn a_continued_turn_ignores_an_earlier_failures_future_retry() {
+    let mut f = Fixture::new();
+    for room in ["garden", "maple"] {
+        f.room(room, &[f.member], true);
+    }
+    *f.line.answer.lock().unwrap() = Box::new(|_, _| Err(ROOM_STORE));
+    f.checker.cycle();
+    let retry = f.checker.attempts[&f.member].failure.as_ref().unwrap().next;
+    f.line.connected.lock().unwrap().insert(f.member);
+    let clock = f.clock.clone();
+    *f.line.answer.lock().unwrap() = Box::new(move |_, _| {
+        *clock.lock().unwrap() += TURN;
+        Err(NO_ROOM)
+    });
+    f.checker.cycle();
+    assert!(f.checker.attempts[&f.member].continued.is_some());
+    assert!(*f.clock.lock().unwrap() < retry);
+    f.line.connected.lock().unwrap().remove(&f.member);
+    f.checker.cycle();
+    assert_eq!(f.sent().last().unwrap().1, "maple");
+    assert_eq!(f.sent().len(), 3);
+}
+
+#[test]
+fn stop_wakes_the_worker_waiting_between_cycles() {
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    let (asked, received) = std::sync::mpsc::sync_channel(1);
+    *f.line.answer.lock().unwrap() = Box::new(move |_, _| {
+        asked.send(()).unwrap();
+        Err(NO_ROOM)
+    });
+    let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+    let (done, ended) = std::sync::mpsc::sync_channel(1);
+    let stop = f.checker.stop.clone();
+    let mut checker = Checker {
+        store: RoomStore::open(&f.path.join("rooms.db")).unwrap(),
+        network: f.checker.network.clone(),
+        members: f.checker.members.clone(),
+        own: f.checker.own,
+        link: Box::new(f.line.clone()),
+        stop: stop.clone(),
+        receiver,
+        attempts: HashMap::new(),
+        clock: Box::new(Instant::now),
+    };
+    // A completed cycle signals that run is about to wait for the next one.
+    checker.cycle();
+    received.recv_timeout(Duration::from_secs(1)).unwrap();
+    let thread = std::thread::spawn(move || {
+        checker.run();
+        done.send(()).unwrap();
+    });
+    let mut worker = Worker {
+        stop,
+        wake,
+        thread: Some(thread),
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!worker.thread.as_ref().unwrap().is_finished());
+    worker.stop();
+    let result = ended.recv_timeout(Duration::from_secs(1));
+    // Always wake and join, including when the wake-up behavior is broken.
+    let _ = worker.wake.try_send(());
+    worker.thread.take().unwrap().join().unwrap();
+    assert!(result.is_ok(), "stop did not wake the waiting thread");
+}
+
+#[test]
+fn a_local_copy_is_never_asked() {
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    let rooms = rusqlite::Connection::open(f.path.join("rooms.db")).unwrap();
+    rooms.execute_batch("INSERT INTO rooms (id, home, title, created, network)
+        SELECT 'local-copy', home, title, created, 'local' FROM rooms WHERE id = 'garden';
+        INSERT INTO room_cache (room, home_key, through, cached_at) SELECT 'local-copy', home_key, through, cached_at FROM room_cache WHERE room = 'garden';
+        INSERT INTO room_secrets SELECT 'local-copy', secret FROM room_secrets WHERE room = 'garden';
+        INSERT INTO room_participants SELECT 'local-copy', key, position, removed FROM room_participants WHERE room = 'garden';").unwrap();
+    f.checker.network = "local".into();
+    f.checker.cycle();
+    assert!(f.sent().is_empty());
+}
+
+#[test]
+fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
+    use radio_link::{
+        fleet_db::Scope,
+        room::{IncomingCheck, RoomCache},
+    };
+    for (secret, lose) in [
+        ("cd".repeat(32), false),
+        ("ef".repeat(32), false),
+        ("ef".repeat(32), true),
+    ] {
+        let mut f = Fixture::new();
+        f.room("garden", &[f.member], true);
+        f.accept(&[f.checker.own]);
+        let other_path = f.path.join("other.db");
+        let mut other = RoomStore::open(&other_path).unwrap();
+        let push = ParticipantPush {
+            batch: Batch {
+                room: "garden".into(),
+                title: "Garden".into(),
+                created: 1.0,
+                after: 0,
+                from_start: true,
+                messages: vec![],
+                status: vec![],
+            },
+            after: 0,
+            keys: vec![
+                f.home.public().to_string(),
+                f.checker.own.to_string(),
+                f.member.to_string(),
+            ],
+        };
+        other
+            .cache_participant_push(
+                &f.checker.network,
+                &f.member.to_string(),
+                "birch",
+                &f.home.public().to_string(),
+                &push,
+                |_| None,
+                Rate {
+                    minute: 20,
+                    day: 600,
+                },
+                1.0,
+            )
+            .unwrap();
+        other
+            .keep_secret(
+                &f.checker.network,
+                &f.home.public().to_string(),
+                "garden",
+                &secret,
+            )
+            .unwrap();
+        let index = Arc::new(Mutex::new(FleetDb::open(&f.path.join("index.db")).unwrap()));
+        index
+            .lock()
+            .unwrap()
+            .add_network(&f.checker.network, "garden", Scope::Internal)
+            .unwrap();
+        let cache = super::super::room_cache::NetworkCache::open(
+            &other_path,
+            index,
+            f.checker.members.clone(),
+            f.checker.network.clone(),
+            (f.member.to_string(), "birch".into()),
+        );
+        let own = f.checker.own;
+        let network = f.checker.network.clone();
+        let mut lost = lose;
+        *f.line.answer.lock().unwrap() = Box::new(move |_, check| {
+            let answer = cache.check(&IncomingCheck {
+                from: own,
+                network: &network,
+                check,
+            })?;
+            if lost {
+                lost = false;
+                Err(ROOM_STORE)
+            } else {
+                Ok(answer)
+            }
+        });
+        f.checker.cycle();
+        if lose {
+            assert!(
+                f.checker
+                    .store
+                    .differing_members("garden")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                other.differing_members("garden").unwrap(),
+                [own.to_string()]
+            );
+            *f.clock.lock().unwrap() = f.checker.attempts[&f.member].failure.as_ref().unwrap().next;
+            f.checker.cycle();
+        }
+        let differs = secret != "cd".repeat(32);
+        assert_eq!(
+            f.checker.store.differing_members("garden").unwrap(),
+            if differs {
+                vec![f.member.to_string()]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(
+            other.differing_members("garden").unwrap(),
+            if differs {
+                vec![own.to_string()]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(f.sent().len(), if lose { 2 } else { 1 });
+        f.checker.cycle();
+        assert_eq!(f.sent().len(), if lose { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn no_connection_is_opened_when_the_first_room_disappears() {
+    struct DisappearingLine {
+        path: PathBuf,
+    }
+    impl Line for DisappearingLine {
+        fn running(&self) -> bool {
+            true
+        }
+        fn connected(&self, _: &EndpointId) -> bool {
+            rusqlite::Connection::open(&self.path)
+                .unwrap()
+                .execute("DELETE FROM room_secrets", [])
+                .unwrap();
+            false
+        }
+        fn checks(&self, _: EndpointId) -> Result<Box<dyn Checks>, &'static str> {
+            panic!("dialed without a room to ask");
+        }
+    }
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    f.checker.link = Box::new(DisappearingLine {
+        path: f.path.join("rooms.db"),
+    });
+    f.checker.cycle();
+    assert!(f.checker.attempts.is_empty());
 }

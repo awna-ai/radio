@@ -1473,8 +1473,17 @@ impl Server {
                 .collect();
                 let moderated_copy =
                     self.store.is_cached(&room)? && self.others_network(&room)?.is_some();
-                if moderated_copy && self.store.secrets_differ(&room)? {
-                    response.note = Some(room_checks::NOTE.into());
+                if moderated_copy && let Some((_, members)) = &records {
+                    let mut differs = false;
+                    for member in self.store.differing_members(&room)? {
+                        let key = member
+                            .parse::<radio_link::EndpointId>()
+                            .map_err(|_| "fleet.db could not be read")?;
+                        differs |= members.standing(&key)? != radio_link::admit::Standing::Refused;
+                    }
+                    if differs {
+                        response.note = Some(room_checks::NOTE.into());
+                    }
                 }
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()

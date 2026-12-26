@@ -2690,7 +2690,14 @@ fn room_checks_compare_each_secret_and_answer_the_receivers_own_proof() {
                 |answer| answer == fixture.proof(&"ab".repeat(32), &fixture.own, &member)
             )
         );
-        assert_eq!(fixture.server.store.secrets_differ("maple"), Ok(differs));
+        assert_eq!(
+            fixture
+                .server
+                .store
+                .differing_members("maple")
+                .map(|members| !members.is_empty()),
+            Ok(differs)
+        );
         assert_eq!(fixture.rows(), 1);
     }
     let echoed = fixture.proof(&"ab".repeat(32), &fixture.own, &member);
@@ -2699,7 +2706,14 @@ fn room_checks_compare_each_secret_and_answer_the_receivers_own_proof() {
             .check(&fixture.member, "maple", &home, echoed)
             .is_ok()
     );
-    assert_eq!(fixture.server.store.secrets_differ("maple"), Ok(true));
+    assert_eq!(
+        fixture
+            .server
+            .store
+            .differing_members("maple")
+            .map(|members| !members.is_empty()),
+        Ok(true)
+    );
 }
 
 #[test]
@@ -2888,4 +2902,70 @@ fn room_checks_show_a_read_note_on_both_copies_only_after_a_mismatch() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn a_difference_note_ignores_blocked_and_removed_members_but_keeps_other_differences() {
+    for removed in [false, true] {
+        let mut f = CheckFixture::new();
+        let member = f.member.public().to_string();
+        f.server.store.checked("maple", &member, true).unwrap();
+        assert_eq!(
+            read_answer(&mut f.server, "maple")["note"],
+            room_checks::NOTE
+        );
+        let other = network_waiter(&mut f.server, &f.network, "oak");
+        f.server.dispatch(serde_json::json!({"v":1, "op":"network_computer_accept", "network":f.network, "computer":"oak"})).unwrap();
+        let key = other.public().to_string();
+        rusqlite::Connection::open(f.fixture.db()).unwrap().execute(
+            "INSERT INTO room_participants (room, key, position, removed) SELECT 'maple', ?1, MAX(position) + 1, 0 FROM room_participants WHERE room = 'maple'", [&key]).unwrap();
+        f.server.store.checked("maple", &key, true).unwrap();
+        let members = members(&f.server, &f.network);
+        if removed {
+            act(
+                &mut f.server,
+                &f.network,
+                serde_json::json!({"kind":"remove", "computer":member}),
+            )
+            .unwrap();
+        } else {
+            members.lock().unwrap().block(&member).unwrap();
+        }
+        assert_eq!(
+            read_answer(&mut f.server, "maple")["note"],
+            room_checks::NOTE
+        );
+        f.server.store.checked("maple", &key, false).unwrap();
+        assert!(read_answer(&mut f.server, "maple").get("note").is_none());
+        f.server.store.checked("maple", &key, true).unwrap();
+        assert_eq!(
+            read_answer(&mut f.server, "maple")["note"],
+            room_checks::NOTE
+        );
+    }
+}
+
+#[test]
+fn a_difference_with_unreadable_standing_fails_the_read() {
+    let mut f = CheckFixture::new();
+    let member = f.member.public().to_string();
+    f.server.store.checked("maple", &member, true).unwrap();
+    assert_eq!(
+        read_answer(&mut f.server, "maple")["note"],
+        room_checks::NOTE
+    );
+    let path = radio_link::fleet_db::network_store_path(&f.fixture.0.join("fleet.db"), &f.network)
+        .unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE computers SET addrs = 'invalid' WHERE key = ?1",
+            [&member],
+        )
+        .unwrap();
+    assert!(
+        f.server
+            .dispatch(serde_json::json!({"v":1, "op":"read", "room":"maple", "networks":true}))
+            .is_err()
+    );
 }

@@ -4,8 +4,8 @@ use super::room_push::{Failure, may_send, opened};
 use radio_link::{
     EndpointId,
     fleet_db::FleetDb,
-    node::RoomPusher,
-    wire::{BAD_POST, NO_ROOM, Proof, RoomCheck},
+    node::{RoomChecks, RoomPusher},
+    wire::{BAD_POST, BUSY, NO_ROOM, Proof, RoomCheck},
 };
 use radio_rooms::RoomStore;
 use std::{
@@ -25,7 +25,7 @@ pub(super) const NOTE: &str = "Another computer in this room was given a differe
 const EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long one participant's turn may last before the next has theirs.
 const TURN: Duration = Duration::from_secs(10);
-/// The most disconnected computers to dial in one cycle.
+/// The most computers to dial in one cycle.
 const DIALS: usize = 32;
 const FIRST_BACKOFF: Duration = Duration::from_secs(10 * 60);
 const MAX_BACKOFF: Duration = Duration::from_secs(6 * 60 * 60);
@@ -34,7 +34,17 @@ const START_FAILED: &str = "the room check worker could not start";
 trait Line: Send {
     fn running(&self) -> bool;
     fn connected(&self, key: &EndpointId) -> bool;
-    fn check(&self, key: EndpointId, check: &RoomCheck) -> Result<Proof, &'static str>;
+    fn checks(&self, key: EndpointId) -> Result<Box<dyn Checks>, &'static str>;
+}
+
+trait Checks {
+    fn check(&self, check: &RoomCheck) -> Result<Proof, &'static str>;
+}
+
+impl Checks for RoomChecks {
+    fn check(&self, check: &RoomCheck) -> Result<Proof, &'static str> {
+        self.check(check)
+    }
 }
 
 impl Line for RoomPusher {
@@ -44,8 +54,9 @@ impl Line for RoomPusher {
     fn connected(&self, key: &EndpointId) -> bool {
         self.connected(key)
     }
-    fn check(&self, key: EndpointId, check: &RoomCheck) -> Result<Proof, &'static str> {
-        self.check(key, check)
+    fn checks(&self, key: EndpointId) -> Result<Box<dyn Checks>, &'static str> {
+        self.checks(key)
+            .map(|checks| Box::new(checks) as Box<dyn Checks>)
     }
 }
 
@@ -148,9 +159,18 @@ impl Checker {
     }
 
     fn cycle(&mut self) {
-        let Ok(members) = self
-            .store
-            .unchecked_members(&self.network, &self.own.to_string())
+        let Some(accepted) = self
+            .members
+            .lock()
+            .ok()
+            .and_then(|db| db.network_peers(&self.own).ok())
+            .map(|peers| peers.into_iter().map(|(key, _)| key.to_string()).collect())
+        else {
+            return;
+        };
+        let Ok(members) =
+            self.store
+                .unchecked_members(&self.network, &self.own.to_string(), &accepted)
         else {
             return;
         };
@@ -179,24 +199,18 @@ impl Checker {
                     .or_else(|| attempt.failure.as_ref().map(|failure| failure.next))
                     .unwrap_or(now)
             });
-            (!connected, next, *key)
+            (!connected, next, *key <= self.own, *key)
         });
         let mut dials = 0;
         for (_, key) in due {
-            if !self.running() {
+            if !self.running() || dials == DIALS {
                 break;
             }
             if !may_send(&self.members, &self.own, &key) {
                 continue;
             }
-            if !self.link.connected(&key) {
-                if dials == DIALS {
-                    continue;
-                }
-                dials += 1;
-            }
             let mut attempt = self.attempts.remove(&key).unwrap_or_default();
-            if self.turn(key, &mut attempt).unwrap_or(false) {
+            if self.turn(key, &mut attempt, &mut dials).unwrap_or(false) {
                 attempt.continued = Some((self.clock)());
                 self.attempts.insert(key, attempt);
                 continue;
@@ -224,10 +238,17 @@ impl Checker {
     }
 
     /// Answers whether this turn needs to continue from its cursor next cycle.
-    fn turn(&mut self, key: EndpointId, attempt: &mut Attempt) -> Result<bool, String> {
+    fn turn(
+        &mut self,
+        key: EndpointId,
+        attempt: &mut Attempt,
+        dials: &mut usize,
+    ) -> Result<bool, String> {
         let started = (self.clock)();
         let member = key.to_string();
         let own = self.own.to_string();
+        let mut checks = None;
+        let mut answered = false;
         loop {
             if !self.running() || !may_send(&self.members, &self.own, &key) {
                 return Ok(false);
@@ -256,8 +277,14 @@ impl Checker {
             if !self.running() || !may_send(&self.members, &self.own, &key) {
                 return Ok(false);
             }
-            attempt.after = room.room.clone();
-            match self.link.check(key, &check) {
+            if checks.is_none() {
+                *dials += 1;
+                checks = Some(self.link.checks(key).map_err(String::from)?);
+            }
+            if !self.running() || !may_send(&self.members, &self.own, &key) {
+                return Ok(false);
+            }
+            match checks.as_ref().unwrap().check(&check) {
                 Ok(answer) => {
                     let expected = radio_link::room_check::proof(
                         &room.secret,
@@ -271,8 +298,11 @@ impl Checker {
                         .checked(&room.room, &member, answer != expected)?;
                 }
                 Err(NO_ROOM | BAD_POST) => (),
+                Err(BUSY) if answered => return Ok(true),
                 Err(reason) => return Err(reason.into()),
             }
+            attempt.after = room.room;
+            answered = true;
         }
     }
 }

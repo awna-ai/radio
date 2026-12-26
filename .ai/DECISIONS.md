@@ -15,11 +15,15 @@ proof was left out: a proof is good only between the two computers it names, and
 A computer asks and answers only the participants its own copy of the room lists. Everyone else gets one refusal, whatever the reason, and so does a participant while either side has no secret yet, so
 a secret that is late shows no line. The home is never asked and never answered.
 
-The outcome is kept with the copy, so two computers settle a room once and are not dialed again for it. Most participants have no connection to each other, so asking means dialing; it runs beside the
-pushes, never in front of them, and a computer that is off is tried again after ten minutes and then ever less often, up to six hours.
+The outcome is kept with the copy, so two computers settle a room once and are not dialed again for it. Most participants have no connection to each other, so asking means dialing. It runs on
+a thread of its own, so a computer that is off never holds back a push, and is tried again after ten minutes and then ever less often, up to six hours. Each turn dials a connection of its own and closes it, because one
+kept open would hold a place on both computers for ten minutes, and the members of a big room would fill each other's places.
 
 The line says that the home *may* have sent different secrets. A participant whose Radio was altered can answer nonsense, which puts the line on the other's screen, and nobody can tell that from a home
-that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed.
+that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed. It goes when the only one who differed is out of the network or is blocked here.
+
+A copy isn't told whom its room's home took out of the room, so it asks and answers them too. They hold the secret already; what they gain is that they learn of the participants who came after them.
+Telling every copy of a removal would end that, and is left for later (SECURITY N13).
 
 ## 2026-12-25: D49. A lifted message is sent once, in a frame of its own, to those who only got the stand-in
 

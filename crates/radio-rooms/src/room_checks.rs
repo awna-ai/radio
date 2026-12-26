@@ -17,15 +17,26 @@ pub struct UncheckedRoom {
 }
 
 impl RoomStore {
-    /// Participants with an unsettled copy, in key order, except this computer and the home.
-    pub fn unchecked_members(&self, network: &str, own: &str) -> Result<Vec<String>, String> {
+    /// Accepted participants with an unsettled copy, in key order, except this computer and the home.
+    pub fn unchecked_members(
+        &self,
+        network: &str,
+        own: &str,
+        accepted: &std::collections::HashSet<String>,
+    ) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(&format!(
-                "SELECT DISTINCT p.key {COPIES} {UNCHECKED} AND p.key <> ?2 ORDER BY p.key"
+                "SELECT p.key {COPIES} {UNCHECKED} AND p.key <> ?2"
             ))
             .and_then(|mut stmt| {
-                stmt.query_map(params![network, own], |row| row.get(0))?
-                    .collect()
+                stmt.query_map(params![network, own], |row| row.get::<_, String>(0))?
+                    .filter_map(|row| match row {
+                        Ok(key) if accepted.contains(&key) => Some(Ok(key)),
+                        Ok(_) => None,
+                        Err(error) => Some(Err(error)),
+                    })
+                    .collect::<Result<std::collections::BTreeSet<_>, _>>()
+                    .map(|keys| keys.into_iter().collect())
             })
             .map_err(|_| UNREADABLE.into())
     }
@@ -100,13 +111,13 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE.into())
     }
 
-    /// Whether any participant was given a different secret for this room.
-    pub fn secrets_differ(&self, room: &str) -> Result<bool, String> {
+    /// The participants given a different secret for this room.
+    pub fn differing_members(&self, room: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM room_checks WHERE room = ?1 AND differs = 1)",
+                "SELECT member FROM room_checks WHERE room = ?1 AND differs = 1 ORDER BY member",
             )
-            .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+            .and_then(|mut stmt| stmt.query_map([room], |row| row.get(0))?.collect())
             .map_err(|_| UNREADABLE.into())
     }
 }

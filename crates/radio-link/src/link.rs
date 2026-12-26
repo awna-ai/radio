@@ -77,10 +77,16 @@ pub(crate) struct CatchUpWindow {
     answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
     turns: crate::catch_up_link::Turns,
     moderation: crate::moderation_link::Allowances,
+    room_checks: crate::moderation_link::Allowance,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
 }
 
 impl CatchUpWindow {
+    fn take_room_check(&self, key: EndpointId, now: Instant) -> bool {
+        self.room_checks
+            .take(key, now, std::time::Duration::from_secs(60), 240)
+    }
+
     /// Forgets answers older than `window`, then takes `key`'s answer unless it had one within it.
     pub(crate) fn take(&self, key: EndpointId, now: Instant, window: std::time::Duration) -> bool {
         let Ok(mut answered) = self.answered.lock() else {
@@ -986,7 +992,11 @@ async fn serve_stream(
                 if !wire::valid_room_check(&check) {
                     return Err(UNANSWERED);
                 }
-                let answer = if let (Some(_), Some(cache)) =
+                let answer = if !catch_up.take_room_check(from, Instant::now()) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else if let (Some(_), Some(cache)) =
                     (gate.admission.name(&from), local.room_cache.as_ref())
                 {
                     let network = gate.admission.fleet().unwrap_or_default();
@@ -3102,6 +3112,27 @@ mod room_tests {
     use super::*;
 
     #[test]
+    fn room_checks_have_their_own_per_member_minute_allowance() {
+        let window = CatchUpWindow::default();
+        let first = SecretKey::generate().public();
+        let second = SecretKey::generate().public();
+        let now = Instant::now();
+        assert!(
+            window
+                .moderation
+                .messages
+                .take(first, now, std::time::Duration::from_secs(60), 1)
+        );
+        for _ in 0..240 {
+            assert!(window.take_room_check(first, now));
+        }
+        assert!(!window.take_room_check(first, now));
+        assert!(window.take_room_check(second, now));
+        assert!(!window.take_room_check(first, now + std::time::Duration::from_secs(59)));
+        assert!(window.take_room_check(first, now + std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
     fn room_check_answers_validate_the_proof_and_fixed_refusals() {
         assert!(
             room_check_answer(Answer::RoomCheck {
@@ -3121,7 +3152,7 @@ mod room_tests {
                 }) == Err(UNANSWERED)
             );
         }
-        for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE] {
+        for reason in [wire::NO_ROOM, wire::BAD_POST, wire::ROOM_STORE, wire::BUSY] {
             assert!(
                 room_check_answer(Answer::Refused {
                     reason: reason.into()
