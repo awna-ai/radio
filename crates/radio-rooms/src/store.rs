@@ -1558,6 +1558,19 @@ fn status_event(key: &str, line: &str) -> String {
     format!("{key}: {line}")
 }
 
+/// Whether this message set this status line.
+pub fn status_message_sets(message: &Message, line: &StatusLine) -> bool {
+    message.kind == MessageKind::StatusSet
+        && message.sent_at == line.set_at
+        && message.body == status_event(&line.key, &line.line)
+}
+
+/// Takes a status event apart at its first separator, if it holds a status key.
+pub fn parse_status_event(body: &str) -> Option<(&str, &str)> {
+    let (key, line) = body.split_once(": ")?;
+    is_key(key, KEY_MAX_CHARS).then_some((key, line))
+}
+
 /// Sets a cleaned status line inside the caller's transaction, after the caller's room check.
 /// `from` is the membership key of the participant whose computer sent it, none for this home's own.
 #[allow(clippy::too_many_arguments)]

@@ -2,7 +2,10 @@
 //! Records stay in the network's store; each read and push checks them against the held message.
 use super::mutes::room_for_records;
 use radio_link::{fleet_db::FleetDb, moderation::SharedMessage};
-use radio_rooms::{Author, Batch, Message, Numbered, RoomStore};
+use radio_rooms::{
+    Author, Batch, Message, Numbered, RoomStore, STATUS_MAX_BYTES, StatusLine, parse_status_event,
+    status_message_sets,
+};
 
 pub(super) const HIDDEN: &str = "hidden";
 
@@ -104,5 +107,160 @@ pub(super) fn for_push(
             replaced.push(seq);
         }
     }
+    let hidden = hidden_status(rooms, members, network, &batch.room, &batch.status, false)?;
+    for (index, seq) in &hidden {
+        let mut key = format!("hidden-{seq}");
+        while batch
+            .status
+            .iter()
+            .enumerate()
+            .any(|(other, line)| other != *index && line.key == key)
+        {
+            key.push('x');
+        }
+        let line = &mut batch.status[*index];
+        line.key = key;
+        line.line = BODY.into();
+        line.set_by = Author::member(HIDDEN, "Hidden");
+    }
+    if batch
+        .status
+        .iter()
+        .map(|line| line.line.len())
+        .sum::<usize>()
+        > STATUS_MAX_BYTES
+    {
+        for (index, _) in hidden {
+            batch.status[index].line = "-".into();
+        }
+    }
     Ok(replaced)
+}
+
+pub(super) fn require_visible_turns(
+    rooms: &RoomStore,
+    members: &FleetDb,
+    network: &str,
+    room: &str,
+    record: &crate::deliberation::Record,
+) -> Result<(), String> {
+    let Some(moderated) = room_for_records(rooms, members, network, room)? else {
+        return Ok(());
+    };
+    let numbers = members.all_hidden_numbers(&moderated.name)?;
+    for (seq, hide) in classify(rooms, members, network, room, &numbers)? {
+        if matches!(hide, Hide::Hidden)
+            && let Some(message) = rooms.since(room, seq.saturating_sub(1), 1)?.first()
+            && message.seq == seq
+            && message.kind == radio_rooms::MessageKind::Post
+            && record.may_be_turn(seq, &message.author)
+        {
+            return Err(crate::deliberation::HIDDEN_TURN.into());
+        }
+    }
+    Ok(())
+}
+
+fn hidden_status(
+    rooms: &RoomStore,
+    members: &FleetDb,
+    network: &str,
+    room: &str,
+    lines: &[StatusLine],
+    moderated_copy: bool,
+) -> Result<Vec<(usize, u64)>, String> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(moderated) = room_for_records(rooms, members, network, room)? else {
+        return Ok(Vec::new());
+    };
+    let numbers = members.all_hidden_numbers(&moderated.name)?;
+    let events = rooms.status_events(room, &numbers)?;
+    let numbers: Vec<_> = events.iter().map(|event| event.seq).collect();
+    let hides = classify(rooms, members, network, room, &numbers)?;
+    Ok(lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            events
+                .iter()
+                .find(|event| {
+                    (status_message_sets(event, line)
+                        && hides
+                            .iter()
+                            .any(|(seq, hide)| *seq == event.seq && matches!(hide, Hide::Hidden)))
+                        || (moderated_copy && event.sent_at == line.set_at && is_stand_in(event))
+                })
+                .map(|event| (index, event.seq))
+        })
+        .collect())
+}
+
+fn stand_in_number(line: &StatusLine) -> Option<u64> {
+    if line.set_by != Author::member(HIDDEN, "Hidden") {
+        return None;
+    }
+    let number = line.key.strip_prefix("hidden-")?.trim_end_matches('x');
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+impl super::Server {
+    pub(super) fn moderated_copy(&mut self, room: &str) -> Result<bool, String> {
+        Ok(self.store.is_cached(room)? && self.others_network(room)?.is_some())
+    }
+
+    pub(super) fn visible_status(
+        &mut self,
+        room: &str,
+        now: f64,
+    ) -> Result<Vec<StatusLine>, String> {
+        let lines = self.store.status(room, now)?;
+        if lines.is_empty() {
+            return Ok(lines);
+        }
+        let moderated_copy = self.moderated_copy(room)?;
+        let records = self.moderation_store(room)?;
+        let hidden = match &records {
+            Some((network, members)) => {
+                hidden_status(&self.store, members, network, room, &lines, moderated_copy)?
+            }
+            None => Vec::new(),
+        };
+        let mut visible = Vec::new();
+        for (index, mut line) in lines.into_iter().enumerate() {
+            if moderated_copy && let Some(seq) = stand_in_number(&line) {
+                let Some((network, members)) = &records else {
+                    continue;
+                };
+                let events = self.store.status_events(room, &[seq])?;
+                let Some(event) = events
+                    .into_iter()
+                    .find(|event| event.sent_at == line.set_at && !is_stand_in(event))
+                else {
+                    continue;
+                };
+                if classify(&self.store, members, network, room, &[seq])?
+                    .iter()
+                    .any(|(_, hide)| matches!(hide, Hide::Hidden))
+                {
+                    continue;
+                }
+                let Some((key, text)) = parse_status_event(&event.body) else {
+                    continue;
+                };
+                line.key = key.into();
+                line.line = text.into();
+                line.set_by = event.author;
+            } else if hidden.iter().any(|(other, _)| *other == index) {
+                continue;
+            }
+            visible.push(line);
+        }
+        visible.sort_by(|left, right| left.key.cmp(&right.key));
+        Ok(visible)
+    }
 }

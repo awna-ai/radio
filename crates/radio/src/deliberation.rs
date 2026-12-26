@@ -17,6 +17,7 @@ pub(crate) const CLOSED: &str = "the deliberation is closed";
 pub(crate) const POSTED: &str = "this seat has already posted in this round";
 pub(crate) const ROUND_LIMIT: &str = "the deliberation has had its 50 rounds";
 pub(crate) const NO_ROUND: &str = "no round has finished yet";
+pub(crate) const HIDDEN_TURN: &str = "a moderator hid a turn of this deliberation";
 pub(crate) const TIME_BOX: &str = "a time box is 15m, 1h or deadlock";
 const ALREADY_BOXED: &str = "the deliberation already has a time box";
 const NO_POST: &str = "no seat has posted in this round";
@@ -254,6 +255,24 @@ impl Record {
     /// Keeps the room seq of a turn counted in `round`.
     pub(crate) fn counted(&mut self, round: u32, seq: u64) {
         self.turns.push(Counted { round, seq });
+    }
+
+    pub(crate) fn may_be_turn(&self, seq: u64, author: &Author) -> bool {
+        let seat = Seat {
+            kind: author.kind.clone(),
+            name: author.name.clone(),
+        };
+        if !self.seats.contains(&seat) {
+            return false;
+        }
+        // Older records did not keep turn numbers before the first one held.
+        self.turns.iter().any(|turn| turn.seq == seq)
+            || self
+                .turns
+                .iter()
+                .map(|turn| turn.seq)
+                .min()
+                .is_none_or(|first| seq < first)
     }
 
     pub(crate) fn view(&self) -> Deliberation {

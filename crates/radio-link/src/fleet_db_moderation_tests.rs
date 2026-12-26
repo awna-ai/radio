@@ -2397,3 +2397,19 @@ fn refused_or_known_relay_notices_do_not_wait_for_a_writer() {
     invalid.signature = "f".repeat(128);
     assert!(member.take_relay_notice(&invalid).is_err());
 }
+
+#[test]
+fn all_hidden_numbers_are_unique_ordered_and_only_standing_in_the_room() {
+    let mut garden = Garden::new();
+    for act in [hide(12), hide(2), hide_as(2, "d")] {
+        garden.db.moderate(&garden.founder, act).unwrap();
+    }
+    let undone = garden.db.moderate(&garden.founder, hide(3)).unwrap();
+    garden.db.moderate(&garden.founder, lift(&undone)).unwrap();
+    let mut elsewhere = hide(1);
+    if let Act::Hide { room, .. } = &mut elsewhere {
+        *room = "f".repeat(64);
+    }
+    garden.db.moderate(&garden.founder, elsewhere).unwrap();
+    assert_eq!(garden.db.all_hidden_numbers(&room()), Ok(vec![2, 12]));
+}

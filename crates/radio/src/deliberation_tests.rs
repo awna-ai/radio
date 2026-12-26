@@ -732,3 +732,19 @@ fn counted_turns_keep_their_round_across_full_rounds_and_early_steps() {
             .is_none()
     );
 }
+
+#[test]
+fn turns_match_seats_and_numbers_with_a_prefix_for_old_records() {
+    let mut record = Record::convene("text", None, seats(&["wren", "maple"])).unwrap();
+    assert!(record.may_be_turn(1, &seat("wren")));
+    assert!(!record.may_be_turn(1, &seat("birch")));
+    assert!(!record.may_be_turn(1, &Author::member("human", "wren")));
+    record.counted(2, 5);
+    record.counted(2, 8);
+    assert!(record.may_be_turn(4, &seat("wren")));
+    assert!(record.may_be_turn(5, &seat("wren")));
+    assert!(record.may_be_turn(8, &seat("maple")));
+    assert!(!record.may_be_turn(6, &seat("wren")));
+    assert!(!record.may_be_turn(9, &seat("wren")));
+    assert!(!record.may_be_turn(5, &seat("birch")));
+}

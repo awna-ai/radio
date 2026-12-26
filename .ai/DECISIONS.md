@@ -2,6 +2,24 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D52. A hide also covers the status line a message set, and refuses a deliberation's result that may quote a turn
+
+A hidden message could still be read in two places: in the live line it had set, when it was a status edit, and in a deliberation's result, when it was a turn. Both now go by the records held when they are
+answered, as the message itself does (D44), and nothing is marked in a store.
+
+**A status line is left out of `status`,** on the home and on every copy. It isn't answered as a stand-in, as a message is: a room's lines say how things are now, and a line that says only that something was hidden says nothing. The history still shows that a
+message was. A line belongs to the message that set it, found by the time both were written and by its words. So a hide covers one edit: the same words set again are a new message and a new line.
+
+**A push carries a stand-in line in its place.** The status in a push is the room's whole status, so a line left out would be gone from the copy, and nothing sends a quiet room's status again after an undo. The stand-in is named `hidden-` and the
+number of the message, because the key is part of what was hidden. A copy that holds that message shows the line again from the message's own words once no hide stands, and one that only got the message's stand-in is sent the message itself (D49). So an
+undo needs no frame of its own. An older Radio shows the stand-in line as an ordinary one until the room's next message.
+
+**A deliberation's result is refused while a hide stands on any of its turns.** An agreed answer can take its words from a turn of any round, and one with parts taken out would be another answer under the same name. Asking which turns a result happens to quote was left out: a moderator who hides a turn
+means its words, and a rule that has to follow every way a result is put together is one that can miss some. The cost is that one hidden early turn holds back a result that no longer quotes it; the undo gives it back, unchanged. A record from before Radio kept its turns' numbers can't say which messages were turns,
+so there a hide of any post by a seat counts.
+
+The signed record is as it was.
+
 ## 2026-12-26: D51. A room's home tells its participants who is out of the room, together with the secret
 
 A home that took a participant out of a room (`room_remove`) told nobody. The others' computers went on comparing the room's secret with theirs (D50), so the one taken out learned who came

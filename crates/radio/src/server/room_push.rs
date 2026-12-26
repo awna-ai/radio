@@ -3132,6 +3132,237 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    fn take_status_push(
+        copy: &mut RoomStore,
+        worker: &Pusher,
+        participant: EndpointId,
+        push: &RoomPush,
+    ) {
+        let people = push.participants.as_ref().unwrap();
+        let cached = radio_rooms::ParticipantPush {
+            batch: Batch {
+                room: push.room.clone(),
+                title: push.title.clone(),
+                created: push.created as f64 / 1000.0,
+                after: push.after,
+                from_start: push.from_start,
+                messages: push
+                    .messages
+                    .iter()
+                    .map(|message| Message {
+                        seq: message.seq,
+                        kind: match message.kind.as_str() {
+                            "post" => MessageKind::Post,
+                            "status_set" => MessageKind::StatusSet,
+                            "status_clear" => MessageKind::StatusClear,
+                            _ => panic!("unexpected message kind"),
+                        },
+                        author_host: message.author_host.clone(),
+                        author: Author::member(&message.author_kind, &message.author),
+                        body: message.body.clone(),
+                        sent_at: message.sent_at as f64 / 1000.0,
+                        delivered_at: message.delivered_at.map(|at| at as f64 / 1000.0),
+                    })
+                    .collect(),
+                status: push
+                    .status
+                    .iter()
+                    .map(|line| radio_rooms::StatusLine {
+                        key: line.key.clone(),
+                        line: line.line.clone(),
+                        set_by: Author::member(&line.set_by_kind, &line.set_by),
+                        set_at: line.set_at as f64 / 1000.0,
+                        expires_at: line.expires_at.map(|at| at as f64 / 1000.0),
+                    })
+                    .collect(),
+            },
+            after: people.after,
+            keys: people.keys.clone(),
+        };
+        let held = copy
+            .cache_participant_push(
+                &"ab".repeat(32),
+                &participant.to_string(),
+                "maple",
+                &worker.own.to_string(),
+                &cached,
+                |_| None,
+                RATE,
+                crate::server::now().unwrap(),
+            )
+            .unwrap();
+        assert_eq!(held.through, push.after + push.messages.len() as u64);
+    }
+
+    #[test]
+    fn a_hidden_status_push_removes_its_key_and_text_even_after_the_event_was_sent() {
+        for sent_earlier in [false, true] {
+            let (folder, mut worker, _, [participant, _]) =
+                network_worker("hidden-status", |_, push| Ok(all(push)));
+            let founder = found(&worker, &folder);
+            let at = crate::server::now().unwrap() - 1.0;
+            let by = Author::member("helper", "wren");
+            let seq = worker
+                .store
+                .set_status(
+                    "garden",
+                    "birch",
+                    "waiting: for the garden",
+                    "maple",
+                    &by,
+                    Some(at + 3600.0),
+                    at,
+                )
+                .unwrap();
+            assert_eq!(seq, 2);
+            for key in ["hidden-2", "hidden-2x"] {
+                worker
+                    .store
+                    .set_status("garden", key, "ready", "maple", &by, None, at + 0.1)
+                    .unwrap();
+            }
+            let original = worker.store.status("garden", at).unwrap();
+            let mut copy = RoomStore::open(&folder.join("copy.db")).unwrap();
+            if sent_earlier {
+                let push = worker
+                    .next_push(&participant.to_string(), &"ab".repeat(32), "")
+                    .unwrap()
+                    .unwrap()
+                    .0;
+                take_status_push(&mut copy, &worker, participant, &push);
+                worker.record(participant, &push, all(&push)).unwrap();
+                say_more(&mut worker);
+            }
+            hide_number(&worker, &founder, seq);
+            let (push, replaced) = worker
+                .next_push(&participant.to_string(), &"ab".repeat(32), "")
+                .unwrap()
+                .unwrap();
+            let serialized = serde_json::to_string(&push).unwrap();
+            assert!(!serialized.contains("waiting: for the garden"));
+            assert!(!serialized.contains("birch"));
+            assert_eq!(replaced, if sent_earlier { vec![] } else { vec![seq] });
+            let stand_in = push
+                .status
+                .iter()
+                .find(|line| line.key == "hidden-2xx")
+                .unwrap();
+            assert_eq!(stand_in.line, "A moderator hid this message.");
+            assert_eq!(stand_in.set_by_kind, "hidden");
+            assert_eq!(stand_in.set_by, "Hidden");
+            assert_eq!(stand_in.set_at, millis(at));
+            assert_eq!(stand_in.expires_at, Some(millis(at + 3600.0)));
+            assert_eq!(push.status.len(), 3);
+            assert!(
+                push.status
+                    .iter()
+                    .filter(|line| line.key != "hidden-2xx")
+                    .all(|line| line.line == "ready" && line.set_by == "wren")
+            );
+            assert!(valid_network_push(&push));
+            take_status_push(&mut copy, &worker, participant, &push);
+            assert_eq!(copy.status("garden", at).unwrap().len(), 3);
+            assert_eq!(worker.store.status("garden", at).unwrap(), original);
+            if !sent_earlier {
+                for path in [folder.join("copy.db"), folder.join("copy.db-wal")] {
+                    if !path.exists() {
+                        continue;
+                    }
+                    let bytes = std::fs::read(path).unwrap();
+                    for text in [b"waiting: for the garden".as_slice(), b"birch".as_slice()] {
+                        assert!(!bytes.windows(text.len()).any(|part| part == text));
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn hidden_status_pushes_at_the_byte_limit_use_short_stand_ins() {
+        let (folder, mut worker, _, [participant, _]) =
+            network_worker("hidden-status-bytes", |_, push| Ok(all(push)));
+        let founder = found(&worker, &folder);
+        let at = crate::server::now().unwrap() - 1.0;
+        let by = Author::member("helper", "wren");
+        let mut hidden = Vec::new();
+        for (key, line) in [("birch", "a"), ("maple", "ab")] {
+            hidden.push(
+                worker
+                    .store
+                    .set_status("garden", key, line, "maple", &by, None, at)
+                    .unwrap(),
+            );
+        }
+        for i in 0..11 {
+            let line = "a".repeat(if i == 10 { 45 } else { 200 });
+            worker
+                .store
+                .set_status(
+                    "garden",
+                    &format!("garden-{i}"),
+                    &line,
+                    "maple",
+                    &by,
+                    None,
+                    at,
+                )
+                .unwrap();
+        }
+        let original = worker.store.status("garden", at).unwrap();
+        assert_eq!(
+            original.iter().map(|line| line.line.len()).sum::<usize>(),
+            2048
+        );
+        for seq in &hidden {
+            hide_number(&worker, &founder, *seq);
+        }
+        let (push, replaced) = worker
+            .next_push(&participant.to_string(), &"ab".repeat(32), "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(replaced, hidden);
+        let stand_ins: Vec<_> = push
+            .status
+            .iter()
+            .filter(|line| line.set_by_kind == "hidden")
+            .collect();
+        assert_eq!(stand_ins.len(), 2);
+        assert!(
+            stand_ins
+                .iter()
+                .all(|line| line.line == "-" && line.set_by == "Hidden")
+        );
+        assert!(
+            push.status
+                .iter()
+                .map(|line| line.line.len())
+                .sum::<usize>()
+                <= 2048
+        );
+        for line in push
+            .status
+            .iter()
+            .filter(|line| line.set_by_kind != "hidden")
+        {
+            let before = original
+                .iter()
+                .find(|before| before.key == line.key)
+                .unwrap();
+            assert_eq!(line.line, before.line);
+            assert_eq!(line.set_by_kind, before.set_by.kind);
+            assert_eq!(line.set_by, before.set_by.name);
+            assert_eq!(line.set_at, millis(before.set_at));
+            assert_eq!(line.expires_at, before.expires_at.map(millis));
+        }
+        assert!(valid_network_push(&push));
+        let mut copy = RoomStore::open(&folder.join("copy.db")).unwrap();
+        take_status_push(&mut copy, &worker, participant, &push);
+        assert_eq!(copy.status("garden", at).unwrap().len(), 13);
+        assert_eq!(worker.store.status("garden", at).unwrap(), original);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn a_push_fails_when_the_moderation_store_cannot_be_read() {
         let (folder, worker, _, [participant, _]) =

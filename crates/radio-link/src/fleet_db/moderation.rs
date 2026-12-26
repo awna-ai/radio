@@ -43,6 +43,9 @@ const HIDDEN_NUMBERS: &str = "SELECT value FROM json_each(?2) AS numbers WHERE E
     SELECT 1 FROM moderation AS acts WHERE kind = 'hide' AND room = ?1
         AND target = CAST(numbers.value AS TEXT)";
 
+const ALL_HIDDEN_NUMBERS: &str = "SELECT DISTINCT target FROM moderation AS acts
+    WHERE kind = 'hide' AND room = ?1";
+
 const HIDDEN_MESSAGE: &str = "SELECT 1 FROM moderation AS acts
     WHERE kind = 'hide' AND room = ?1 AND target = ?2";
 
@@ -306,6 +309,21 @@ impl FleetDb {
                     .collect()
             })
             .map_err(|_| READ)
+    }
+
+    /// Every number with a standing hide in this room, in ascending order.
+    pub fn all_hidden_numbers(&self, room: &str) -> Result<Vec<u64>, &'static str> {
+        let mut numbers: Vec<u64> = self
+            .conn
+            .prepare_cached(&format!("{ALL_HIDDEN_NUMBERS} AND {NOTHING_UNDID}"))
+            .and_then(|mut stmt| {
+                stmt.query_map([room], |row| row.get::<_, String>(0))?
+                    .map(|number| number?.parse().map_err(|_| rusqlite::Error::InvalidQuery))
+                    .collect()
+            })
+            .map_err(|_| READ)?;
+        numbers.sort_unstable();
+        Ok(numbers)
     }
 
     /// Whether a standing hide names this exact message under this number.
@@ -618,6 +636,10 @@ mod tests {
         let removal = format!("SELECT {}", removed("?1"));
         let column = format!("SELECT {} FROM computers", removed("computers.key"));
         for (sql, values) in [
+            (
+                format!("{ALL_HIDDEN_NUMBERS} AND {NOTHING_UNDID}"),
+                vec!["room"],
+            ),
             (mute, vec!["room", "subject"]),
             (mutes, vec!["room"]),
             (removal, vec!["subject"]),
@@ -663,11 +685,12 @@ mod tests {
                     "{plan:?}"
                 );
             }
-            let search = if sql.starts_with("SELECT target,") {
-                "USING INDEX moderation_target (kind=? AND room=?)"
-            } else {
-                "USING INDEX moderation_target (kind=? AND room=? AND target=?)"
-            };
+            let search =
+                if sql.starts_with("SELECT target,") || sql.starts_with("SELECT DISTINCT target") {
+                    "USING INDEX moderation_target (kind=? AND room=?)"
+                } else {
+                    "USING INDEX moderation_target (kind=? AND room=? AND target=?)"
+                };
             assert!(
                 plan.iter()
                     .any(|step| step.starts_with("SEARCH acts ") && step.contains(search)),

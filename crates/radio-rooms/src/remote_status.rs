@@ -19,6 +19,24 @@ pub enum StatusEdit {
 }
 
 impl RoomStore {
+    /// The held status edits among these numbers that may have set a current line.
+    pub fn status_events(&self, room: &str, seqs: &[u64]) -> Result<Vec<Message>, String> {
+        let seqs = format!(
+            "[{}]",
+            seqs.iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        self.conn
+            .prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at
+                FROM messages WHERE room = ?1 AND seq IN (SELECT value FROM json_each(?2))
+                AND kind = 'status_set' AND sent_at IN (SELECT set_at FROM room_status WHERE room = ?1)
+                ORDER BY seq")
+            .and_then(|mut stmt| stmt.query_map(params![room, seqs], message_row)?.collect())
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Checks the local ownership rule against the room's live line, as a local edit would after
     /// dropping expired lines; an expired line is no one's.
     pub fn require_status_owner(

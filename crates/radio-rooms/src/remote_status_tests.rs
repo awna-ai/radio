@@ -500,3 +500,72 @@ fn a_muted_participant_can_only_retry_a_numbered_status() {
     assert_eq!(send('c', 2), Err("no such room".into()));
     assert_eq!(send('b', 2), Err(MUTED.into()));
 }
+
+#[test]
+fn status_events_only_find_the_messages_of_current_lines() {
+    let fixture = Store::new("status-events");
+    let mut store = fixture.open();
+    room(&mut store);
+    store
+        .create_room("garden", "home", "Garden", NOW, &network())
+        .unwrap();
+    let by = member();
+    let old = store
+        .set_status("room", "work", "old", "home", &by, None, NOW)
+        .unwrap();
+    let live = store
+        .set_status("room", "work", "ready: now", "home", &by, None, NOW + 1.0)
+        .unwrap();
+    let cleared = store
+        .set_status("room", "gone", "gone", "home", &by, None, NOW + 2.0)
+        .unwrap();
+    store
+        .clear_status("room", "gone", "home", &by, NOW + 3.0)
+        .unwrap();
+    store
+        .set_status("garden", "other", "other", "home", &by, None, NOW + 1.0)
+        .unwrap();
+    let post = store
+        .post("room", "home", &by, "work: ready: now", NOW + 1.0)
+        .unwrap();
+    let events = store
+        .status_events("room", &[old, live, cleared, post])
+        .unwrap();
+    assert_eq!(
+        events.iter().map(|event| event.seq).collect::<Vec<_>>(),
+        [live]
+    );
+    let line = &store.status("room", NOW + 4.0).unwrap()[0];
+    assert!(status_message_sets(&events[0], line));
+    let mut different = events[0].clone();
+    different.kind = MessageKind::Post;
+    assert!(!status_message_sets(&different, line));
+    different = events[0].clone();
+    different.sent_at += 1.0;
+    assert!(!status_message_sets(&different, line));
+    different = events[0].clone();
+    different.body = "work: different".into();
+    assert!(!status_message_sets(&different, line));
+    assert_eq!(
+        store
+            .status_events("garden", &[old, live, cleared, post])
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn status_event_parts_keep_later_separators_and_check_the_key() {
+    assert_eq!(
+        parse_status_event("work: ready: now"),
+        Some(("work", "ready: now"))
+    );
+    for body in ["work", ": ready", "bad key: ready", "work:ready"] {
+        assert_eq!(parse_status_event(body), None);
+    }
+    assert_eq!(
+        parse_status_event(&format!("{}: ready", "a".repeat(KEY_MAX_CHARS + 1))),
+        None
+    );
+}

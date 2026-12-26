@@ -3258,3 +3258,461 @@ fn a_difference_with_unreadable_standing_fails_the_read() {
             .is_err()
     );
 }
+
+fn status_answer(server: &mut Server, room: &str) -> serde_json::Value {
+    serde_json::to_value(
+        server
+            .dispatch(serde_json::json!({
+                "v":1,"op":"status","room":room,"networks":true
+            }))
+            .unwrap(),
+    )
+    .unwrap()["status"]
+        .clone()
+}
+
+#[test]
+fn a_hidden_status_line_disappears_without_a_push_and_undo_restores_it() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let at = now().unwrap();
+    let author = Author::member("helper", "wren");
+    let seq = fixture
+        .founder
+        .store
+        .set_status(
+            "garden",
+            "work",
+            "private status",
+            &fixture.founder.host,
+            &author,
+            Some(at + 3600.0),
+            at,
+        )
+        .unwrap();
+    fixture
+        .founder
+        .store
+        .set_status(
+            "garden",
+            "other",
+            "ready",
+            &fixture.founder.host,
+            &author,
+            None,
+            at + 0.001,
+        )
+        .unwrap();
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .unwrap()
+            .len()
+            == 2
+    });
+    let before = status_answer(&mut fixture.founder, "garden");
+    let copy_before = status_answer(&mut fixture.member, "garden");
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":seq});
+    assert_eq!(act(&mut fixture.founder, &network, hide.clone()), Ok(1));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        let answer = status_answer(server, "garden");
+        assert_eq!(answer.as_array().unwrap().len(), 1);
+        assert_eq!(answer[0]["key"], "other");
+        assert_eq!(answer[0]["line"], "ready");
+    }
+    assert_eq!(undo(&mut fixture.founder, &network, hide), Ok(0));
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+    assert_eq!(status_answer(&mut fixture.founder, "garden"), before);
+    assert_eq!(status_answer(&mut fixture.member, "garden"), copy_before);
+}
+
+#[path = "deliberation_moderation_tests.rs"]
+mod deliberation_moderation_tests;
+
+#[test]
+fn an_invited_copy_restores_a_hidden_status_from_the_lifted_message() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    let at = now().unwrap();
+    let seq = fixture
+        .founder
+        .store
+        .set_status(
+            "birch",
+            "private-key",
+            "private-line",
+            &fixture.founder.host,
+            &Author::member("helper", "wren"),
+            Some(at + 3600.0),
+            at,
+        )
+        .unwrap();
+    let before = status_answer(&mut fixture.founder, "birch");
+    let hide = serde_json::json!({"kind":"hide","room":"birch","seq":seq});
+    act(&mut fixture.founder, &network, hide.clone()).unwrap();
+    let member = fixture.member_key.public().to_string();
+    room_invite(&mut fixture.founder, "birch", &member, true).unwrap();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .since("birch", 0, 10)
+            .is_ok_and(|m| m.len() == 1)
+            && fixture
+                .member
+                .store
+                .held_secret(&network, "birch")
+                .unwrap()
+                .is_some()
+            && kept(&fixture.member, &network).len() == 1
+    });
+    assert_eq!(
+        status_answer(&mut fixture.member, "birch"),
+        serde_json::json!([])
+    );
+    for path in [
+        &fixture.member.rooms_db_path,
+        &fixture.member.rooms_db_path.with_extension("db-wal"),
+    ] {
+        if path.exists() {
+            let bytes = fs::read(path).unwrap();
+            for text in [b"private-key".as_slice(), b"private-line".as_slice()] {
+                assert!(!bytes.windows(text.len()).any(|part| part == text));
+            }
+        }
+    }
+    undo(&mut fixture.founder, &network, hide).unwrap();
+    fixture.wait_for(|| {
+        fixture.member.store.since("birch", 0, 10).unwrap()[0].body == "private-key: private-line"
+            && kept(&fixture.member, &network).len() == 2
+    });
+    let restored = status_answer(&mut fixture.member, "birch");
+    assert_eq!(restored[0]["key"], before[0]["key"]);
+    assert_eq!(restored[0]["line"], before[0]["line"]);
+    assert_eq!(restored[0]["set_by"], before[0]["set_by"]);
+    assert_eq!(
+        restored[0]["set_at"],
+        radio_rooms::millis(at) as f64 / 1000.0
+    );
+    assert_eq!(
+        restored[0]["expires_at"],
+        radio_rooms::millis(at + 3600.0) as f64 / 1000.0
+    );
+    assert_eq!(fixture.member.store.since("birch", 0, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn a_status_answer_fails_when_only_the_hidden_lookup_cannot_be_read() {
+    let mut fixture = shared_room();
+    let at = now().unwrap();
+    fixture
+        .founder
+        .store
+        .set_status(
+            "garden",
+            "work",
+            "ready",
+            &fixture.founder.host,
+            &Author::member("helper", "wren"),
+            None,
+            at,
+        )
+        .unwrap();
+    let network = fixture.network.clone();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":2});
+    act(&mut fixture.founder, &network, hide.clone()).unwrap();
+    undo(&mut fixture.founder, &network, hide).unwrap();
+    fixture
+        .founder
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(
+        status_answer(&mut fixture.founder, "garden")[0]["line"],
+        "ready"
+    );
+    let path = fixture.founder.network_store_file(&network).unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch("DROP TABLE moderation;")
+        .unwrap();
+    assert!(
+        fixture
+            .founder
+            .dispatch(serde_json::json!({
+                "v":1,"op":"status","room":"garden","networks":true
+            }))
+            .is_err()
+    );
+}
+
+fn set_line(server: &mut Server, key: &str, line: &str, at: f64, expires: Option<f64>) -> u64 {
+    server
+        .store
+        .set_status(
+            "garden",
+            key,
+            line,
+            &server.host,
+            &Author::member("helper", "wren"),
+            expires,
+            at,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_copy_with_the_original_restores_a_stand_in_line_as_soon_as_the_undo_arrives() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let at = now().unwrap();
+    let seq = set_line(&mut fixture.founder, "work", "ready", at, Some(at + 3600.0));
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .unwrap()
+            .len()
+            == 1
+    });
+    let before = status_answer(&mut fixture.member, "garden");
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":seq});
+    act(&mut fixture.founder, &network, hide.clone()).unwrap();
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    say(&mut fixture.founder, "garden", "later");
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .unwrap()[0]
+            .set_by
+            .kind
+            == "hidden"
+    });
+    assert_eq!(
+        status_answer(&mut fixture.member, "garden"),
+        serde_json::json!([])
+    );
+    let held = fixture.member.store.since("garden", 0, 10).unwrap();
+    assert_eq!(held[1].body, "work: ready");
+    undo(&mut fixture.founder, &network, hide).unwrap();
+    fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+    assert_eq!(status_answer(&mut fixture.member, "garden"), before);
+    assert_eq!(fixture.member.store.since("garden", 0, 10).unwrap(), held);
+    assert_eq!(
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .unwrap()[0]
+            .set_by
+            .kind,
+        "hidden"
+    );
+}
+
+#[test]
+fn a_hide_covers_only_the_status_edit_that_set_the_line() {
+    for change in ["same", "clear", "replace", "expire"] {
+        let mut fixture = shared_room();
+        let network = fixture.network.clone();
+        let at = now().unwrap();
+        let expires = (change == "expire").then_some(at + 10.0);
+        let seq = set_line(&mut fixture.founder, "work", "ready", at, expires);
+        fixture.founder.network_links_for_test().wake_rooms();
+        fixture.wait_for(|| {
+            fixture
+                .member
+                .store
+                .status("garden", now().unwrap())
+                .unwrap()
+                .len()
+                == 1
+        });
+        let hide = serde_json::json!({"kind":"hide","room":"garden","seq":seq});
+        act(&mut fixture.founder, &network, hide.clone()).unwrap();
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+        assert_eq!(
+            status_answer(&mut fixture.founder, "garden"),
+            serde_json::json!([])
+        );
+        match change {
+            "same" => {
+                set_line(&mut fixture.founder, "work", "ready", at + 0.1, None);
+            }
+            "clear" => {
+                fixture
+                    .founder
+                    .store
+                    .clear_status(
+                        "garden",
+                        "work",
+                        &fixture.founder.host,
+                        &Author::member("helper", "wren"),
+                        at + 0.1,
+                    )
+                    .unwrap();
+            }
+            "replace" => {
+                set_line(&mut fixture.founder, "work", "other", at + 0.1, None);
+            }
+            "expire" => {}
+            _ => unreachable!(),
+        }
+        fixture.founder.network_links_for_test().wake_rooms();
+        let last = fixture.founder.store.last_number("garden").unwrap();
+        fixture.wait_for(|| fixture.member.store.last_number("garden").unwrap() == last);
+        let copy_during = fixture.member.visible_status("garden", at + 11.0).unwrap();
+        let during = fixture.founder.visible_status("garden", at + 11.0).unwrap();
+        assert_eq!(
+            during.len(),
+            usize::from(matches!(change, "same" | "replace"))
+        );
+        assert_eq!(copy_during.len(), during.len());
+        undo(&mut fixture.founder, &network, hide).unwrap();
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+        assert_eq!(
+            fixture.member.visible_status("garden", at + 11.0).unwrap(),
+            copy_during
+        );
+        assert_eq!(
+            fixture.founder.visible_status("garden", at + 11.0).unwrap(),
+            during
+        );
+    }
+}
+
+#[test]
+fn a_hide_with_another_hash_leaves_the_status_line_alone() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    let seq = set_line(&mut fixture.founder, "work", "ready", now().unwrap(), None);
+    let conn = rusqlite::Connection::open(&fixture.founder.rooms_db_path).unwrap();
+    conn.execute(
+        "UPDATE messages SET body = 'other words' WHERE room = 'garden' AND seq = ?1",
+        [seq as i64],
+    )
+    .unwrap();
+    act(
+        &mut fixture.founder,
+        &network,
+        serde_json::json!({"kind":"hide","room":"garden","seq":seq}),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE messages SET body = 'work: ready' WHERE room = 'garden' AND seq = ?1",
+        [seq as i64],
+    )
+    .unwrap();
+    assert_eq!(
+        status_answer(&mut fixture.founder, "garden")[0]["line"],
+        "ready"
+    );
+}
+
+#[test]
+fn an_ordinary_hidden_author_status_is_answered_at_home_and_in_a_personal_copy() {
+    let mut fixture = shared_room();
+    fixture
+        .founder
+        .store
+        .set_status(
+            "garden",
+            "hidden-2x",
+            "ready",
+            &fixture.founder.host,
+            &Author::member("hidden", "Hidden"),
+            None,
+            now().unwrap(),
+        )
+        .unwrap();
+    let answer = status_answer(&mut fixture.founder, "garden");
+    assert_eq!(answer[0]["key"], "hidden-2x");
+    assert_eq!(answer[0]["line"], "ready");
+    assert_eq!(answer[0]["set_by"]["name"], "Hidden");
+
+    let folder = Fixture::new();
+    let mut server = room_network_server(&folder);
+    let network = room_post_network(&mut server);
+    let mut push = pushed_room();
+    push.status.push(radio_link::wire::PushedStatus {
+        key: "hidden-1xx".into(),
+        line: "ready".into(),
+        set_by_kind: "hidden".into(),
+        set_by: "Hidden".into(),
+        set_at: push.at,
+        expires_at: None,
+    });
+    server
+        .room_cache()
+        .unwrap()
+        .push(&radio_link::room::IncomingPush {
+            from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let answer = status_answer(&mut server, "garden");
+    assert_eq!(answer[0]["key"], "hidden-1xx");
+    assert_eq!(answer[0]["line"], push.status[0].line);
+    assert_eq!(answer[0]["set_by"]["name"], "Hidden");
+}
+
+#[test]
+fn without_records_a_copy_omits_stand_in_lines_and_keeps_ordinary_lines() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    set_line(&mut fixture.founder, "work", "ready", now().unwrap(), None);
+    set_line(
+        &mut fixture.founder,
+        "other",
+        "waiting",
+        now().unwrap(),
+        None,
+    );
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .status("garden", now().unwrap())
+            .unwrap()
+            .len()
+            == 2
+    });
+    fixture.stop_founder_link();
+    let log = fixture.member.log.clone();
+    fixture
+        .member
+        .network_links_for_test()
+        .stop_one(&network, &log);
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    conn.execute("UPDATE room_status SET key = 'hidden-2xx', line = '-', set_by_kind = 'hidden', set_by = 'Hidden' WHERE room = 'garden' AND key = 'work'", []).unwrap();
+    for server in [&mut fixture.founder, &mut fixture.member] {
+        let path = server.network_store_file(&network).unwrap();
+        fs::rename(&path, path.with_extension("held")).unwrap();
+    }
+    let answer = status_answer(&mut fixture.member, "garden");
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["key"], "other");
+    assert_eq!(answer[0]["line"], "waiting");
+    assert_eq!(
+        status_answer(&mut fixture.founder, "garden")
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

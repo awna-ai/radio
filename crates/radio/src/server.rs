@@ -1471,8 +1471,7 @@ impl Server {
                 }
                 .into_iter()
                 .collect();
-                let moderated_copy =
-                    self.store.is_cached(&room)? && self.others_network(&room)?.is_some();
+                let moderated_copy = self.moderated_copy(&room)?;
                 if moderated_copy && let Some((_, members)) = &records {
                     let mut differs = false;
                     for member in self.store.differing_members(&room)? {
@@ -1526,8 +1525,7 @@ impl Server {
             Request::Status { room, networks } => {
                 self.require_room(&room, networks)?;
                 response.status = Some(
-                    self.store
-                        .status(&room, now)?
+                    self.visible_status(&room, now)?
                         .into_iter()
                         .map(|row| StatusLine {
                             key: row.key,
@@ -1731,6 +1729,9 @@ impl Server {
             Request::DeliberationResult { room, networks } => {
                 let record = self.deliberation(&room, now, networks)?;
                 let (mut result, markdown) = record.result()?;
+                if let Some((network, members)) = self.moderation_store(&room)? {
+                    hides::require_visible_turns(&self.store, &members, &network, &room, &record)?;
+                }
                 let network = self.store.room(&room)?.ok_or("no such room")?.network;
                 result.authors = record
                     .view()
