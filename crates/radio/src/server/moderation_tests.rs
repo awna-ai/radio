@@ -3719,6 +3719,15 @@ fn without_records_a_copy_omits_stand_in_lines_and_keeps_ordinary_lines() {
 
 #[test]
 fn a_hidden_edit_does_not_hide_another_line_at_the_same_millisecond_on_a_new_copy() {
+    same_millisecond_status_copy(false);
+}
+
+#[test]
+fn a_repeated_hide_keeps_another_real_status_line_at_the_same_millisecond() {
+    same_millisecond_status_copy(true);
+}
+
+fn same_millisecond_status_copy(hide_again: bool) {
     let mut fixture = shared_room();
     let network = fixture.network.clone();
     fixture
@@ -3775,6 +3784,29 @@ fn a_hidden_edit_does_not_hide_another_line_at_the_same_millisecond_on_a_new_cop
                 .unwrap()
                 .is_some()
     });
+    let hide = serde_json::json!({"kind":"hide","room":"birch","seq":seq});
+    if hide_again {
+        let conn = rusqlite::Connection::open(&fixture.founder.rooms_db_path).unwrap();
+        conn.execute_batch("DELETE FROM room_stand_ins WHERE room = 'birch'")
+            .unwrap();
+        undo(&mut fixture.founder, &network, hide.clone()).unwrap();
+    } else {
+        fixture.founder.dispatch(serde_json::json!({"v":1,"op":"status_clear","room":"birch","key":"first","networks":true,"author":{"kind":"human","name":"reader"}})).unwrap();
+    }
+    say(&mut fixture.founder, "birch", "later");
+    fixture.founder.network_links_for_test().wake_rooms();
+    let last = 4 - u64::from(hide_again);
+    fixture.wait_for(|| fixture.member.store.last_number("birch").unwrap() == last);
+    if hide_again {
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
+        let copy = &fixture.member.store;
+        let held = copy.since("birch", 0, 1).unwrap();
+        assert!(hides::is_stand_in(&held[0]));
+        let lines = copy.status("birch", now().unwrap()).unwrap();
+        assert_eq!(lines[0].key, "first");
+        act(&mut fixture.founder, &network, hide).unwrap();
+        fixture.wait_for(|| kept(&fixture.member, &network).len() == 3);
+    }
     let answer = status_answer(&mut fixture.member, "birch");
     assert_eq!(answer.as_array().unwrap().len(), 1);
     assert_eq!(answer[0]["key"], "second");

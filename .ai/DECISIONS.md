@@ -16,7 +16,7 @@ undo needs no frame of its own. An older Radio shows the stand-in line as an ord
 
 **A deliberation's result is refused while a hide stands on any of its turns.** An agreed answer can take its words from a turn of any round, and one with parts taken out would be another answer under the same name. Asking which turns a result happens to quote was left out: a moderator who hides a turn
 means its words, and a rule that has to follow every way a result is put together is one that can miss some. The cost is that one hidden early turn holds back a result that no longer quotes it; the undo gives it back, unchanged. A record from before Radio kept its turns' numbers can't say which messages were turns,
-and nothing in a record tells whether it is one of those. So a hide of any post a seat made before the first turn the record names counts too, the question included when a seat asked it. Only what the room's home wrote counts, since only its own members take turns, so a
+and nothing in a record tells whether it is one of those. So a hide of any post a seat made before the first turn the record names, or of any at all when it names none, counts too, the question included when a seat asked it. Only what the room's home wrote counts, since only its own members take turns, so a
 participant who posts under a seat's name can't hold a result back.
 
 The signed record is as it was.

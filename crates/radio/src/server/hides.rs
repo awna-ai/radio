@@ -183,6 +183,14 @@ fn hidden_status(
     let events = rooms.status_events(room, &numbers, &times)?;
     let numbers: Vec<_> = events.iter().map(|event| event.seq).collect();
     let hides = classify(rooms, members, network, room, &numbers)?;
+    let mut backed = Vec::new();
+    for event in events.iter().filter(|event| is_stand_in(event)) {
+        for (index, line) in lines.iter().enumerate() {
+            if event.sent_at == line.set_at && rooms.status_line_has_message(room, line)? {
+                backed.push(index);
+            }
+        }
+    }
     Ok(lines
         .iter()
         .enumerate()
@@ -196,9 +204,7 @@ fn hidden_status(
                             .any(|(seq, hide)| *seq == event.seq && matches!(hide, Hide::Hidden)))
                         || (event.sent_at == line.set_at
                             && is_stand_in(event)
-                            && !lines
-                                .iter()
-                                .any(|line| stand_in_number(line) == Some(event.seq)))
+                            && !backed.contains(&index))
                 })
                 .map(|event| (index, event.seq))
         })

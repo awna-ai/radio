@@ -52,6 +52,14 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
+    /// Whether a held message set this line.
+    pub fn status_line_has_message(&self, room: &str, line: &StatusLine) -> Result<bool, String> {
+        self.conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM messages WHERE room = ?1 AND kind = 'status_set' AND sent_at = ?2 AND body = ?3)")
+            .and_then(|mut stmt| stmt.query_row(params![room, line.set_at, status_event(&line.key, &line.line)], |row| row.get(0)))
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Checks the local ownership rule against the room's live line, as a local edit would after
     /// dropping expired lines; an expired line is no one's.
     pub fn require_status_owner(
