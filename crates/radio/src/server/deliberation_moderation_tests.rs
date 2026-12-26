@@ -223,3 +223,128 @@ fn a_hidden_status_edit_by_a_seat_is_not_a_deliberation_turn() {
     .unwrap();
     assert_eq!(result(&mut fixture.founder), Ok(before));
 }
+
+#[test]
+fn a_hidden_participants_post_before_the_first_turn_leaves_the_result_alone() {
+    for old_record in [false, true] {
+        let mut fixture = shared_room();
+        fixture
+            .founder
+            .dispatch(serde_json::json!({
+                "v":1,"op":"register","app":"maple","app_version":"1.0",
+                "members":[{"kind":"helper","name":"wren"},{"kind":"helper","name":"maple"}]
+            }))
+            .unwrap();
+        let mut open = room_network_open("deliberation_convene", "birch", &fixture.network);
+        open["seats"] = serde_json::json!([
+            {"kind":"helper","name":"wren"}, {"kind":"helper","name":"maple"}
+        ]);
+        fixture.founder.dispatch(open).unwrap();
+        let network = fixture.network.clone();
+        let home = fixture.founder_key.public().to_string();
+        let member = fixture.member_key.public().to_string();
+        let host = fixture.founder.host.clone();
+        fixture
+            .founder
+            .store
+            .add_participant("birch", &network, &host, &home, &member)
+            .unwrap();
+        let at = now().unwrap();
+        let seq = fixture
+            .founder
+            .store
+            .post_from_participant(
+                "birch",
+                &network,
+                &host,
+                &member,
+                &"ab".repeat(16),
+                "cedar",
+                &Author::member("helper", "wren"),
+                "ordinary post",
+                at,
+                at,
+                &home,
+                radio_rooms::Rate {
+                    minute: 20,
+                    day: 200,
+                },
+                false,
+            )
+            .unwrap();
+        for _ in 0..2 {
+            for name in ["wren", "maple"] {
+                fixture
+                    .founder
+                    .dispatch(serde_json::json!({
+                        "v":1,"op":"deliberation_turn","room":"birch","networks":true,
+                        "author":{"kind":"helper","name":name},
+                        "body":format!("```deliberation\nposition: propose\ndraft: \"{name}\"\n```")
+                    }))
+                    .unwrap();
+            }
+        }
+        if old_record {
+            let mut record: serde_json::Value = serde_json::from_str(
+                &fixture
+                    .founder
+                    .store
+                    .deliberation("birch")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            record.as_object_mut().unwrap().remove("turns");
+            fixture
+                .founder
+                .store
+                .replace_deliberation("birch", &record.to_string())
+                .unwrap();
+        }
+        let before = result(&mut fixture.founder).unwrap();
+        act(
+            &mut fixture.founder,
+            &network,
+            serde_json::json!({"kind":"hide","room":"birch","seq":seq}),
+        )
+        .unwrap();
+        assert_eq!(
+            result(&mut fixture.founder),
+            Ok(before),
+            "old record: {old_record}"
+        );
+    }
+}
+
+#[test]
+fn irrelevant_hidden_numbers_are_not_read_as_turns() {
+    let mut fixture = panel(true);
+    let before = result(&mut fixture.founder).unwrap();
+    let seq = fixture
+        .founder
+        .store
+        .post(
+            "birch",
+            &fixture.founder.host,
+            &Author::member("human", "wren"),
+            "ordinary post",
+            now().unwrap(),
+        )
+        .unwrap();
+    let network = fixture.network.clone();
+    act(
+        &mut fixture.founder,
+        &network,
+        serde_json::json!({"kind":"hide","room":"birch","seq":seq}),
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(&fixture.founder.rooms_db_path).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE messages SET kind = 'unreadable' WHERE room = 'birch' AND seq = ?1",
+        [seq as i64],
+    )
+    .unwrap();
+    assert_eq!(result(&mut fixture.founder), Ok(before));
+}

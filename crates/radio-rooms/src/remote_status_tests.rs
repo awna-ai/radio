@@ -529,7 +529,7 @@ fn status_events_only_find_the_messages_of_current_lines() {
         .post("room", "home", &by, "work: ready: now", NOW + 1.0)
         .unwrap();
     let events = store
-        .status_events("room", &[old, live, cleared, post])
+        .status_events("room", &[old, live, cleared, post], &[NOW + 1.0])
         .unwrap();
     assert_eq!(
         events.iter().map(|event| event.seq).collect::<Vec<_>>(),
@@ -541,14 +541,14 @@ fn status_events_only_find_the_messages_of_current_lines() {
     different.kind = MessageKind::Post;
     assert!(!status_message_sets(&different, line));
     different = events[0].clone();
-    different.sent_at += 1.0;
+    different.sent_at = f64::from_bits(line.set_at.to_bits() + 1);
     assert!(!status_message_sets(&different, line));
     different = events[0].clone();
     different.body = "work: different".into();
     assert!(!status_message_sets(&different, line));
     assert_eq!(
         store
-            .status_events("garden", &[old, live, cleared, post])
+            .status_events("garden", &[old, live, cleared, post], &[NOW + 1.0])
             .unwrap()
             .len(),
         1
@@ -568,4 +568,52 @@ fn status_event_parts_keep_later_separators_and_check_the_key() {
         parse_status_event(&format!("{}: ready", "a".repeat(KEY_MAX_CHARS + 1))),
         None
     );
+}
+
+#[test]
+fn status_events_keep_the_callers_snapshot_after_a_line_is_replaced() {
+    let fixture = Store::new("status-snapshot");
+    let mut store = fixture.open();
+    room(&mut store);
+    let at = 1_700_000_000.123_456_7;
+    let seq = store
+        .set_status("room", "work", "old", "home", &member(), None, at)
+        .unwrap();
+    let lines = store.status("room", at).unwrap();
+    store
+        .set_status("room", "work", "new", "home", &member(), None, at + 1.0)
+        .unwrap();
+    let events = store
+        .status_events("room", &[seq], &[lines[0].set_at])
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(status_message_sets(&events[0], &lines[0]));
+    let adjacent = f64::from_bits(at.to_bits() + 1);
+    assert!(
+        store
+            .status_events("room", &[seq], &[adjacent])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn status_event_parts_require_a_clean_bounded_line() {
+    for text in [
+        "".into(),
+        "a".repeat(STATUS_LINE_MAX_CHARS + 1),
+        "ready\nnow".into(),
+        "ready\tnow".into(),
+        " ready".into(),
+        "ready\u{200b}now".into(),
+    ] {
+        assert_eq!(
+            parse_status_event(&format!("work: {text}")),
+            None,
+            "{text:?}"
+        );
+    }
+    let text = "é".repeat(STATUS_LINE_MAX_CHARS);
+    let body = format!("work: {text}");
+    assert_eq!(parse_status_event(&body), Some(("work", text.as_str())));
 }

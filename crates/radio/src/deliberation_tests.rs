@@ -748,3 +748,10 @@ fn turns_match_seats_and_numbers_with_a_prefix_for_old_records() {
     assert!(!record.may_be_turn(9, &seat("wren")));
     assert!(!record.may_be_turn(5, &seat("birch")));
 }
+
+#[test]
+fn an_ordinary_seat_post_before_the_first_kept_turn_is_still_a_possible_old_turn() {
+    let mut record = Record::convene("text", None, seats(&["wren", "maple"])).unwrap();
+    record.counted(1, 2);
+    assert!(record.may_be_turn(1, &seat("wren")));
+}

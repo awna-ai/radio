@@ -1565,10 +1565,14 @@ pub fn status_message_sets(message: &Message, line: &StatusLine) -> bool {
         && message.body == status_event(&line.key, &line.line)
 }
 
-/// Takes a status event apart at its first separator, if it holds a status key.
+/// Takes a status event apart if its key and line are valid as stored.
 pub fn parse_status_event(body: &str) -> Option<(&str, &str)> {
     let (key, line) = body.split_once(": ")?;
-    is_key(key, KEY_MAX_CHARS).then_some((key, line))
+    (is_key(key, KEY_MAX_CHARS)
+        && !line.is_empty()
+        && line.chars().count() <= STATUS_LINE_MAX_CHARS
+        && clean_status_line(line) == line)
+        .then_some((key, line))
 }
 
 /// Sets a cleaned status line inside the caller's transaction, after the caller's room check.

@@ -12,11 +12,12 @@ message was. A line belongs to the message that set it, found by the time both w
 
 **A push carries a stand-in line in its place.** The status in a push is the room's whole status, so a line left out would be gone from the copy, and nothing sends a quiet room's status again after an undo. The stand-in is named `hidden-` and the
 number of the message, because the key is part of what was hidden. A copy that holds that message shows the line again from the message's own words once no hide stands, and one that only got the message's stand-in is sent the message itself (D49). So an
-undo needs no frame of its own. An older Radio shows the stand-in line as an ordinary one until the room's next message.
+undo needs no frame of its own. An older Radio shows the stand-in line as an ordinary one, and after an undo until the room's next message.
 
 **A deliberation's result is refused while a hide stands on any of its turns.** An agreed answer can take its words from a turn of any round, and one with parts taken out would be another answer under the same name. Asking which turns a result happens to quote was left out: a moderator who hides a turn
 means its words, and a rule that has to follow every way a result is put together is one that can miss some. The cost is that one hidden early turn holds back a result that no longer quotes it; the undo gives it back, unchanged. A record from before Radio kept its turns' numbers can't say which messages were turns,
-so there a hide of any post by a seat counts.
+and nothing in a record tells whether it is one of those. So a hide of any post a seat made before the first turn the record names counts too, the question included when a seat asked it. Only what the room's home wrote counts, since only its own members take turns, so a
+participant who posts under a seat's name can't hold a result back.
 
 The signed record is as it was.
 

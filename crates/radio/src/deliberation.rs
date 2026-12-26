@@ -257,15 +257,16 @@ impl Record {
         self.turns.push(Counted { round, seq });
     }
 
+    // Records look alike, so even an ordinary seat post before the first kept turn counts, to refuse safely.
     pub(crate) fn may_be_turn(&self, seq: u64, author: &Author) -> bool {
-        let seat = Seat {
-            kind: author.kind.clone(),
-            name: author.name.clone(),
-        };
-        if !self.seats.contains(&seat) {
-            return false;
-        }
-        // Older records did not keep turn numbers before the first one held.
+        self.may_be_turn_number(seq)
+            && self
+                .seats
+                .iter()
+                .any(|seat| seat.kind == author.kind && seat.name == author.name)
+    }
+
+    pub(crate) fn may_be_turn_number(&self, seq: u64) -> bool {
         self.turns.iter().any(|turn| turn.seq == seq)
             || self
                 .turns

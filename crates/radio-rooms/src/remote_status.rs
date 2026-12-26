@@ -19,8 +19,13 @@ pub enum StatusEdit {
 }
 
 impl RoomStore {
-    /// The held status edits among these numbers that may have set a current line.
-    pub fn status_events(&self, room: &str, seqs: &[u64]) -> Result<Vec<Message>, String> {
+    /// The held status edits among these numbers with one of the caller's line times.
+    pub fn status_events(
+        &self,
+        room: &str,
+        seqs: &[u64],
+        times: &[f64],
+    ) -> Result<Vec<Message>, String> {
         let seqs = format!(
             "[{}]",
             seqs.iter()
@@ -29,11 +34,21 @@ impl RoomStore {
                 .join(",")
         );
         self.conn
-            .prepare_cached("SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at
+            .prepare_cached(
+                "SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at
                 FROM messages WHERE room = ?1 AND seq IN (SELECT value FROM json_each(?2))
-                AND kind = 'status_set' AND sent_at IN (SELECT set_at FROM room_status WHERE room = ?1)
-                ORDER BY seq")
-            .and_then(|mut stmt| stmt.query_map(params![room, seqs], message_row)?.collect())
+                AND kind = 'status_set'
+                ORDER BY seq",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, seqs], message_row)?
+                    .filter(|event| {
+                        event
+                            .as_ref()
+                            .map_or(true, |event| times.contains(&event.sent_at))
+                    })
+                    .collect()
+            })
             .map_err(|_| UNREADABLE.into())
     }
 

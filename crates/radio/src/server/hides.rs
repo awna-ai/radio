@@ -107,7 +107,7 @@ pub(super) fn for_push(
             replaced.push(seq);
         }
     }
-    let hidden = hidden_status(rooms, members, network, &batch.room, &batch.status, false)?;
+    let hidden = hidden_status(rooms, members, network, &batch.room, &batch.status)?;
     for (index, seq) in &hidden {
         let mut key = format!("hidden-{seq}");
         while batch
@@ -147,9 +147,13 @@ pub(super) fn require_visible_turns(
     let Some(moderated) = room_for_records(rooms, members, network, room)? else {
         return Ok(());
     };
-    let numbers = members.all_hidden_numbers(&moderated.name)?;
+    let mut numbers = members.all_hidden_numbers(&moderated.name)?;
+    numbers.retain(|seq| record.may_be_turn_number(*seq));
     for (seq, hide) in classify(rooms, members, network, room, &numbers)? {
         if matches!(hide, Hide::Hidden)
+            && rooms
+                .numbered(network, &moderated.home, room, seq)?
+                .is_some_and(|message| message.author == moderated.home)
             && let Some(message) = rooms.since(room, seq.saturating_sub(1), 1)?.first()
             && message.seq == seq
             && message.kind == radio_rooms::MessageKind::Post
@@ -167,7 +171,6 @@ fn hidden_status(
     network: &str,
     room: &str,
     lines: &[StatusLine],
-    moderated_copy: bool,
 ) -> Result<Vec<(usize, u64)>, String> {
     if lines.is_empty() {
         return Ok(Vec::new());
@@ -176,7 +179,8 @@ fn hidden_status(
         return Ok(Vec::new());
     };
     let numbers = members.all_hidden_numbers(&moderated.name)?;
-    let events = rooms.status_events(room, &numbers)?;
+    let times: Vec<_> = lines.iter().map(|line| line.set_at).collect();
+    let events = rooms.status_events(room, &numbers, &times)?;
     let numbers: Vec<_> = events.iter().map(|event| event.seq).collect();
     let hides = classify(rooms, members, network, room, &numbers)?;
     Ok(lines
@@ -190,7 +194,11 @@ fn hidden_status(
                         && hides
                             .iter()
                             .any(|(seq, hide)| *seq == event.seq && matches!(hide, Hide::Hidden)))
-                        || (moderated_copy && event.sent_at == line.set_at && is_stand_in(event))
+                        || (event.sent_at == line.set_at
+                            && is_stand_in(event)
+                            && !lines
+                                .iter()
+                                .any(|line| stand_in_number(line) == Some(event.seq)))
                 })
                 .map(|event| (index, event.seq))
         })
@@ -225,21 +233,28 @@ impl super::Server {
         let moderated_copy = self.moderated_copy(room)?;
         let records = self.moderation_store(room)?;
         let hidden = match &records {
-            Some((network, members)) => {
-                hidden_status(&self.store, members, network, room, &lines, moderated_copy)?
-            }
+            Some((network, members)) => hidden_status(&self.store, members, network, room, &lines)?,
             None => Vec::new(),
         };
+        let mut keys: std::collections::HashSet<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| {
+                !(hidden.iter().any(|(other, _)| other == index)
+                    || moderated_copy && stand_in_number(line).is_some())
+            })
+            .map(|(_, line)| line.key.clone())
+            .collect();
         let mut visible = Vec::new();
         for (index, mut line) in lines.into_iter().enumerate() {
             if moderated_copy && let Some(seq) = stand_in_number(&line) {
                 let Some((network, members)) = &records else {
                     continue;
                 };
-                let events = self.store.status_events(room, &[seq])?;
+                let events = self.store.status_events(room, &[seq], &[line.set_at])?;
                 let Some(event) = events
                     .into_iter()
-                    .find(|event| event.sent_at == line.set_at && !is_stand_in(event))
+                    .find(|event| event.sent_at == line.set_at)
                 else {
                     continue;
                 };
@@ -252,6 +267,9 @@ impl super::Server {
                 let Some((key, text)) = parse_status_event(&event.body) else {
                     continue;
                 };
+                if !keys.insert(key.to_owned()) {
+                    continue;
+                }
                 line.key = key.into();
                 line.line = text.into();
                 line.set_by = event.author;

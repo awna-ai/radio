@@ -3716,3 +3716,181 @@ fn without_records_a_copy_omits_stand_in_lines_and_keeps_ordinary_lines() {
         2
     );
 }
+
+#[test]
+fn a_hidden_edit_does_not_hide_another_line_at_the_same_millisecond_on_a_new_copy() {
+    let mut fixture = shared_room();
+    let network = fixture.network.clone();
+    fixture
+        .founder
+        .dispatch(room_network_open("create_room", "birch", &network))
+        .unwrap();
+    let at = radio_rooms::millis(now().unwrap()) as f64 / 1000.0;
+    let by = Author::member("helper", "wren");
+    let seq = fixture
+        .founder
+        .store
+        .set_status(
+            "birch",
+            "first",
+            "hidden words",
+            &fixture.founder.host,
+            &by,
+            None,
+            at,
+        )
+        .unwrap();
+    fixture
+        .founder
+        .store
+        .set_status(
+            "birch",
+            "second",
+            "ready",
+            &fixture.founder.host,
+            &by,
+            None,
+            at,
+        )
+        .unwrap();
+    act(
+        &mut fixture.founder,
+        &network,
+        serde_json::json!({"kind":"hide","room":"birch","seq":seq}),
+    )
+    .unwrap();
+    let member = fixture.member_key.public().to_string();
+    room_invite(&mut fixture.founder, "birch", &member, true).unwrap();
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .store
+            .last_number("birch")
+            .is_ok_and(|last| last == 2)
+            && kept(&fixture.member, &network).len() == 1
+            && fixture
+                .member
+                .store
+                .held_secret(&network, "birch")
+                .unwrap()
+                .is_some()
+    });
+    let answer = status_answer(&mut fixture.member, "birch");
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["key"], "second");
+}
+
+fn copy_with_status_lines() -> (RecordPushFixture, u64, f64) {
+    let mut fixture = shared_room();
+    let at = radio_rooms::millis(now().unwrap()) as f64 / 1000.0;
+    let seq = set_line(&mut fixture.founder, "zulu", "ready", at, None);
+    set_line(&mut fixture.founder, "middle", "waiting", at + 1.0, None);
+    fixture.founder.network_links_for_test().wake_rooms();
+    fixture.wait_for(|| fixture.member.store.last_number("garden").unwrap() == seq + 1);
+    fixture.stop_founder_link();
+    let log = fixture.member.log.clone();
+    fixture
+        .member
+        .network_links_for_test()
+        .stop_one(&fixture.network, &log);
+    (fixture, seq, at)
+}
+
+fn status_stand_in(conn: &rusqlite::Connection, seq: u64) {
+    conn.execute("UPDATE room_status SET key = ?1, line = '-', set_by_kind = 'hidden', set_by = 'Hidden' WHERE room = 'garden' AND key = 'zulu'", [format!("hidden-{seq}")]).unwrap();
+}
+
+#[test]
+fn a_new_hide_omits_a_real_line_while_its_message_is_still_a_stand_in() {
+    let (mut fixture, seq, _) = copy_with_status_lines();
+    let network = fixture.network.clone();
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":seq});
+    act(&mut fixture.founder, &network, hide.clone()).unwrap();
+    undo(&mut fixture.founder, &network, hide.clone()).unwrap();
+    act(&mut fixture.founder, &network, hide).unwrap();
+    let records = kept(&fixture.founder, &network);
+    let (mut db, _) = fixture.member.network_store_and_key(&network).unwrap();
+    for record in records {
+        db.apply_moderation(&record, &fixture.founder_key.public())
+            .unwrap();
+    }
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    conn.execute("UPDATE messages SET author_kind = 'hidden', author = 'Hidden', body = 'A moderator hid this message.' WHERE room = 'garden' AND seq = ?1", [seq as i64]).unwrap();
+    let answer = status_answer(&mut fixture.member, "garden");
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["key"], "middle");
+}
+
+#[test]
+fn a_restored_status_line_cannot_repeat_a_key_in_the_snapshot() {
+    let (mut fixture, seq, _) = copy_with_status_lines();
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    status_stand_in(&conn, seq);
+    conn.execute(
+        "UPDATE messages SET body = 'middle: other words' WHERE room = 'garden' AND seq = ?1",
+        [seq as i64],
+    )
+    .unwrap();
+    let answer = status_answer(&mut fixture.member, "garden");
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["key"], "middle");
+    assert_eq!(answer[0]["line"], "waiting");
+}
+
+#[test]
+fn a_restored_status_line_obeys_the_status_text_bounds() {
+    let (mut fixture, seq, _) = copy_with_status_lines();
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    status_stand_in(&conn, seq);
+    for text in ["x".repeat(4000), "ready\nnow".into()] {
+        conn.execute(
+            "UPDATE messages SET body = ?1 WHERE room = 'garden' AND seq = ?2",
+            rusqlite::params![format!("zulu: {text}"), seq as i64],
+        )
+        .unwrap();
+        let answer = status_answer(&mut fixture.member, "garden");
+        assert_eq!(answer.as_array().unwrap().len(), 1);
+        assert_eq!(answer[0]["key"], "middle");
+    }
+}
+
+#[test]
+fn status_stand_in_lines_need_the_original_message_at_the_same_time() {
+    let (mut fixture, seq, at) = copy_with_status_lines();
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    status_stand_in(&conn, seq);
+    for (body, time, by) in [
+        (
+            "A moderator hid this message.",
+            at,
+            Author::member("hidden", "Hidden"),
+        ),
+        ("zulu: ready", at + 1.0, Author::member("helper", "wren")),
+    ] {
+        conn.execute(
+            "UPDATE messages SET body = ?1, sent_at = ?2, author_kind = ?3, author = ?4 WHERE room = 'garden' AND seq = ?5",
+            rusqlite::params![body, time, by.kind, by.name, seq as i64],
+        )
+        .unwrap();
+        let answer = status_answer(&mut fixture.member, "garden");
+        assert_eq!(answer.as_array().unwrap().len(), 1);
+        assert_eq!(answer[0]["key"], "middle");
+    }
+}
+
+#[test]
+fn restored_status_lines_are_in_key_order() {
+    let (mut fixture, seq, _) = copy_with_status_lines();
+    let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
+    status_stand_in(&conn, seq);
+    let answer = status_answer(&mut fixture.member, "garden");
+    assert_eq!(
+        answer
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line["key"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["middle", "zulu"]
+    );
+}
