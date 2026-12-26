@@ -2,6 +2,25 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D51. A room's home tells its participants who is out of the room, together with the secret
+
+A home that took a participant out of a room (`room_remove`) told nobody. The others' computers went on comparing the room's secret with theirs (D50), so the one taken out learned who came
+after them, and could put the sentence about the home on a newcomer's screen, where nobody could clear it.
+
+Now the frame that carries the room's secret (D42) also says which places in the list of participants are out. The home sends it again to each participant still in the room when one is taken out or let back in. A
+copy that has it neither asks nor answers someone who is out, and what it found with them earlier shows nothing.
+
+- **In the secret's frame, not one of its own.** A comparison needs the secret, so a newcomer whose secret and list come together never asks somebody who is out. With two frames there would be a moment between them. No
+  release has sent or taken that frame, so its form changed in place; an older Radio resets it and still gets its rooms, as before.
+- **The whole list each time, as places.** It is at most 999 small numbers. A list replaces the one before, so an invitation back is a list without that place, and one that was lost is made good by the next.
+- **The key still goes to everyone.** A message names its author by key, and an earlier one must keep its author, so a newcomer gets the keys of those who are out too.
+- **Nothing found is thrown away.** When somebody is let back in, what the comparison found with them earlier counts again, without a new ask.
+
+The home sends it to those it has a connection to, as it does the secret, and dials nobody for it. So in a quiet room a copy may hear only with the next message, and until then it answers the one taken out as before. That computer
+was in the room with them already, so it learns nothing about who is there that it didn't know; whoever comes later hears from the start.
+
+What it opens: a home that lied about the secret can now also say that whoever differed is out, and the sentence goes. It could already keep two participants from comparing by leaving them off each other's lists (SECURITY N13).
+
 ## 2026-12-26: D50. Participants compare a room's secret with each other, and keep what they found
 
 A home can send two participants different secrets (D42), and what a moderator hides or mutes then does nothing on some computers without a word. The people it was done to can't tell alone, and the
@@ -22,8 +41,7 @@ kept open would hold a place on both computers for ten minutes, and the members 
 The line says that the home *may* have sent different secrets. A participant whose Radio was altered can answer nonsense, which puts the line on the other's screen, and nobody can tell that from a home
 that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed. It goes when the only one who differed is out of the network.
 
-A copy isn't told whom its room's home took out of the room, so it asks and answers them too. They hold the secret already; what they gain is that they learn of the participants who came after them.
-Telling every copy of a removal would end that, and is left for later (SECURITY N13).
+A copy wasn't told whom its room's home took out of the room, so it asked and answered them too. D51 changes that.
 
 ## 2026-12-25: D49. A lifted message is sent once, in a frame of its own, to those who only got the stand-in
 

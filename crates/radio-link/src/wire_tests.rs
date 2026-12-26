@@ -740,6 +740,7 @@ fn room_secret() -> RoomSecret {
     RoomSecret {
         room: "garden-1".into(),
         secret: "b".repeat(64),
+        removed: vec![1, 3],
     }
 }
 
@@ -751,10 +752,61 @@ fn a_room_secret_round_trips_at_minor_sixteen() {
     let value = serde_json::to_value(&request).unwrap();
     assert_eq!(
         value,
-        json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64)}})
+        json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
     assert_eq!(LINK_MINOR, 16);
+}
+
+#[test]
+fn a_room_secret_carries_removed_places() {
+    let value = json!({"type":"room_secret", "secret":{
+        "room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]
+    }});
+    let request = serde_json::from_value::<Request>(value.clone());
+    assert!(request.is_ok(), "removed places belong to the room secret");
+    assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
+}
+
+#[test]
+fn a_room_secret_refuses_invalid_removed_places() {
+    for removed in [vec![0], vec![1, 1], vec![2, 1], vec![ROOM_PARTICIPANTS]] {
+        let value = json!({
+            "room":"garden-1", "secret":"b".repeat(64), "removed":removed
+        });
+        let secret = serde_json::from_value::<RoomSecret>(value);
+        assert!(
+            secret.is_ok(),
+            "places are validated after reading the frame"
+        );
+        assert!(!valid_room_secret(&secret.unwrap()), "{removed:?}");
+    }
+}
+
+#[test]
+fn a_room_secret_accepts_empty_and_all_removed_places() {
+    for removed in [vec![], (1..ROOM_PARTICIPANTS).collect()] {
+        let value = json!({
+            "room":"garden-1", "secret":"b".repeat(64), "removed":removed
+        });
+        let secret = serde_json::from_value::<RoomSecret>(value);
+        assert!(secret.is_ok(), "removed places belong to the room secret");
+        assert!(valid_room_secret(&secret.unwrap()));
+    }
+}
+
+#[test]
+fn a_room_secret_requires_removed_places() {
+    let value = json!({"type":"room_secret", "secret":{
+        "room":"garden-1", "secret":"b".repeat(64)
+    }});
+    assert!(serde_json::from_value::<Request>(value).is_err());
+}
+
+#[test]
+fn a_room_secrets_debug_shows_removed_places() {
+    let debug = format!("{:?}", room_secret());
+    assert!(debug.contains("removed: [1, 3]"));
 }
 
 #[test]

@@ -16329,6 +16329,7 @@ fn a_network_cache_keeps_only_its_rooms_home_secret_while_a_member() {
     let mut secret = RoomSecret {
         room: "meadow".into(),
         secret: "a".repeat(64),
+        removed: vec![],
     };
     assert_eq!(
         cache.secret(&IncomingSecret {

@@ -3203,6 +3203,7 @@ mod room_tests {
             secret: wire::RoomSecret {
                 room: "garden".into(),
                 secret: "b".repeat(64),
+                removed: vec![],
             },
         };
         assert_eq!(request_wait(&secret, &limits), limits.frame * 3);

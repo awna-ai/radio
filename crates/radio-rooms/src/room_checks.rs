@@ -115,7 +115,9 @@ impl RoomStore {
     pub fn differing_members(&self, room: &str) -> Result<Vec<String>, String> {
         self.conn
             .prepare_cached(
-                "SELECT member FROM room_checks WHERE room = ?1 AND differs = 1 ORDER BY member",
+                "SELECT k.member FROM room_checks k
+                JOIN room_participants p ON p.room = k.room AND p.key = k.member
+                WHERE k.room = ?1 AND k.differs = 1 AND p.removed = 0 ORDER BY k.member",
             )
             .and_then(|mut stmt| stmt.query_map([room], |row| row.get(0))?.collect())
             .map_err(|_| UNREADABLE.into())

@@ -170,16 +170,25 @@ impl RoomCache for NetworkCache {
 
     fn secret(&self, incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
         self.require_member(incoming.network, &incoming.from)?;
-        self.store
-            .lock()
-            .map_err(|_| ROOM_STORE)?
-            .get()?
-            .keep_secret(
+        let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = held.get()?;
+        let home = incoming.from.to_string();
+        store
+            .keep_removed(
                 &self.network,
-                &incoming.from.to_string(),
+                &home,
+                &self.own.0,
                 &incoming.secret.room,
-                &incoming.secret.secret,
+                &incoming.secret.removed,
             )
+            .and_then(|()| {
+                store.keep_secret(
+                    &self.network,
+                    &home,
+                    &incoming.secret.room,
+                    &incoming.secret.secret,
+                )
+            })
             .map_err(|error| match error.as_str() {
                 "no such room" => NO_ROOM,
                 SECRET_DIFFERS | MESSAGE_INVALID => BAD_POST,

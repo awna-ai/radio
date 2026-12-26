@@ -537,14 +537,14 @@ impl Pusher {
         let mut after_room = String::new();
         let mut sent = 0;
         while sent < BATCHES {
-            let Ok(Some((room, secret))) =
-                self.store
-                    .secret_owed(&member, network, &self.host, &after_room)
+            let Ok(Some(owed)) = self
+                .store
+                .secret_owed(&member, network, &self.host, &after_room)
             else {
                 break;
             };
-            after_room = room.clone();
-            let room = (key, Some(room));
+            after_room = owed.room.clone();
+            let room = (key, Some(owed.room));
             if self
                 .secrets_refused
                 .get(&room)
@@ -562,14 +562,19 @@ impl Pusher {
             sent += 1;
             let secret = RoomSecret {
                 room: after_room.clone(),
-                secret,
+                secret: owed.secret,
+                removed: owed.removed,
             };
             let sending = Instant::now();
             match self.link.secret(key, &secret) {
                 Ok(()) => {
                     self.secrets_refused.remove(&room);
                     self.secrets_refused.remove(&(key, None));
-                    if self.store.secret_held(&member, &secret.room).is_err() {
+                    if self
+                        .store
+                        .secret_held(&member, &secret.room, &secret.removed)
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1655,6 +1660,99 @@ mod tests {
     }
 
     #[test]
+    fn removal_lists_reach_connected_participants_once_and_later_joiners() {
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("secret-removal-list", |_, push| Ok(all(push)));
+        let another = radio_link::SecretKey::generate().public();
+        worker
+            .store
+            .add_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &another.to_string(),
+            )
+            .unwrap();
+        line.connected
+            .lock()
+            .unwrap()
+            .extend([removed, other, another]);
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let received = frames.clone();
+        *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+            received
+                .lock()
+                .unwrap()
+                .push((key, serde_json::to_value(secret).unwrap()));
+            Ok(())
+        });
+        worker.cycle();
+        assert_eq!(
+            frames.lock().unwrap().len(),
+            3,
+            "all initial participants hold the frame"
+        );
+        frames.lock().unwrap().clear();
+        worker
+            .store
+            .remove_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &removed.to_string(),
+            )
+            .unwrap();
+        worker.cycle();
+        {
+            let sent = frames.lock().unwrap();
+            assert_eq!(
+                sent.len(),
+                2,
+                "each remaining participant is owed the frame again"
+            );
+            let mut keys = sent.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+            keys.sort_by_key(ToString::to_string);
+            let mut expected = [other, another];
+            expected.sort_by_key(ToString::to_string);
+            assert_eq!(keys, expected);
+            assert!(
+                sent.iter()
+                    .all(|(_, frame)| frame["removed"] == serde_json::json!([1]))
+            );
+        }
+        worker.cycle();
+        assert_eq!(
+            frames.lock().unwrap().len(),
+            2,
+            "an acknowledged list is sent once"
+        );
+        let later = radio_link::SecretKey::generate().public();
+        worker
+            .store
+            .add_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &later.to_string(),
+            )
+            .unwrap();
+        line.connected.lock().unwrap().push(later);
+        worker.cycle();
+        {
+            let sent = frames.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            assert_eq!(sent[2].0, later);
+            assert_eq!(sent[2].1["removed"], serde_json::json!([1]));
+        }
+        worker.cycle();
+        assert_eq!(frames.lock().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_disconnected_participant_is_never_dialed_for_a_rooms_secret() {
         let (folder, mut worker, line, [there, _]) =
             network_worker("secret-off", |_, push| Ok(all(push)));
@@ -1712,6 +1810,52 @@ mod tests {
             worker.secrets_refused[&(older, None)].delay,
             FIRST_BACKOFF * 2
         );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_reset_removal_frame_still_allows_the_older_participants_rooms() {
+        let (folder, mut worker, line, [older, removed]) =
+            network_worker("secret-removal-reset", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([older, removed]);
+        worker.cycle();
+        worker
+            .store
+            .remove_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &removed.to_string(),
+            )
+            .unwrap();
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let received = frames.clone();
+        *line.secret_answers.lock().unwrap() = Box::new(move |key, secret| {
+            received
+                .lock()
+                .unwrap()
+                .push((key, serde_json::to_value(secret).unwrap()));
+            Err(BAD_REPLY)
+        });
+        worker.cycle();
+        {
+            let sent = frames.lock().unwrap();
+            assert_eq!(
+                sent.len(),
+                1,
+                "the changed list reaches the older participant"
+            );
+            assert_eq!(sent[0].0, older);
+            assert_eq!(sent[0].1["removed"], serde_json::json!([2]));
+        }
+        let before = line.sent.lock().unwrap().len();
+        say_more(&mut worker);
+        worker.cycle();
+        assert_eq!(&line.sent.lock().unwrap()[before..], [older]);
+        assert!(worker.failures.is_empty());
+        assert!(worker.refused.is_empty());
+        assert_eq!(frames.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(folder);
     }
 

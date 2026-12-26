@@ -1268,7 +1268,7 @@ async fn the_room_client_maps_status_answers() {
 }
 
 fn secret_frame() -> serde_json::Value {
-    serde_json::json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64)}})
+    serde_json::json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1]}})
 }
 
 #[tokio::test]
@@ -1287,6 +1287,7 @@ async fn a_network_room_secret_uses_the_authenticated_sender_and_network() {
         assert_eq!(calls[0].1, common::FLEET);
         assert_eq!(calls[0].2.room, "garden-1");
         assert_eq!(calls[0].2.secret, "b".repeat(64));
+        assert_eq!(calls[0].2.removed, vec![1]);
     }
     common::empty(&mut events).await;
     bounded(target.close()).await;
@@ -1336,6 +1337,19 @@ async fn malformed_room_secrets_reset_without_calling_the_cache() {
         invalid["secret"][field] = value.into();
         assert_reset(&connection, &invalid).await;
     }
+    for removed in [
+        vec![0],
+        vec![1, 1],
+        vec![2, 1],
+        vec![wire::ROOM_PARTICIPANTS],
+    ] {
+        let mut invalid = secret_frame();
+        invalid["secret"]["removed"] = serde_json::json!(removed);
+        assert_reset(&connection, &invalid).await;
+    }
+    let mut missing = secret_frame();
+    missing["secret"].as_object_mut().unwrap().remove("removed");
+    assert_reset(&connection, &missing).await;
     assert!(fake.secrets.lock().unwrap().is_empty());
     bounded(target.close()).await;
     bounded(sender.close()).await;

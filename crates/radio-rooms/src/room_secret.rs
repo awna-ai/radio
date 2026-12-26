@@ -3,6 +3,13 @@ use super::*;
 /// The refusal for a different secret for a copy that already holds one.
 pub const SECRET_DIFFERS: &str = "the room has another secret";
 
+/// A room's secret and removed places still owed to a participant.
+pub struct OwedSecret {
+    pub room: String,
+    pub secret: String,
+    pub removed: Vec<u64>,
+}
+
 const HELD: &str = "SELECT EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id), secret
                 FROM rooms LEFT JOIN room_secrets ON room_secrets.room = rooms.id
                 WHERE rooms.id = ?1 AND network = ?2 AND network <> 'local'";
@@ -13,7 +20,8 @@ const OWED: &str = "
     JOIN room_pushes s ON s.room = r.id AND s.member = p.key
     WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
         AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
-        AND s.participants > 0 AND s.secret = 0";
+        AND s.participants = (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id)
+        AND s.secret = 0";
 
 impl RoomStore {
     /// The room's secret if this computer already holds it.
@@ -70,7 +78,7 @@ impl RoomStore {
         network: &str,
         home: &str,
         after_room: &str,
-    ) -> Result<Option<(String, String)>, String> {
+    ) -> Result<Option<OwedSecret>, String> {
         let room: Option<String> = self
             .conn
             .prepare_cached(&format!(
@@ -85,9 +93,12 @@ impl RoomStore {
         let Some(room) = room else {
             return Ok(None);
         };
-        Ok(self
-            .room_secret(network, &room)?
-            .map(|secret| (room, secret)))
+        let removed = removed_places(&self.conn, &room)?;
+        Ok(self.room_secret(network, &room)?.map(|secret| OwedSecret {
+            room,
+            secret,
+            removed,
+        }))
     }
 
     /// Lists participants owed a room's secret, in key order, except `own`.
@@ -108,13 +119,19 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// Records that a participant holds this room's secret.
-    pub fn secret_held(&mut self, member: &str, room: &str) -> Result<(), String> {
-        self.conn
-            .prepare_cached("UPDATE room_pushes SET secret = 1 WHERE member = ?1 AND room = ?2")
+    /// Records the frame only while its removed places are still current.
+    pub fn secret_held(&mut self, member: &str, room: &str, removed: &[u64]) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        if removed_places(&tx, room)? != removed {
+            return Ok(());
+        }
+        tx.prepare_cached("UPDATE room_pushes SET secret = 1 WHERE member = ?1 AND room = ?2")
             .and_then(|mut stmt| stmt.execute(params![member, room]))
-            .map(|_| ())
-            .map_err(|_| UNWRITABLE.into())
+            .map_err(|_| UNWRITABLE)?;
+        tx.commit().map_err(|_| UNWRITABLE.into())
     }
 
     /// Forgets which secrets were sent on this network, so a restarted worker sends them again.
@@ -152,6 +169,40 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE.into())
     }
+
+    /// Keeps exactly the removed places sent by this copy's home.
+    pub fn keep_removed(
+        &mut self,
+        network: &str,
+        home_key: &str,
+        own: &str,
+        room: &str,
+        removed: &[u64],
+    ) -> Result<(), String> {
+        if !needs_removed(&self.conn, network, home_key, own, room, removed)? {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| UNWRITABLE)?;
+        if !needs_removed(&tx, network, home_key, own, room, removed)? {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE room_participants SET removed = 0 WHERE room = ?1 AND removed = 1",
+            [room],
+        )
+        .map_err(|_| UNWRITABLE)?;
+        for position in removed {
+            tx.execute(
+                "UPDATE room_participants SET removed = 1 WHERE room = ?1 AND position = ?2",
+                params![room, *position as i64],
+            )
+            .map_err(|_| UNWRITABLE)?;
+        }
+        tx.commit().map_err(|_| UNWRITABLE.into())
+    }
 }
 
 /// Checks both before and inside the write transaction; only a copy missing its secret needs it.
@@ -162,6 +213,23 @@ fn needs_secret(
     room: &str,
     secret: &str,
 ) -> Result<bool, String> {
+    let held = copy_secret(conn, network, home_key, room)?;
+    if !is_network_id(secret) {
+        return Err(MESSAGE_INVALID.into());
+    }
+    match held {
+        None => Ok(true),
+        Some(held) if held == secret => Ok(false),
+        Some(_) => Err(SECRET_DIFFERS.into()),
+    }
+}
+
+fn copy_secret(
+    conn: &Connection,
+    network: &str,
+    home_key: &str,
+    room: &str,
+) -> Result<Option<String>, String> {
     let held: Option<Option<String>> = conn
         .prepare_cached(
             "SELECT secret FROM rooms JOIN room_cache ON room_cache.room = rooms.id
@@ -174,16 +242,45 @@ fn needs_secret(
                 .transpose()
         })
         .map_err(|_| UNREADABLE)?;
-    let held = held.ok_or("no such room")?;
-    if !is_network_id(secret) {
+    held.ok_or_else(|| "no such room".into())
+}
+
+fn removed_places(conn: &Connection, room: &str) -> Result<Vec<u64>, String> {
+    conn.prepare_cached(
+        "SELECT position FROM room_participants WHERE room = ?1 AND removed = 1 ORDER BY position",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_map([room], |row| {
+            u64::try_from(row.get::<_, i64>(0)?).map_err(|_| rusqlite::Error::InvalidQuery)
+        })?
+        .collect()
+    })
+    .map_err(|_| UNREADABLE.into())
+}
+
+fn needs_removed(
+    conn: &Connection,
+    network: &str,
+    home_key: &str,
+    own: &str,
+    room: &str,
+    removed: &[u64],
+) -> Result<bool, String> {
+    copy_secret(conn, network, home_key, room)?;
+    let known = places(conn, room)?;
+    if removed.windows(2).any(|pair| pair[0] >= pair[1])
+        || removed.iter().any(|&position| {
+            position == 0 || position >= known.len() as u64 || known[position as usize] == own
+        })
+    {
         return Err(MESSAGE_INVALID.into());
     }
-    match held {
-        None => Ok(true),
-        Some(held) if held == secret => Ok(false),
-        Some(_) => Err(SECRET_DIFFERS.into()),
-    }
+    Ok(removed_places(conn, room)? != removed)
 }
+
+#[cfg(test)]
+#[path = "room_removed_tests.rs"]
+mod removed_tests;
 
 #[cfg(test)]
 #[path = "room_secret_tests.rs"]

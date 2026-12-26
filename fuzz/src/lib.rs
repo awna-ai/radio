@@ -397,6 +397,7 @@ mod tests {
                 secret: radio_link::wire::RoomSecret {
                     room: "garden-1".into(),
                     secret: "ef".repeat(32),
+                    removed: vec![1],
                 },
             })
             .unwrap(),

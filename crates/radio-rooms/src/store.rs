@@ -460,7 +460,7 @@ mod stand_ins;
 
 #[path = "room_secret.rs"]
 mod room_secret;
-pub use room_secret::SECRET_DIFFERS;
+pub use room_secret::{OwedSecret, SECRET_DIFFERS};
 
 #[path = "numbered.rs"]
 mod numbered;
@@ -1699,10 +1699,20 @@ fn keys(conn: &Connection, room: &str, query: &str) -> Result<Vec<String>, Strin
 
 /// Marks whether a key with a place in the room is out of it, answering false for one with none.
 fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Result<bool, String> {
-    conn.prepare_cached("UPDATE room_participants SET removed = ?3 WHERE room = ?1 AND key = ?2")
+    let changed = conn.prepare_cached("UPDATE room_participants SET removed = ?3 WHERE room = ?1 AND key = ?2 AND removed <> ?3")
         .and_then(|mut stmt| stmt.execute(params![room, key, removed]))
-        .map(|changed| changed == 1)
-        .map_err(|_| UNWRITABLE.into())
+        .map_err(|_| UNWRITABLE)?;
+    if changed == 1 {
+        conn.execute("UPDATE room_pushes SET secret = 0 WHERE room = ?1", [room])
+            .map_err(|_| UNWRITABLE)?;
+        return Ok(true);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM room_participants WHERE room = ?1 AND key = ?2)",
+        params![room, key],
+        |row| row.get(0),
+    )
+    .map_err(|_| UNREADABLE.into())
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the

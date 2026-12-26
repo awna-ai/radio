@@ -35,7 +35,7 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 16 adds `Request::Moderation` and `Request::ModerationAfter` on network links: a moderator
 /// hands a member one signed record, and a member that was off reads the ones it lacks. An older
 /// computer resets either, so it holds no moderation record until it upgrades.
-/// `Request::RoomSecret` on network links sends a participant its room's secret from the home.
+/// `Request::RoomSecret` sends the home's room secret and removed participant places on network links.
 /// An older computer resets the stream, and the home sends it the rooms all the same.
 /// `Request::Lifted` on network links replaces a stand-in after the home lifts its hide.
 /// An older computer resets the stream, and keeps the stand-in until it upgrades.
@@ -493,6 +493,7 @@ pub fn valid_room_check(check: &RoomCheck) -> bool {
 pub struct RoomSecret {
     pub room: String,
     pub secret: String,
+    pub removed: Vec<u64>,
 }
 
 impl std::fmt::Debug for RoomSecret {
@@ -500,12 +501,20 @@ impl std::fmt::Debug for RoomSecret {
         f.debug_struct("RoomSecret")
             .field("room", &self.room)
             .field("secret", &"<hidden>")
+            .field("removed", &self.removed)
             .finish()
     }
 }
 
 pub fn valid_room_secret(secret: &RoomSecret) -> bool {
-    room_id(&secret.room) && hex64(&secret.secret)
+    room_id(&secret.room)
+        && hex64(&secret.secret)
+        && secret.removed.first().is_none_or(|&place| place >= 1)
+        && secret
+            .removed
+            .last()
+            .is_none_or(|&place| place < ROOM_PARTICIPANTS)
+        && secret.removed.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

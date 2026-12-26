@@ -38,6 +38,7 @@ fn owed(store: &RoomStore, after: &str) -> Option<(String, String)> {
     store
         .secret_owed(&key('b'), &network(), "maple", after)
         .unwrap()
+        .map(|owed| (owed.room, owed.secret))
 }
 fn copy(store: &RoomStore, fixture: &Store) -> RoomStore {
     let mut cache = fixture.open();
@@ -199,14 +200,19 @@ fn a_participant_is_owed_a_secret_only_after_holding_the_room_and_only_once() {
         (network(), "birch"),
         ("local".into(), "maple"),
     ] {
-        assert_eq!(store.secret_owed(&key('b'), &network, home, ""), Ok(None));
+        assert!(
+            store
+                .secret_owed(&key('b'), &network, home, "")
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             store.owed_secrets(&network, home, &key('a')),
             Ok(Vec::new())
         );
     }
     assert_eq!(owed(&store, "garden"), None);
-    store.secret_held(&key('b'), "garden").unwrap();
+    store.secret_held(&key('b'), "garden", &[]).unwrap();
     assert_eq!(owed(&store, ""), None);
 }
 
@@ -251,7 +257,7 @@ fn a_participant_that_went_back_is_owed_the_secret_again() {
         owed(&store, "").is_some(),
         "the room starts with a secret owed"
     );
-    store.secret_held(&key('b'), "garden").unwrap();
+    store.secret_held(&key('b'), "garden", &[]).unwrap();
     holds(&mut store, "garden", 1, 2);
     assert_eq!(
         owed(&store, ""),
@@ -263,12 +269,14 @@ fn a_participant_that_went_back_is_owed_the_secret_again() {
         owed(&store, "").is_some(),
         "a lower message position loses the secret acknowledgement"
     );
-    store.secret_held(&key('b'), "garden").unwrap();
+    store.secret_held(&key('b'), "garden", &[]).unwrap();
     holds(&mut store, "garden", 0, 1);
     assert!(
-        owed(&store, "").is_some(),
-        "a lower participant position loses it too"
+        owed(&store, "").is_none(),
+        "the complete participant list must arrive first"
     );
+    holds(&mut store, "garden", 0, 2);
+    assert!(owed(&store, "").is_some());
 }
 
 #[test]
@@ -319,7 +327,7 @@ fn a_participant_holding_nothing_is_owed_no_secret_until_it_holds_the_room_again
     let fixture = Store::new("secret-holds-nothing");
     let mut store = home(&fixture);
     holds(&mut store, "garden", 0, 2);
-    store.secret_held(&key('b'), "garden").unwrap();
+    store.secret_held(&key('b'), "garden", &[]).unwrap();
     holds(&mut store, "garden", 0, 0);
     assert_eq!(owed(&store, ""), None);
     assert_eq!(
@@ -369,7 +377,7 @@ fn a_pruned_copy_gets_its_room_and_secret_back_through_the_home() {
     cache
         .keep_secret(&network(), &key('a'), &room, &secret)
         .unwrap();
-    store.secret_held(&key('b'), &room).unwrap();
+    store.secret_held(&key('b'), &room, &[]).unwrap();
     assert_eq!(owed(&store, ""), None);
     assert_eq!(
         cache.room_secret(&network(), &room),
@@ -451,7 +459,7 @@ fn a_pruned_copy_gets_its_room_and_secret_back_through_the_home() {
     cache
         .keep_secret(&network(), &key('a'), &room, &secret)
         .unwrap();
-    store.secret_held(&key('b'), &room).unwrap();
+    store.secret_held(&key('b'), &room, &[]).unwrap();
     assert_eq!(cache.room_secret(&network(), &room), Ok(Some(secret)));
     assert_eq!(owed(&store, ""), None);
 }
@@ -509,7 +517,7 @@ fn forgetting_sent_secrets_owes_only_that_networks_held_rooms_again() {
         .unwrap();
     for room in ["garden", "meadow"] {
         holds(&mut store, room, 0, 2);
-        store.secret_held(&key('b'), room).unwrap();
+        store.secret_held(&key('b'), room, &[]).unwrap();
     }
     let secret = store.room_secret(&network(), "garden").unwrap();
     store.forget_sent_secrets(&network()).unwrap();
@@ -522,7 +530,12 @@ fn forgetting_sent_secrets_owes_only_that_networks_held_rooms_again() {
         None,
         "an unheld room is still not owed"
     );
-    assert_eq!(store.secret_owed(&key('b'), &other, "maple", ""), Ok(None));
+    assert!(
+        store
+            .secret_owed(&key('b'), &other, "maple", "")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         store.owed_secrets(&other, "maple", &key('a')),
         Ok(Vec::new())
@@ -562,4 +575,173 @@ fn last_number_counts_home_messages_and_empty_rooms() {
         )
         .unwrap();
     assert_eq!(store.last_number("garden"), Ok(1));
+}
+
+#[test]
+fn removing_someone_owes_the_frame_again_to_everyone_left() {
+    let fixture = Store::new("secret-removal-list");
+    let mut store = home(&fixture);
+    store
+        .add_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    holds(&mut store, "garden", 0, 3);
+    store.secret_held(&key('b'), "garden", &[]).unwrap();
+    store
+        .remove_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    assert!(
+        owed(&store, "").is_some(),
+        "the participant left needs the new list"
+    );
+}
+
+#[test]
+fn the_frame_waits_until_every_place_is_held() {
+    let fixture = Store::new("secret-all-places");
+    let mut store = home(&fixture);
+    holds(&mut store, "garden", 0, 1);
+    assert_eq!(owed(&store, ""), None);
+    holds(&mut store, "garden", 0, 2);
+    assert!(owed(&store, "").is_some());
+}
+
+#[test]
+fn removal_and_readmission_owe_only_the_changed_rooms_active_participants() {
+    let fixture = Store::new("secret-removal-audience");
+    let mut store = home(&fixture);
+    for member in ['c', 'd'] {
+        store
+            .add_participant("garden", &network(), "maple", &key('a'), &key(member))
+            .unwrap();
+    }
+    for (room, member, count) in [
+        ("garden", 'b', 4),
+        ("garden", 'c', 4),
+        ("garden", 'd', 4),
+        ("orchard", 'b', 2),
+    ] {
+        store
+            .participant_pushed(
+                &key(member),
+                room,
+                Positions {
+                    through: 0,
+                    participants: count,
+                },
+            )
+            .unwrap();
+        store.secret_held(&key(member), room, &[]).unwrap();
+    }
+    store
+        .remove_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    assert_eq!(
+        store.owed_secrets(&network(), "maple", &key('a')),
+        Ok(vec![key('b'), key('d')])
+    );
+    assert!(
+        store
+            .secret_owed(&key('c'), &network(), "maple", "")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .secret_owed(&key('f'), &network(), "maple", "")
+            .unwrap()
+            .is_none()
+    );
+    assert!(owed(&store, "garden").is_none());
+    for member in ['b', 'd'] {
+        store.secret_held(&key(member), "garden", &[2]).unwrap();
+    }
+    store
+        .remove_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    assert_eq!(
+        store.owed_secrets(&network(), "maple", &key('a')),
+        Ok(vec![])
+    );
+    store
+        .add_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    assert_eq!(
+        store.owed_secrets(&network(), "maple", &key('a')),
+        Ok(vec![key('b'), key('c'), key('d')])
+    );
+}
+
+#[test]
+fn an_acknowledgement_of_an_older_list_leaves_the_frame_owed() {
+    let fixture = Store::new("secret-removal-during-send");
+    let mut store = home(&fixture);
+    store
+        .add_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    holds(&mut store, "garden", 0, 3);
+    let sent = store
+        .secret_owed(&key('b'), &network(), "maple", "")
+        .unwrap()
+        .unwrap();
+    assert!(sent.removed.is_empty());
+    store
+        .remove_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    store
+        .secret_held(&key('b'), &sent.room, &sent.removed)
+        .unwrap();
+    let next = store
+        .secret_owed(&key('b'), &network(), "maple", "")
+        .unwrap();
+    assert!(next.is_some(), "an old list cannot acknowledge the removal");
+    let next = next.unwrap();
+    assert_eq!(next.removed, vec![2]);
+    store
+        .secret_held(&key('b'), &next.room, &next.removed)
+        .unwrap();
+    assert!(owed(&store, "").is_none());
+}
+
+#[test]
+fn owed_removed_places_are_sorted_and_shorten_when_someone_returns() {
+    let fixture = Store::new("secret-removal-order");
+    let mut store = home(&fixture);
+    for member in ['c', 'd'] {
+        store
+            .add_participant("garden", &network(), "maple", &key('a'), &key(member))
+            .unwrap();
+    }
+    holds(&mut store, "garden", 0, 4);
+    for member in ['d', 'c'] {
+        store
+            .remove_participant("garden", &network(), "maple", &key('a'), &key(member))
+            .unwrap();
+    }
+    let sent = store
+        .secret_owed(&key('b'), &network(), "maple", "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.removed, vec![2, 3]);
+    store
+        .secret_held(&key('b'), &sent.room, &sent.removed)
+        .unwrap();
+    store
+        .add_participant("garden", &network(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    let next = store
+        .secret_owed(&key('b'), &network(), "maple", "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.removed, vec![3]);
+    store
+        .secret_held(&key('b'), &sent.room, &sent.removed)
+        .unwrap();
+    assert!(
+        owed(&store, "").is_some(),
+        "an old list cannot acknowledge a return"
+    );
+    store
+        .secret_held(&key('b'), &next.room, &next.removed)
+        .unwrap();
+    assert!(owed(&store, "").is_none());
 }
