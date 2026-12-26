@@ -1091,7 +1091,10 @@ async fn drive(
         joins.spawn(async move {
             let reading = crate::moderation_link::Reading::default();
             catch_up_loop(
-                || crate::moderation_link::round(&reader_link, &reader_db, &reading),
+                || async {
+                    crate::moderation_link::round(&reader_link, &reader_db, &reading).await;
+                    reader_link.moderation_round_done();
+                },
                 catch_up_pause(catch_up),
             )
             .await;

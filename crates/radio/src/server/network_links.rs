@@ -68,6 +68,12 @@ impl NetworkLinks {
         self.pushing.get(id).copied().unwrap_or(0)
     }
 
+    #[cfg(test)]
+    pub(super) fn moderation_rounds_for_test(&self, id: &str) -> u64 {
+        self.node(id)
+            .map_or(0, |node| node.link().moderation_rounds())
+    }
+
     /// As if a moderation push for the network were in flight.
     #[cfg(test)]
     pub(super) fn hold_moderation_for_test(&mut self, id: &str) {

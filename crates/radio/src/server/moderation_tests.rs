@@ -50,6 +50,21 @@ fn say(server: &mut Server, room: &str, body: &str) {
     server.store.post(room, &host, &author, body, at).unwrap();
 }
 
+/// Holds the push after the member's start-up read is over, so nothing else brings a record for minutes.
+fn hold_moderation(fixture: &RecordPushFixture) {
+    fixture.wait_for(|| {
+        fixture
+            .member
+            .network_links_for_test()
+            .moderation_rounds_for_test(&fixture.network)
+            >= 1
+    });
+    fixture
+        .founder
+        .network_links_for_test()
+        .hold_moderation_for_test(&fixture.network);
+}
+
 /// A founder with the room `garden`, one message in it, and a member that holds both.
 fn shared_room() -> RecordPushFixture {
     let mut fixture = RecordPushFixture::with_relay_count(1);
@@ -644,10 +659,7 @@ fn records_signed_while_a_push_runs_wait_for_it_and_a_repeat_adds_none() {
         let someone = radio_link::SecretKey::generate().public().to_string();
         serde_json::json!({"kind":"mute","room":"garden","computer":someone})
     });
-    fixture
-        .founder
-        .network_links_for_test()
-        .hold_moderation_for_test(&network);
+    hold_moderation(&fixture);
     for mute in mutes.iter().chain(&mutes) {
         assert_eq!(act(&mut fixture.founder, &network, mute.clone()), Ok(1));
     }
@@ -1027,10 +1039,7 @@ fn a_mute_leaves_out_later_numbers_in_either_arrival_order_and_undo_restores_the
         let member = fixture.member_key.public().to_string();
         let home = fixture.founder_key.public().to_string();
         if !mute_first {
-            fixture
-                .founder
-                .network_links_for_test()
-                .hold_moderation_for_test(&network);
+            hold_moderation(&fixture);
         }
         let mute = serde_json::json!({"kind":"mute","room":"garden","computer":member});
         assert_eq!(act(&mut fixture.founder, &network, mute.clone()), Ok(1));
@@ -1624,10 +1633,7 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
     let mut fixture = shared_room();
     let network = fixture.network.clone();
     name_the_member(&mut fixture);
-    fixture
-        .founder
-        .network_links_for_test()
-        .hold_moderation_for_test(&network);
+    hold_moderation(&fixture);
     fixture
         .founder
         .dispatch(room_network_open("create_room", "birch", &network))
@@ -1783,10 +1789,7 @@ fn a_lifted_message_and_its_undo_arrive_in_either_order_and_can_be_hidden_again(
         if record_first {
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         } else {
-            fixture
-                .founder
-                .network_links_for_test()
-                .hold_moderation_for_test(&network);
+            hold_moderation(&fixture);
         }
         assert_eq!(undo(&mut fixture.founder, &network, hide.clone()), Ok(0));
         fixture.founder.network_links_for_test().wake_rooms();

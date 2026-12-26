@@ -79,6 +79,7 @@ pub(crate) struct CatchUpWindow {
     moderation: crate::moderation_link::Allowances,
     room_checks: crate::moderation_link::Allowance,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
+    pub(crate) moderation_rounds: std::sync::atomic::AtomicU64,
 }
 
 impl CatchUpWindow {
@@ -656,6 +657,18 @@ impl Link {
     #[doc(hidden)]
     pub fn catch_up_rounds(&self) -> u64 {
         self.catch_up.rounds.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn moderation_round_done(&self) {
+        self.catch_up
+            .moderation_rounds
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The moderation read rounds that are over, whether or not anyone answered.
+    #[doc(hidden)]
+    pub fn moderation_rounds(&self) -> u64 {
+        self.catch_up.moderation_rounds.load(Ordering::Relaxed)
     }
 
     #[doc(hidden)]
