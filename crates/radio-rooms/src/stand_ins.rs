@@ -1,11 +1,19 @@
 use super::*;
 
 const OWED: &str = "
-    FROM room_stand_ins i
     JOIN room_participants p ON p.room = i.room AND p.key = i.member AND p.removed = 0
     JOIN room_pushes s ON s.room = i.room AND s.member = i.member AND s.through >= i.seq";
 const HOMED: &str = "r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
     AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)";
+
+fn stand_ins_query() -> String {
+    format!(
+        "SELECT DISTINCT r.id, i.seq FROM rooms r
+        CROSS JOIN room_stand_ins i ON i.room = r.id {OWED}
+        WHERE {HOMED} AND r.id >= ?3
+        AND (i.room, i.seq) > (?3, ?4) ORDER BY r.id, i.seq LIMIT ?5"
+    )
+}
 
 impl RoomStore {
     /// Restores a cached stand-in without changing the home's number, provenance or times.
@@ -83,7 +91,7 @@ impl RoomStore {
                 "SELECT m.seq, m.kind, m.author_host, m.author_kind, m.author,
                 m.body, m.sent_at, m.delivered_at, m.author_key,
                 (SELECT key FROM room_participants WHERE room = i.room AND position = 0)
-            {OWED} JOIN rooms r ON r.id = i.room
+            FROM room_stand_ins i {OWED} JOIN rooms r ON r.id = i.room
             JOIN messages m ON m.room = i.room AND m.seq = i.seq
             WHERE {HOMED} AND i.member = ?3 AND i.room = ?4 AND i.seq = ?5"
             ))
@@ -146,11 +154,7 @@ impl RoomStore {
     ) -> Result<Vec<(String, u64)>, String> {
         let (room, seq) = after.unwrap_or(("", 0));
         self.conn
-            .prepare_cached(&format!(
-                "SELECT DISTINCT i.room, i.seq {OWED}
-            JOIN rooms r ON r.id = i.room WHERE {HOMED}
-                AND (i.room, i.seq) > (?3, ?4) ORDER BY i.room, i.seq LIMIT ?5"
-            ))
+            .prepare_cached(&stand_ins_query())
             .and_then(|mut stmt| {
                 stmt.query_map(
                     params![
@@ -180,7 +184,7 @@ impl RoomStore {
         };
         self.conn
             .prepare_cached(&format!(
-                "SELECT i.member {OWED} WHERE i.room = ?1 AND i.seq = ?2 ORDER BY i.member"
+                "SELECT i.member FROM room_stand_ins i {OWED} WHERE i.room = ?1 AND i.seq = ?2 ORDER BY i.member"
             ))
             .and_then(|mut stmt| {
                 stmt.query_map(params![room, seq], |row| row.get(0))?

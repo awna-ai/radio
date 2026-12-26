@@ -40,6 +40,45 @@ fn holds(store: &mut RoomStore, member: &str, through: u64) {
         .unwrap();
 }
 #[test]
+fn a_store_from_before_stand_ins_keeps_its_messages_and_owes_only_new_stand_ins() {
+    let fixture = Store::new("stand-in-upgrade");
+    let mut store = home(&fixture);
+    holds(&mut store, &key('b'), 1);
+    let messages = store.tail("garden", 10).unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "DROP TABLE room_stand_ins; UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
+    assert!(store.room("garden").unwrap().is_some());
+    assert_eq!(store.tail("garden", 10), Ok(messages));
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM room_stand_ins", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store.stand_ins(&network(), "maple", None, 128),
+        Ok(Vec::new())
+    );
+    assert_eq!(store.stand_in_members("garden", 1), Ok(Vec::new()));
+    store.stand_ins_sending(&key('b'), "garden", &[1]).unwrap();
+    assert_eq!(
+        store.stand_ins(&network(), "maple", None, 128),
+        Ok(vec![("garden".into(), 1)])
+    );
+    assert_eq!(store.stand_in_members("garden", 1), Ok(vec![key('b')]));
+}
+
+#[test]
 fn a_stand_in_is_owed_only_once_the_participant_has_its_number() {
     let fixture = Store::new("stand-in-owed");
     let mut store = home(&fixture);
@@ -579,4 +618,27 @@ fn no_stand_ins_need_no_write_lock() {
     let writer = fixture.open();
     writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(store.stand_ins_sending(&key('b'), "garden", &[]), Ok(()));
+}
+
+#[test]
+fn stand_in_pages_search_each_homed_rooms_key_instead_of_scanning_stand_ins() {
+    let fixture = Store::new("stand-in-plan");
+    let store = home(&fixture);
+    let plan: Vec<String> = store
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", stand_ins_query()))
+        .unwrap()
+        .raw_query()
+        .mapped(|row| row.get(3))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.starts_with("SEARCH i ") && step.contains("(room=?")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.starts_with("SCAN i")),
+        "{plan:?}"
+    );
 }

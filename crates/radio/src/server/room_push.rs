@@ -272,7 +272,9 @@ impl Pusher {
         let fleet = match &self.audience {
             Audience::Participants { network, .. } => {
                 let network = network.clone();
-                let more = self.participant_cycle(&network);
+                let rooms_more = self.participant_cycle(&network);
+                let lifted_more = self.lifted_cycle(&network);
+                let more = rooms_more || lifted_more;
                 self.secret_cycle(&network);
                 return self.running() && (self.outbox_step(&network) || more);
             }
@@ -295,21 +297,24 @@ impl Pusher {
     fn participant_cycle(&mut self, network: &str) -> bool {
         let Ok(now) = super::now() else { return false };
         let own = self.own.to_string();
-        let lifted = self.lifted_page(network).unwrap_or_default();
-        let Ok(mut owed) = self.store.owed_participants(network, &self.host, &own, now) else {
+        let Ok(owed) = self.store.owed_participants(network, &self.host, &own, now) else {
             return false;
         };
-        owed.extend(
-            lifted
-                .keys()
-                .filter(|key| **key != self.own)
-                .map(ToString::to_string),
-        );
-        owed.sort();
-        owed.dedup();
-        let mut owed: Vec<(bool, EndpointId)> = owed
-            .iter()
-            .filter_map(|key| key.parse().ok())
+        for (connected, key) in self.owed_members(owed.iter().filter_map(|key| key.parse().ok())) {
+            if !self.running() {
+                return false;
+            }
+            let sent = self.send_batches(key, network);
+            if self.member_finished(key, connected, sent) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn owed_members(&self, keys: impl Iterator<Item = EndpointId>) -> Vec<(bool, EndpointId)> {
+        let mut owed: Vec<_> = keys
+            .filter(|key| *key != self.own)
             .map(|key| (self.link.connected(&key), key))
             .filter(|(connected, key)| {
                 self.failures.get(key).is_none_or(|failure| {
@@ -317,36 +322,50 @@ impl Pusher {
                 })
             })
             .collect();
-        owed.sort_by_key(|(connected, _)| !connected);
-        for (connected, key) in owed {
+        owed.sort_by_key(|(connected, key)| (!connected, key.to_string()));
+        owed
+    }
+
+    /// Records a failed send and asks for another cycle after the first offline member.
+    fn member_finished(
+        &mut self,
+        key: EndpointId,
+        connected: bool,
+        sent: Result<(), String>,
+    ) -> bool {
+        if sent.is_ok() {
+            self.failures.remove(&key);
+            return false;
+        }
+        let now = Instant::now();
+        let before = self.failures.get(&key);
+        let mut failure = Failure::advance(before, now);
+        // Connecting again is worth one early turn, not one each time.
+        let early = before.is_some_and(|before| now < before.next);
+        failure.tried_connected = early || self.link.connected(&key);
+        self.failures.insert(key, failure);
+        !connected
+    }
+
+    /// Sends lifted messages after every participant's rooms, sharing one turn for the pass.
+    fn lifted_cycle(&mut self, network: &str) -> bool {
+        let Ok(owed) = self.lifted_page(network) else {
+            return false;
+        };
+        let started = Instant::now();
+        for (connected, key) in self.owed_members(owed.keys().copied()) {
             if !self.running() {
                 return false;
             }
-            let started = Instant::now();
-            let sent = self.send_batches(key, network, started).and_then(|()| {
-                self.send_lifted(
-                    key,
-                    network,
-                    lifted.get(&key).map_or(&[], Vec::as_slice),
-                    started,
-                )
-            });
-            if sent.is_ok() {
-                self.failures.remove(&key);
-                continue;
+            if self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+                return true;
             }
-            let now = Instant::now();
-            let before = self.failures.get(&key);
-            let mut failure = Failure::advance(before, now);
-            // Connecting again is worth one early turn, not one each time.
-            let early = before.is_some_and(|before| now < before.next);
-            failure.tried_connected = early || self.link.connected(&key);
-            self.failures.insert(key, failure);
-            if !connected {
+            let sent = self.send_lifted(key, network, &owed[&key], started);
+            if self.member_finished(key, connected, sent) {
                 return true;
             }
         }
-        false
+        self.turn.is_some_and(|turn| started.elapsed() >= turn)
     }
 
     /// Checks one page per cycle, including hidden numbers, so none hold up later rooms.
@@ -451,19 +470,24 @@ impl Pusher {
                 author: message.author.name,
                 body: message.body,
             };
-            match self.link.lifted(key, &message) {
-                Ok(()) | Err(BAD_POST) => {
-                    self.store.stand_in_replaced(&member, room, *seq)?;
-                    self.lifted_refused.remove(&key);
-                }
-                Err(reason) => {
-                    if !self.link.connected(&key) {
-                        return Err(reason.into());
-                    }
-                    let failure = Failure::advance(self.lifted_refused.get(&key), Instant::now());
-                    self.lifted_refused.insert(key, failure);
-                    break;
-                }
+            let sending = Instant::now();
+            let answer = self.link.lifted(key, &message);
+            if matches!(answer, Ok(()) | Err(BAD_POST)) {
+                self.store.stand_in_replaced(&member, room, *seq)?;
+            }
+            if let Err(reason) = answer
+                && !self.link.connected(&key)
+                && reason != BAD_POST
+            {
+                return Err(reason.into());
+            }
+            if sending.elapsed() > SLOW || answer.is_err_and(|reason| reason != BAD_POST) {
+                let failure = Failure::advance(self.lifted_refused.get(&key), Instant::now());
+                self.lifted_refused.insert(key, failure);
+                break;
+            }
+            if answer.is_ok() {
+                self.lifted_refused.remove(&key);
             }
         }
         Ok(())
@@ -634,7 +658,7 @@ impl Pusher {
             if !due {
                 continue;
             }
-            if self.send_batches(key, &peers.0, Instant::now()).is_err() {
+            if self.send_batches(key, &peers.0).is_err() {
                 let failure = Failure::advance(self.failures.get(&key), Instant::now());
                 self.failures.insert(key, failure);
             } else {
@@ -643,12 +667,8 @@ impl Pusher {
         }
     }
 
-    fn send_batches(
-        &mut self,
-        key: EndpointId,
-        network: &str,
-        started: Instant,
-    ) -> Result<(), String> {
+    fn send_batches(&mut self, key: EndpointId, network: &str) -> Result<(), String> {
+        let started = Instant::now();
         let member = key.to_string();
         // Rooms are taken in id order; a room the member refuses is passed over, so it never holds back the rest.
         let mut after_room = String::new();
@@ -2119,6 +2139,136 @@ mod tests {
     }
 
     #[test]
+    fn every_participants_rooms_precede_any_lifted_message() {
+        let (folder, mut worker, line, both) =
+            network_worker("lifted-after-rooms", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        let record = hide_number(&worker, &founder, 1);
+        worker.cycle();
+        members_of(&worker)
+            .moderate(&founder, radio_link::moderation::Act::Lift { record })
+            .unwrap();
+        say_more(&mut worker);
+        let sent = line.sent.clone();
+        let before = sent.lock().unwrap().len();
+        *line.lifted_answers.lock().unwrap() = Box::new(move |_, _| {
+            assert_eq!(sent.lock().unwrap().len(), before + 2);
+            Ok(())
+        });
+        worker.cycle();
+        assert_eq!(line.lifted.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_slow_lifted_answer_backs_off_the_participant_even_when_accepted() {
+        for answer in [Ok(()), Err(BAD_POST), Err(BAD_REPLY)] {
+            let (folder, mut worker, line, both) =
+                network_worker("lifted-slow", |_, push| Ok(all(push)));
+            line.connected.lock().unwrap().extend(both);
+            let founder = found(&worker, &folder);
+            let first = hide_number(&worker, &founder, 1);
+            say_more(&mut worker);
+            let second = hide_number(&worker, &founder, 2);
+            worker.cycle();
+            for record in [first, second] {
+                members_of(&worker)
+                    .moderate(&founder, radio_link::moderation::Act::Lift { record })
+                    .unwrap();
+            }
+            *line.lifted_answers.lock().unwrap() = Box::new(move |key, _| {
+                if key == both[0] {
+                    std::thread::sleep(SLOW + Duration::from_millis(100));
+                    answer
+                } else {
+                    Ok(())
+                }
+            });
+            worker.cycle();
+            assert_eq!(
+                worker
+                    .lifted_refused
+                    .get(&both[0])
+                    .map(|failure| failure.delay),
+                Some(FIRST_BACKOFF)
+            );
+            assert_eq!(
+                line.lifted
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, message)| (*key, message.seq))
+                    .collect::<Vec<_>>(),
+                vec![(both[0], 1), (both[1], 1), (both[1], 2)]
+            );
+            assert_eq!(
+                worker
+                    .store
+                    .stand_in_members("garden", 1)
+                    .unwrap()
+                    .contains(&both[0].to_string()),
+                answer == Err(BAD_REPLY)
+            );
+            worker.cycle();
+            assert_eq!(line.lifted.lock().unwrap().len(), 3);
+            worker.lifted_refused.get_mut(&both[0]).unwrap().next = Instant::now();
+            *line.lifted_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+            worker.cycle();
+            assert!(!worker.lifted_refused.contains_key(&both[0]));
+            assert!(
+                worker
+                    .store
+                    .stand_in_members("garden", 2)
+                    .unwrap()
+                    .is_empty()
+            );
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn lifted_messages_share_one_turn_and_resume_in_the_next_cycle() {
+        let (folder, mut worker, line, both) =
+            network_worker("lifted-one-turn", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        let record = hide_number(&worker, &founder, 1);
+        worker.cycle();
+        members_of(&worker)
+            .moderate(&founder, radio_link::moderation::Act::Lift { record })
+            .unwrap();
+        worker.turn = Some(Duration::from_millis(50));
+        *line.lifted_answers.lock().unwrap() = Box::new(move |key, _| {
+            if key == both[0] {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        });
+        assert!(worker.cycle());
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            both[..1]
+        );
+        assert!(!worker.cycle());
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            both
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn an_invalid_participant_key_does_not_block_lifted_messages() {
         let (folder, mut worker, line, both) =
             network_worker("lifted-invalid-key", |_, push| Ok(all(push)));
@@ -2171,6 +2321,125 @@ mod tests {
                 .map(|(key, message)| (*key, message.seq))
                 .collect::<Vec<_>>(),
             both.map(|key| (key, 1))
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_network_removed_participant_gets_no_lifted_message_until_named_a_moderator() {
+        use radio_link::{
+            fleet_db::Role,
+            moderation::{self, Act, ModerationBody},
+        };
+        let (folder, mut worker, line, [removed, other]) =
+            network_worker("lifted-network-removed", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend([removed, other]);
+        let founder = found(&worker, &folder);
+        let record = hide_number(&worker, &founder, 1);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), [removed, other]);
+        assert!(line.lifted.lock().unwrap().is_empty());
+        let signer = radio_link::SecretKey::generate();
+        let body = ModerationBody {
+            network: "ab".repeat(32),
+            signer: signer.public().to_string(),
+            nonce: "ab".repeat(16),
+            act: Act::Remove {
+                subject: removed.to_string(),
+            },
+        };
+        members_of(&worker)
+            .apply_moderation(&moderation::sign(body, &signer), &founder.public())
+            .unwrap();
+        members_of(&worker)
+            .moderate(&founder, Act::Lift { record })
+            .unwrap();
+        worker.cycle();
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, message)| (*key, message.seq))
+                .collect::<Vec<_>>(),
+            [(other, 1)]
+        );
+        assert!(!worker.failures.contains_key(&removed));
+        assert!(!worker.lifted_refused.contains_key(&removed));
+        assert_eq!(
+            worker.store.stand_in_members("garden", 1),
+            Ok(vec![removed.to_string()])
+        );
+        members_of(&worker)
+            .change_role(&founder, &removed.to_string(), Role::Moderator, true)
+            .unwrap();
+        worker.cycle();
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, message)| (*key, message.seq))
+                .collect::<Vec<_>>(),
+            [(other, 1), (removed, 1)]
+        );
+        assert_eq!(worker.store.stand_in_members("garden", 1), Ok(Vec::new()));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_network_removal_while_answering_a_lifted_message_stops_the_next_message() {
+        use radio_link::moderation::Act;
+        let (folder, mut worker, line, both) =
+            network_worker("lifted-network-removal-during-answer", |_, push| {
+                Ok(all(push))
+            });
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        say_more(&mut worker);
+        let records = [1, 2].map(|seq| hide_number(&worker, &founder, seq));
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), both);
+        assert!(line.lifted.lock().unwrap().is_empty());
+        for record in records {
+            members_of(&worker)
+                .moderate(&founder, Act::Lift { record })
+                .unwrap();
+        }
+        let Audience::Participants { members, .. } = &worker.audience else {
+            unreachable!()
+        };
+        let members = members.clone();
+        *line.lifted_answers.lock().unwrap() = Box::new(move |key, message| {
+            if key == both[0] && message.seq == 1 {
+                members
+                    .try_lock()
+                    .unwrap()
+                    .moderate(
+                        &founder,
+                        Act::Remove {
+                            subject: key.to_string(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(())
+        });
+        worker.cycle();
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, message)| (*key, message.seq))
+                .collect::<Vec<_>>(),
+            [(both[0], 1), (both[1], 1), (both[1], 2)]
+        );
+        assert!(!worker.failures.contains_key(&both[0]));
+        assert!(!worker.lifted_refused.contains_key(&both[0]));
+        assert_eq!(
+            worker.store.stand_in_members("garden", 2),
+            Ok(vec![both[0].to_string()])
         );
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -2252,6 +2521,175 @@ mod tests {
             line.lifted.lock().unwrap().is_empty(),
             "the page was chosen before the new hide"
         );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_message_hidden_again_during_a_lifted_answer_waits_for_another_undo() {
+        let (folder, mut worker, line, both) =
+            network_worker("lifted-hidden-during-answer", |_, push| Ok(all(push)));
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        let record = hide_number(&worker, &founder, 1);
+        let act = members_of(&worker).moderation_page(0).unwrap().records[0]
+            .body
+            .act
+            .clone();
+        worker.cycle();
+        members_of(&worker)
+            .moderate(&founder, radio_link::moderation::Act::Lift { record })
+            .unwrap();
+        let path = folder.join("members.db");
+        let hiding_key = founder.clone();
+        let hidden_again = Arc::new(Mutex::new(None));
+        let hidden = hidden_again.clone();
+        *line.lifted_answers.lock().unwrap() = Box::new(move |key, message| {
+            assert_eq!(message.seq, 1);
+            if key != both[0] {
+                return Ok(());
+            }
+            *hidden.lock().unwrap() = Some(
+                FleetDb::open(&path)
+                    .unwrap()
+                    .moderate(&hiding_key, act.clone())
+                    .unwrap()
+                    .id(),
+            );
+            Ok(())
+        });
+        worker.cycle();
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| *key)
+                .collect::<Vec<_>>(),
+            both[..1],
+            "the second participant must not get the message hidden during the first answer"
+        );
+        *line.lifted_answers.lock().unwrap() = Box::new(|_, _| Ok(()));
+        worker.cycle();
+        assert_eq!(line.lifted.lock().unwrap().len(), 1);
+        let record = hidden_again.lock().unwrap().take().unwrap();
+        members_of(&worker)
+            .moderate(&founder, radio_link::moderation::Act::Lift { record })
+            .unwrap();
+        worker.cycle();
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, message)| (*key, message.seq))
+                .collect::<Vec<_>>(),
+            both.map(|key| (key, 1)),
+            "another undo must deliver the message to the second participant"
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn one_participants_lifted_messages_resume_after_using_the_turn() {
+        let (folder, mut worker, line, [there, other]) =
+            network_worker("lifted-last-member-turn", |_, push| Ok(all(push)));
+        worker
+            .store
+            .remove_participant(
+                "garden",
+                &"ab".repeat(32),
+                "maple",
+                &worker.own.to_string(),
+                &other.to_string(),
+            )
+            .unwrap();
+        line.connected.lock().unwrap().push(there);
+        let founder = found(&worker, &folder);
+        let first = hide_number(&worker, &founder, 1);
+        say_more(&mut worker);
+        let second = hide_number(&worker, &founder, 2);
+        worker.cycle();
+        for record in [first, second] {
+            members_of(&worker)
+                .moderate(&founder, radio_link::moderation::Act::Lift { record })
+                .unwrap();
+        }
+        worker.turn = Some(Duration::from_millis(50));
+        *line.lifted_answers.lock().unwrap() = Box::new(move |key, message| {
+            assert_eq!(key, there);
+            if message.seq == 1 {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(())
+        });
+        assert!(worker.cycle(), "the last participant used the lifted turn");
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, message)| message.seq)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert!(
+            worker.lifted_refused.is_empty(),
+            "the answer stayed under SLOW"
+        );
+        assert!(!worker.cycle());
+        assert_eq!(
+            line.lifted
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(key, message)| (*key, message.seq))
+                .collect::<Vec<_>>(),
+            vec![(there, 1), (there, 2)]
+        );
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_restarted_worker_sends_a_lifted_message_after_the_undo() {
+        let (folder, mut worker, line, both) = network_worker("lifted-restart", |_, push| {
+            assert_eq!(push.messages[0].body, "A moderator hid this message.");
+            Ok(all(push))
+        });
+        line.connected.lock().unwrap().extend(both);
+        let founder = found(&worker, &folder);
+        let record = hide_number(&worker, &founder, 1);
+        worker.cycle();
+        assert_eq!(*line.sent.lock().unwrap(), both);
+        assert!(line.lifted.lock().unwrap().is_empty());
+        let mut worker = Pusher {
+            store: RoomStore::open(&folder.join("rooms.db")).unwrap(),
+            audience: Audience::Participants {
+                network: "ab".repeat(32),
+                members: Arc::new(Mutex::new(
+                    FleetDb::open(&folder.join("members.db")).unwrap(),
+                )),
+            },
+            forgot_secrets: false,
+            ..worker
+        };
+        worker.cycle();
+        assert!(
+            line.lifted.lock().unwrap().is_empty(),
+            "the hide survives reopening"
+        );
+        members_of(&worker)
+            .moderate(&founder, radio_link::moderation::Act::Lift { record })
+            .unwrap();
+        worker.cycle();
+        let sent = line.lifted.lock().unwrap();
+        assert_eq!(
+            sent.iter()
+                .map(|(key, message)| (*key, message.seq, message.body.as_str()))
+                .collect::<Vec<_>>(),
+            both.map(|key| (key, 1, "hello")),
+            "the reopened store remembers who received a stand-in"
+        );
+        drop(sent);
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -2368,8 +2806,6 @@ mod tests {
         members_of(&worker)
             .moderate(&founder, radio_link::moderation::Act::Lift { record: last })
             .unwrap();
-        worker.cycle();
-        assert!(line.lifted.lock().unwrap().is_empty());
         assert_eq!(worker.lifted_after, Some(("garden".into(), 128)));
         worker.cycle();
         let sent = line.lifted.lock().unwrap().clone();
@@ -2532,9 +2968,7 @@ mod tests {
                 let bytes = std::fs::read(path).unwrap();
                 assert!(!bytes.windows(5).any(|part| part == b"hello"));
             }
-            worker
-                .send_batches(participant, &network, Instant::now())
-                .unwrap();
+            worker.send_batches(participant, &network).unwrap();
         }
         let _ = std::fs::remove_dir_all(folder);
     }

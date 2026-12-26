@@ -190,6 +190,51 @@ fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
 }
 
 #[test]
+fn a_lifted_message_from_the_home_cannot_replace_a_real_cached_message() {
+    use radio_link::{
+        room::{IncomingLifted, IncomingPush, RoomCache},
+        wire::{BAD_POST, LiftedMessage},
+    };
+    let (fixture, mut server, network, own, cedar) = invite_fixture();
+    let cedar_id = cedar.public().to_string();
+    room_invite(&mut server, "garden", &cedar_id, true).unwrap();
+    let cache = room_cache::NetworkCache::open(
+        &fixture.db(),
+        server.network_sync().unwrap().deliveries,
+        members(&server, &network),
+        network.clone(),
+        (own.clone(), "maple".into()),
+    );
+    let mut push = participant_push(&cedar_id, &own);
+    push.room = "birch".into();
+    cache
+        .push(&IncomingPush {
+            from: cedar.public(),
+            from_name: "cedar",
+            network: &network,
+            push: &push,
+        })
+        .unwrap();
+    let before = server.store.since("birch", 0, 10).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        cache.lifted(&IncomingLifted {
+            from: cedar.public(),
+            network: &network,
+            message: &LiftedMessage {
+                room: "birch".into(),
+                seq: 1,
+                author_kind: "helper".into(),
+                author: "finch".into(),
+                body: "a different message".into(),
+            },
+        }),
+        Err(BAD_POST)
+    );
+    assert_eq!(server.store.since("birch", 0, 10).unwrap(), before);
+}
+
+#[test]
 fn a_network_removal_closes_the_link_and_keeps_both_room_histories() {
     let mut fixture = shared_room();
     let network = fixture.network.clone();
