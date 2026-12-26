@@ -2446,6 +2446,11 @@ fn moderation_removed_network_lists_codes_without_pruning() {
     )
     .unwrap();
     fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
+    // Stop the link before comparing tables so its last-seen write has finished.
+    fixture
+        .member
+        .network_links_for_test()
+        .stop_one(&network, &fixture.member.log);
     let path = radio_link::fleet_db::network_store_path(
         fixture.member.fleet_db_path.as_ref().unwrap(),
         &network,

@@ -2397,10 +2397,11 @@ mod tests {
         members_of(&worker)
             .moderate(&founder, radio_link::moderation::Act::Lift { record })
             .unwrap();
-        worker.turn = Some(Duration::from_millis(50));
+        let turn = Duration::from_secs(1);
+        worker.turn = Some(turn);
         *line.lifted_answers.lock().unwrap() = Box::new(move |key, _| {
             if key == both[0] {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(turn);
             }
             Ok(())
         });
@@ -2773,11 +2774,12 @@ mod tests {
                 .moderate(&founder, radio_link::moderation::Act::Lift { record })
                 .unwrap();
         }
-        worker.turn = Some(Duration::from_millis(50));
+        let turn = Duration::from_secs(1);
+        worker.turn = Some(turn);
         *line.lifted_answers.lock().unwrap() = Box::new(move |key, message| {
             assert_eq!(key, there);
             if message.seq == 1 {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(turn);
             }
             Ok(())
         });

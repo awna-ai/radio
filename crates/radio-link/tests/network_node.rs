@@ -3663,12 +3663,16 @@ fn a_relay_cuts_off_a_connected_removed_computer_and_tells_it_on_retry() {
             !node.together_allowed(),
             "the node did not refresh its membership"
         );
-        assert!(
-            status
+        bounded(async {
+            while status
                 .get()
                 .iter()
-                .any(|relay| relay.auth_denied_reason().is_some())
-        );
+                .all(|relay| relay.auth_denied_reason().is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
     });
     assert!(maple.holds().is_empty());
     drop(node);

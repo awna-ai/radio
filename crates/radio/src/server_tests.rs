@@ -10996,29 +10996,37 @@ fn record_test_relay_binary() -> &'static PathBuf {
 struct RecordTestRelay(std::process::Child);
 
 impl RecordTestRelay {
-    fn start(folder: &std::path::Path, address: SocketAddr) -> Self {
+    fn start(folder: &std::path::Path, address: SocketAddr) -> Option<Self> {
+        let stderr_path = folder.with_file_name(format!("relay-{}.stderr", address.port()));
         let mut child = Self(
             std::process::Command::new(record_test_relay_binary())
                 .args(["serve", "--state"])
                 .arg(folder)
                 .args(["--http", &address.to_string()])
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
+                .stderr(fs::File::create(&stderr_path).unwrap())
                 .spawn()
                 .unwrap(),
         );
         let stdout = child.0.stdout.take().unwrap();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let reader = thread::spawn(move || {
-            let line = BufReader::new(stdout).lines().next().unwrap().unwrap();
+            let line = BufReader::new(stdout).lines().next();
             let _ = sender.send(line);
         });
         let line = receiver
             .recv_timeout(Duration::from_secs(10))
             .expect("the relay did not start in ten seconds");
-        assert!(line.ends_with(&address.to_string()), "{line}");
         reader.join().unwrap();
-        child
+        let Some(line) = line else {
+            child.0.wait().unwrap();
+            let stderr = fs::read_to_string(&stderr_path).unwrap();
+            assert!(stderr.contains("the relay could not start"), "{stderr}");
+            return None;
+        };
+        let line = line.unwrap();
+        assert!(line.ends_with(&address.to_string()), "{line}");
+        Some(child)
     }
 }
 
@@ -11027,6 +11035,16 @@ impl Drop for RecordTestRelay {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[test]
+fn a_test_relay_reports_a_taken_port() {
+    let fixture = Fixture::new();
+    let folder = fixture.0.join("test-relays");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(RecordTestRelay::start(&folder, listener.local_addr().unwrap()).is_none());
 }
 
 // The record names HTTPS relays; initial nodes use the loopback HTTP transports below.
@@ -11050,6 +11068,16 @@ impl RecordPushFixture {
     }
 
     fn with_relay_count(relay_count: usize) -> Self {
+        // A released port can be taken before its relay binds, so rebuild the signed addresses.
+        for _ in 0..5 {
+            if let Some(fixture) = Self::try_with_relay_count(relay_count) {
+                return fixture;
+            }
+        }
+        panic!("the relays lost their ports five times");
+    }
+
+    fn try_with_relay_count(relay_count: usize) -> Option<Self> {
         use radio_link::{
             fleet_db::{FleetDb, Scope, network_store_path},
             membership::{self, NetworkJoinAnswer},
@@ -11163,11 +11191,11 @@ impl RecordPushFixture {
         let relays_processes = addresses
             .into_iter()
             .map(|address| RecordTestRelay::start(&relay_folder, address))
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
         drop(db);
         start_test_link(&mut founder, &network, founder_key.clone(), &transports);
         start_test_link(&mut member, &network, member_key.clone(), &transports);
-        Self {
+        Some(Self {
             founder,
             member,
             network,
@@ -11178,7 +11206,7 @@ impl RecordPushFixture {
             _founder_dir: founder_dir,
             _member_dir: member_dir,
             _relays: relays_processes,
-        }
+        })
     }
 
     #[track_caller]
