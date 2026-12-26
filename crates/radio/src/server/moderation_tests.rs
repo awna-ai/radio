@@ -50,7 +50,9 @@ fn say(server: &mut Server, room: &str, body: &str) {
     server.store.post(room, &host, &author, body, at).unwrap();
 }
 
-/// Holds the push after the member's start-up read is over, so nothing else brings a record for minutes.
+/// Waits for the member's start-up read so nothing else brings a record for minutes,
+/// and for the founder's earlier push to end so its last `hand_over_waiting` call
+/// cannot remove the hold placed here.
 fn hold_moderation(fixture: &RecordPushFixture) {
     fixture.wait_for(|| {
         fixture
@@ -58,6 +60,11 @@ fn hold_moderation(fixture: &RecordPushFixture) {
             .network_links_for_test()
             .moderation_rounds_for_test(&fixture.network)
             >= 1
+            && fixture
+                .founder
+                .network_links_for_test()
+                .waiting_for_test(&fixture.network)
+                .is_none()
     });
     fixture
         .founder
