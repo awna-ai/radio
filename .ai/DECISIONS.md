@@ -20,7 +20,7 @@ a thread of its own, so a computer that is off never holds back a push, and is t
 kept open would hold a place on both computers for ten minutes, and the members of a big room would fill each other's places.
 
 The line says that the home *may* have sent different secrets. A participant whose Radio was altered can answer nonsense, which puts the line on the other's screen, and nobody can tell that from a home
-that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed. It goes when the only one who differed is out of the network or is blocked here.
+that lied. So the line changes nothing else: no message is hidden, no one is refused and nothing is signed. It goes when the only one who differed is out of the network.
 
 A copy isn't told whom its room's home took out of the room, so it asks and answers them too. They hold the secret already; what they gain is that they learn of the participants who came after them.
 Telling every copy of a removal would end that, and is left for later (SECURITY N13).

@@ -333,7 +333,7 @@ or drops it with `outbox_decline`.
   the live line a `status_set` left, or a deliberation's result: `status` and `deliberation_result` still answer those.
 - The computers of such a room's participants compare the room's secret with each other, without sending it and never through the home. When this computer's differs
   from another's, `read` of its copy carries `note` beside `messages` (minor 53): one sentence for the app to show with the room, not with a message. It says that the room's home may have sent people different
-  secrets, so that a hide or a mute may not reach everyone. It comes with every `read` of the room, whatever `since` says, until every participant who differed is out of the network or is blocked on this computer. It proves nothing about who is at fault, and nothing else changes.
+  secrets, so that a hide or a mute may not reach everyone. It comes with every `read` of the room, whatever `since` says, until every participant who differed is out of the network. It proves nothing about who is at fault, and nothing else changes.
 - The rooms of one internal or external network, those kept here and those cached, take at most about 1 GiB on this
   computer. Each room counts 16 KiB, each participant of it 512 bytes, and each message 1 KiB, with 4 KiB more for every
   4 KiB, or part of it, that its text and names hold past the first 512 bytes. Once they take that much, Radio stores no

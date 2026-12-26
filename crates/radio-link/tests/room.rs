@@ -1706,6 +1706,15 @@ async fn a_member_revoked_while_the_check_cache_runs_gets_no_answer() {
 async fn a_two_room_turn_uses_one_connection_and_closes_it() {
     use radio_link::{fleet_db::FleetDb, node::Node};
     use std::sync::Mutex;
+    async fn answer_secret(connection: &iroh::endpoint::Connection) {
+        let (mut send, mut recv) = bounded(connection.accept_bi()).await.unwrap();
+        let ask: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
+        assert_eq!(ask, secret_frame());
+        frame::write(&mut send, &serde_json::json!({"type":"ok"}), CONTROL_CAP)
+            .await
+            .unwrap();
+        send.finish().unwrap();
+    }
     let book = Book::new();
     let target = bounded(Link::bind_network(
         SecretKey::generate(),
@@ -1733,7 +1742,15 @@ async fn a_two_room_turn_uses_one_connection_and_closes_it() {
     let endpoint = target.endpoint().clone();
     let (closed, observed_close) = std::sync::mpsc::sync_channel(1);
     let responder = tokio::spawn(async move {
-        let connection = bounded(endpoint.accept()).await.unwrap().await.unwrap();
+        let pooled = bounded(endpoint.accept()).await.unwrap().await.unwrap();
+        answer_secret(&pooled).await;
+        let connection = bounded(async {
+            tokio::select! {
+                incoming = endpoint.accept() => incoming.unwrap().await.unwrap(),
+                _ = pooled.accept_bi() => panic!("a turn borrowed the pooled connection"),
+            }
+        })
+        .await;
         for room in ["garden", "maple"] {
             let (mut send, mut recv) = bounded(connection.accept_bi()).await.unwrap();
             let ask: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
@@ -1752,7 +1769,10 @@ async fn a_two_room_turn_uses_one_connection_and_closes_it() {
             _ = common::closed(&connection, radio_link::link::IDLE) => (),
             _ = endpoint.accept() => panic!("a turn opened a second connection"),
         }
+        assert!(pooled.close_reason().is_none());
         closed.send(()).unwrap();
+        answer_secret(&pooled).await;
+        bounded(pooled.closed()).await;
     });
     let to = target.id();
     let addrs = target.addrs();
@@ -1767,12 +1787,16 @@ async fn a_two_room_turn_uses_one_connection_and_closes_it() {
         let conn = rusqlite::Connection::open(path.join("members.db")).unwrap();
         conn.execute("INSERT INTO computers (key, name, state, trusted, addrs, added) VALUES (?1, 'birch', 'accepted', 0, ?2, 1)",
             rusqlite::params![to.to_string(), serde_json::to_string(&addrs).unwrap()]).unwrap();
-        let checks = node.room_pusher().checks(to).unwrap();
+        let pusher = node.room_pusher();
+        let secret = serde_json::from_value(secret_frame()["secret"].clone()).unwrap();
+        pusher.secret(to, &secret).unwrap();
+        let checks = pusher.checks(to).unwrap();
         for room in ["garden", "maple"] {
             assert!(checks.check(&wire::RoomCheck { room: room.into(), home: "a".repeat(64), proof: wire::Proof("b".repeat(64)) }) == Ok(wire::Proof("c".repeat(64))));
         }
         drop(checks);
         observed_close.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        pusher.secret(to, &secret).unwrap();
         drop(node);
         drop(conn);
         std::fs::remove_dir_all(path).unwrap();
