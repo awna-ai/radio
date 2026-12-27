@@ -42,7 +42,7 @@ pub use linked::LinkedNetwork;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -407,6 +407,61 @@ CREATE TABLE IF NOT EXISTS forgotten_external (
 /// Refused for a personal network that takes the id of one forgotten while it was external: nothing
 /// in a personal network is held for the person, so it would take the mark off without asking.
 pub const WAS_EXTERNAL: &str = "that network was external here; it can't be a personal network";
+
+/// The personal networks this computer is no longer in, by id, with the keys their record named. Their
+/// rooms stay here under that id, which anyone can sign a record under, so only those keys bring the
+/// network back. Kept without a time limit: whatever dropped a row would open its rooms to any of them.
+const SCHEMA_34: &str = "
+CREATE TABLE IF NOT EXISTS left_personal (
+    id TEXT PRIMARY KEY CHECK (length(id) = 64 AND id NOT GLOB '*[^0-9a-f]*'),
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    founder TEXT NOT NULL CHECK (length(founder) = 64),
+    recovery TEXT NOT NULL CHECK (length(recovery) = 64)
+) STRICT, WITHOUT ROWID;
+";
+
+/// Refused for a join whose record is under a left personal network's id and not that network's.
+pub const OTHER_KEYS: &str =
+    "that network has the id of a personal network this computer left, but other keys";
+/// Refused for a network of another kind that takes a left personal network's id.
+pub const WAS_PERSONAL: &str = "that network was personal here; it can't be another kind";
+
+/// The keys a left personal network's record named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftPersonal {
+    pub id: String,
+    epoch: i64,
+    founder: String,
+    recovery: String,
+}
+
+impl LeftPersonal {
+    fn of(record: &FleetRecord) -> Self {
+        Self {
+            id: record.body.id.clone(),
+            epoch: stored_epoch(record),
+            founder: record.body.founder.clone(),
+            recovery: record.body.recovery.clone(),
+        }
+    }
+
+    /// Whether a verified record is this network's, by the rules `fleet::accept` holds a newer record
+    /// to: the recovery key never changes, and only it starts an epoch or names another founder.
+    fn is_of(&self, record: &FleetRecord) -> bool {
+        let epoch = stored_epoch(record);
+        let same = epoch == self.epoch && record.body.founder == self.founder;
+        record.body.recovery == self.recovery
+            && match record.signer {
+                fleet::Signer::Founder => same,
+                fleet::Signer::Recovery => same || epoch > self.epoch,
+            }
+    }
+}
+
+/// An epoch past what SQLite holds is kept as the last one, so no record can stop a leave.
+fn stored_epoch(record: &FleetRecord) -> i64 {
+    i64::try_from(record.body.epoch).unwrap_or(i64::MAX)
+}
 
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
@@ -1358,6 +1413,25 @@ impl FleetDb {
         was_external(&self.conn, id)
     }
 
+    /// The keys of a personal network that was left here, by its id.
+    pub fn left_personal(&self, id: &str) -> Result<Option<LeftPersonal>, &'static str> {
+        left_personal(&self.conn, id)
+    }
+
+    /// The keys to keep for this store's own personal network as its membership ends: those of the
+    /// record it still holds, or those it kept when the record went.
+    pub fn leaving_personal(&self, id: &str) -> Result<Option<LeftPersonal>, &'static str> {
+        match load_fleet(&self.conn)? {
+            Some(record) if record.body.id == id => Ok(Some(LeftPersonal::of(&record))),
+            _ => left_personal(&self.conn, id),
+        }
+    }
+
+    /// Holds this store to the keys another store kept, before anything is joined into it.
+    pub fn hold_to_left(&mut self, left: &LeftPersonal) -> Result<(), &'static str> {
+        keep_left(&self.conn, left)
+    }
+
     pub fn later_personals(&self) -> Result<Vec<LaterPersonal>, &'static str> {
         let mut stmt = self
             .conn
@@ -1433,11 +1507,25 @@ impl FleetDb {
         tx.commit().map_err(|_| WRITE)
     }
 
-    pub fn remove_later_personal(&mut self, id: &str) -> Result<bool, &'static str> {
-        self.conn
+    /// Removes a later personal network's row, keeping the keys it `left`: its rooms stay here.
+    pub fn remove_later_personal(
+        &mut self,
+        id: &str,
+        left: Option<&LeftPersonal>,
+    ) -> Result<bool, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        if let Some(left) = left {
+            keep_left(&tx, left)?;
+        }
+        let removed = tx
             .execute("DELETE FROM later_personal WHERE id = ?1", [id])
-            .map(|changed| changed != 0)
-            .map_err(|_| WRITE)
+            .map_err(|_| WRITE)?
+            != 0;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(removed)
     }
 
     /// Checks what `set_network_direct` would refuse, changing nothing, and answers the network
@@ -1590,6 +1678,9 @@ impl FleetDb {
             .map_err(|_| READ)?;
         if later {
             return Err("already in that network");
+        }
+        if left_personal(&tx, id)?.is_some() {
+            return Err(WAS_PERSONAL);
         }
         let count: i64 = tx
             .query_row(
@@ -2884,8 +2975,14 @@ impl FleetDb {
         if answer.fleet.body.id != code.fleet || answer.chunks != 0 {
             return Err(INVALID);
         }
+        if load_network(&tx, &code.fleet)?.is_some() {
+            return Err("already in that network");
+        }
         if was_external(&tx, &code.fleet)? {
             return Err(WAS_EXTERNAL);
+        }
+        if left_personal(&tx, &code.fleet)?.is_some_and(|left| !left.is_of(&answer.fleet)) {
+            return Err(OTHER_KEYS);
         }
         let own = node.to_string();
         let inviter = code.inviter.to_string();
@@ -3758,6 +3855,34 @@ fn was_external(conn: &Connection, id: &str) -> Result<bool, &'static str> {
     .map_err(|_| READ)
 }
 
+fn left_personal(conn: &Connection, id: &str) -> Result<Option<LeftPersonal>, &'static str> {
+    conn.query_row(
+        "SELECT id, epoch, founder, recovery FROM left_personal WHERE id = ?1",
+        [id],
+        |row| {
+            Ok(LeftPersonal {
+                id: row.get(0)?,
+                epoch: row.get(1)?,
+                founder: row.get(2)?,
+                recovery: row.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|_| READ)
+}
+
+fn keep_left(conn: &Connection, left: &LeftPersonal) -> Result<(), &'static str> {
+    conn.execute(
+        "INSERT INTO left_personal (id, epoch, founder, recovery) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+             epoch = excluded.epoch, founder = excluded.founder, recovery = excluded.recovery",
+        params![left.id, left.epoch, left.founder, left.recovery],
+    )
+    .map(|_| ())
+    .map_err(|_| WRITE)
+}
+
 fn insert_network(
     tx: &Transaction<'_>,
     id: &str,
@@ -4457,6 +4582,12 @@ fn join_view(
 }
 
 fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
+    // A personal network's rooms stay when its row goes, so the keys that may bring it back stay too.
+    if !network_store(tx)?
+        && let Some(record) = load_fleet(tx)?
+    {
+        keep_left(tx, &LeftPersonal::of(&record))?;
+    }
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
@@ -4825,7 +4956,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=32 => {}
+        3..=33 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4935,6 +5066,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 33 {
         tx.execute_batch(SCHEMA_33).map_err(|_| WRITE)?;
+    }
+    if version < 34 {
+        tx.execute_batch(SCHEMA_34).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

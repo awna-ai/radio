@@ -58,6 +58,8 @@ const TOO_LONG: &str = "the request is too long";
 const TOOK_TOO_LONG: &str = "the request took too long";
 const REFUSED: &str = "refused: another user";
 const REMOVED_HERE: &str = "this computer was removed from that network";
+const UNKNOWN_ROOMS: &str =
+    "this computer still holds rooms of a network with that id, and not that network's keys";
 const UNBOUND: &str = "radio.sock could not be set up";
 pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
 pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
@@ -1963,17 +1965,7 @@ impl Server {
         match request {
             Request::Join { code } => {
                 let code = radio_link::code::JoinCode::parse(&code)?;
-                if self
-                    .fleet_db()?
-                    .later_personals()?
-                    .iter()
-                    .any(|row| row.id == code.fleet)
-                {
-                    return Err("already in that personal network".into());
-                }
-                if self.fleet_db()?.was_external(&code.fleet)? {
-                    return Err(radio_link::fleet_db::WAS_EXTERNAL.into());
-                }
+                self.check_personal_join(&code.fleet)?;
                 self.mark_membership(shared, false)?;
                 if self.fleet_db()?.fleet()?.is_some() {
                     return Err("already in a fleet".into());
@@ -2223,17 +2215,7 @@ impl Server {
                 {
                     return Err(LATER_PORT_ONLY.into());
                 }
-                if self
-                    .fleet_db()?
-                    .later_personals()?
-                    .iter()
-                    .any(|row| row.id == personal.fleet)
-                {
-                    return Err("already in that personal network".into());
-                }
-                if self.fleet_db()?.was_external(&personal.fleet)? {
-                    return Err(radio_link::fleet_db::WAS_EXTERNAL.into());
-                }
+                self.check_personal_join(&personal.fleet)?;
                 if port.is_some() && !shared {
                     return Err(LATER_PORT_ONLY.into());
                 }
@@ -2657,25 +2639,73 @@ impl Server {
         })
     }
 
+    /// What a join is told of a network that still has a row in the index.
+    fn listed_here(&self, row: &radio_link::fleet_db::Network) -> Result<String, String> {
+        Ok(if self.removed_network(row)? {
+            REMOVED_HERE
+        } else if row.state == "left" {
+            "that network was left"
+        } else {
+            "already a member of that network"
+        }
+        .into())
+    }
+
+    /// Refuses, before anything is dialed, a personal code whose network can't be personal here,
+    /// whatever its record says. The record itself is checked as it is stored.
+    fn check_personal_join(&mut self, id: &str) -> Result<(), String> {
+        use radio_link::fleet_db::{Scope, WAS_EXTERNAL};
+        let (later, row, external, left) = {
+            let db = self.fleet_db()?;
+            (
+                db.later_personals()?.iter().any(|row| row.id == id),
+                db.networks()?.into_iter().find(|row| row.id == id),
+                db.was_external(id)?,
+                db.left_personal(id)?.is_some(),
+            )
+        };
+        if later {
+            return Err("already in that personal network".into());
+        }
+        match row {
+            // Being in a personal network has refusals of its own, which follow.
+            Some(row) if row.scope == Scope::Personal => return Ok(()),
+            Some(row) => return Err(self.listed_here(&row)?),
+            None => {}
+        }
+        if external {
+            return Err(WAS_EXTERNAL.into());
+        }
+        if !left {
+            self.check_unknown_rooms(id)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a network this computer keeps rooms of and nothing else: it left that network under a
+    /// Radio that kept no keys, so nothing here can tell it from another one under the same id.
+    fn check_unknown_rooms(&self, id: &str) -> Result<(), String> {
+        if self.store.holds_rooms_of(id)? {
+            return Err(UNKNOWN_ROOMS.into());
+        }
+        Ok(())
+    }
+
     fn check_network_join(&mut self, id: &str) -> Result<(), String> {
-        use radio_link::fleet_db::{NETWORKS_OTHER_MAX, Scope};
+        use radio_link::fleet_db::{NETWORKS_OTHER_MAX, Scope, WAS_PERSONAL};
         let db = self.fleet_db()?;
         let rows = db.networks()?;
         if let Some(row) = rows.iter().find(|row| row.id == id) {
             drop(db);
-            return Err(if self.removed_network(row)? {
-                REMOVED_HERE
-            } else if row.state == "left" {
-                "that network was left"
-            } else {
-                "already a member of that network"
-            }
-            .into());
+            return Err(self.listed_here(row)?);
         }
         if db.fleet()?.is_some_and(|record| record.body.id == id)
             || db.later_personals()?.iter().any(|row| row.id == id)
         {
             return Err("already a member of that network".into());
+        }
+        if db.left_personal(id)?.is_some() {
+            return Err(WAS_PERSONAL.into());
         }
         if rows
             .iter()
@@ -2686,6 +2716,7 @@ impl Server {
             return Err("too many networks; at most 8 besides the personal one".into());
         }
         drop(db);
+        self.check_unknown_rooms(id)?;
         if !radio_link::wire::member_name(&self.host) {
             return Err(NOT_LINK_NAME.into());
         }
@@ -2742,7 +2773,9 @@ impl Server {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .stop_one(&row.id, &self.log);
-            self.fleet_db()?.remove_later_personal(&row.id)?;
+            let left = self.leaving_later(&row.id);
+            self.fleet_db()?
+                .remove_later_personal(&row.id, left.as_ref())?;
             removed = true;
             self.log.event(
                 "network",
@@ -2763,6 +2796,16 @@ impl Server {
             )?;
         }
         Ok(())
+    }
+
+    /// The keys to keep for a later personal network as its row goes. A store that can't be read has
+    /// none to give, and then the network's rooms refuse every join under its id.
+    fn leaving_later(&self, id: &str) -> Option<radio_link::fleet_db::LeftPersonal> {
+        self.network_store_reader(id)
+            .ok()?
+            .leaving_personal(id)
+            .ok()
+            .flatten()
     }
 
     fn later_personal_row(
@@ -2872,7 +2915,10 @@ impl Server {
         let key = radio_link::key::create_network_key(&link_dir, &id)?;
         let mut node = None;
         let result = (|| -> Result<Response, String> {
-            let store = FleetDb::open(&path)?;
+            let mut store = FleetDb::open(&path)?;
+            if let Some(left) = self.fleet_db()?.left_personal(&id)? {
+                store.hold_to_left(&left)?;
+            }
             node = Some(network_links::start_later(
                 key,
                 &addrs,
@@ -2954,7 +3000,7 @@ impl Server {
                 .as_deref()
                 .ok_or("the link is not set up")?;
             let mut db = radio_link::fleet_db::FleetDb::open_existing(index)?;
-            db.remove_later_personal(id)?;
+            db.remove_later_personal(id, self.leaving_later(id).as_ref())?;
             let networks = db.networks()?;
             let later = db.later_personals()?;
             remove_orphan_network_files(

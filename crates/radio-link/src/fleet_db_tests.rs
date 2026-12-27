@@ -7075,6 +7075,214 @@ fn a_forgotten_external_network_never_comes_back_personal() {
     assert_eq!(row.scope, Scope::External);
 }
 
+/// A first record under `id` with keys of its own, and what its founder answers a join with.
+fn answer_under(id: &str, founder: &iroh::SecretKey) -> (JoinCode, JoinAnswer) {
+    let (_, mut answer) = answer(founder);
+    answer.fleet = fleet::found_network(founder, id, "garden").unwrap().0;
+    let code = JoinCode::new(id.into(), founder.public(), Hints::default()).unwrap();
+    (code, answer)
+}
+
+#[test]
+fn a_left_personal_network_comes_back_only_with_its_own_keys() {
+    let node = iroh::SecretKey::generate().public();
+    let founder = iroh::SecretKey::generate();
+    let (code, real) = answer(&founder);
+    let id = code.fleet.clone();
+    // Left by the person, or taken out of it by its founder.
+    for removed in [false, true] {
+        let temp = Temp::new();
+        let mut db = temp.open();
+        db.joined(&node, &code, &real, 10.0).unwrap();
+        if removed {
+            let removal = membership::sign(
+                RecordBody::Removal {
+                    fleet: id.clone(),
+                    signer: founder.public().to_string(),
+                    counter: 1,
+                    subject: node.to_string(),
+                },
+                &founder,
+            );
+            assert_eq!(
+                db.apply(&node, "birch", &removal, 11.0),
+                Ok(Applied::LeftFleet)
+            );
+        } else {
+            db.forget().unwrap();
+        }
+        drop(db);
+
+        let mut db = temp.open();
+        let (other_code, other) = answer_under(&id, &iroh::SecretKey::generate());
+        assert_eq!(
+            db.joined(&node, &other_code, &other, 12.0),
+            Err(OTHER_KEYS)
+        );
+        // The real founder's key is not enough: its recovery key is part of what was left.
+        let (_, same_founder) = answer_under(&id, &founder);
+        assert_eq!(
+            db.joined(&node, &code, &same_founder, 12.0),
+            Err(OTHER_KEYS)
+        );
+        for scope in [Scope::Internal, Scope::External] {
+            assert_eq!(db.add_network(&id, "garden", scope), Err(WAS_PERSONAL));
+        }
+        assert_eq!(db.fleet().unwrap(), None);
+        assert_eq!(db.networks().unwrap(), []);
+        assert_eq!(tables_holding(&db, &id), ["left_personal"]);
+
+        db.joined(&node, &code, &real, 13.0).unwrap();
+        assert_eq!(db.network(&id).unwrap().scope, Scope::Personal);
+    }
+}
+
+#[test]
+fn a_left_network_is_known_again_after_its_recovery_key_named_another_founder() {
+    let founder = iroh::SecretKey::generate();
+    let (record, recovery) = fleet::found(&founder, "garden").unwrap();
+    let left = LeftPersonal::of(&record);
+    let next = iroh::SecretKey::generate();
+    let changed = |signer, key: &iroh::SecretKey, change: &dyn Fn(&mut fleet::FleetBody)| {
+        let mut body = record.body.clone();
+        body.version += 1;
+        change(&mut body);
+        let record = fleet::sign(body, signer, key);
+        record.verify().unwrap();
+        record
+    };
+    use fleet::Signer::{Founder, Recovery};
+    let named = |body: &mut fleet::FleetBody| {
+        body.epoch = 1;
+        body.founder = next.public().to_string();
+    };
+    assert!(left.is_of(&record));
+    assert!(left.is_of(&changed(Founder, &founder, &|body| body.name = "orchard".into())));
+    assert!(left.is_of(&changed(Recovery, &recovery, &named)));
+    // A new founder's own signature proves nothing to a computer that missed the recovery key's.
+    assert!(!left.is_of(&changed(Founder, &next, &named)));
+    assert!(!left.is_of(&changed(Founder, &next, &|body| {
+        body.founder = next.public().to_string();
+    })));
+    // Only the recovery key starts an epoch, so a founder it replaced can't bring the network back.
+    assert!(!left.is_of(&changed(Founder, &founder, &|body| body.epoch = 1)));
+    // Another recovery key is another network, whoever signed.
+    let other = iroh::SecretKey::generate();
+    assert!(!left.is_of(&changed(Founder, &founder, &|body| {
+        body.recovery = other.public().to_string();
+    })));
+    assert!(!left.is_of(&changed(Recovery, &other, &|body| {
+        body.recovery = other.public().to_string();
+        body.epoch = 1;
+    })));
+    // Left after the recovery, the network is its new founder's, and an older record is not it.
+    let later = LeftPersonal::of(&changed(Recovery, &recovery, &named));
+    assert!(later.is_of(&changed(Founder, &next, &named)));
+    assert!(!later.is_of(&record));
+    assert!(!later.is_of(&changed(Recovery, &recovery, &|_| {})));
+}
+
+#[test]
+fn a_network_left_with_an_epoch_past_what_the_store_holds_is_still_left() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let node = iroh::SecretKey::generate().public();
+    let founder = iroh::SecretKey::generate();
+    let (code, mut answer) = answer(&founder);
+    let mut body = answer.fleet.body.clone();
+    body.epoch = u64::MAX;
+    answer.fleet = fleet::sign(body, fleet::Signer::Founder, &founder);
+    db.joined(&node, &code, &answer, 10.0).unwrap();
+    db.forget().unwrap();
+    assert!(db.left_personal(&code.fleet).unwrap().is_some());
+    db.joined(&node, &code, &answer, 11.0).unwrap();
+}
+
+#[test]
+fn a_personal_network_never_takes_the_id_of_one_still_listed() {
+    let node = iroh::SecretKey::generate().public();
+    let (code, answer) = answer(&iroh::SecretKey::generate());
+    for left in [false, true] {
+        let temp = Temp::new();
+        let mut db = temp.open();
+        let row = db
+            .add_network(&code.fleet, "orchard", Scope::Internal)
+            .unwrap();
+        if left {
+            db.leave_network(&code.fleet).unwrap();
+        }
+        assert_eq!(
+            db.joined(&node, &code, &answer, 10.0),
+            Err("already in that network")
+        );
+        assert_eq!(db.network(&code.fleet).unwrap().scope, row.scope);
+        assert_eq!(db.fleet().unwrap(), None);
+    }
+}
+
+#[test]
+fn a_later_personal_network_leaves_its_keys_in_the_index() {
+    let (index_temp, store_temp) = (Temp::new(), Temp::new());
+    let mut index = index_temp.open();
+    let node = iroh::SecretKey::generate().public();
+    let founder = iroh::SecretKey::generate();
+    let (code, real) = answer(&founder);
+    let id = code.fleet.clone();
+    let mut store = store_temp.open();
+    store.joined(&node, &code, &real, 10.0).unwrap();
+    index.add_later_personal(&id, "garden", 7400).unwrap();
+    // The same keys whether the store still holds its record or let it go first.
+    let held = store.leaving_personal(&id).unwrap().unwrap();
+    store.forget().unwrap();
+    assert_eq!(store.leaving_personal(&id), Ok(Some(held.clone())));
+    assert_eq!(store.leaving_personal(&"b".repeat(64)), Ok(None));
+    assert_eq!(index.remove_later_personal(&id, Some(&held)), Ok(true));
+    assert_eq!(index.left_personal(&id), Ok(Some(held.clone())));
+    assert_eq!(
+        index.add_network(&id, "garden", Scope::Internal),
+        Err(WAS_PERSONAL)
+    );
+
+    // A new store for the same id is held to them before it joins anything.
+    let fresh_temp = Temp::new();
+    let mut fresh = fresh_temp.open();
+    fresh.hold_to_left(&held).unwrap();
+    let (other_code, other) = answer_under(&id, &iroh::SecretKey::generate());
+    assert_eq!(
+        fresh.joined(&node, &other_code, &other, 11.0),
+        Err(OTHER_KEYS)
+    );
+    fresh.joined(&node, &code, &real, 12.0).unwrap();
+}
+
+#[test]
+fn a_network_of_another_kind_keeps_no_keys_when_this_computer_is_out() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let key = iroh::SecretKey::generate();
+    let id = "b".repeat(64);
+    db.found_network(&key, &id, "orchard", &temp.link().join("orchard.key"))
+        .unwrap();
+    db.forget().unwrap();
+    assert_eq!(db.left_personal(&id), Ok(None));
+}
+
+#[test]
+fn an_older_index_starts_to_keep_the_keys_of_a_left_personal_network() {
+    let temp = Temp::new();
+    let (db, _) = temp.found();
+    let id = db.fleet().unwrap().unwrap().body.id;
+    db.conn
+        .execute_batch("DROP TABLE left_personal; PRAGMA user_version = 33;")
+        .unwrap();
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    assert_eq!(db.left_personal(&id), Ok(None));
+    db.forget().unwrap();
+    assert!(db.left_personal(&id).unwrap().is_some());
+}
+
 #[test]
 fn personal_join_refuses_relays_without_storing_anything() {
     let temp = Temp::new();
@@ -7788,11 +7996,11 @@ fn remove_later_personal_frees_its_port_and_membership() {
     let temp = Temp::new();
     let mut db = temp.open();
     let id = "b".repeat(64);
-    assert!(!db.remove_later_personal(&id).unwrap());
+    assert!(!db.remove_later_personal(&id, None).unwrap());
     db.add_later_personal(&id, "grove", 7400).unwrap();
-    assert!(db.remove_later_personal(&id).unwrap());
+    assert!(db.remove_later_personal(&id, None).unwrap());
     assert!(db.later_personals().unwrap().is_empty());
-    assert!(!db.remove_later_personal(&id).unwrap());
+    assert!(!db.remove_later_personal(&id, None).unwrap());
     let network = "c".repeat(64);
     db.add_network(&network, "orchard", Scope::Internal).unwrap();
     assert_eq!(db.set_network_direct(&network, Some(7400)).unwrap().direct_port, Some(7400));
@@ -7820,7 +8028,7 @@ fn in_no_network_counts_later_personals() {
     assert!(db.in_no_network().unwrap());
     db.add_later_personal(&id, "grove", 7400).unwrap();
     assert!(!db.in_no_network().unwrap());
-    db.remove_later_personal(&id).unwrap();
+    db.remove_later_personal(&id, None).unwrap();
     assert!(db.in_no_network().unwrap());
 }
 

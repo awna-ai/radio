@@ -3111,7 +3111,10 @@ fn delete_network_rooms_deletes_only_selected_network_and_cascades() {
             )
             .unwrap();
     }
+    assert_eq!(store.holds_rooms_of(&network), Ok(true));
     assert_eq!(store.delete_network_rooms(&network).unwrap(), 2);
+    assert_eq!(store.holds_rooms_of(&network), Ok(false));
+    assert_eq!(store.holds_rooms_of(&other), Ok(true));
     for room in ["panel", "second"] {
         assert!(store.room(room).unwrap().is_none());
         assert!(store.since(room, 0, 500).unwrap().is_empty());

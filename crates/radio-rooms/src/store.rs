@@ -544,6 +544,17 @@ impl RoomStore {
         Ok(Self { conn, path })
     }
 
+    /// Whether this computer keeps any room of a network, its own or another computer's.
+    pub fn holds_rooms_of(&self, network: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE network = ?1)",
+                [network],
+                |row| row.get(0),
+            )
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Deletes a network's rooms and all records owned by those rooms atomically.
     pub fn delete_network_rooms(&mut self, network: &str) -> Result<usize, String> {
         if network == "local" {
