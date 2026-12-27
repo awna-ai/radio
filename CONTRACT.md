@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 56
+Protocol minor: 57
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -40,7 +40,8 @@ them against these lines. They are independent of the repo's semver tags.
   is removed, and nothing changes meaning. One exception, four times so far (minors 41, 43, 44 and 55): an op that
   takes one of the person's own steps (SECURITY N15) may come to wait for their confirmation. It then
   answers `confirming: true` without the fields it gave once the step was taken, so an app that acts on
-  the step reads `confirming` or the list again.
+  the step reads `confirming` or the list again. A second exception, once (minor 57): `register` refuses
+  two kinds it used to take, since a member of one passes for the person or for Radio.
 - **A breaking change is a new major.** The daemon serves it and the major before it while any
   registered client still speaks the older one.
 - **Why that is enough:** an install never replaces a newer daemon with an older one, so the daemon on a
@@ -58,9 +59,16 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
 - An author or member is `{"kind": "<kind>", "name": "<name>"}`.
 - The kind `human` is the person at the computer, who is always a member, under any name, except on a shared computer.
 - Every other kind is a word an app chose and registered: 1 to 40 characters, a lowercase ASCII letter
-  first, then lowercase letters, digits, `_` or `-`. The daemon gives no kind but `human` a meaning,
-  with one exception: `hidden` marks a message a moderator hid (§ *Rooms*), so register no member of that kind: the home of an internal or external
-  network's room refuses a participant's write by one.
+  first, then lowercase letters, digits, `_` or `-`. The daemon gives no kind a meaning but the three it
+  uses itself, which no app registers: `human`; `person`, which stands for a person in an internal or external
+  network's room at every computer but their own (§ *Rooms*); and `hidden`, which marks a message a moderator
+  hid (§ *Rooms*). `register` with a member of one of the three answers `not a member kind` and changes
+  nothing (`person` and `hidden` from minor 57). The home of an internal or external network's room
+  refuses a participant's write by a `human` or a `hidden`.
+- A Radio upgraded from before minor 57 drops the members apps had registered under `person` or `hidden` when it
+  starts, and keeps each app's other members. What a dropped member had queued for a room kept on
+  another computer becomes `unreachable: true` and is not sent again; one already on its way may still arrive. What it
+  had already written in a room stays there, and what was held for the person stays held.
 - `register` replaces that app's whole list. A post or status change by anyone but the human is refused
   `not a member` unless some registered app lists that kind and name. Registrations are kept across
   restarts of the daemon.
@@ -533,7 +541,7 @@ Other phrases and refusal markings stay the same.
 | Op | Request fields | Answer fields | What it does |
 | --- | --- | --- | --- |
 | `hello` | none | `radio`, `protocol`, `majors`, `ops` | Names the daemon's version, protocol and ops (above) |
-| `register` | `app`, `app_version`, `members: [member]`, each member with optional `network` (minor 33) | none | An app says who its local members are (at most 256). A member's `network` binds it to that network (§ *Members*). On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
+| `register` | `app`, `app_version`, `members: [member]`, each member with optional `network` (minor 33) | none | An app says who its local members are (at most 256). A member's `network` binds it to that network (§ *Members*). A member of the kind `human`, `person` or `hidden` answers `not a member kind` (the last two from minor 57), and the list before it stands. On a shared computer, a non-empty list answers `a shared computer has no members of its own`; an empty list stays allowed. |
 | `create_room` | `room`, `title`, optional `network`, optional `author: member`, optional `drafted_from`, optional `leak_check` | none, or `held: true` and `held_id`, or `confirming: true` (minor 55) | Opens a room homed on this computer, with the network validation and refusals above. From minor 35, a named `author` must be a member (`not a member`) and not bound to another network, and a member's room may be held for the person (§ *Posts held for review*); no `author` is the person, whose room in another network waits for their confirmation (minor 55, the same section). An existing id in any network, even a hidden room, answers `the room already exists`. On a shared computer, answers `a shared computer holds no rooms of its own` before room or network checks. |
 | `post` | `room`, `author: member`, `body`, optional `networks`, optional `network` (minor 56), optional `drafted_from`, optional `leak_check` (minor 34) | `seq`, or `queued: true` and `post_id` for a cached room, or `held: true` and `held_id`, or `confirming: true` (minor 44) | Adds a message (at most 4 KiB) to a room, or holds it for the person, or, for the person's own post into another network, waits for their confirmation (§ *Posts held for review*). `drafted_from` is a network id or `local` (`not a network` otherwise); `leak_check` is `passed` or `flagged` (`not a leak check result` otherwise) |
 | `status_set` | `room`, `key`, `line`, `author: member`, optional `expires_at`, optional `networks`, optional `network` (minor 56), optional `drafted_from`, optional `leak_check` (minor 34) | `seq`, or `queued: true` and `post_id` for a cached room, or `held: true` and `held_id`, or `confirming: true` (minor 55) | Sets one status line in a room and logs it, or waits in the cached room's outbox, or is held for the person after the ownership check, or, for the person's own line in another network, waits for their confirmation (§ *Posts held for review*) |
@@ -805,6 +813,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 54 adds `network_participant_block`, with which the person blocks a participant of an internal or external network on this computer only, and optional `blocked` in its answer. `read` and `status` leave out what a blocked participant wrote and set (§ *Rooms*). No link minor changes, since nothing of a block is ever sent. In `radio-client`, `Request::NetworkParticipantBlock` is new and `Response` gains `blocked`, so a Rust app that builds one by hand adds `None`.
 - Minor 55 makes the person's other writes into any network but the personal one wait for their own confirmation, as minor 44 did a `post`: `status_set`, `status_clear`, `deliberation_turn` and `deliberation_convene` by a `human` author, and `create_room` with no `author` or a `human` one, answer `confirming: true` and write nothing until the person confirms in Radio's own alert on this computer (*Posts held for review*). An app that opened a room there and wrote into it at once now waits until `list_rooms` shows it. A computer that cannot show the alert refuses them (`this computer cannot show Radio's confirmation`), so there only a registered member writes into such a room or opens one. New refusal: `that write already waits for confirmation`. `room_invite` refuses a new participant while such a write into the room waits. No shape changes in `radio-client`.
 - Minor 56 adds optional `network` to `post`, `status_set` and `status_clear`: the network the app expects the room in, `local` or an id. New refusal: `the room is in another network`, with nothing written, queued, held or asked (§ *Rooms*). In `radio-client`, `Request::Post`, `Request::StatusSet` and `Request::StatusClear` gain `network`, so a Rust app that builds one by hand adds `None`, or better the network.
+- Minor 57 has `register` refuse a member of the kind `person` or `hidden` as it does `human`: `not a member kind`, with the whole list refused and the one before it kept (§ *Members*). An app that lists such a member has to leave it out before its list is taken again. No shape changes in `radio-client`.
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
 - Link minor 16 needs no new socket minor: the computers of a network pass on the signed records of its moderators, and one that was off reads the ones it lacks from the founder, or from a moderator or an admitter when the founder can't be asked. Minor 50's ops sign them. All three have their effects (`network_moderate`). It also sends a room's participants the room's secret, from its home, which the records' hashes include, and with it which of the participants the home took out of the room. When a hide is undone, the home also sends the message, once, to each participant that only got the stand-in. The participants' computers also compare that secret with each other, by a proof that doesn't show it (minor 53). An older computer resets all these requests, so it holds no record and no secret, and keeps a stand-in, until it upgrades; its rooms go on arriving, a muted participant's messages among them, and a message hidden before it was sent arrives as the text `A moderator hid this message.`
 - Link minor 17 needs no new socket minor: a computer of a network hands the display name it signed, and the vouches it signed, to the members it can reach, and one that was off reads the ones it lacks from the founder, or from two admitters or moderators when the founder can't be asked. No op signs or shows one yet. An older computer is sent none of these requests.

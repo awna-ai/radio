@@ -3,11 +3,9 @@
 use super::mutes::room_for_records;
 use radio_link::{fleet_db::FleetDb, moderation::SharedMessage};
 use radio_rooms::{
-    Author, Batch, Message, Numbered, RoomStore, STATUS_MAX_BYTES, StatusLine, parse_status_event,
-    status_message_sets,
+    Author, Batch, HIDDEN, Message, Numbered, RoomStore, STATUS_MAX_BYTES, StatusLine,
+    parse_status_event, status_message_sets,
 };
-
-pub(super) const HIDDEN: &str = "hidden";
 
 const BODY: &str = "A moderator hid this message.";
 const NOTE: &str = "A moderator hid another message under this number: the room's home may have sent people different messages.";

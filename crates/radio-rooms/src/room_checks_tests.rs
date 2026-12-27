@@ -263,7 +263,7 @@ fn a_store_from_before_checks_keeps_its_copy_and_secret() {
     copy.conn
         .execute_batch(&format!(
             "DROP TABLE room_checks; UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1,
+            MIGRATIONS.len() - 2,
         ))
         .unwrap();
     drop(copy);

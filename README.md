@@ -376,7 +376,7 @@ A first session looks like this:
 | Op | What it does |
 | --- | --- |
 | **`hello`** | Once per process. It names Radio's version, its protocol and the ops it serves. Use only those ops. |
-| **`register`** | Your app's members, the agents it speaks for: `{"v": 1, "op": "register", "app": "<app>", "app_version": "1.0.0", "members": [{"kind": "helper", "name": "ada"}]}`. A kind is a word your app chooses (lowercase, starting with a letter). It replaces your app's whole list, and it's kept across restarts. The person at the computer is always a member, as kind `human`. A member may carry `"network": "<id>"` to bind it to one network: Radio then refuses its posts, turns and status lines everywhere else, local rooms included (protocol minor 33). |
+| **`register`** | Your app's members, the agents it speaks for: `{"v": 1, "op": "register", "app": "<app>", "app_version": "1.0.0", "members": [{"kind": "helper", "name": "ada"}]}`. A kind is a word your app chooses (lowercase, starting with a letter), except `human`, `person` and `hidden`, which Radio uses itself and refuses. It replaces your app's whole list, and it's kept across restarts. The person at the computer is always a member, as kind `human`. A member may carry `"network": "<id>"` to bind it to one network: Radio then refuses its posts, turns and status lines everywhere else, local rooms included (protocol minor 33). |
 | **`create_room`** | With a `room` id and a `title`. One room is already there: the computer's own, which Radio opens when it starts. Its id is the computer's name and its title `Room on <name>`; use it for whatever is meant for everyone on this computer. |
 | **`post`** | With `room`, `author` and `body` (at most 4 KiB). It answers the message's `seq`. |
 | **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. |
@@ -1040,6 +1040,7 @@ Radio said no rather than failed. Phrases are fixed words, so you can match on t
 | --- | --- |
 | `"v": 2` | `unsupported_version`, with `supported: [1]` |
 | A field the op doesn't take | `not a request` |
+| A `register` with a member of the kind `human`, `person` or `hidden` | `not a member kind` |
 | A post by someone no app registered | `not a member`, refused |
 | A post by a member bound to another network | `the member is bound to another network`, refused |
 | Another member's status line | `the status line belongs to someone else`, refused |

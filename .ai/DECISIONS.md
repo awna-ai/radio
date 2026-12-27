@@ -2,6 +2,17 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D61. The kinds Radio uses itself are no app's to register
+
+In a room of an internal or external network, the person here has the kind `person` at every other computer. `register` took that kind, so any app could write as the person, past the alert that asks them (N15).
+
+- **`register` refuses `person` and `hidden`, as it does `human`.** `hidden` marks a message a moderator hid, and the contract already told apps to leave it alone. The whole list is refused, not only the one member: an app whose list was half taken would not know which of its members can write.
+- **Within this major, though it takes something away.** A new major would leave the old one, still served, open to the same thing. No app we know registers either kind.
+- **Members already stored are dropped when the store opens.** Refusing them at each write would need the same rule in every place that reads the list: who is a member, what each is bound to, whether a computer may be shared, the counts.
+- **What they had queued is given up, not sent.** The outbox is sent with no second look at who is still registered.
+- **What is held for the person stays.** Approving a held post or line sends it as the person or as a member bound there, never as its author, and a held turn's seat is checked again.
+- **Names are not checked.** A member may have the person's name under another kind. The kind says which it is, and an app shows it.
+
 ## 2026-12-27: D60. A write names the network it expects; room ids stay shared across networks
 
 Room ids are shared across networks and the first room to arrive under one keeps it. So a member of one network can send this computer a room under an id the person uses in another, and what an app then writes to that id goes to that member's computer.

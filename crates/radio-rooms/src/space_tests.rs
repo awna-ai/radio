@@ -126,7 +126,7 @@ fn a_store_from_before_the_cap_counts_what_it_holds() {
         .conn
         .execute_batch(&format!(
             "{BEFORE_SIZES} DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 4
+            MIGRATIONS.len() - 5
         ))
         .unwrap();
     drop(store);

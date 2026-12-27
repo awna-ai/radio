@@ -288,7 +288,7 @@ fn a_store_from_before_secrets_keeps_rooms_and_owes_secrets_for_held_rooms() {
         .conn
         .execute_batch(&format!(
             "{BEFORE_SECRETS} UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 3
+            MIGRATIONS.len() - 4
         ))
         .unwrap();
     drop(store);

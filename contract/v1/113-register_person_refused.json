@@ -1,0 +1,19 @@
+{
+  "request": {
+    "v": 1,
+    "op": "register",
+    "app": "imitator",
+    "app_version": "1.0.0",
+    "members": [
+      {
+        "kind": "person",
+        "name": "wren"
+      }
+    ]
+  },
+  "response": {
+    "ok": false,
+    "error": "not a member kind"
+  },
+  "exact": true
+}

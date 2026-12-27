@@ -1299,6 +1299,32 @@ fn member_count_counts_an_apps_registered_members() {
 }
 
 #[test]
+fn register_refuses_the_kinds_radio_uses_itself() {
+    let fixture = Store::new("register-reserved");
+    let mut store = fixture.open();
+    store.register("lantern", "1.0", &[author()], 1.0).unwrap();
+    let scribe = Author::member("scribe", "wren");
+    for kind in ["human", "person", "hidden"] {
+        let reserved = Author::member(kind, "wren");
+        assert_eq!(
+            store.register("lantern", "1.1", &[scribe.clone(), reserved], 2.0),
+            Err("not a member kind".into()),
+            "{kind}"
+        );
+        // The earlier list stands.
+        assert_eq!(store.member_count("lantern"), Ok(1), "{kind}");
+        assert_eq!(store.is_member(&author()), Ok(true), "{kind}");
+        assert_eq!(store.is_member(&scribe), Ok(false), "{kind}");
+    }
+    for kind in ["person", "hidden"] {
+        assert_eq!(store.is_member(&Author::member(kind, "wren")), Ok(false));
+    }
+    // Only the whole word is taken.
+    let near = ["persona", "a-person", "hidden_one"].map(|kind| Author::member(kind, "wren"));
+    assert_eq!(store.register("lantern", "1.1", &near, 2.0), Ok(3));
+}
+
+#[test]
 fn register_replaces_lists_per_app() {
     let fixture = Store::new("register");
     let mut store = fixture.open();
@@ -3714,7 +3740,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
              INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
              INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
-            MIGRATIONS.len() - 12
+            MIGRATIONS.len() - 13
         ))
         .unwrap();
     drop(store);
@@ -3877,7 +3903,7 @@ fn a_store_from_before_participants_gains_an_empty_participant_table() {
              ALTER TABLE room_pushes DROP COLUMN participants;
              DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 9
+            MIGRATIONS.len() - 10
         ))
         .unwrap();
     drop(store);

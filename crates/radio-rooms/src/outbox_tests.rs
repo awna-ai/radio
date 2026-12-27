@@ -805,3 +805,87 @@ fn the_message_at_a_mutes_after_stays_readable_but_the_next_does_not() {
         );
     }
 }
+
+#[test]
+fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_queued() {
+    let fixture = Store::new("reserved-kinds");
+    let mut store = fixture.open();
+    cache(&mut store, "room", &key());
+    let helper = Author::member("helper", "wren");
+    store
+        .register("lantern", "1.0", std::slice::from_ref(&helper), NOW)
+        .unwrap();
+    // An earlier version took these kinds, bound to the room's network too.
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO members (app, kind, name, network) VALUES
+                 ('lantern', 'person', 'wren', '{NETWORK}'), ('lantern', 'hidden', 'Hidden', NULL);
+             UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    let writers = [
+        Author::human("wren"),
+        helper.clone(),
+        Author::member("person", "wren"),
+        Author::member("hidden", "Hidden"),
+        Author::member("person", "wren"),
+        Author::member("person", "wren"),
+    ];
+    for (n, by) in writers.iter().enumerate() {
+        store
+            .queue_post("room", "member-computer", by, "A post", &id(n), NOW)
+            .unwrap();
+    }
+    store
+        .conn
+        .execute_batch(&format!(
+            "UPDATE outbox SET seq = 7, delivered_at = {NOW} WHERE post_id = '{}';
+             UPDATE outbox SET failed_at = {NOW} WHERE post_id = '{}';",
+            id(4),
+            id(5)
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(&store.conn), Ok(MIGRATIONS.len()));
+    assert_eq!(store.member_count("lantern"), Ok(1));
+    assert_eq!(store.is_member(&helper), Ok(true));
+    for gone in &writers[2..4] {
+        assert_eq!(store.is_member(gone), Ok(false), "{gone:?}");
+        assert_eq!(store.bindings(gone), Ok(vec![]), "{gone:?}");
+    }
+    let rows = store.outbox("room").unwrap();
+    let states: Vec<_> = rows
+        .iter()
+        .map(|row| (row.author.kind.as_str(), row.seq, row.failed_at.is_some()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("human", None, false),
+            ("helper", None, false),
+            ("person", None, true),
+            ("hidden", None, true),
+            ("person", Some(7), false),
+            ("person", None, true),
+        ]
+    );
+    // The time is the clock's, in seconds, so the row is shown and then removed as any other is; one
+    // that had already failed keeps its own.
+    let clock = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert!((clock - rows[2].failed_at.unwrap()).abs() < 3_600.0);
+    assert_eq!(rows[5].failed_at, Some(NOW));
+    // Nothing given up is ever sent.
+    let next: Vec<_> = store
+        .waiting(NETWORK, 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.author.kind)
+        .collect();
+    assert_eq!(next, ["human", "helper"]);
+}

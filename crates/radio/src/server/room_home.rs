@@ -7,7 +7,8 @@ use radio_link::{
     wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
 };
 use radio_rooms::{
-    Author, HOMED_ELSEWHERE, HUMAN, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore, StatusEdit,
+    Author, HIDDEN, HOMED_ELSEWHERE, HUMAN, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore,
+    StatusEdit,
 };
 use std::{
     path::{Path, PathBuf},
@@ -249,7 +250,7 @@ impl NetworkHome {
             return Err(NO_ROOM);
         }
         require_standing(&self.members, from)?;
-        if author_kind == HUMAN || author_kind == super::hides::HIDDEN {
+        if author_kind == HUMAN || author_kind == HIDDEN {
             return Err(BAD_POST);
         }
         Ok(())

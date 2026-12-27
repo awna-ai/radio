@@ -299,6 +299,12 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (room, member)
     ) STRICT, WITHOUT ROWID;
 ",
+    // Radio uses these kinds itself: no app's member has one, and what such a member queued is not sent.
+    "
+    DELETE FROM members WHERE kind IN ('person', 'hidden');
+    UPDATE outbox SET failed_at = unixepoch()
+        WHERE author_kind IN ('person', 'hidden') AND seq IS NULL AND failed_at IS NULL;
+",
 ];
 
 /// The most participants one room keeps.
@@ -314,6 +320,8 @@ pub const NOT_PARTICIPANT: &str = "that computer is not in the room";
 
 /// The reserved kind for the person at the computer.
 pub const HUMAN: &str = "human";
+/// The reserved kind of the author shown for a message a moderator hid.
+pub const HIDDEN: &str = "hidden";
 /// The maximum number of messages returned by one read.
 pub const READ_MAX: usize = 500;
 /// The maximum number of members accepted in one registration.
@@ -1224,7 +1232,8 @@ impl RoomStore {
     }
 
     /// Replaces an app's whole member list, each member optionally bound to one network id,
-    /// and returns its size. A member listed twice must carry the same binding both times.
+    /// and returns its size. A member listed twice must carry the same binding both times, and none
+    /// may have a kind Radio uses itself: [`HUMAN`], [`PERSON`] or [`HIDDEN`].
     pub fn register_bound(
         &mut self,
         app: &str,
@@ -1248,7 +1257,7 @@ impl RoomStore {
         }
         let mut cleaned = std::collections::BTreeMap::new();
         for (member, network) in members {
-            if member.is_human() {
+            if matches!(member.kind.as_str(), HUMAN | PERSON | HIDDEN) {
                 return Err("not a member kind".into());
             }
             let member = clean_author(member)?;
