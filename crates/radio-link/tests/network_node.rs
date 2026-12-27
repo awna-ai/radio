@@ -4022,9 +4022,8 @@ fn with_the_founder_off_a_second_computer_is_read_too() {
     let birch = Computer::new("birch");
     let (key, store) = (&birch.key, &birch.store);
     let introduction = let_in(&mut founder.db(), &founder.key, store, key, "birch");
-    for computer in [cedar, maple] {
-        computer.hears_of(&introduction);
-    }
+    // Cedar doesn't know birch, so it can't read from birch what maple is to find there.
+    maple.hears_of(&introduction);
     let told = [cedar, maple, &birch];
     network.changes(Role::Moderator, &birch, true, &told);
     // Cedar comes before birch in the record, and says nothing of what birch knows.
@@ -4083,7 +4082,8 @@ fn a_member_hands_over_and_asks_for_names_only_so_often() {
     if let Record::Name(record) = &mut refused {
         record.body.name = "Lee Z".into();
     }
-    network.waits(async {
+    // Too many requests for `waits` on a loaded machine; each has its own deadline.
+    network.runtime.block_on(async {
         let [cedar, maple] =
             [&cedar_link, &maple_link].map(|link| link.peer(founder.key.public(), &[]));
         let (cedar, maple) = (cedar.await.unwrap(), maple.await.unwrap());

@@ -121,7 +121,7 @@ fn a_list_that_was_put_back_is_handed_again_what_it_lost() {
 }
 
 #[test]
-fn the_founder_goes_on_after_whom_it_read_from_last() {
+fn the_founder_goes_on_after_the_one_it_was_done_with_last() {
     let reading = Reading::default();
     let [first, second, third, gone] = [key(), key(), key(), key()].map(|key| (key, Vec::new()));
     let listed = [first.clone(), second.clone(), third.clone()];
