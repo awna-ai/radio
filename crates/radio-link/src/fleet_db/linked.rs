@@ -7,6 +7,9 @@ use super::*;
 /// The most networks one network links with, as `FleetRecord::verify` counts them.
 const LINKS_MAX: usize = 8;
 const NOT_LINKED: &str = "the network isn't linked with that one";
+// An older Radio joins no personal network whose record names a link.
+const PERSONAL: &str = "the personal network can't be linked yet";
+const NOT_FOUNDER_SIGNED: &str = "that record isn't signed by its network's founder";
 
 /// One network this store's network links with, as its founder signed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,13 +18,16 @@ pub struct LinkedNetwork {
     pub entry: String,
     /// The newest record this computer has of the other network; none until one reaches it.
     pub record: Option<FleetRecord>,
-    /// Whether that record names this network too, so the link stands.
+    /// Whether that record names this network too, under the founder the entry was signed for, so
+    /// the link stands.
     pub agreed: bool,
 }
 
 impl FleetDb {
-    /// Signs an entry for `other` into this network's record. One for the same network under
-    /// another founder is replaced. The same entry again only keeps the newer record of the two.
+    /// Signs an entry for `other` into this network's record. The same entry again only keeps the
+    /// newer record of the two. A network known here to have a new founder is linked again under
+    /// that one, in place of the old entry; under any other it must be unlinked first, because a
+    /// record alone doesn't show that its founder has a right to the id.
     pub fn link_network(
         &mut self,
         key: &iroh::SecretKey,
@@ -32,9 +38,8 @@ impl FleetDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
-        // An older Radio joins no personal network whose record names a link.
         if !network_store(&tx)? {
-            return Err("the personal network can't be linked yet");
+            return Err(PERSONAL);
         }
         if key.public().to_string() != current.body.founder {
             return Err(NOT_THE_FOUNDER);
@@ -42,19 +47,35 @@ impl FleetDb {
         if other.body.id == current.body.id {
             return Err("a network can't be linked with itself");
         }
-        other.verify()?;
+        founder_signed(other)?;
         let entry = other.body.link_entry();
+        let mut stale = None;
+        let mut unknown = false;
+        for signed in &current.body.links {
+            match load_linked(&tx, signed)? {
+                Some(held) if held.body.id == other.body.id => {
+                    if held.body.link_entry() != entry {
+                        return Err(
+                            "that network is linked here under another founder; unlink it first",
+                        );
+                    }
+                    stale = Some(signed.clone());
+                }
+                Some(_) => {}
+                None => unknown = true,
+            }
+        }
         let record = if current.body.links.contains(&entry) {
             current
         } else {
-            let mut stale = Vec::new();
-            for held in &current.body.links {
-                if load_linked(&tx, held)?.is_some_and(|held| held.body.id == other.body.id) {
-                    stale.push(held.clone());
-                }
+            // It may be this same network, under a founder it no longer has.
+            if unknown {
+                return Err(
+                    "a network linked before isn't known on this computer; unlink it first",
+                );
             }
             let record = next_founder_record(&tx, key, 1, |body| {
-                body.links.retain(|held| !stale.contains(held));
+                body.links.retain(|signed| Some(signed) != stale.as_ref());
                 if body.links.len() >= LINKS_MAX {
                     return Err("too many linked networks; at most 8");
                 }
@@ -91,7 +112,8 @@ impl FleetDb {
     }
 
     /// Keeps a record of a linked network, whoever passed it on: its founder's signature and this
-    /// network's own entry vouch for it. False when the one held is at least as new, so an old
+    /// network's own entry vouch for it. One that names a new founder, signed by the recovery key the
+    /// entry was signed for, ends the link. False when the one held is at least as new, so an old
     /// record never brings back a link the other network ended.
     pub fn apply_linked_record(&mut self, other: &FleetRecord) -> Result<bool, &'static str> {
         let tx = self
@@ -99,12 +121,18 @@ impl FleetDb {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| WRITE)?;
         let current = load_fleet(&tx)?.ok_or("not in a fleet")?;
-        let entry = other.body.link_entry();
-        if !current.body.links.contains(&entry) {
-            return Err(NOT_LINKED);
+        if !network_store(&tx)? {
+            return Err(PERSONAL);
         }
-        other.verify()?;
-        let kept = keep_linked(&tx, &entry, other)?;
+        let entry = other.body.link_entry();
+        let kept = if current.body.links.contains(&entry) {
+            founder_signed(other)?;
+            keep_linked(&tx, &entry, other)?
+        } else {
+            let entry = recovered_from(&tx, &current, other)?.ok_or(NOT_LINKED)?;
+            other.verify()?;
+            keep_linked(&tx, &entry, other)?
+        };
         tx.commit().map_err(|_| WRITE)?;
         Ok(kept)
     }
@@ -124,9 +152,9 @@ impl FleetDb {
                 let record = load_linked(&tx, entry)?;
                 Ok(LinkedNetwork {
                     entry: entry.clone(),
-                    agreed: record
-                        .as_ref()
-                        .is_some_and(|other| other.body.links.contains(&own)),
+                    agreed: record.as_ref().is_some_and(|other| {
+                        other.body.link_entry() == *entry && other.body.links.contains(&own)
+                    }),
                     record,
                 })
             })
@@ -134,23 +162,57 @@ impl FleetDb {
     }
 }
 
+/// The recovery key may name a new founder, but it may not link.
+fn founder_signed(other: &FleetRecord) -> Result<(), &'static str> {
+    if other.signer != fleet::Signer::Founder {
+        return Err(NOT_FOUNDER_SIGNED);
+    }
+    other.verify()
+}
+
+/// The entry of the linked network that `other` names a new founder of. Only a recovery-signed
+/// record can: anyone may write that network's recovery key into a record of their own.
+fn recovered_from(
+    conn: &Connection,
+    current: &FleetRecord,
+    other: &FleetRecord,
+) -> Result<Option<String>, &'static str> {
+    if other.signer != fleet::Signer::Recovery {
+        return Ok(None);
+    }
+    for entry in &current.body.links {
+        if load_linked(conn, entry)?.is_some_and(|held| {
+            held.body.id == other.body.id && held.body.recovery == other.body.recovery
+        }) {
+            return Ok(Some(entry.clone()));
+        }
+    }
+    Ok(None)
+}
+
 fn load_linked(conn: &Connection, entry: &str) -> Result<Option<FleetRecord>, &'static str> {
-    conn.query_row(
-        "SELECT record FROM linked_networks WHERE entry = ?1",
-        [entry],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(|_| READ)?
-    .map(|text| serde_json::from_str(&text).map_err(|_| READ))
-    .transpose()
+    let Some(text) = conn
+        .query_row(
+            "SELECT record FROM linked_networks WHERE entry = ?1",
+            [entry],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| READ)?
+    else {
+        return Ok(None);
+    };
+    let record: FleetRecord = serde_json::from_str(&text).map_err(|_| READ)?;
+    record.verify().map_err(|_| READ)?;
+    Ok(Some(record))
 }
 
 /// Keeps a verified record under its entry unless the one held is at least as new.
 fn keep_linked(conn: &Connection, entry: &str, other: &FleetRecord) -> Result<bool, &'static str> {
-    if let Some(held) = load_linked(conn, entry)?
-        && fleet::accept(Some(&held), other).is_err()
-    {
+    let newer = |held: &FleetRecord| {
+        (other.body.epoch, other.body.version) > (held.body.epoch, held.body.version)
+    };
+    if load_linked(conn, entry)?.is_some_and(|held| !newer(&held)) {
         return Ok(false);
     }
     conn.execute(

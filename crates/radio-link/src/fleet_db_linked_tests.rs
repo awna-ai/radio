@@ -3,6 +3,9 @@ use crate::fleet_db::linked::LinkedNetwork;
 
 const FOUNDER_ONLY: &str = "only the founder changes the network's record";
 const NOT_LINKED: &str = "the network isn't linked with that one";
+const PERSONAL: &str = "the personal network can't be linked yet";
+const OTHER_FOUNDER: &str = "that network is linked here under another founder; unlink it first";
+const NOT_FOUNDER_SIGNED: &str = "that record isn't signed by its network's founder";
 
 /// A network of its own in a store of its own, with its founder's key.
 struct Side {
@@ -42,22 +45,22 @@ impl Side {
         fleet::sign(body, fleet::Signer::Founder, &self.founder)
     }
 
-    /// Hands the network to `founder` with the recovery key, and stores that.
-    fn recover(&mut self, founder: &iroh::SecretKey) -> FleetRecord {
+    fn recovery(&self) -> iroh::SecretKey {
         let text = fs::read_to_string(self.temp.link().join("network-recovery.key")).unwrap();
         let bytes: [u8; 32] = data_encoding::HEXLOWER
             .decode(text.trim().as_bytes())
             .unwrap()
             .try_into()
             .unwrap();
+        iroh::SecretKey::from_bytes(&bytes)
+    }
+
+    /// Hands the network to `founder` with the recovery key, and stores that.
+    fn recover(&mut self, founder: &iroh::SecretKey) -> FleetRecord {
         let mut body = self.record().body;
         body.epoch += 1;
         body.founder = founder.public().to_string();
-        let record = fleet::sign(
-            body,
-            fleet::Signer::Recovery,
-            &iroh::SecretKey::from_bytes(&bytes),
-        );
+        let record = fleet::sign(body, fleet::Signer::Recovery, &self.recovery());
         self.db.store_record(&record).unwrap();
         self.founder = founder.clone();
         record
@@ -161,12 +164,15 @@ fn a_personal_network_is_not_linked_yet() {
     );
     db.found(&node, "home", &temp.link()).unwrap();
     let before = db.fleet().unwrap();
-    assert_eq!(
-        db.link_network(&node, &library.record()),
-        Err("the personal network can't be linked yet")
-    );
-    assert_eq!(db.apply_linked_record(&library.record()), Err(NOT_LINKED));
+    assert_eq!(db.link_network(&node, &library.record()), Err(PERSONAL));
     assert_eq!(db.fleet().unwrap(), before);
+    // Even were its founder to sign one by hand, nothing is kept for it.
+    let mut body = before.unwrap().body;
+    body.version += 1;
+    body.links = vec![library.record().body.link_entry()];
+    let by_hand = fleet::sign(body, fleet::Signer::Founder, &node);
+    db.store_record(&by_hand).unwrap();
+    assert_eq!(db.apply_linked_record(&library.record()), Err(PERSONAL));
 }
 
 #[test]
@@ -217,7 +223,9 @@ fn a_record_passed_on_counts_only_for_a_linked_network_with_the_keys_the_founder
     // Someone else's record under the linked network's id, whether or not it names its real keys.
     let stranger = iroh::SecretKey::generate();
     let own_entry = garden.record().body.link_entry();
-    let mut claimed = library.next(|body| body.links = vec![own_entry.clone()]).body;
+    let mut claimed = library
+        .next(|body| body.links = vec![own_entry.clone()])
+        .body;
     claimed.founder = stranger.public().to_string();
     let forged = fleet::sign(claimed.clone(), fleet::Signer::Founder, &stranger);
     assert!(forged.verify().is_ok());
@@ -300,30 +308,147 @@ fn a_member_follows_its_founders_links() {
     assert_eq!(member.kept(), 0);
 }
 
-#[test]
-fn a_new_founder_on_either_side_ends_the_link_until_it_is_signed_again() {
+/// Two linked networks, each holding the other's newest record.
+fn linked() -> (Side, Side) {
     let (mut garden, mut library) = garden_and_library();
     garden.link(&library.record()).unwrap();
     library.link(&garden.record()).unwrap();
     garden.db.apply_linked_record(&library.record()).unwrap();
     assert!(garden.only().agreed && library.only().agreed);
+    (garden, library)
+}
 
-    // The founder whose key was lost can't speak for the network under its new founder, and the
-    // new one was never linked with.
+#[test]
+fn a_new_founder_ends_the_link_on_both_sides_until_it_is_signed_again() {
+    let (mut garden, mut library) = linked();
+    let stolen = library.founder.clone();
+    let lost = library.record();
+    let old_entry = garden.only().entry;
+
     let recovered = library.recover(&iroh::SecretKey::generate());
-    assert_eq!(garden.db.apply_linked_record(&recovered), Err(NOT_LINKED));
     assert!(!library.only().agreed);
-
     let before = garden.record();
-    garden.link(&recovered).unwrap();
+    assert_eq!(garden.db.apply_linked_record(&recovered), Ok(true));
+    assert_eq!(garden.db.apply_linked_record(&recovered), Ok(false));
+    assert_eq!(garden.record(), before);
+    let ended = garden.only();
+    assert_eq!((ended.entry, ended.agreed), (old_entry.clone(), false));
+    assert_eq!(ended.record, Some(recovered.clone()));
+
+    // Whoever took the old founder's key can't bring the link back, passed on or asked for.
+    let mut body = lost.body;
+    body.version += 100;
+    let taken = fleet::sign(body, fleet::Signer::Founder, &stolen);
+    assert_eq!(garden.db.apply_linked_record(&taken), Ok(false));
+    assert!(!garden.only().agreed);
+    assert_eq!(garden.link(&taken), Err(OTHER_FOUNDER));
+
+    // The new founder's own record can be linked, and takes the old one's place.
+    assert_eq!(garden.link(&recovered), Err(NOT_FOUNDER_SIGNED));
+    let signed = library.next(|_| ());
+    library.db.store_record(&signed).unwrap();
+    assert_eq!(garden.db.apply_linked_record(&signed), Err(NOT_LINKED));
+    garden.link(&signed).unwrap();
     assert_eq!(garden.record().body.version, before.body.version + 1);
-    assert_eq!(garden.only().record, Some(recovered.clone()));
-    assert_eq!(garden.only().entry, recovered.body.link_entry());
+    assert_eq!(garden.only().record, Some(signed.clone()));
+    assert_ne!(garden.only().entry, old_entry);
     assert_eq!(garden.kept(), 1);
     // The library's own entry for the garden, which kept its founder, still stands.
     assert!(garden.only().agreed);
     assert_eq!(library.db.apply_linked_record(&garden.record()), Ok(true));
     assert!(library.only().agreed);
+}
+
+#[test]
+fn only_the_recovery_key_the_link_was_signed_for_ends_it() {
+    let (mut garden, library) = linked();
+    let held = garden.only();
+    let stranger = iroh::SecretKey::generate();
+    let mut body = library.record().body;
+    body.epoch += 1;
+    body.founder = stranger.public().to_string();
+    // Anyone can write the real recovery key into a record and sign it as its founder.
+    let claimed = fleet::sign(body.clone(), fleet::Signer::Founder, &stranger);
+    assert!(claimed.verify().is_ok());
+    assert_eq!(garden.db.apply_linked_record(&claimed), Err(NOT_LINKED));
+    assert_eq!(garden.link(&claimed), Err(OTHER_FOUNDER));
+    let unsigned = fleet::sign(body.clone(), fleet::Signer::Recovery, &stranger);
+    assert_eq!(
+        garden.db.apply_linked_record(&unsigned),
+        Err("the fleet record's signature does not verify")
+    );
+    let recovery = iroh::SecretKey::generate();
+    body.recovery = recovery.public().to_string();
+    let other_key = fleet::sign(body, fleet::Signer::Recovery, &recovery);
+    assert!(other_key.verify().is_ok());
+    assert_eq!(garden.db.apply_linked_record(&other_key), Err(NOT_LINKED));
+    assert_eq!(garden.only(), held);
+}
+
+#[test]
+fn a_recovery_signed_record_never_makes_a_link() {
+    let (mut garden, mut library) = garden_and_library();
+    library.recover(&iroh::SecretKey::generate());
+    let signed = library.next(|_| ());
+    library.db.store_record(&signed).unwrap();
+    garden.link(&signed).unwrap();
+    // A member that has the garden's record and nothing yet of the library's.
+    garden
+        .db
+        .conn
+        .execute("DELETE FROM linked_networks", [])
+        .unwrap();
+    let mut body = signed.body.clone();
+    body.version = u64::MAX;
+    body.links = vec![garden.record().body.link_entry()];
+    let by_recovery = fleet::sign(body, fleet::Signer::Recovery, &library.recovery());
+    assert!(by_recovery.verify().is_ok());
+    assert_eq!(
+        garden.db.apply_linked_record(&by_recovery),
+        Err(NOT_FOUNDER_SIGNED)
+    );
+    assert_eq!(garden.only().record, None);
+    assert_eq!(garden.db.apply_linked_record(&signed), Ok(true));
+}
+
+#[test]
+fn no_network_is_linked_while_an_entry_is_for_one_not_known_here() {
+    let (mut garden, library) = garden_and_library();
+    let orchard = Side::new('c', "orchard");
+    let entry = library.record().body.link_entry();
+    garden.link(&library.record()).unwrap();
+    garden
+        .db
+        .conn
+        .execute("DELETE FROM linked_networks", [])
+        .unwrap();
+    let before = garden.record();
+    assert_eq!(
+        garden.link(&orchard.record()),
+        Err("a network linked before isn't known on this computer; unlink it first")
+    );
+    assert_eq!((garden.record(), garden.kept()), (before.clone(), 0));
+    // The same network again makes it known, and unlinking it is the other way out.
+    assert_eq!(garden.link(&library.record()), Ok(before));
+    assert_eq!(garden.only().record, Some(library.record()));
+    garden.db.unlink_network(&garden.founder, &entry).unwrap();
+    garden.link(&orchard.record()).unwrap();
+}
+
+#[test]
+fn a_kept_record_that_was_changed_on_disk_is_not_read() {
+    let (garden, library) = linked();
+    let mut changed = library.record();
+    changed.body.name = "orchard".into();
+    garden
+        .db
+        .conn
+        .execute(
+            "UPDATE linked_networks SET record = ?1",
+            [serde_json::to_string(&changed).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(garden.db.linked_networks(), Err(READ));
 }
 
 #[test]

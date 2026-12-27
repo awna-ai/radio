@@ -137,7 +137,7 @@ fn valid_list(values: &[String], limit: usize, valid: impl Fn(&str) -> bool) -> 
 impl FleetBody {
     /// What another network's founder signs into `links` to link with this one. It pins the founder
     /// and the recovery key, so a record someone else signs under this id is not this network's, and
-    /// the epoch, so a founder this network replaced no longer speaks for it.
+    /// the epoch, so an entry signed for a founder this network replaced is not one for its new founder.
     pub fn link_entry(&self) -> String {
         crate::moderation::hash(
             LINK_DOMAIN,

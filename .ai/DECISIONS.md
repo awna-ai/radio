@@ -9,8 +9,12 @@ made up under the same id, and an id is a random number that proves nothing. So 
 with nothing else to sign, send or keep.
 
 - **The record's form is unchanged.** `links` already took up to 8 values of 64 hex digits, and no release has put one there, so a Radio of v0.4.0 takes a record with a link and keeps it.
-- **A new founder ends the link** until it is signed again, on either side. The recovery key may not change `links`, so it can't renew one, and the founder it replaced may be the one whose key was stolen. Following
-  the change by itself would need the record the recovery key signed, passed on and kept for good.
+- **A new founder ends the link** until it is signed again. The recovery key may not change `links`, so it can't renew one, and the founder it replaced may be the one whose key was stolen. The other side learns of it from
+  the record the recovery key signed, which it can check because it holds the network's earlier record. It keeps that one under the old entry, so nothing the replaced founder signs counts again. A computer with no earlier
+  record can't tell, so what passes records on has to bring that one too.
+- **Any other record the recovery key signs is refused,** or that key could make a link its network's founder never signed. So a new founder signs a record of its own before it is linked again.
+- **A record doesn't prove a right to its id.** Anyone can write another network's id and recovery key into a record and sign it as its founder. So a network linked here is linked again only under the founder its newest
+  record here names, and for any other the founder unlinks first.
 - **A separate signed document for each link was left out.** It would need a version of its own, and an old one could be played back after the link had ended. The network's record already has a version and one
   signer.
 - **The other network's record can come from anyone,** because its signature and the entry say whose it is. One not newer than the one held is left.
