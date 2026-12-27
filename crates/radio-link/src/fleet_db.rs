@@ -404,6 +404,10 @@ CREATE TABLE IF NOT EXISTS forgotten_external (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Refused for a personal network that takes the id of one forgotten while it was external: nothing
+/// in a personal network is held for the person, so it would take the mark off without asking.
+pub const WAS_EXTERNAL: &str = "that network was external here; it can't be a personal network";
+
 /// The most relays this computer marks as the person's or their household's.
 pub const KNOWN_RELAYS_MAX: usize = 64;
 pub const KNOWN_RELAYS_FULL: &str = "at most 64 relays are marked";
@@ -1349,6 +1353,11 @@ impl FleetDb {
         load_network(&self.conn, id)?.ok_or("no such network")
     }
 
+    /// Whether the network `id` was forgotten here while it was marked external.
+    pub fn was_external(&self, id: &str) -> Result<bool, &'static str> {
+        was_external(&self.conn, id)
+    }
+
     pub fn later_personals(&self) -> Result<Vec<LaterPersonal>, &'static str> {
         let mut stmt = self
             .conn
@@ -1390,6 +1399,9 @@ impl FleetDb {
             .map_err(|_| READ)?;
         if joined {
             return Err("already in that personal network");
+        }
+        if was_external(&tx, id)? {
+            return Err(WAS_EXTERNAL);
         }
         let held: i64 = tx
             .query_row("SELECT COUNT(*) FROM later_personal", [], |row| row.get(0))
@@ -2872,6 +2884,9 @@ impl FleetDb {
         if answer.fleet.body.id != code.fleet || answer.chunks != 0 {
             return Err(INVALID);
         }
+        if was_external(&tx, &code.fleet)? {
+            return Err(WAS_EXTERNAL);
+        }
         let own = node.to_string();
         let inviter = code.inviter.to_string();
         let mut keys = HashSet::new();
@@ -3731,6 +3746,15 @@ fn load_network(conn: &Connection, id: &str) -> Result<Option<Network>, &'static
         network_row,
     )
     .optional()
+    .map_err(|_| READ)
+}
+
+fn was_external(conn: &Connection, id: &str) -> Result<bool, &'static str> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM forgotten_external WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )
     .map_err(|_| READ)
 }
 

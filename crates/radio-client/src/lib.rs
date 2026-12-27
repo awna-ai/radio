@@ -563,7 +563,8 @@ pub enum Request {
     },
     /// Leaves the named network, retaining a non-personal network and its rooms as read only.
     NetworkLeave { network: String },
-    /// Forgets a left non-personal network and deletes its rooms, index row and files.
+    /// Forgets a left non-personal network and deletes its rooms, index row and files. The id of one
+    /// marked external is kept, so that joining it again makes it external.
     NetworkForget { network: String },
     /// Lists this computer's view of a network's other computers.
     NetworkComputerList { network: String },

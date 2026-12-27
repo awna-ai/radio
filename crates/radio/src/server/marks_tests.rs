@@ -818,6 +818,63 @@ fn an_external_network_left_forgotten_and_rejoined_over_the_socket_is_still_exte
 }
 
 #[test]
+fn a_personal_code_for_a_forgotten_external_network_is_refused_before_anything_is_done() {
+    for (first, fields) in [
+        (false, serde_json::json!({"op":"join"})),
+        (false, serde_json::json!({"op":"network_join"})),
+        (
+            false,
+            serde_json::json!({"op":"network_join","shared":true}),
+        ),
+        (
+            true,
+            serde_json::json!({"op":"network_join","shared":true,"port":7400}),
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        let network = "ab".repeat(32);
+        {
+            let mut db = server.fleet_db().unwrap();
+            db.add_network(&network, "orchard", radio_link::fleet_db::Scope::External)
+                .unwrap();
+            db.leave_network(&network).unwrap();
+            db.forget_network(&network).unwrap();
+        }
+        if first {
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"fleet_init","name":"garden"}))
+                .unwrap();
+            server
+                .fleet_db()
+                .unwrap()
+                .set_shared_computer(true)
+                .unwrap();
+        }
+        let code = radio_link::code::JoinCode::new(
+            network,
+            radio_link::SecretKey::generate().public(),
+            radio_link::code::Hints {
+                direct: vec!["127.0.0.1:9".parse().unwrap()],
+            },
+        )
+        .unwrap();
+        let mut request = fields.clone();
+        request["v"] = 1.into();
+        request["code"] = code.encode().into();
+        let before = network_tables(&fixture.0.join("fleet.db"));
+        assert_eq!(
+            server.dispatch(request).unwrap_err(),
+            radio_link::fleet_db::WAS_EXTERNAL,
+            "{fields}"
+        );
+        assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+        assert!(server.link.is_none(), "{fields}: nothing was dialed");
+        assert!(!fixture.0.join("link/networks").exists(), "{fields}");
+    }
+}
+
+#[test]
 fn an_internal_network_left_forgotten_and_rejoined_is_internal() {
     let source = NetworkJoinFixture::new();
     let fixture = Fixture::new();

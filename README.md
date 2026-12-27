@@ -466,7 +466,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
-| **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id and nothing else, so that joining it again makes it external again. `radio network forget <id>` does the same. |
+| **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks

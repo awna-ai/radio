@@ -1971,6 +1971,9 @@ impl Server {
                 {
                     return Err("already in that personal network".into());
                 }
+                if self.fleet_db()?.was_external(&code.fleet)? {
+                    return Err(radio_link::fleet_db::WAS_EXTERNAL.into());
+                }
                 self.mark_membership(shared, false)?;
                 if self.fleet_db()?.fleet()?.is_some() {
                     return Err("already in a fleet".into());
@@ -2227,6 +2230,9 @@ impl Server {
                     .any(|row| row.id == personal.fleet)
                 {
                     return Err("already in that personal network".into());
+                }
+                if self.fleet_db()?.was_external(&personal.fleet)? {
+                    return Err(radio_link::fleet_db::WAS_EXTERNAL.into());
                 }
                 if port.is_some() && !shared {
                     return Err(LATER_PORT_ONLY.into());

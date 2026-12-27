@@ -7050,6 +7050,32 @@ fn an_older_index_starts_to_keep_the_mark_of_a_forgotten_network() {
 }
 
 #[test]
+fn a_forgotten_external_network_never_comes_back_personal() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let inviter = iroh::SecretKey::generate();
+    let node = iroh::SecretKey::generate().public();
+    // Whoever knows a network's id can sign a personal network's record under it.
+    let (code, answer) = answer(&inviter);
+    let id = code.fleet.clone();
+    db.add_network(&id, "orchard", Scope::External).unwrap();
+    leave_and_forget(&mut db, &id);
+    assert_eq!(
+        db.joined(&node, &code, &answer, 10.0),
+        Err(WAS_EXTERNAL)
+    );
+    assert_eq!(
+        db.add_later_personal(&id, "orchard", 7400),
+        Err(WAS_EXTERNAL)
+    );
+    assert_eq!(db.fleet().unwrap(), None);
+    assert_eq!(db.networks().unwrap(), []);
+    assert_eq!(db.later_personals().unwrap().len(), 0);
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::External);
+}
+
+#[test]
 fn personal_join_refuses_relays_without_storing_anything() {
     let temp = Temp::new();
     let mut db = temp.open();
