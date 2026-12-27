@@ -21,6 +21,7 @@ fn member(kind: &str, name: &str) -> Member {
 
 fn post() -> Request {
     Request::Post {
+        network: None,
         networks: false,
         room: "garden".into(),
         author: member("helper", "juniper"),
@@ -59,6 +60,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["line", "clear", "garden", "--k", "--as", "human:sam"],
             Request::StatusClear {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "--k".into(),
@@ -268,6 +270,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "helper:juniper",
             ],
             Request::StatusSet {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
@@ -290,6 +293,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "human:sam",
             ],
             Request::StatusSet {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
@@ -314,6 +318,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "4102444800",
             ],
             Request::StatusSet {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
@@ -338,6 +343,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 "helper:juniper:scribe",
             ],
             Request::StatusSet {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
@@ -352,6 +358,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["line", "clear", "garden", "mood", "--as", "helper:juniper"],
             Request::StatusClear {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "mood".into(),
@@ -668,6 +675,7 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
             assert_eq!(
                 resolve(source, Cursor::new(text.as_bytes())),
                 Ok(Request::Post {
+                    network: None,
                     networks: false,
                     room: "garden".into(),
                     author: member("helper", "juniper"),
@@ -694,6 +702,7 @@ fn body_sources_preserve_text_and_apply_the_cli_byte_bound() {
     assert_eq!(
         resolve(BodySource::Text(text.into()), io::empty()),
         Ok(Request::Post {
+            network: None,
             networks: false,
             room: "garden".into(),
             author: member("helper", "juniper"),
@@ -763,7 +772,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 55);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 56);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);

@@ -619,6 +619,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 _ => return Err(()),
             });
             Request::Post {
+                network: None,
                 networks: false,
                 room: positionals[0].into(),
                 author: author()?,
@@ -651,6 +652,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 })
                 .transpose()?;
             Request::StatusSet {
+                network: None,
                 networks: false,
                 room: positionals[0].into(),
                 key: positionals[1].into(),
@@ -662,6 +664,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             }
         }
         "clear" => Request::StatusClear {
+            network: None,
             networks: false,
             room: positionals[0].into(),
             key: positionals[1].into(),

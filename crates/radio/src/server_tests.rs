@@ -38,6 +38,8 @@ mod marks_tests;
 mod moderation_tests;
 #[path = "server/rate_tests.rs"]
 mod rate_tests;
+#[path = "server/write_network_tests.rs"]
+mod write_network_tests;
 
 pub(super) struct Fixture(PathBuf);
 
@@ -101,6 +103,7 @@ fn create() -> Request {
 
 fn post(body: &str) -> Request {
     Request::Post {
+        network: None,
         networks: false,
         room: "garden".into(),
         author: Member {
@@ -334,6 +337,7 @@ fn status_set_and_clear_report_the_removed_key() {
         request(
             &fixture.socket(),
             &Request::StatusSet {
+                network: None,
                 networks: false,
                 room: "garden".into(),
                 key: "work".into(),
@@ -355,6 +359,7 @@ fn status_set_and_clear_report_the_removed_key() {
         "Ready"
     );
     let clear = Request::StatusClear {
+        network: None,
         networks: false,
         room: "garden".into(),
         key: "work".into(),
@@ -571,7 +576,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":55},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":56},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -720,6 +725,7 @@ fn membership_is_checked_afresh_for_every_write() {
     fixture.create();
     let socket = fixture.socket();
     let member_post = Request::Post {
+        network: None,
         networks: false,
         room: "garden".into(),
         author: helper(),
@@ -728,6 +734,7 @@ fn membership_is_checked_afresh_for_every_write() {
         leak_check: None,
     };
     let set = Request::StatusSet {
+        network: None,
         networks: false,
         room: "garden".into(),
         key: "mood".into(),
@@ -738,6 +745,7 @@ fn membership_is_checked_afresh_for_every_write() {
         leak_check: None,
     };
     let clear = Request::StatusClear {
+        network: None,
         networks: false,
         room: "garden".into(),
         key: "mood".into(),
@@ -775,6 +783,7 @@ fn ownership_refusals_and_clear_sequences() {
             .ok
     );
     let mut set = Request::StatusSet {
+        network: None,
         networks: false,
         room: "garden".into(),
         key: "mood".into(),
@@ -799,6 +808,7 @@ fn ownership_refusals_and_clear_sequences() {
     let refused = request(
         &fixture.socket(),
         &Request::StatusClear {
+            network: None,
             networks: false,
             room: "garden".into(),
             key: "mood".into(),
@@ -813,6 +823,7 @@ fn ownership_refusals_and_clear_sequences() {
     let cleared = request(
         &fixture.socket(),
         &Request::StatusClear {
+            network: None,
             networks: false,
             room: "garden".into(),
             key: "mood".into(),
@@ -2571,6 +2582,7 @@ fn an_unusable_link_name_does_not_stop_rooms() {
     assert!(
         server
             .apply(Request::Post {
+                network: None,
                 networks: false,
                 room: "Garden_Shed".into(),
                 author: Member {
@@ -10157,6 +10169,7 @@ fn a_shared_join_refuses_own_rooms_and_members() {
             "own room message" => {
                 server
                     .apply(Request::Post {
+                        network: None,
                         networks: false,
                         room: server.host.clone(),
                         author: Member {
@@ -10850,6 +10863,7 @@ fn reading_the_shared_mark_never_makes_fleet_db_and_fails_closed() {
 
 fn post_to_own_room(server: &Server) -> Request {
     Request::Post {
+        network: None,
         networks: false,
         room: server.host.clone(),
         author: Member {

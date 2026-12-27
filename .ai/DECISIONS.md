@@ -2,6 +2,15 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D60. A write names the network it expects; room ids stay shared across networks
+
+Room ids are shared across networks and the first room to arrive under one keeps it. So a member of one network can send this computer a room under an id the person uses in another, and what an app then writes to that id goes to that member's computer.
+
+- **The app says which network it means.** `post`, `status_set` and `status_clear` take an optional `network`, and a room of another one refuses the write before anything is kept, asked or sent.
+- **Ids are not kept apart by network instead.** That is the fuller fix, but every op names a room by its id alone, so two rooms under one id would leave today's apps with no way to say which: it needs a new major, and a new key in every table of the rooms store. The field is not lost then: it is how such an op would choose, which is why it has the name `create_room` uses.
+- **It stays optional.** A required field would break every app of this major. An app that leaves it out is as exposed as before (SECURITY, *Gaps the design accepts*).
+- **The deliberation ops do not take it.** They write only into rooms this computer opened, so a room somebody else sent takes none of them.
+
 ## 2026-12-27: D58. What waits while the person confirms a turn or a deliberation
 
 A write by the person into another network waits for Radio's own alert (N15). A post or a status line can simply be late. A turn can end a round, and a deliberation has seats and a time box, so these are settled here.

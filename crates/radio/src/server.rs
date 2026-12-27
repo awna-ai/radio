@@ -75,6 +75,7 @@ pub const SHARED_HAS_OWN: &str =
     "this computer holds rooms or members of its own; it can't be shared";
 const NOT_MEMBER: &str = "not a member";
 const BOUND_ELSEWHERE: &str = "the member is bound to another network";
+const ANOTHER_NETWORK: &str = "the room is in another network";
 const ROOM_EXISTS: &str = "the room already exists";
 const QUEUE_FAILED: &str = "the post could not be queued";
 const NOT_LEAK_CHECK: &str = "not a leak check result";
@@ -1591,6 +1592,7 @@ impl Server {
                 }
             }
             Request::Post {
+                network,
                 room,
                 author,
                 body,
@@ -1601,6 +1603,7 @@ impl Server {
                 let author = self.member(author)?;
                 let held = held_write(HeldKind::Post, drafted_from.as_deref(), leak_check)?;
                 radio_rooms::validate_post(&self.host, &author, &body, now)?;
+                self.require_in_network(&room, networks, network.as_deref())?;
                 let post_id = self.require_postable(&room, &author, networks)?;
                 if self.must_hold(&room, &author, &held)? {
                     self.hold(&room, &author, &body, held, now, &mut response)?;
@@ -1616,6 +1619,7 @@ impl Server {
                 }
             }
             Request::StatusSet {
+                network,
                 room,
                 key,
                 line,
@@ -1632,6 +1636,7 @@ impl Server {
                 radio_rooms::validate_status_set(
                     &key, &line, &self.host, &author, expires_at, now,
                 )?;
+                self.require_in_network(&room, networks, network.as_deref())?;
                 let post_id = self.require_postable(&room, &author, networks)?;
                 self.store.require_status_owner(&room, &key, &author, now)?;
                 if self.must_hold(&room, &author, &held)? {
@@ -1881,6 +1886,7 @@ impl Server {
                 response.confirming = Some(true);
             }
             Request::StatusClear {
+                network,
                 room,
                 key,
                 author,
@@ -1888,6 +1894,7 @@ impl Server {
             } => {
                 let author = self.member(author)?;
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
+                self.require_in_network(&room, networks, network.as_deref())?;
                 if networks && self.store.is_cached(&room)? {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
@@ -3179,6 +3186,35 @@ impl Server {
             .filter(|row| networks || row.network == "local")
             .ok_or_else(|| "no such room".to_owned())
             .map(|_| ())
+    }
+
+    /// Refuses a write whose app named the network it expects `room` in, when the room is in
+    /// another. Room ids are shared across networks and the first room to arrive keeps its id, so
+    /// an id alone may name a room somebody else sent. A hidden room answers as a missing one.
+    fn require_in_network(
+        &self,
+        room: &str,
+        networks: bool,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        if expected != "local" && !radio_rooms::is_network_id(expected) {
+            return Err("not a network".into());
+        }
+        self.store
+            .room(room)?
+            .filter(|row| networks || row.network == "local")
+            .ok_or("no such room")
+            .and_then(|row| {
+                if row.network == expected {
+                    Ok(())
+                } else {
+                    Err(ANOTHER_NETWORK)
+                }
+            })
+            .map_err(String::from)
     }
 
     /// The checks every write queued for a cached room's home shares, and its fresh retry id.

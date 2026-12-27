@@ -397,7 +397,9 @@ carries top-level `room_network` and `room_scope`. The id is `local` for a local
 scope is `local`, otherwise `personal`, `internal` or `external` from the index, or `unknown`
 if the index no longer holds that network. Local answers without the opt-in keep their existing
 shape. Room ids are shared across networks, so opening an id another network's room holds is
-refused even when that room is not shown. Personal-network rooms are carried between the person's
+refused even when that room is not shown. The room under an id may then not be the one you mean: name the
+network you expect in `network` on `post`, `status_set` and `status_clear` (minor 56), and a room of
+another one refuses the write (`the room is in another network`). Personal-network rooms are carried between the person's
 computers, and other networks' rooms to their participants;
 after leaving a network, its rooms stay readable but refuse posts, status changes and deliberation changes
 with `that network was left`. Each op keeps its own order of checks: a hidden room still
