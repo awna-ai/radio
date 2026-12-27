@@ -46,7 +46,7 @@ them against these lines. They are independent of the repo's semver tags.
   registered client still speaks the older one.
 - **Why that is enough:** an install never replaces a newer daemon with an older one, so the daemon on a
   computer is never older than the copy an app bundles. The only skew left is an app older than the
-  daemon, and the previous-major rule covers it.
+  daemon, and the previous-major rule covers it, but for the two exceptions above.
 
 ## Members
 
@@ -67,8 +67,9 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
   refuses a participant's write by a `human` or a `hidden`.
 - A Radio upgraded from before minor 57 drops the members apps had registered under `person` or `hidden` when it
   starts, and keeps each app's other members. What a dropped member had queued for a room kept on
-  another computer becomes `unreachable: true` and is not sent again; one already on its way may still arrive. What it
-  had already written in a room stays there, and what was held for the person stays held.
+  another computer becomes `unreachable: true` and is not sent again; one already on its way may still arrive. The status
+  lines it had set in rooms kept here go; its messages stay, and what was held for the person stays held. A seat
+  it had in a deliberation can take no more turns.
 - `register` replaces that app's whole list. A post or status change by anyone but the human is refused
   `not a member` unless some registered app lists that kind and name. Registrations are kept across
   restarts of the daemon.

@@ -10,8 +10,9 @@ In a room of an internal or external network, the person here has the kind `pers
 - **Within this major, though it takes something away.** A new major would leave the old one, still served, open to the same thing. No app we know registers either kind.
 - **Members already stored are dropped when the store opens.** Refusing them at each write would need the same rule in every place that reads the list: who is a member, what each is bound to, whether a computer may be shared, the counts.
 - **What they had queued is given up, not sent.** The outbox is sent with no second look at who is still registered.
-- **What is held for the person stays.** Approving a held post or line sends it as the person or as a member bound there, never as its author, and a held turn's seat is checked again.
-- **Names are not checked.** A member may have the person's name under another kind. The kind says which it is, and an app shows it.
+- **Their status lines go from rooms kept here; their messages stay.** A line says what is so now, goes out with every push, and nobody but the person could clear it any more. A message is history, and the other computers in the room hold it under its number. A line another computer's person set carries that computer's key and stays, except one from before lines carried a key.
+- **What is held for the person stays.** Approving a held post or line sends it as the person or as a member registered and bound there, so never as a dropped one, and a held turn's seat is checked again.
+- **Names are not checked.** A member may have the person's name under another kind. The kind says which it is, and an app should show it.
 
 ## 2026-12-27: D60. A write names the network it expects; room ids stay shared across networks
 

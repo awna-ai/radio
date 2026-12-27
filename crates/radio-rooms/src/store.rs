@@ -299,11 +299,14 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (room, member)
     ) STRICT, WITHOUT ROWID;
 ",
-    // Radio uses these kinds itself: no app's member has one, and what such a member queued is not sent.
+    // Radio uses these kinds itself: no app's member has one. What such a member queued is not sent, and its
+    // status lines go from the rooms kept here, where a line another computer set has that computer's key.
     "
     DELETE FROM members WHERE kind IN ('person', 'hidden');
     UPDATE outbox SET failed_at = unixepoch()
         WHERE author_kind IN ('person', 'hidden') AND seq IS NULL AND failed_at IS NULL;
+    DELETE FROM room_status WHERE set_by_kind IN ('person', 'hidden') AND set_by_key IS NULL
+        AND NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = room_status.room);
 ",
 ];
 

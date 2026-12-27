@@ -1087,7 +1087,8 @@ change in any release.
 
 The protocol has a major and a minor. Within major 1 a change only adds: a new op or a new optional
 field. So an app built today keeps working against a newer Radio, and should ignore answer fields
-it doesn't know. A breaking change would be major 2, and Radio would keep serving major 1
+it doesn't know. The exceptions guard the person: some of their own steps now wait for them to confirm (minors
+41, 43, 44 and 55), and `register` refuses two kinds that pass for them or for Radio (minor 57). A breaking change would be major 2, and Radio would keep serving major 1
 while any app still uses it.
 
 ### What every app shares

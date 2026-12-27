@@ -618,7 +618,8 @@ pub enum ModerationAct {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
-    /// The member kind, with `human` reserved for the person at the computer.
+    /// The member kind. No app's member has one Radio uses itself: `human` is the person at the computer,
+    /// `person` a person at another one, and `hidden` marks a message a moderator hid.
     pub kind: String,
     /// The member name within its kind.
     pub name: String,
@@ -628,7 +629,7 @@ pub struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisteredMember {
-    /// The member kind; `human` is refused.
+    /// The member kind; `human`, `person` and `hidden`, which Radio uses itself, are refused.
     pub kind: String,
     /// The member name within its kind.
     pub name: String,

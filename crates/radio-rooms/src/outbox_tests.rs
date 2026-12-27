@@ -848,7 +848,7 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         ))
         .unwrap();
     drop(store);
-    let mut store = fixture.open();
+    let store = fixture.open();
     assert_eq!(schema_version(&store.conn), Ok(MIGRATIONS.len()));
     assert_eq!(store.member_count("lantern"), Ok(1));
     assert_eq!(store.is_member(&helper), Ok(true));
@@ -888,4 +888,41 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         .map(|row| row.author.kind)
         .collect();
     assert_eq!(next, ["human", "helper"]);
+}
+
+#[test]
+fn an_older_store_loses_the_status_lines_of_the_kinds_radio_uses_only_where_it_keeps_the_room() {
+    let fixture = Store::new("reserved-lines");
+    let mut store = fixture.open();
+    cache(&mut store, "copy", &key());
+    store
+        .create_room("kept", "home", "Kept", NOW, NETWORK)
+        .unwrap();
+    let elsewhere = "c".repeat(64);
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO room_status (room, key, line, set_by, set_by_kind, set_at, set_by_key) VALUES
+                 ('kept', 'app', 'As the person', 'wren', 'person', {NOW}, NULL),
+                 ('kept', 'mark', 'As Radio', 'Hidden', 'hidden', {NOW}, NULL),
+                 ('kept', 'theirs', 'Away', 'birch', 'person', {NOW}, '{elsewhere}'),
+                 ('kept', 'helper', 'Digging', 'wren', 'helper', {NOW}, NULL),
+                 ('kept', 'mine', 'Here', 'wren', 'human', {NOW}, NULL),
+                 ('copy', 'home', 'Away', 'birch', 'person', {NOW}, NULL);
+             UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let store = fixture.open();
+    let keys = |room: &str| -> Vec<String> {
+        store
+            .status(room, NOW)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.key)
+            .collect()
+    };
+    assert_eq!(keys("kept"), ["helper", "mine", "theirs"]);
+    assert_eq!(keys("copy"), ["home"]);
 }
