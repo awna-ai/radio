@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D58. What waits while the person confirms a turn or a deliberation
+
+A write by the person into another network waits for Radio's own alert (N15). A post or a status line can simply be late. A turn can end a round, and a deliberation has seats and a time box, so these are settled here.
+
+- **A turn that waits is not counted, and the round does not wait for it.** The alert can stay up for two minutes, and an app could ask again and again, so a waiting turn that held the round would let any process on this computer stop everybody else's. The other seats, a step and the time box go on.
+- **It counts only in the round the person was shown.** A turn answers the drafts of its round. If that round has ended, the turn is refused, and the app may ask again. A held turn is different: it waits for a review that can take days, so it counts in the round open at approval.
+- **One turn waits per seat.** A seat has one turn a round, so a second text would only be refused after the person had confirmed it.
+- **A deliberation is opened, and its time box starts, when it is confirmed.** Its room id is not kept for it: a kept id would tell an app that the room exists before the person agreed, and would block others for a write that may never come.
+- **A room with no author is the person's, and so is one that names a `human`.** Both wait. A member's room is held, as before.
+- **Clearing a line that a room kept here does not show asks nothing.** Nothing is written, so there is nothing to confirm.
+- **Steps with no text do not wait:** a step, a time box, an invitation. N15 is about what leaves in the person's name (SECURITY, *Gaps the design accepts*).
+
 ## 2026-12-27: D57. Names and vouches are read from the founder, or from two others while it is off
 
 A computer hands each name or vouch it signs to every member it can reach. One that was off reads them later, and nothing in a record proves that no newer one exists, so it matters whom it reads from.

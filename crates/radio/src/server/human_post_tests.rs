@@ -9,7 +9,7 @@ fn human_post(room: &str, body: &str) -> serde_json::Value {
 }
 
 /// What `asked` answers while the post waits: the room's label, and nothing sent.
-fn waits(response: &Response) {
+pub(super) fn waits(response: &Response) {
     assert_eq!(response.confirming, Some(true), "{response:?}");
     assert_eq!(
         (&response.seq, &response.post_id, response.queued),
@@ -20,13 +20,13 @@ fn waits(response: &Response) {
 }
 
 /// The room `garden` of `network`, as [`cached_room`] makes it, created now.
-fn cached_garden(server: &mut Server, network: &str) {
+pub(super) fn cached_garden(server: &mut Server, network: &str) {
     cached_room(server, network, "garden", now().unwrap());
 }
 
 /// A room of the external network `network`, created `at`, homed on another computer and cached
 /// here.
-fn cached_room(server: &mut Server, network: &str, room: &str, at: f64) {
+pub(super) fn cached_room(server: &mut Server, network: &str, room: &str, at: f64) {
     server
         .store
         .cache_push(
@@ -56,7 +56,7 @@ fn cached_room(server: &mut Server, network: &str, room: &str, at: f64) {
 }
 
 /// Why each step confirmed meanwhile was refused.
-fn refusals(server: &mut Server) -> Vec<String> {
+pub(super) fn refusals(server: &mut Server) -> Vec<String> {
     let settled = server.settle_confirmations();
     settled.into_iter().map(Result::unwrap_err).collect()
 }
@@ -130,9 +130,11 @@ fn a_human_post_into_a_local_or_personal_room_asks_nothing() {
     let (confirm, asked) = answering(Answer::Cancelled);
     let mut server = server.with_confirm(Some(confirm));
     let personal = room_post_network(&mut server);
-    server
-        .dispatch(room_network_open("create_room", "maple", &personal))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "maple", &personal),
+    )
+    .unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"lime","title":"Lime"}))
         .unwrap();
@@ -233,9 +235,7 @@ fn a_confirmed_human_post_no_longer_allowed_is_not_written() {
     let (_fixture, mut server, outside, inside) = held_fixture();
     waits(&server.dispatch(human_post("cedar", "hello")).unwrap());
     server.store.delete_network_rooms(&outside).unwrap();
-    server
-        .dispatch(room_network_open("create_room", "cedar", &inside))
-        .unwrap();
+    store_room(&mut server, "cedar", &inside);
     assert_eq!(refusals(&mut server), ["no such room"]);
     assert!(messages(&server, "cedar").is_empty());
 
@@ -243,9 +243,7 @@ fn a_confirmed_human_post_no_longer_allowed_is_not_written() {
     // later, then one another computer keeps.
     waits(&server.dispatch(human_post("cedar", "hello")).unwrap());
     server.store.delete_network_rooms(&inside).unwrap();
-    server
-        .dispatch(room_network_open("create_room", "cedar", &inside))
-        .unwrap();
+    store_room(&mut server, "cedar", &inside);
     assert_eq!(refusals(&mut server), ["no such room"]);
     assert!(messages(&server, "cedar").is_empty());
     let (_other, mut kept, outside, _) = held_fixture();
@@ -289,9 +287,11 @@ fn nobody_joins_a_room_while_a_human_post_into_it_waits() {
     let mut server = server.with_confirm(Some(confirm));
     let cedar = cedar.public().to_string();
     let refused = Err(radio_rooms::ROOM_AWAITS_APPROVAL.to_owned());
-    server
-        .dispatch(room_network_open("create_room", "meadow", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "meadow", &network),
+    )
+    .unwrap();
     // On screen, then behind the alert on screen.
     waits(&server.dispatch(human_post("garden", "hello")).unwrap());
     shown.recv_timeout(Duration::from_secs(5)).unwrap();

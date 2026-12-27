@@ -7,18 +7,19 @@ fn panel(finished: bool) -> RecordPushFixture {
     open["seats"] = serde_json::json!([
         {"kind":"human","name":"wren"}, {"kind":"human","name":"maple"}
     ]);
-    fixture.founder.dispatch(open).unwrap();
+    written(&mut fixture.founder, open).unwrap();
     if finished {
         for _ in 0..2 {
             for name in ["wren", "maple"] {
-                fixture
-                    .founder
-                    .dispatch(serde_json::json!({
+                written(
+                    &mut fixture.founder,
+                    serde_json::json!({
                         "v":1,"op":"deliberation_turn","room":"birch","networks":true,
                         "author":{"kind":"human","name":name},
                         "body":format!("```deliberation\nposition: propose\ndraft: \"{name}\"\n```")
-                    }))
-                    .unwrap();
+                    }),
+                )
+                .unwrap();
             }
         }
     }
@@ -161,14 +162,15 @@ fn a_deliberation_result_fails_when_its_hidden_lookup_cannot_be_read() {
 #[test]
 fn no_finished_round_precedes_a_hidden_post() {
     let mut fixture = panel(false);
-    fixture
-        .founder
-        .dispatch(serde_json::json!({
+    written(
+        &mut fixture.founder,
+        serde_json::json!({
             "v":1,"op":"deliberation_turn","room":"birch","networks":true,
             "author":{"kind":"human","name":"wren"},
             "body":"```deliberation\nposition: propose\ndraft: \"maple\"\n```"
-        }))
-        .unwrap();
+        }),
+    )
+    .unwrap();
     let network = fixture.network.clone();
     act(
         &mut fixture.founder,
@@ -239,7 +241,7 @@ fn a_hidden_participants_post_before_the_first_turn_leaves_the_result_alone() {
         open["seats"] = serde_json::json!([
             {"kind":"helper","name":"wren"}, {"kind":"helper","name":"maple"}
         ]);
-        fixture.founder.dispatch(open).unwrap();
+        written(&mut fixture.founder, open).unwrap();
         let network = fixture.network.clone();
         let home = fixture.founder_key.public().to_string();
         let member = fixture.member_key.public().to_string();

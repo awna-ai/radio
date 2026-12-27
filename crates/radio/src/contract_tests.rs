@@ -99,6 +99,15 @@ fn link_replay_major_one_contract() {
     }
 }
 
+/// An alert whose person opens the rooms they are asked about, so that later fixtures find them,
+/// and cancels everything else.
+fn room_confirm() -> Arc<confirm::Confirm> {
+    Arc::new(|ask: &Ask| match ask.confirm_label.as_str() {
+        "Open" => confirm::Answer::Confirmed,
+        _ => confirm::Answer::Cancelled,
+    })
+}
+
 fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = Temp(PathBuf::from(format!(
@@ -111,7 +120,7 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         .unwrap()
         .with_link_dir(temp.0.join(".config/radio"))
         .with_fleet_db(temp.0.join("fleet.db"))
-        .with_confirm(Some(Arc::new(|_: &Ask| confirm::Answer::Cancelled)));
+        .with_confirm(Some(room_confirm()));
     if fixtures
         .first()
         .is_some_and(|(_, path)| path.file_name().unwrap() == "91-send_network_refused.json")
@@ -188,6 +197,7 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
         for _ in 0..connections {
             let (stream, _) = server.listener.as_ref().unwrap().accept().unwrap();
             server.serve_one(stream);
+            server.settle_confirmations();
         }
     });
     for (fixture, path) in fixtures {
@@ -233,7 +243,7 @@ fn replay_contract(fixtures: Vec<(Value, PathBuf)>) {
 #[test]
 fn room_network_contract_fixtures_in_process() {
     let fixture = super::tests::Fixture::new();
-    let mut server = super::tests::room_network_server(&fixture);
+    let mut server = super::tests::room_network_server(&fixture).with_confirm(Some(room_confirm()));
     let answer = server
         .dispatch(
             serde_json::json!({"v":1,"op":"network_init","name":"orchard","scope":"internal"}),
@@ -259,6 +269,7 @@ fn room_network_contract_fixtures_in_process() {
             Ok(answer) => answer,
             Err(error) => failure(error),
         };
+        server.settle_confirmations();
         let actual = serde_json::to_value(response).unwrap();
         if fixture["exact"] == true {
             assert_eq!(fixture["response"], actual, "{name}");

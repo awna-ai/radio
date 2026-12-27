@@ -1370,6 +1370,11 @@ fn clean_room(
     Ok((home, title, now))
 }
 
+/// Validates a room's id and title before the caller opens it later.
+pub fn validate_room(id: &str, home: &str, title: &str, now: f64) -> Result<(), String> {
+    clean_room(id, home, title, now).map(|_| ())
+}
+
 /// Validates a post's input before the caller checks a room's write policy.
 pub fn validate_post(host: &str, author: &Author, body: &str, now: f64) -> Result<(), String> {
     clean_message(host, author, body, now).map(|_| ())

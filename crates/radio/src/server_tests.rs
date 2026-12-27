@@ -30,6 +30,8 @@ fn build_hash_is_read_once_and_matches_the_binary() {
 
 #[path = "server/human_post_tests.rs"]
 mod human_post_tests;
+#[path = "server/human_write_tests.rs"]
+mod human_write_tests;
 #[path = "server/marks_tests.rs"]
 mod marks_tests;
 #[path = "server/moderation_tests.rs"]
@@ -569,7 +571,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":54},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":55},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -5637,10 +5639,12 @@ fn room_network_never_becomes_the_computer_room() {
         .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
         .unwrap();
     assert!(
-        server
-            .dispatch(room_network_open("create_room", "cedar", &network))
-            .unwrap()
-            .ok
+        written(
+            &mut server,
+            room_network_open("create_room", "cedar", &network)
+        )
+        .unwrap()
+        .ok
     );
     drop(server);
 
@@ -5665,17 +5669,13 @@ fn room_network_opening_requires_membership() {
             &"g".repeat(64),
         ] {
             assert_eq!(
-                server
-                    .dispatch(room_network_open(op, "bad", bad))
-                    .unwrap_err(),
+                written(&mut server, room_network_open(op, "bad", bad)).unwrap_err(),
                 "not a network",
                 "{op}: {bad}"
             );
         }
         assert_eq!(
-            server
-                .dispatch(room_network_open(op, "missing", &network))
-                .unwrap_err(),
+            written(&mut server, room_network_open(op, "missing", &network)).unwrap_err(),
             "no such network"
         );
     }
@@ -5686,8 +5686,7 @@ fn room_network_opening_requires_membership() {
         .unwrap();
     for (op, room) in [("create_room", "plain"), ("deliberation_convene", "panel")] {
         assert!(
-            server
-                .dispatch(room_network_open(op, room, &network))
+            written(&mut server, room_network_open(op, room, &network))
                 .unwrap()
                 .ok
         );
@@ -5702,9 +5701,7 @@ fn room_network_opening_requires_membership() {
     .unwrap();
     for op in ["create_room", "deliberation_convene"] {
         assert_eq!(
-            server
-                .dispatch(room_network_open(op, "left-room", &network))
-                .unwrap_err(),
+            written(&mut server, room_network_open(op, "left-room", &network)).unwrap_err(),
             "that network was left"
         );
         assert!(server.store.room("left-room").unwrap().is_none());
@@ -5721,9 +5718,11 @@ fn room_network_ops_require_opt_in() {
         .unwrap()
         .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
         .unwrap();
-    server
-        .dispatch(room_network_open("deliberation_convene", "panel", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("deliberation_convene", "panel", &network),
+    )
+    .unwrap();
     let author = serde_json::json!({"kind":"human","name":"wren"});
     for mut request in [
         serde_json::json!({"v":1,"op":"post","room":"panel","author":author,"body":"hello"}),
@@ -5789,9 +5788,14 @@ fn room_network_ops_require_opt_in() {
             assert_eq!(answer["room_scope"], "internal", "{}", request["op"]);
             assert!(answer.get("network").is_none());
             assert!(answer.get("scope").is_none());
-            if request["op"] == "post" {
-                assert_eq!(answer["confirming"], true);
+            // The person's own writes wait for them.
+            if ["post", "status_set", "status_clear", "deliberation_turn"]
+                .contains(&request["op"].as_str().unwrap())
+            {
+                assert_eq!(answer["confirming"], true, "{}", request["op"]);
                 assert!(server.settle_confirmations()[0].is_ok());
+            } else {
+                assert!(answer.get("confirming").is_none(), "{}", request["op"]);
             }
         }
     }
@@ -5847,9 +5851,11 @@ fn room_network_listing_and_reads_label_only_when_opted_in() {
                 .unwrap()
                 .unwrap()
                 .id;
-            server
-                .dispatch(room_network_open("create_room", "personal-room", &id))
-                .unwrap();
+            written(
+                &mut server,
+                room_network_open("create_room", "personal-room", &id),
+            )
+            .unwrap();
         } else {
             server
                 .fleet_db()
@@ -5860,9 +5866,7 @@ fn room_network_listing_and_reads_label_only_when_opted_in() {
                     radio_link::fleet_db::Scope::parse(scope).unwrap(),
                 )
                 .unwrap();
-            server
-                .dispatch(room_network_open("create_room", scope, &id))
-                .unwrap();
+            written(&mut server, room_network_open("create_room", scope, &id)).unwrap();
         }
     }
     let legacy = serde_json::to_value(
@@ -5911,9 +5915,11 @@ fn room_network_unknown_scope_and_paging() {
         .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
         .unwrap();
     for room in ["a-hidden", "b-hidden"] {
-        server
-            .dispatch(room_network_open("create_room", room, &network))
-            .unwrap();
+        written(
+            &mut server,
+            room_network_open("create_room", room, &network),
+        )
+        .unwrap();
     }
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"c-local","title":"Local"}))
@@ -5954,9 +5960,11 @@ fn room_network_opening_normalizes_store_errors() {
     server.fleet_db_path = Some(blocked.join("fleet.db"));
     for op in ["create_room", "deliberation_convene"] {
         assert_eq!(
-            server
-                .dispatch(room_network_open(op, "garden", &"ab".repeat(32)))
-                .unwrap_err(),
+            written(
+                &mut server,
+                room_network_open(op, "garden", &"ab".repeat(32))
+            )
+            .unwrap_err(),
             "the network folder is not usable"
         );
     }
@@ -5974,17 +5982,21 @@ fn room_network_label_failure_writes_nothing() {
             .unwrap()
             .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
             .unwrap();
-        server
-            .dispatch(room_network_open("create_room", "garden", &network))
-            .unwrap();
+        written(
+            &mut server,
+            room_network_open("create_room", "garden", &network),
+        )
+        .unwrap();
         let author = serde_json::json!({"kind":"human","name":"wren"});
         if op == "status_clear" {
-            server
-                .dispatch(serde_json::json!({
+            written(
+                &mut server,
+                serde_json::json!({
                     "v":1,"op":"status_set","room":"garden","author":author,
                     "key":"busy","line":"working","networks":true
-                }))
-                .unwrap();
+                }),
+            )
+            .unwrap();
         }
         let before = server.store.room("garden").unwrap().unwrap().last_seq;
         server.link_dir = None;
@@ -6032,9 +6044,11 @@ fn room_network_labels_normalize_index_errors() {
         .unwrap()
         .add_network(&network, "orchard", radio_link::fleet_db::Scope::Internal)
         .unwrap();
-    server
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     let blocked = fixture.0.join("blocked");
     fs::write(&blocked, b"file").unwrap();
     server.fleet_db = None;
@@ -6077,9 +6091,11 @@ fn scoped_leave_fixture() -> (Fixture, Server, String) {
         .unwrap()
         .network
         .unwrap();
-    server
-        .dispatch(room_network_open("deliberation_convene", "panel", &row.id))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("deliberation_convene", "panel", &row.id),
+    )
+    .unwrap();
     (fixture, server, row.id)
 }
 
@@ -6311,8 +6327,8 @@ fn left_network_refuses_each_index_and_store_write_but_lists_codes() {
 fn retained_network_rooms_refuse_each_write_after_membership_and_input_checks() {
     for state in ["left", "missing"] {
         let (fixture, mut server, network) = scoped_leave_fixture();
-        server.dispatch(serde_json::json!({"v":1,"op":"status_set","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"key":"busy","line":"working"})).unwrap();
-        server.dispatch(serde_json::json!({
+        written(&mut server, serde_json::json!({"v":1,"op":"status_set","room":"panel","networks":true,"author":{"kind":"human","name":"wren"},"key":"busy","line":"working"})).unwrap();
+        written(&mut server, serde_json::json!({
             "v":1,"op":"deliberation_turn","room":"panel","networks":true,
             "author":{"kind":"human","name":"wren"},
             "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"
@@ -11800,9 +11816,11 @@ fn member_room_post_is_visible_through_the_socket() {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
     let network = room_post_network(&mut server);
-    server
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     let home = server
         .room_home()
         .unwrap()
@@ -12145,9 +12163,11 @@ fn a_member_posts_to_the_real_home_over_a_real_link() {
         .unwrap()
         .unwrap()
         .id;
-    receiver
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut receiver,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     let key = radio_link::key::load_or_create(&target.0.join("link")).unwrap();
     let home_id = receiver.link.as_ref().unwrap().id();
     let home_addrs = receiver.link.as_ref().unwrap().addrs();
@@ -12272,8 +12292,11 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
         .unwrap()
         .unwrap()
         .id;
-    home.dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut home,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     home.apply(Request::CreateRoom {
         room: "private".into(),
         title: "Private".into(),
@@ -13418,12 +13441,16 @@ fn bound_fixture() -> (Fixture, Server, String, String) {
             .add_network(id, name, radio_link::fleet_db::Scope::Internal)
             .unwrap();
     }
-    server
-        .dispatch(room_network_open("create_room", "cedar", &home))
-        .unwrap();
-    server
-        .dispatch(room_network_open("create_room", "birch", &away))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "cedar", &home),
+    )
+    .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "birch", &away),
+    )
+    .unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"elm","title":"Elm"}))
         .unwrap();
@@ -13552,7 +13579,7 @@ fn a_bound_member_convenes_seats_and_turns_only_in_its_own_network() {
             "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"})
     };
     server.dispatch(turn(&juniper)).unwrap();
-    server.dispatch(turn(&sam)).unwrap();
+    written(&mut server, turn(&sam)).unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"deliberation_time_box","room":"p-home","networks":true,"author":juniper,"time_box":"15m"}))
         .unwrap();
@@ -13598,8 +13625,7 @@ fn deliberation_result_labels_each_authors_network() {
         }
         server.dispatch(request).unwrap();
         for seat in seats.as_array().unwrap() {
-            server
-                .dispatch(serde_json::json!({"v":1,"op":"deliberation_turn","room":room,"networks":true,"author":seat,
+            written(&mut server, serde_json::json!({"v":1,"op":"deliberation_turn","room":room,"networks":true,"author":seat,
                     "body":"A proposal\n```deliberation\nposition: \"propose\"\ndraft: \"An answer\"\n```"}))
                 .unwrap();
         }
@@ -13741,12 +13767,16 @@ fn held_fixture() -> (Fixture, Server, String, String) {
             .add_network(id, name, scope)
             .unwrap();
     }
-    server
-        .dispatch(room_network_open("create_room", "cedar", &outside))
-        .unwrap();
-    server
-        .dispatch(room_network_open("create_room", "birch", &inside))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "cedar", &outside),
+    )
+    .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "birch", &inside),
+    )
+    .unwrap();
     let host = server.host.clone();
     server
         .store
@@ -13846,8 +13876,7 @@ fn an_unbound_members_write_into_an_external_or_unknown_room_is_held() {
     assert_eq!(server.must_hold("thorn", &unbound, &plain), Ok(true));
     // A turn is held too, once its round would take it.
     let sam = serde_json::json!({"kind":"human","name":"sam"});
-    server
-        .dispatch(serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
+    written(&mut server, serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
         .unwrap();
     let record = server.store.deliberation("panel").unwrap();
     held_id(
@@ -13876,7 +13905,7 @@ fn bound_members_the_person_and_internal_rooms_are_not_held() {
     for op in ["post", "status_set"] {
         for (room, author) in [("cedar", &juniper), ("cedar", &sam), ("birch", &wren)] {
             let write = held_write(op, room, author);
-            let answer = if op == "post" && *author == sam {
+            let answer = if *author == sam {
                 human_posted(&mut server, write)
             } else {
                 server.dispatch(write).unwrap()
@@ -14063,8 +14092,7 @@ fn a_held_turn_is_sent_with_its_round_at_approval() {
     let (_fixture, mut server, outside, _) = held_fixture();
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
     let sam = serde_json::json!({"kind":"human","name":"sam"});
-    server
-        .dispatch(serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
+    written(&mut server, serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
         .unwrap();
     let id = held_id(
         server
@@ -14164,8 +14192,7 @@ fn a_held_turn_whose_seat_was_bound_elsewhere_since_is_refused_at_approval() {
     let (_fixture, mut server, outside, inside) = held_fixture();
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
     let sam = serde_json::json!({"kind":"human","name":"sam"});
-    server
-        .dispatch(serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
+    written(&mut server, serde_json::json!({"v":1,"op":"deliberation_convene","room":"panel","title":"Panel","author":sam,"kind":"text","seats":[sam, wren],"network":outside}))
         .unwrap();
     let id = held_id(
         server
@@ -14333,8 +14360,14 @@ fn bound_members_the_person_and_internal_networks_open_rooms_at_once() {
         ("shed", &outside, None),
         ("loft", &inside, Some(&wren)),
     ] {
-        let answer = server.dispatch(held_room(room, network, author)).unwrap();
-        assert_eq!(answer.held, None, "{room}");
+        let request = held_room(room, network, author);
+        // The person's own room waits for them in Radio's alert; no room here is held.
+        let answer = if author.is_none_or(|author| *author == sam) {
+            confirmed(&mut server, request).unwrap()
+        } else {
+            server.dispatch(request).unwrap()
+        };
+        assert_eq!((answer.held, answer.confirming), (None, None), "{room}");
         assert!(server.store.room(room).unwrap().is_some(), "{room}");
     }
     for (room, network, author) in [("stoop", &outside, &juniper), ("attic", &inside, &wren)] {
@@ -14507,7 +14540,7 @@ fn a_refused_room_approval_opens_nothing_and_keeps_the_row() {
             .unwrap(),
     );
     // The id was taken since.
-    server.dispatch(held_room("porch", &outside, None)).unwrap();
+    written(&mut server, held_room("porch", &outside, None)).unwrap();
     assert_eq!(
         confirmed(&mut server, approve(&taken)).unwrap_err(),
         "the room already exists"
@@ -14771,12 +14804,7 @@ fn dispatch_turn_views_list_only_counted_message_seqs() {
 fn dispatch_held_turn_counts_in_the_round_open_at_release() {
     let (_fixture, mut server, outside, _) = held_fixture();
     counted_held_turn_view(&outside, |value| {
-        let answer = if value["op"] == "outbox_approve" {
-            confirmed(&mut server, value)
-        } else {
-            server.dispatch(value)
-        };
-        serde_json::to_value(answer.unwrap()).unwrap()
+        serde_json::to_value(written(&mut server, value).unwrap()).unwrap()
     });
 }
 
@@ -14840,9 +14868,11 @@ fn network_waiter(server: &mut Server, network: &str, name: &str) -> radio_link:
 /// network, this computer's key in it and cedar's key.
 fn invite_fixture() -> (Fixture, Server, String, String, radio_link::SecretKey) {
     let (fixture, mut server, network) = relay_fixture();
-    server
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     let cedar = network_waiter(&mut server, &network, "cedar");
     server
         .dispatch(serde_json::json!({
@@ -14919,9 +14949,11 @@ fn room_invite_refuses_in_order() {
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
         .unwrap();
-    server
-        .dispatch(room_network_open("create_room", "hearth", &personal))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "hearth", &personal),
+    )
+    .unwrap();
     for (room, computer, networks, error) in [
         ("garden", cedar.as_str(), false, "no such room"),
         ("missing", cedar.as_str(), true, "no such room"),
@@ -15032,9 +15064,11 @@ fn room_remove_refuses_in_order() {
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"porch","title":"Porch"}))
         .unwrap();
-    server
-        .dispatch(room_network_open("create_room", "hearth", &personal))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "hearth", &personal),
+    )
+    .unwrap();
     for (room, computer, networks, error) in [
         ("garden", cedar.as_str(), false, "no such room"),
         ("missing", cedar.as_str(), true, "no such room"),
@@ -15550,10 +15584,11 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
     let network = fixture.network.clone();
     let member_id = fixture.member_key.public().to_string();
     for room in ["garden", "unshared"] {
-        fixture
-            .founder
-            .dispatch(room_network_open("create_room", room, &network))
-            .unwrap();
+        written(
+            &mut fixture.founder,
+            room_network_open("create_room", room, &network),
+        )
+        .unwrap();
     }
     let who = serde_json::json!({"kind":"human","name":"wren"});
     let say = |server: &mut Server, room: &str, body: &str| {
@@ -15643,10 +15678,11 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
 fn a_participant_that_never_heard_of_a_rate_keeps_every_message_it_allows() {
     let mut fixture = RecordPushFixture::with_relay_count(1);
     let network = fixture.network.clone();
-    fixture
-        .founder
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut fixture.founder,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     // Straight into the store, so nothing but the room's own worker can tell the member.
     let (mut db, key) = fixture.founder.network_store_and_key(&network).unwrap();
     let rate = radio_link::fleet::Rate {
@@ -15683,7 +15719,7 @@ fn queued(server: &mut Server, op: &str, rest: serde_json::Value) -> String {
         .as_object_mut()
         .unwrap()
         .extend(rest.as_object().unwrap().clone());
-    let answer = server.dispatch(request).unwrap();
+    let answer = written(server, request).unwrap();
     assert_eq!(answer.queued, Some(true), "{op}");
     answer.post_id.unwrap()
 }
@@ -15693,10 +15729,11 @@ fn a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order() {
     let mut fixture = RecordPushFixture::with_relay_count(1);
     let network = fixture.network.clone();
     let member_id = fixture.member_key.public().to_string();
-    fixture
-        .founder
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut fixture.founder,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     room_invite(&mut fixture.founder, "garden", &member_id, true).unwrap();
     fixture.wait_for(|| fixture.member.store.is_cached("garden") == Ok(true));
 
@@ -15887,6 +15924,27 @@ pub(super) fn marked(server: &mut Server, request: serde_json::Value) -> Result<
         server.confirm = Some(answering(Answer::Confirmed).0);
     }
     confirmed(server, request)
+}
+
+/// Opens a room of `network` here in the store alone, where a step still waits for the person.
+fn store_room(server: &mut Server, room: &str, network: &str) {
+    let host = server.host.clone();
+    server
+        .store
+        .create_room(room, &host, "Orchard", now().unwrap(), network)
+        .unwrap();
+}
+
+/// Makes a write of the person's: as they confirm it when it waits for them, whatever alert the
+/// server has, and as `dispatch` does otherwise.
+pub(super) fn written(server: &mut Server, request: serde_json::Value) -> Result<Response, String> {
+    let kept = server.confirm.replace(answering(Answer::Confirmed).0);
+    let answer = match server.dispatch(request) {
+        Ok(asked) if asked.confirming == Some(true) => server.settle_confirmations().remove(0),
+        answer => answer,
+    };
+    server.confirm = kept;
+    answer
 }
 
 /// Asks for a post by the person into another network's room, and applies it as they confirmed it.

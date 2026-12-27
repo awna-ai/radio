@@ -12,7 +12,7 @@ mod room_checks;
 mod room_home;
 mod room_outbox;
 mod room_push;
-use crate::confirm::{self, Ask, HumanPost, Step, StepKind};
+use crate::confirm::{self, Ask, HumanRoom, HumanText, HumanWrite, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
 pub use marks::{Stopped, changes_mark};
@@ -86,6 +86,9 @@ const NOT_A_NAME: &str = "not a name";
 const NO_CONFIRM: &str = "this computer cannot show Radio's confirmation";
 const ALREADY_ASKED: &str = "that held post already waits for confirmation";
 const POST_ASKED: &str = "that post already waits for confirmation";
+const WRITE_ASKED: &str = "that write already waits for confirmation";
+const ROUND_ENDED: &str = "that round has ended";
+const KEPT_ELSEWHERE: &str = "Kept by: another computer, which chooses who gets it, now and later";
 const TOO_MANY_ASKS: &str = "too many steps wait for confirmation";
 /// The most steps that wait for the person's confirmation behind the one on screen.
 const WAITING_MAX: usize = 16;
@@ -1575,6 +1578,13 @@ impl Server {
                         let write = held_room(&room, network, &title, None, &held);
                         self.hold_room(&author, write, now, &mut response)?;
                     }
+                    author
+                        if author.as_ref().is_none_or(Author::is_human)
+                            && self.others(network)? =>
+                    {
+                        self.ask_human_room(network, room, &title, None, now)?;
+                        response.confirming = Some(true);
+                    }
                     _ => self
                         .store
                         .create_room(&room, &self.host, &title, now, network)?,
@@ -1598,7 +1608,8 @@ impl Server {
                     if post_id.is_none() {
                         self.require_own_rate(&room, Counted::Post, body.len(), now)?;
                     }
-                    self.ask_human_post(room, author, &body)?;
+                    let body = radio_rooms::clean_body(&body);
+                    self.ask_human_write(room, author, HumanText::Post { body })?;
                     response.confirming = Some(true);
                 } else {
                     self.write_post(&room, &author, &body, post_id, now, networks, &mut response)?;
@@ -1621,36 +1632,35 @@ impl Server {
                 radio_rooms::validate_status_set(
                     &key, &line, &self.host, &author, expires_at, now,
                 )?;
-                if networks && self.store.is_cached(&room)? {
-                    let post_id = self.queued_write(&room, &author)?;
-                    self.require_bound_here(&room, &author)?;
-                    self.require_unmuted(&room)?;
-                    self.require_cache_space(&room)?;
-                    self.store.require_status_owner(&room, &key, &author, now)?;
-                    if self.must_hold(&room, &author, &held)? {
-                        self.hold(&room, &author, &line, held, now, &mut response)?;
-                    } else {
-                        self.store.queue_status_set(
-                            &room, &self.host, &author, &key, &line, expires_at, &post_id, now,
-                        )?;
-                        response.post_id = Some(post_id);
-                        response.queued = Some(true);
-                    }
-                } else {
-                    self.require_writable_room(&room, networks)?;
-                    self.require_bound_here(&room, &author)?;
-                    self.require_unmuted(&room)?;
-                    if self.must_hold(&room, &author, &held)? {
-                        self.store.require_status_owner(&room, &key, &author, now)?;
-                        self.hold(&room, &author, &line, held, now, &mut response)?;
-                    } else {
+                let post_id = self.require_postable(&room, &author, networks)?;
+                self.store.require_status_owner(&room, &key, &author, now)?;
+                if self.must_hold(&room, &author, &held)? {
+                    self.hold(&room, &author, &line, held, now, &mut response)?;
+                } else if self.must_confirm(&room, &author)? {
+                    if post_id.is_none() {
                         let text = key.len() + ": ".len() + line.len();
                         self.require_own_rate(&room, Counted::Status, text, now)?;
-                        let seq = self.store.set_status_visible(
-                            &room, &key, &line, &self.host, &author, expires_at, now, networks,
-                        )?;
-                        response.seq = Some(seq);
                     }
+                    let line = radio_rooms::clean_status_line(&line);
+                    let text = HumanText::StatusSet {
+                        key,
+                        line,
+                        expires_at,
+                    };
+                    self.ask_human_write(room, author, text)?;
+                    response.confirming = Some(true);
+                } else {
+                    self.write_status(
+                        &room,
+                        &author,
+                        &key,
+                        &line,
+                        expires_at,
+                        post_id,
+                        now,
+                        networks,
+                        &mut response,
+                    )?;
                 }
             }
             Request::DeliberationConvene {
@@ -1686,6 +1696,10 @@ impl Server {
                         .map_err(|_| "the room store could not be written")?;
                     let write = held_room(&room, network, &title, Some(&terms), &held);
                     self.hold_room(&author, write, now, &mut response)?;
+                } else if author.is_human() && self.others(network)? {
+                    // As above: the seats and the time box are taken again when it is confirmed.
+                    self.ask_human_room(network, room, &title, Some(terms), now)?;
+                    response.confirming = Some(true);
                 } else {
                     self.store.create_deliberation(
                         &room,
@@ -1718,20 +1732,13 @@ impl Server {
                 if self.must_hold(&room, &author, &held)? {
                     // The round is taken again at approval; nothing is kept now.
                     self.hold(&room, &author, &body, held, now, &mut response)?;
-                } else {
+                } else if self.must_confirm(&room, &author)? {
+                    // The turn is counted only once it is confirmed, so the round goes on without it.
                     self.require_own_rate(&room, Counted::Post, body.len(), now)?;
-                    response.seq = Some(self.store.post_turn(
-                        &room,
-                        &self.host,
-                        &author,
-                        &body,
-                        |seq| {
-                            record.counted(round, seq);
-                            record.to_json()
-                        },
-                        now,
-                    )?);
-                    response.deliberation = Some(record.view());
+                    self.ask_human_write(room, author, HumanText::Turn { body, round })?;
+                    response.confirming = Some(true);
+                } else {
+                    self.write_turn(&room, &author, &body, record, round, now, &mut response)?;
                 }
             }
             Request::DeliberationState { room, networks } => {
@@ -1893,6 +1900,9 @@ impl Server {
                         && !self.store.has_live_status(&room, &key, now)?
                     {
                         response.removed = Some(false);
+                    } else if self.must_confirm(&room, &author)? {
+                        self.ask_human_write(room, author, HumanText::StatusClear { key })?;
+                        response.confirming = Some(true);
                     } else {
                         self.store
                             .queue_status_clear(&room, &self.host, &author, &key, &post_id, now)?;
@@ -1907,11 +1917,15 @@ impl Server {
                         self.require_unmuted(&room)?;
                         self.require_own_rate(&room, Counted::Status, key.len(), now)?;
                     }
-                    let seq = self
-                        .store
-                        .clear_status_visible(&room, &key, &self.host, &author, now, networks)?;
-                    response.removed = Some(seq.is_some());
-                    response.seq = seq;
+                    // With no line to clear, nothing is sent and nothing is asked.
+                    if self.must_confirm(&room, &author)?
+                        && self.store.has_live_status(&room, &key, now)?
+                    {
+                        self.ask_human_write(room, author, HumanText::StatusClear { key })?;
+                        response.confirming = Some(true);
+                    } else {
+                        self.clear_status(&room, &author, &key, now, networks, &mut response)?;
+                    }
                 }
             }
         }
@@ -3195,10 +3209,10 @@ impl Server {
         if computer != opener && db.standing(&key)? != radio_link::admit::Standing::Accepted {
             return Err(NOT_NETWORK_MEMBER.into());
         }
-        // The person confirms their post for those in the room when they were asked; the store
+        // The person confirms their write for those in the room when they were asked; the store
         // refuses the same way while a held write waits.
         if computer != opener
-            && confirm::lock(&self.confirmations).posts_into(room)
+            && confirm::lock(&self.confirmations).writes_into(room)
             && !self.store.is_participant(room, computer)?
         {
             return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
@@ -3326,8 +3340,8 @@ impl Server {
         Ok(from_rank > scope_rank(&scope))
     }
 
-    /// Whether a post into `room` waits for the person's confirmation (SECURITY N15): their own
-    /// post into any network but the personal one, one of unknown scope included.
+    /// Whether a write into `room` waits for the person's confirmation (SECURITY N15): their own
+    /// write into any network but the personal one, one of unknown scope included.
     fn must_confirm(&mut self, room: &str, author: &Author) -> Result<bool, String> {
         Ok(author.is_human() && self.others_network(room)?.is_some())
     }
@@ -3336,8 +3350,14 @@ impl Server {
     /// one, one of unknown scope included.
     fn others_network(&mut self, room: &str) -> Result<Option<String>, String> {
         let network = self.store.room(room)?.ok_or("no such room")?.network;
-        let own = matches!(self.room_scope(&network)?.as_str(), "local" | "personal");
-        Ok((!own).then_some(network))
+        Ok(self.others(&network)?.then_some(network))
+    }
+
+    /// Whether `network` is not the person's own: any but `local` and the personal one, one of
+    /// unknown scope included.
+    fn others(&mut self, network: &str) -> Result<bool, String> {
+        let scope = self.room_scope(network)?;
+        Ok(!matches!(scope.as_str(), "local" | "personal"))
     }
 
     /// Refuses a write of `text` bytes by this computer into a room homed here once it has written as
@@ -3368,63 +3388,308 @@ impl Server {
         }
     }
 
-    /// Asks the person to confirm their own post, as the room keeps it; nothing is written now.
-    fn ask_human_post(&mut self, room: String, author: Author, body: &str) -> Result<(), String> {
+    /// Asks the person to confirm their own write, as the room keeps it; nothing is written now.
+    fn ask_human_write(
+        &mut self,
+        room: String,
+        author: Author,
+        text: HumanText,
+    ) -> Result<(), String> {
         let row = self.store.room(&room)?.ok_or("no such room")?;
         let author = member(author);
-        let body = radio_rooms::clean_body(body);
+        let sent_as = one_line_member(&author);
         let mut lines = vec![self.network_line(&row.network), format!("Room: {room}")];
         // Whoever that computer lets in later is sent this too.
         if self.store.is_cached(&room)? {
-            lines
-                .push("Kept by: another computer, which chooses who gets it, now and later".into());
+            lines.push(KEPT_ELSEWHERE.into());
         }
-        lines.extend([
-            "Kind: post".into(),
-            format!("Sent as: {}", one_line_member(&author)),
-        ]);
-        push_text(&mut lines, &body);
+        // Neither a room id, a status key nor a shown author holds a line break, so no two
+        // writes share what a step is about.
+        let (kind, confirm_label, header, about) = match &text {
+            HumanText::Post { body } => (
+                "post",
+                "Post",
+                "Post this as you?",
+                format!("post\n{room}\n{sent_as}\n{body}"),
+            ),
+            HumanText::StatusSet {
+                key,
+                line,
+                expires_at,
+            } => (
+                "status line",
+                "Set",
+                "Set this status line as you?",
+                format!("status_set\n{room}\n{sent_as}\n{key}\n{expires_at:?}\n{line}"),
+            ),
+            HumanText::StatusClear { key } => (
+                "status line, cleared",
+                "Clear",
+                "Clear this status line as you?",
+                format!("status_clear\n{room}\n{sent_as}\n{key}"),
+            ),
+            // A seat has one turn a round, so only one of its turns waits.
+            HumanText::Turn { .. } => (
+                "turn",
+                "Post",
+                "Post this turn as you?",
+                format!("turn\n{room}\n{sent_as}"),
+            ),
+        };
+        lines.extend([format!("Kind: {kind}"), format!("Sent as: {sent_as}")]);
+        let asked = match &text {
+            HumanText::Post { body } => {
+                push_text(&mut lines, body);
+                POST_ASKED
+            }
+            HumanText::StatusSet {
+                key,
+                line,
+                expires_at,
+            } => {
+                push_status(&mut lines, key, *expires_at);
+                push_text(&mut lines, line);
+                WRITE_ASKED
+            }
+            HumanText::StatusClear { key } => {
+                push_status(&mut lines, key, None);
+                WRITE_ASKED
+            }
+            HumanText::Turn { body, round } => {
+                lines.push(format!("Round: {round}"));
+                push_text(&mut lines, body);
+                WRITE_ASKED
+            }
+        };
         self.ask_confirmation(
             Step {
-                // Neither a room id nor a shown author holds a line break, so no two posts share this.
-                about: format!("post\n{room}\n{}\n{body}", one_line_member(&author)),
+                about,
                 ask: Ask {
-                    confirm_label: "Post".into(),
-                    header: "Post this as you?".into(),
+                    confirm_label: confirm_label.into(),
+                    header: header.into(),
                     message: lines.join("\n"),
                 },
-                kind: StepKind::Post(HumanPost {
+                kind: StepKind::Write(HumanWrite {
                     network: row.network,
                     home: row.home,
                     created: row.created,
                     room,
                     author,
-                    body,
+                    text,
                 }),
             },
-            POST_ASKED,
+            asked,
         )
     }
 
-    /// Writes the person's confirmed post, checked again now: only into the very room they were
+    /// Makes the person's confirmed write, checked again now: only into the very room they were
     /// asked about, never a later one of the same name.
-    fn confirmed_post(&mut self, post: HumanPost, response: &mut Response) -> Result<(), String> {
+    fn confirmed_write(
+        &mut self,
+        write: HumanWrite,
+        response: &mut Response,
+    ) -> Result<(), String> {
         let now = now()?;
-        let author = self.member(post.author)?;
+        let author = self.member(write.author)?;
+        let room = write.room.as_str();
         self.store
-            .room(&post.room)?
+            .room(room)?
             .filter(|row| {
-                (&row.network, &row.home, row.created) == (&post.network, &post.home, post.created)
+                (&row.network, &row.home, row.created)
+                    == (&write.network, &write.home, write.created)
             })
             .ok_or("no such room")?;
-        let post_id = self.require_postable(&post.room, &author, true)?;
-        self.write_post(
-            &post.room, &author, &post.body, post_id, now, true, response,
+        match write.text {
+            HumanText::Post { body } => {
+                let post_id = self.require_postable(room, &author, true)?;
+                self.write_post(room, &author, &body, post_id, now, true, response)
+            }
+            HumanText::StatusSet {
+                key,
+                line,
+                expires_at,
+            } => {
+                let post_id = self.require_postable(room, &author, true)?;
+                self.write_status(
+                    room, &author, &key, &line, expires_at, post_id, now, true, response,
+                )
+            }
+            HumanText::StatusClear { key } if self.store.is_cached(room)? => {
+                let post_id = self.queued_write(room, &author)?;
+                self.require_unmuted(room)?;
+                self.store
+                    .queue_status_clear(room, &self.host, &author, &key, &post_id, now)?;
+                response.post_id = Some(post_id);
+                response.queued = Some(true);
+                Ok(())
+            }
+            HumanText::StatusClear { key } => {
+                self.require_writable_room(room, true)?;
+                self.clear_status(room, &author, &key, now, true, response)
+            }
+            HumanText::Turn { body, round } => {
+                self.require_writable_room(room, true)?;
+                self.require_unmuted(room)?;
+                let mut record = self.deliberation(room, now, true)?;
+                if record.open_round() != round {
+                    return Err(ROUND_ENDED.into());
+                }
+                record.turn(&author, &body)?;
+                self.write_turn(room, &author, &body, record, round, now, response)
+            }
+        }
+    }
+
+    /// Asks the person to confirm a room or, with its terms, a deliberation they open in another
+    /// network; nothing is opened now, and the room's id stays free.
+    fn ask_human_room(
+        &mut self,
+        network: &str,
+        room: String,
+        title: &str,
+        terms: Option<HeldConvene>,
+        now: f64,
+    ) -> Result<(), String> {
+        radio_rooms::validate_room(&room, &self.host, title, now)?;
+        if self.store.room(&room)?.is_some() {
+            return Err(ROOM_EXISTS.into());
+        }
+        let title = radio_rooms::clean_title(title);
+        let (kind, header) = if terms.is_some() {
+            ("deliberation", "Open this deliberation as you?")
+        } else {
+            ("room", "Open this room as you?")
+        };
+        let mut lines = vec![
+            self.network_line(network),
+            format!("Room: {room}"),
+            format!("Kind: {kind}"),
+            "Opened by: this computer".into(),
+        ];
+        if let Some(terms) = &terms {
+            push_terms(&mut lines, terms);
+        }
+        push_text(&mut lines, &title);
+        self.ask_confirmation(
+            Step {
+                // Only one room of a name can be opened, so only one waits.
+                about: format!("open\n{room}"),
+                ask: Ask {
+                    confirm_label: "Open".into(),
+                    header: header.into(),
+                    message: lines.join("\n"),
+                },
+                kind: StepKind::Open(HumanRoom {
+                    network: network.to_owned(),
+                    room,
+                    title,
+                    terms,
+                }),
+            },
+            WRITE_ASKED,
         )
     }
 
-    /// The checks a post into `room` passes before it is held, asked for or written; answers a
-    /// fresh retry id when the room is a cached one, whose home the post is queued for.
+    /// Opens the room or deliberation the person confirmed, checked again now; a time box counts
+    /// from now.
+    fn confirmed_room(&mut self, open: &HumanRoom) -> Result<(), String> {
+        if self.shared_computer()? {
+            return Err(SHARED_NO_ROOMS.into());
+        }
+        self.require_room_network(&open.network)?;
+        let now = now()?;
+        let (room, title, network) = (&open.room, &open.title, &open.network);
+        match &open.terms {
+            Some(terms) => {
+                let record = self.convene(terms, network, now)?.to_json()?;
+                self.store
+                    .create_deliberation(room, &self.host, title, &record, now, network)
+            }
+            None => self
+                .store
+                .create_room(room, &self.host, title, now, network),
+        }
+    }
+
+    /// Sets a status line that [`Self::require_postable`] took, or queues it for a cached room's
+    /// home.
+    #[allow(clippy::too_many_arguments)]
+    fn write_status(
+        &mut self,
+        room: &str,
+        author: &Author,
+        key: &str,
+        line: &str,
+        expires_at: Option<f64>,
+        post_id: Option<String>,
+        now: f64,
+        networks: bool,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        if let Some(post_id) = post_id {
+            self.store.queue_status_set(
+                room, &self.host, author, key, line, expires_at, &post_id, now,
+            )?;
+            response.post_id = Some(post_id);
+            response.queued = Some(true);
+        } else {
+            let text = key.len() + ": ".len() + line.len();
+            self.require_own_rate(room, Counted::Status, text, now)?;
+            response.seq = Some(self.store.set_status_visible(
+                room, key, line, &self.host, author, expires_at, now, networks,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Clears a status line of a room kept here.
+    fn clear_status(
+        &mut self,
+        room: &str,
+        author: &Author,
+        key: &str,
+        now: f64,
+        networks: bool,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        let seq = self
+            .store
+            .clear_status_visible(room, key, &self.host, author, now, networks)?;
+        response.removed = Some(seq.is_some());
+        response.seq = seq;
+        Ok(())
+    }
+
+    /// Writes a turn that `record` has taken in `round`.
+    #[allow(clippy::too_many_arguments)]
+    fn write_turn(
+        &mut self,
+        room: &str,
+        author: &Author,
+        body: &str,
+        mut record: Record,
+        round: u32,
+        now: f64,
+        response: &mut Response,
+    ) -> Result<(), String> {
+        self.require_own_rate(room, Counted::Post, body.len(), now)?;
+        response.seq = Some(self.store.post_turn(
+            room,
+            &self.host,
+            author,
+            body,
+            |seq| {
+                record.counted(round, seq);
+                record.to_json()
+            },
+            now,
+        )?);
+        response.deliberation = Some(record.view());
+        Ok(())
+    }
+
+    /// The checks a post or a status line into `room` passes before it is held, asked for or
+    /// written; answers a fresh retry id when the room is a cached one, whose home it is queued for.
     fn require_postable(
         &mut self,
         room: &str,
@@ -3545,8 +3810,7 @@ impl Server {
         // A room kept elsewhere: whoever its home lets in later is sent this too. No write into a
         // room of the person's own computers is held, so this is always another network's.
         if self.store.is_cached(&held.room).unwrap_or(true) {
-            lines
-                .push("Kept by: another computer, which chooses who gets it, now and later".into());
+            lines.push(KEPT_ELSEWHERE.into());
         }
         lines.extend([
             format!(
@@ -3563,34 +3827,18 @@ impl Server {
         ]);
         match held.kind {
             HeldKind::Status => {
-                if let Some(key) = &held.key {
-                    lines.push(format!("Key: {key}"));
-                }
-                if let Some(at) = held.expires_at {
-                    lines.push(format!("Expires: {}", crate::log::utc(at.max(0.0) as u64)));
-                }
+                push_status(
+                    &mut lines,
+                    held.key.as_deref().unwrap_or_default(),
+                    held.expires_at,
+                );
             }
             HeldKind::Convene => match held
                 .terms
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<HeldConvene>(raw).ok())
             {
-                Some(terms) => {
-                    lines.push(format!("Deliberation: {}", terms.kind));
-                    // Seats are the request's own text, checked only when applied: each on one line.
-                    let seats = terms
-                        .seats
-                        .into_iter()
-                        .map(|seat| one_line_member(&seat))
-                        .collect::<Vec<_>>();
-                    lines.push(format!("Seats: {}", seats.join(", ")));
-                    if let Some(n) = terms.n {
-                        lines.push(format!("Results needed: {n}"));
-                    }
-                    if let Some(time_box) = terms.time_box {
-                        lines.push(format!("Time box: {time_box}"));
-                    }
-                }
+                Some(terms) => push_terms(&mut lines, &terms),
                 None => lines.push("Terms: unreadable".into()),
             },
             _ => {}
@@ -3712,8 +3960,12 @@ impl Server {
                     self.sync_network_links();
                 }
             }
-            StepKind::Post(post) => {
-                self.confirmed_post(post, &mut response)?;
+            StepKind::Write(write) => {
+                self.confirmed_write(write, &mut response)?;
+                self.wake_rooms();
+            }
+            StepKind::Open(open) => {
+                self.confirmed_room(&open)?;
                 self.wake_rooms();
             }
         }
@@ -4289,6 +4541,28 @@ fn one_line_member(member: &Member) -> String {
 /// `n` and the word, plural unless `n` is one.
 fn counted(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The alert's lines for a status line's key and when it expires.
+fn push_status(lines: &mut Vec<String>, key: &str, expires_at: Option<f64>) {
+    lines.push(format!("Key: {key}"));
+    if let Some(at) = expires_at {
+        lines.push(format!("Expires: {}", crate::log::utc(at.max(0.0) as u64)));
+    }
+}
+
+/// The alert's lines for a deliberation's terms.
+fn push_terms(lines: &mut Vec<String>, terms: &HeldConvene) {
+    lines.push(format!("Deliberation: {}", terms.kind));
+    // Seats are the request's own text: each on one line.
+    let seats: Vec<String> = terms.seats.iter().map(one_line_member).collect();
+    lines.push(format!("Seats: {}", seats.join(", ")));
+    if let Some(n) = terms.n {
+        lines.push(format!("Results needed: {n}"));
+    }
+    if let Some(time_box) = &terms.time_box {
+        lines.push(format!("Time box: {time_box}"));
+    }
 }
 
 /// Ends an alert with the text's size and the exact text itself.

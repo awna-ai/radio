@@ -1,6 +1,6 @@
 //! Radio's own confirmation of the person's steps: an alert it shows itself, outside the socket.
 use crate::log::{Field, Log};
-use radio_client::{Member, Request};
+use radio_client::{HeldConvene, Member, Request};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
@@ -60,7 +60,7 @@ pub(crate) fn system() -> Option<Arc<Confirm>> {
 
 /// A step the person asked for over the socket, waiting for their confirmation.
 pub(crate) struct Step {
-    /// What the step acts on, a held post's id, a mark or a post: one step for it waits at a time.
+    /// What the step acts on, a held post's id, a mark or a write: one step for it waits at a time.
     pub(crate) about: String,
     pub(crate) kind: StepKind,
     pub(crate) ask: Ask,
@@ -80,19 +80,49 @@ pub(crate) enum StepKind {
         request: Request,
         members: Option<Vec<String>>,
     },
-    /// The person's own post into a network other than personal.
-    Post(HumanPost),
+    /// The person's own write into a room of a network other than personal.
+    Write(HumanWrite),
+    /// A room or deliberation the person opens in a network other than personal.
+    Open(HumanRoom),
 }
 
-/// A post by the person, with the room as it was when they were asked: only that very room, not
+/// A write by the person, with the room as it was when they were asked: only that very room, not
 /// a later one of the same name, takes it.
-pub(crate) struct HumanPost {
+pub(crate) struct HumanWrite {
     pub(crate) network: String,
     pub(crate) home: String,
     pub(crate) created: f64,
     pub(crate) room: String,
     pub(crate) author: Member,
-    pub(crate) body: String,
+    pub(crate) text: HumanText,
+}
+
+/// What a write by the person says, cleaned as the room keeps it.
+pub(crate) enum HumanText {
+    Post {
+        body: String,
+    },
+    StatusSet {
+        key: String,
+        line: String,
+        expires_at: Option<f64>,
+    },
+    StatusClear {
+        key: String,
+    },
+    /// A turn counts only in the round that was open when the person was asked.
+    Turn {
+        body: String,
+        round: u32,
+    },
+}
+
+/// A room the person opens, or a deliberation with its terms. Its id is not kept for it.
+pub(crate) struct HumanRoom {
+    pub(crate) network: String,
+    pub(crate) room: String,
+    pub(crate) title: String,
+    pub(crate) terms: Option<HeldConvene>,
 }
 
 impl StepKind {
@@ -107,15 +137,23 @@ impl StepKind {
                 Request::NetworkDirectSet { .. } => "network_direct_set",
                 _ => "network_relay_known",
             },
-            Self::Post(_) => "post",
+            Self::Write(write) => match write.text {
+                HumanText::Post { .. } => "post",
+                HumanText::StatusSet { .. } => "status_set",
+                HumanText::StatusClear { .. } => "status_clear",
+                HumanText::Turn { .. } => "deliberation_turn",
+            },
+            Self::Open(open) if open.terms.is_some() => "deliberation_convene",
+            Self::Open(_) => "create_room",
         }
     }
 
-    /// The room a post of the person's goes into.
-    fn posts_into(&self) -> Option<&str> {
+    /// The room a write of the person's goes into.
+    fn writes_into(&self) -> Option<&str> {
         match self {
-            Self::Post(post) => Some(&post.room),
-            Self::Approve { .. } | Self::Decline | Self::Mark { .. } => None,
+            Self::Write(write) => Some(&write.room),
+            // Nobody is in a room that is not open yet.
+            Self::Approve { .. } | Self::Decline | Self::Mark { .. } | Self::Open(_) => None,
         }
     }
 }
@@ -134,7 +172,7 @@ pub(crate) struct Queue {
 /// What the queue keeps of the step on screen, which the dialog thread holds.
 pub(crate) struct OnScreen {
     about: String,
-    posts_into: Option<String>,
+    writes_into: Option<String>,
 }
 
 impl Queue {
@@ -150,18 +188,18 @@ impl Queue {
                 .any(|step| step.about == about)
     }
 
-    /// True while a post of the person's into `room` waits, is on screen, or is confirmed and
+    /// True while a write of the person's into `room` waits, is on screen, or is confirmed and
     /// not applied yet.
-    pub(crate) fn posts_into(&self, room: &str) -> bool {
+    pub(crate) fn writes_into(&self, room: &str) -> bool {
         self.on_screen
             .as_ref()
-            .and_then(|step| step.posts_into.as_deref())
+            .and_then(|step| step.writes_into.as_deref())
             == Some(room)
             || self
                 .waiting
                 .iter()
                 .chain(&self.confirmed)
-                .any(|step| step.kind.posts_into() == Some(room))
+                .any(|step| step.kind.writes_into() == Some(room))
     }
 }
 
@@ -195,7 +233,7 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
             };
             queue.on_screen = Some(OnScreen {
                 about: step.about.clone(),
-                posts_into: step.kind.posts_into().map(str::to_owned),
+                writes_into: step.kind.writes_into().map(str::to_owned),
             });
             step
         };

@@ -27,9 +27,11 @@ fn this_computers_own_writes_into_another_network_are_rated() {
             .dispatch(held_write("status_set", "birch", &wren()))
             .unwrap();
     }
-    server
-        .dispatch(room_network_open("create_room", "alder", &inside))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "alder", &inside),
+    )
+    .unwrap();
     for op in ["post", "status_set", "status_clear"] {
         for room in ["birch", "alder"] {
             assert_eq!(
@@ -47,7 +49,7 @@ fn this_computers_own_writes_into_another_network_are_rated() {
     let person = serde_json::json!({"kind":"human","name":"ash"});
     let mut clear = held_write("status_clear", "birch", &person);
     clear["key"] = serde_json::json!("busy-wren");
-    let cleared = server.dispatch(clear).unwrap();
+    let cleared = written(&mut server, clear).unwrap();
     assert_eq!(cleared.removed, Some(true), "the person can always clear");
 }
 
@@ -113,9 +115,7 @@ fn the_persons_own_networks_have_neither_rate_nor_cap() {
         .id;
     let person = serde_json::json!({"kind":"human","name":"ash"});
     for (room, network) in [("hearth", personal.as_str()), ("porch", "local")] {
-        server
-            .dispatch(room_network_open("create_room", room, network))
-            .unwrap();
+        written(&mut server, room_network_open("create_room", room, network)).unwrap();
         for _ in 0..25 {
             server.dispatch(held_write("post", room, &person)).unwrap();
             server
@@ -290,7 +290,7 @@ fn a_full_network_takes_no_write_and_says_so() {
     assert!(messages(&server, "council").is_empty());
     let mut clear = held_write("status_clear", "birch", &person);
     clear["key"] = serde_json::json!("busy-wren");
-    let cleared = server.dispatch(clear).unwrap();
+    let cleared = written(&mut server, clear).unwrap();
     assert_eq!(cleared.removed, Some(true), "the person can always clear");
     // Only that network is full.
     let full = |server: &mut Server, network: &str| {
@@ -497,9 +497,11 @@ fn a_rate_that_is_not_one_changes_nothing() {
 #[test]
 fn this_computers_own_writes_follow_the_rate_the_founder_set() {
     let (_fixture, mut server, network) = relay_fixture();
-    server
-        .dispatch(room_network_open("create_room", "garden", &network))
-        .unwrap();
+    written(
+        &mut server,
+        room_network_open("create_room", "garden", &network),
+    )
+    .unwrap();
     server
         .dispatch(serde_json::json!({
             "v":1,"op":"register","app":"lantern","app_version":"1.0",
