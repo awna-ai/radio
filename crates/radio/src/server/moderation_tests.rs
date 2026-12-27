@@ -1268,7 +1268,7 @@ fn older_moderation_store(server: &Server, network: &str) {
     let conn = rusqlite::Connection::open(server.network_store_file(network).unwrap()).unwrap();
     // The version 25 table, before a mute carried its message number.
     conn.execute_batch(
-        "DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
+        "DROP TABLE blocked_participants; DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
         DROP TABLE moderation;
         CREATE TABLE moderation (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3340,6 +3340,9 @@ fn a_hidden_status_line_disappears_without_a_push_and_undo_restores_it() {
     assert_eq!(status_answer(&mut fixture.founder, "garden"), before);
     assert_eq!(status_answer(&mut fixture.member, "garden"), copy_before);
 }
+
+#[path = "blocks_tests.rs"]
+mod blocks_tests;
 
 #[path = "deliberation_moderation_tests.rs"]
 mod deliberation_moderation_tests;

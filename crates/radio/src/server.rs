@@ -1,3 +1,4 @@
+mod blocks;
 mod hides;
 mod marks;
 mod moderation_ops;
@@ -977,6 +978,7 @@ impl Server {
             | Request::NetworkRate { .. }
             | Request::NetworkModerate { .. }
             | Request::NetworkModerateUndo { .. }
+            | Request::NetworkParticipantBlock { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -1448,14 +1450,23 @@ impl Server {
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
                 let records = self.moderation_store(&room)?;
-                let mutes = match &records {
+                let left_out = match &records {
                     Some((network, members)) => {
-                        mutes::room_mutes(&self.store, members, network, &room)?
+                        let mut keys = mutes::room_mutes(&self.store, members, network, &room)?;
+                        // After the mutes, so that a block of somebody muted leaves out everything.
+                        keys.extend(
+                            members
+                                .blocked_participants()?
+                                .into_iter()
+                                .map(|key| (key, 0)),
+                        );
+                        keys
                     }
                     None => Vec::new(),
                 };
-                let (messages, outbox) =
-                    self.store.read_with_outbox(&room, since, limit, &mutes)?;
+                let (messages, outbox) = self
+                    .store
+                    .read_with_outbox(&room, since, limit, &left_out)?;
                 let hides: std::collections::HashMap<_, _> = match &records {
                     Some((network, members)) => hides::classify(
                         &self.store,
@@ -2330,6 +2341,13 @@ impl Server {
             }
             Request::NetworkModerateUndo { network, act } => {
                 return self.network_moderate(&network, &act, true);
+            }
+            Request::NetworkParticipantBlock {
+                network,
+                computer,
+                on,
+            } => {
+                return self.network_participant_block(&network, computer.as_deref(), on);
             }
             // With a `url` it changes a mark, which `apply` asks the person for.
             Request::NetworkRelayKnown { known, .. } => {

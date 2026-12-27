@@ -158,6 +158,15 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "moderate", rest @ ..] => {
             ("network_moderate", moderation_words(rest)?, rest, &[])
         }
+        ["network", "participant", "block", rest @ ..] => {
+            ("network_participant_block", 2, rest, &[])
+        }
+        ["network", "participant", "unblock", rest @ ..] => {
+            ("network_participant_unblock", 2, rest, &[])
+        }
+        ["network", "participant", "blocked", rest @ ..] => {
+            ("network_participant_blocked", 1, rest, &[])
+        }
         ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &["--weight"]),
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
@@ -441,6 +450,19 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_moderate_undo" => Request::NetworkModerateUndo {
             network: positionals[1].into(),
             act: moderation_act(positionals)?,
+        },
+        // One op, three commands: which one it was decides what is asked.
+        "network_participant_block" | "network_participant_unblock" => {
+            Request::NetworkParticipantBlock {
+                network: positionals[0].into(),
+                computer: Some(positionals[1].into()),
+                on: Some(op == "network_participant_block"),
+            }
+        }
+        "network_participant_blocked" => Request::NetworkParticipantBlock {
+            network: positionals[0].into(),
+            computer: None,
+            on: None,
         },
         "network_relay_add" => {
             body = Some(BodySource::File("-".into()));

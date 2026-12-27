@@ -392,6 +392,95 @@ fn a_participants_line_belongs_to_its_computer_as_well_as_its_member() {
 }
 
 #[test]
+fn lines_are_left_out_by_the_key_that_set_them() {
+    let fixture = Store::new("status-without");
+    let mut store = fixture.open();
+    room(&mut store);
+    let [home, theirs, others] = ['f', 'b', 'c'].map(|key| key.to_string().repeat(64));
+    for key in [&theirs, &others] {
+        store
+            .add_participant("room", &network(), "home", &home, key)
+            .unwrap();
+    }
+    // One member's name on three computers: only the key tells the lines apart.
+    from_participant(&mut store, 'b', 1, &member(), set("birch", "Ready")).unwrap();
+    from_participant(&mut store, 'c', 2, &member(), set("cedar", "Ready")).unwrap();
+    store
+        .set_status("room", "home", "Ready", "home", &member(), None, NOW)
+        .unwrap();
+    let lines = store.status("room", NOW).unwrap();
+    let left = |store: &RoomStore, keys: &[&String]| -> Vec<String> {
+        let keys: Vec<_> = keys.iter().map(|key| (*key).clone()).collect();
+        store
+            .status_lines_without("room", lines.clone(), &keys)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.key)
+            .collect()
+    };
+    for cached in [false, true] {
+        if cached {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO room_cache (room, home_key, through, cached_at) VALUES ('room', ?1, 3, ?2)",
+                    params![home, NOW],
+                )
+                .unwrap();
+        }
+        assert_eq!(left(&store, &[]), ["birch", "cedar", "home"], "{cached}");
+        assert_eq!(left(&store, &[&theirs]), ["cedar", "home"], "{cached}");
+        assert_eq!(left(&store, &[&home]), ["birch", "cedar"], "{cached}");
+        assert_eq!(left(&store, &[&theirs, &home]), ["cedar"], "{cached}");
+    }
+    // The copy lost the message that set a line, so nothing says whose it was.
+    store
+        .conn
+        .execute("DELETE FROM messages WHERE body = 'cedar: Ready'", [])
+        .unwrap();
+    assert_eq!(left(&store, &[&theirs]), ["home"]);
+    assert_eq!(left(&store, &[]), ["birch", "cedar", "home"]);
+    let stranger = "d".repeat(64);
+    assert_eq!(
+        left(&store, &[&stranger]),
+        ["birch", "cedar", "home"],
+        "a key that was never in the room set none of its lines"
+    );
+    for place in 3..PARTICIPANTS_BATCH {
+        assert_eq!(left(&store, &[&stranger]).len(), 3, "{place} participants");
+        store
+            .conn
+            .execute(
+                "INSERT INTO room_participants (room, key, position) VALUES ('room', ?1, ?2)",
+                params![format!("{place:064x}"), place as i64],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        left(&store, &[&stranger]),
+        ["birch", "home"],
+        "more participants may be on their way, the stranger among them"
+    );
+
+    // At the home, a line somebody else replaced after it was read.
+    store.conn.execute("DELETE FROM room_cache", []).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE room_status SET line = 'Gone', set_by_key = ?1 WHERE key = 'birch'",
+            [&others],
+        )
+        .unwrap();
+    assert_eq!(left(&store, &[&theirs]), ["cedar", "home"]);
+
+    store.conn.execute("DELETE FROM rooms", []).unwrap();
+    assert!(
+        left(&store, &[&theirs]).is_empty(),
+        "the room was deleted after its lines were read"
+    );
+}
+
+#[test]
 fn only_a_participant_edits_a_network_rooms_status() {
     let fixture = Store::new("participant-status-who");
     let mut store = fixture.open();

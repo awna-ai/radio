@@ -295,7 +295,7 @@ fn schema_twenty_seven_adds_the_out_list_table_without_changing_moderation() {
     remove(&mut db, &founder, &member);
     let queued = db.relay_push_due(20.0).unwrap()[0].records.clone();
     db.conn
-        .execute_batch("DROP TABLE IF EXISTS out_notice; DROP TABLE IF EXISTS relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; PRAGMA user_version = 26;")
+        .execute_batch("DROP TABLE IF EXISTS blocked_participants; DROP TABLE IF EXISTS out_notice; DROP TABLE IF EXISTS relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; PRAGMA user_version = 26;")
         .unwrap();
     drop(db);
     let db = temp.open();

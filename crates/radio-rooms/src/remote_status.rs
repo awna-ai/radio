@@ -60,6 +60,75 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
+    /// Takes out of `lines`, read a moment ago, those one of `keys` set. A copy is not told who set a
+    /// line: one that no held message set goes too, while one of `keys` is, was or may be in the room.
+    pub fn status_lines_without(
+        &self,
+        room: &str,
+        mut lines: Vec<StatusLine>,
+        keys: &[String],
+    ) -> Result<Vec<StatusLine>, String> {
+        if lines.is_empty() || keys.is_empty() {
+            return Ok(lines);
+        }
+        // Asked after the lines were read, so whoever set one is in it, or in a batch still to come.
+        let everyone = self.everyone(room)?;
+        // Without a key it was the room's home, its first participant.
+        let theirs = |key: Option<String>| {
+            key.as_ref()
+                .or(everyone.first())
+                .is_some_and(|key| keys.contains(key))
+        };
+        // For each line, whether it is theirs, once somebody is known to have set it.
+        let mut found: Vec<Option<bool>> = vec![None; lines.len()];
+        let cached = self.is_cached(room)?;
+        if cached {
+            let set: Vec<_> = lines
+                .iter()
+                .map(|line| (line.set_at, status_event(&line.key, &line.line)))
+                .collect();
+            let mut events = self
+                .conn
+                .prepare_cached("SELECT sent_at, body, author_key FROM messages WHERE room = ?1 AND kind = 'status_set'")
+                .map_err(|_| UNREADABLE)?;
+            let mut events = events.query([room]).map_err(|_| UNREADABLE)?;
+            while let Some(event) = events.next().map_err(|_| UNREADABLE)? {
+                let at: f64 = event.get(0).map_err(|_| UNREADABLE)?;
+                for ((set_at, body), found) in set.iter().zip(&mut found) {
+                    if *set_at == at
+                        && event.get_ref(1).ok().and_then(|text| text.as_str().ok())
+                            == Some(body.as_str())
+                    {
+                        let theirs = theirs(event.get(2).map_err(|_| UNREADABLE)?);
+                        *found = Some(theirs || *found == Some(true));
+                    }
+                }
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT set_by_key FROM room_status WHERE room = ?1 AND key = ?2 AND line = ?3 AND set_at = ?4")
+                .map_err(|_| UNREADABLE)?;
+            for (line, found) in lines.iter().zip(&mut found) {
+                *found = stmt
+                    .query_row(params![room, line.key, line.line, line.set_at], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+                    .map_err(|_| UNREADABLE)?
+                    .map(theirs);
+            }
+        }
+        // At the home a line with nobody to go by was replaced, or its room deleted, since it was read.
+        // A copy's participants come a full batch at a time, so a shorter list is a whole one.
+        let unknown = !cached
+            || everyone.len() >= PARTICIPANTS_BATCH
+            || everyone.iter().any(|key| keys.contains(key));
+        let mut found = found.into_iter();
+        lines.retain(|_| !found.next().flatten().unwrap_or(unknown));
+        Ok(lines)
+    }
+
     /// Checks the local ownership rule against the room's live line, as a local edit would after
     /// dropping expired lines; an expired line is no one's.
     pub fn require_status_owner(

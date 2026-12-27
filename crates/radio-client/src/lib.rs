@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 53;
+pub const PROTOCOL_MINOR: u32 = 54;
 
-/// The ops major 1, minor 53 serves, in this order.
+/// The ops major 1, minor 54 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -88,6 +88,7 @@ pub const OPS: &[&str] = &[
     "network_moderator_remove",
     "network_moderate",
     "network_moderate_undo",
+    "network_participant_block",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -482,6 +483,17 @@ pub enum Request {
     NetworkModerate { network: String, act: ModerationAct },
     /// Undoes every record of a hide or a mute that stands on this computer.
     NetworkModerateUndo { network: String, act: ModerationAct },
+    /// Lists the participants this computer leaves out of its own `read` and `status` answers in the
+    /// network's rooms, or, with `computer` and `on`, starts or stops leaving one out (protocol
+    /// minor 54). Nothing about it leaves this computer.
+    NetworkParticipantBlock {
+        network: String,
+        /// The participant's network public key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },
     /// Lists or changes the relays marked as this computer's person's or household's.
@@ -751,6 +763,10 @@ pub struct Response {
     /// room_remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participants: Option<Vec<String>>,
+    /// The network public keys of the participants blocked on this computer, in key order; answered
+    /// by network_participant_block (minor 54).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Vec<String>>,
     /// Whether a status line, join code or link address was there and is now gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
@@ -1348,12 +1364,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1386,7 +1402,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1395,13 +1411,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1417,13 +1433,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1431,10 +1447,31 @@ mod tests {
     }
 
     #[test]
+    fn a_participant_block_lists_or_changes_and_its_answer_round_trips() {
+        assert_eq!(&OPS[74..], &["network_participant_block"]);
+        for value in [
+            serde_json::json!({"op":"network_participant_block","network":"garden"}),
+            serde_json::json!({"op":"network_participant_block","network":"garden","computer":"a".repeat(64),"on":true}),
+            serde_json::json!({"op":"network_participant_block","network":"garden","computer":"a".repeat(64),"on":false}),
+        ] {
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+            let mut extra = value;
+            extra["extra"] = true.into();
+            assert!(serde_json::from_value::<Request>(extra).is_err());
+        }
+        let answer = serde_json::json!({"ok":true,"blocked":["a".repeat(64)]});
+        let response: Response = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), answer);
+        let plain: Response = serde_json::from_value(serde_json::json!({"ok":true})).unwrap();
+        assert_eq!(plain.blocked, None);
+    }
+
+    #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 53);
-        assert_eq!(&OPS[72..], &["network_moderate", "network_moderate_undo"]);
-        for op in &OPS[72..] {
+        assert_eq!(PROTOCOL_MINOR, 54);
+        assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
+        for op in &OPS[72..74] {
             for act in [
                 serde_json::json!({"kind":"remove","computer":"a".repeat(64)}),
                 serde_json::json!({"kind":"hide","room":"garden","seq":7}),
@@ -1545,7 +1582,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1582,7 +1619,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1610,7 +1647,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 53);
+        assert_eq!(PROTOCOL_MINOR, 54);
         assert_eq!(
             &OPS[20..23],
             &[

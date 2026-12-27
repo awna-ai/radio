@@ -3281,6 +3281,32 @@ mod tests {
     }
 
     #[test]
+    fn a_participant_the_home_blocks_changes_no_push() {
+        let (folder, mut worker, _, [blocked, other]) =
+            network_worker("blocked-push", |_, push| Ok(all(push)));
+        found(&worker, &folder);
+        say_more(&mut worker);
+        let network = "ab".repeat(32);
+        let pushes = |worker: &Pusher| {
+            [blocked, other].map(|to| {
+                let (mut push, replaced) = worker
+                    .next_push(&to.to_string(), &network, "")
+                    .unwrap()
+                    .unwrap();
+                push.at = 0;
+                (serde_json::to_string(&push).unwrap(), replaced)
+            })
+        };
+        let before = pushes(&worker);
+        assert!(before[0].0.contains("more"));
+        members_of(&worker)
+            .block_participant(&blocked.to_string(), true)
+            .unwrap();
+        assert_eq!(pushes(&worker), before);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn hidden_status_pushes_at_the_byte_limit_use_short_stand_ins() {
         let (folder, mut worker, _, [participant, _]) =
             network_worker("hidden-status-bytes", |_, push| Ok(all(push)));

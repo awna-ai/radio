@@ -763,7 +763,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 53);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 54);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1782,6 +1782,18 @@ fn network_code_uses_and_role_commands_parse() {
             ],
             serde_json::json!({"op":"network_moderate_undo","network":"garden","act":{"kind":"mute","room":"porch","computer":"birch"}}),
         ),
+        (
+            vec!["network", "participant", "block", "garden", "birch"],
+            serde_json::json!({"op":"network_participant_block","network":"garden","computer":"birch","on":true}),
+        ),
+        (
+            vec!["network", "participant", "unblock", "garden", "birch"],
+            serde_json::json!({"op":"network_participant_block","network":"garden","computer":"birch","on":false}),
+        ),
+        (
+            vec!["network", "participant", "blocked", "garden"],
+            serde_json::json!({"op":"network_participant_block","network":"garden"}),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
@@ -1789,6 +1801,17 @@ fn network_code_uses_and_role_commands_parse() {
         );
     }
     for words in [
+        vec!["network", "participant", "garden", "birch"],
+        vec!["network", "participant", "block", "garden"],
+        vec![
+            "network",
+            "participant",
+            "unblock",
+            "garden",
+            "birch",
+            "cedar",
+        ],
+        vec!["network", "participant", "blocked", "garden", "birch"],
         vec!["network", "moderate"],
         vec!["network", "moderate", "undo"],
         vec!["network", "moderate", "ban", "garden", "birch"],

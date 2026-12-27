@@ -5,7 +5,7 @@ use radio_link::moderation::{Act, Target};
 
 const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
-const NOT_COMPUTER_KEY: &str = "not a computer key";
+pub(super) const NOT_COMPUTER_KEY: &str = "not a computer key";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
 
 impl Server {

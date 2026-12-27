@@ -2,6 +2,24 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D54. A participant's block is this computer's own row, applied only when it answers
+
+Each person may block a participant on their own computer (N13). The block has to be invisible to everybody else, so it must change nothing this computer sends.
+
+**It is applied at the answer, never at the store.** `read` leaves out everything the blocked key wrote, from before the block too, and `status` the lines it set. Copies are kept, pushed, numbered and counted as before. Dropping a blocked participant's messages as they arrive was left out: a home that dropped them would send the
+others fewer, a copy would ask for the gap again, and a block taken back would leave holes.
+
+- **One row for each network,** in that network's store, by the participant's key in it. Each network has its own keys, so a block can't follow a person into another one, and nothing here says two keys are one person.
+- **Not `network_computer_block`.** That one refuses the computer's link, which the other side notices, and takes messages from everyone else in the room when the blocked one is its home.
+- **Left out, with no sentence in its place.** The person blocked them and knows. Numbers are skipped, as with a mute (D43).
+- **A line of unknown setter is left out** on a copy, while somebody of that room is blocked. The status in a push names no setter, so the copy looks for the message that set the line. One whose message it lacks could be the blocked participant's. A long list of participants comes 128 at a time, so in a room with that many the blocked one may be among those still to come, and any block counts.
+- **A blocked moderator still moderates.** Their records count, or anyone could undo a removal for themselves by blocking who signed it.
+- **No alert.** A block gives nobody anything and can be taken back. The scope marks ask because they let something out.
+
+A block is of a key, not of a person, and it goes by the author the room's home names. SECURITY N13 lists what still gets through.
+
+The room itself stays in the list with its title when the blocked participant is its home, since the others' messages are in it. The person can leave the network, or its founder remove the participant, for more than this.
+
 ## 2026-12-26: D53. On Linux, Radio can install its own newest release
 
 On a Mac, the apps that bring Radio keep it new. A Linux server may have no such app, so a script run by a

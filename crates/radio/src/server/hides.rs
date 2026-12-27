@@ -284,6 +284,10 @@ impl super::Server {
             }
             visible.push(line);
         }
+        if let Some((_, members)) = &records {
+            let blocked = members.blocked_participants()?;
+            visible = self.store.status_lines_without(room, visible, &blocked)?;
+        }
         visible.sort_by(|left, right| left.key.cmp(&right.key));
         Ok(visible)
     }

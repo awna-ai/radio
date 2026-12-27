@@ -31,13 +31,15 @@ use std::{
     time::Duration,
 };
 
+mod blocks;
 mod catch_up;
 mod moderation;
 
+pub use blocks::BLOCKED_PARTICIPANTS_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -373,6 +375,12 @@ CREATE TABLE out_notice (
     epoch INTEGER NOT NULL CHECK (epoch >= 0),
     record INTEGER NOT NULL CHECK (record >= 1)
 ) STRICT;
+";
+
+const SCHEMA_29: &str = "
+CREATE TABLE blocked_participants (
+    key TEXT PRIMARY KEY CHECK (length(key) = 64 AND key NOT GLOB '*[^0-9a-f]*')
+) STRICT, WITHOUT ROWID;
 ";
 
 /// The most relays this computer marks as the person's or their household's.
@@ -3110,7 +3118,7 @@ impl FleetDb {
             .map_err(|_| WRITE)?;
         load_fleet(&tx)?.ok_or("not in a fleet")?;
         clear_fleet(&tx)?;
-        tx.execute_batch("DELETE FROM moderation;")
+        tx.execute_batch("DELETE FROM moderation; DELETE FROM blocked_participants;")
             .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)
     }
@@ -4756,7 +4764,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=27 => {}
+        3..=28 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4850,6 +4858,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 28 {
         tx.execute_batch(SCHEMA_28).map_err(|_| WRITE)?;
     }
+    if version < 29 {
+        tx.execute_batch(SCHEMA_29).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -4873,6 +4884,10 @@ mod tests {
 
     mod moderation_tests {
         include!("fleet_db_moderation_tests.rs");
+    }
+
+    mod blocks_tests {
+        include!("fleet_db_blocks_tests.rs");
     }
 }
 
