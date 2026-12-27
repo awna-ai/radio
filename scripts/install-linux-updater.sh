@@ -7,7 +7,7 @@
 set -euo pipefail
 export LC_ALL=C
 # Folders made here hold what this account runs, so no other account may write to them.
-umask 022
+umask go-w
 
 usage() {
     echo 'usage: scripts/install-linux-updater.sh [--uninstall]' >&2

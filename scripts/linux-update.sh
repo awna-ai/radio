@@ -15,7 +15,7 @@
 set -euo pipefail
 export LC_ALL=C
 # Folders made here hold what this account runs, so no other account may write to them.
-umask 022
+umask go-w
 
 usage() {
     echo 'usage: linux-update.sh [--force]' >&2
@@ -49,7 +49,9 @@ trap 'rm -rf "${work:?}"' EXIT
 
 tag=''
 fail() {
-    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${tag:--}" "$1" > "$state/last-failure"
+    # The download goes first: it may be what filled the disk. A reason that can't be written is still said.
+    rm -rf "${work:?}"
+    printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${tag:--}" "$1" > "$state/last-failure" || true
     stop "${tag:+$tag: }$1"
 }
 # A run that finds nothing wrong and nothing to do.

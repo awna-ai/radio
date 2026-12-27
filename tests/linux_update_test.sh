@@ -230,6 +230,13 @@ for clean in installed masked nocopy; do
     holds_no last-failure
 done
 
+begin 'a failure that cannot be written down is still said'
+mkdir "$state/last-failure"
+STUB_LATEST_HTTP=404 run
+exits 1
+says 'radio-updater: the newest release could not be read'
+rmdir "$state/last-failure"
+
 begin 'a missing tool is a failure that shows'
 mkdir "$tmp/nocurl"
 for dir in "$tmp/bin" /usr/bin /bin /sbin; do
@@ -267,7 +274,7 @@ begin 'a kind of computer with no release is named'
 new_home
 STUB_ARCH=riscv64 run
 exits 1
-says 'riscv64'
+reports '- Radio has no release for riscv64'
 installs_nothing
 
 begin 'only Linux is updated this way'
@@ -333,8 +340,10 @@ unreached() {
     installs_nothing
     holds_no last-failure
 }
-STUB_LATEST_CODE=6 run
-unreached
+for code in 5 6 7 16 18 28 35 52 55 56 92; do
+    STUB_LATEST_CODE=$code run
+    unreached
+done
 STUB_FILE_CODE=28 run
 unreached
 # A download cut short has a good status and a bad exit.
@@ -346,6 +355,11 @@ for http in 429 500 503; do
     STUB_FILE_HTTP=$http run
     unreached
 done
+# It says nothing about an older failure either.
+printf 'old\n' > "$state/last-failure"
+STUB_LATEST_CODE=6 run
+exits 0
+holds last-failure old
 
 begin 'a connection that cannot be trusted, or a file over the limit, is a failure'
 for code in 1 2 23 60 63 77; do
@@ -408,6 +422,7 @@ exits 0
 silent
 downloads 0
 installs_nothing
+reports 'v1.2.0 the release did not install \(exit 1\)'
 touch -t 202001010000 "$state/failed-tag"
 run
 exits 0
@@ -613,6 +628,16 @@ PATH="$tmp/nocurl" install_run
 exits 1
 says 'curl is missing'
 nothing_written
+for tool in tar sha256sum; do
+    mv "$tmp/nocurl/$tool" "$tmp/held"
+    ln -s "$tmp/bin/curl" "$tmp/nocurl/curl"
+    PATH="$tmp/nocurl" install_run
+    exits 1
+    says "$tool is missing"
+    nothing_written
+    rm -f "$tmp/nocurl/curl"
+    mv "$tmp/held" "$tmp/nocurl/$tool"
+done
 
 begin 'with no user service manager nothing is written'
 new_install_home
