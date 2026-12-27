@@ -42,16 +42,22 @@ readonly app=radio-updater
 state="${HOME:?}/.local/state/radio-updater"
 mkdir -p "$state"
 chmod 700 "$state"
-# A run that was killed leaves its work folder; none runs for a day.
-find "${state:?}" -maxdepth 1 -name 'work.*' -mmin +1440 -exec rm -rf {} +
+# A run that was killed leaves its work folder; none runs for a day. One that can't be removed stops nothing.
+find "${state:?}" -maxdepth 1 -name 'work.*' -mmin +1440 -exec rm -rf {} + || true
 work=$(mktemp -d "$state/work.XXXXXX")
-trap 'rm -rf "${work:?}"' EXIT
+# An archive can hold a folder that isn't writable, and nothing in one can be removed.
+clear_work() {
+    [ -d "$work" ] || return 0
+    find "${work:?}" -type d -exec chmod u+rwx {} \; || true
+    rm -rf "${work:?}" || true
+}
+trap clear_work EXIT
 
 tag=''
 at_fault=''
 fail() {
     # The download goes first: it may be what filled the disk. A reason that can't be written is still said.
-    rm -rf "${work:?}"
+    clear_work
     [ -z "$at_fault" ] || printf '%s\n' "$at_fault" > "$state/failed-tag" || true
     printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${tag:--}" "$1" > "$state/last-failure" || true
     stop "${tag:+$tag: }$1"
@@ -67,7 +73,7 @@ fine() {
     exit 0
 }
 
-for tool in curl tar sha256sum; do
+for tool in curl tar gzip sha256sum; do
     command -v "$tool" > /dev/null 2>&1 || fail "$tool is missing"
 done
 # Radio needs a program to run for each app that uses it. This one takes no messages, so it is one that refuses.
@@ -144,8 +150,10 @@ download "$archive" 600 200000000
 got=$(sha256sum "$work/$archive")
 [ "${got%% *}" = "$want" ] || refuse 'the archive does not match its checksum'
 if ! tar -xzf "$work/$archive" -C "$work" "$folder/radio"; then
-    # Listing writes nothing. When it finds radio, what stopped the unpacking is here, such as a full disk.
-    ! tar -tzf "$work/$archive" "$folder/radio" > /dev/null 2>&1 || fail 'the archive could not be unpacked'
+    # Reading radio out writes nothing. When all of it can be read, what stopped the unpacking is here, such as a full
+    # disk. Listing it would not do: a hard link is listed, and has nothing to read.
+    bytes=$(tar -xzOf "$work/$archive" "$folder/radio" 2> /dev/null | wc -c) || bytes=0
+    [ "$bytes" -eq 0 ] || fail 'the archive could not be unpacked'
     refuse 'the archive holds no radio that can be unpacked'
 fi
 radio="$work/$folder/radio"
@@ -159,7 +167,7 @@ if [ "$code" -ne 0 ]; then
     [ "$code" -ne 3 ] || fail "the release did not install (exit $code)"
     refuse "the release did not install (exit $code)"
 fi
-rm -rf "${work:?}"
+clear_work
 rm -f "${state:?}/failed-tag" "${state:?}/last-failure"
 case "$answer" in
     # Not installed yet: a run after it is turned on does it.

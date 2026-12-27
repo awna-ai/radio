@@ -6,7 +6,7 @@ set -u -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
-trap 'rm -rf "$tmp"' EXIT
+trap 'find "$tmp" -type d -exec chmod u+w {} +; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/calls" "$tmp/site"
 export STUB_ROOT="$tmp"
 # Where a stand-in finds the tool it stands in for.
@@ -276,6 +276,13 @@ done
 PATH="$tmp/nocurl" run
 exits 1
 reports '- curl is missing'
+mv "$tmp/nocurl/gzip" "$tmp/held"
+ln -s "$tmp/bin/curl" "$tmp/nocurl/curl"
+PATH="$tmp/nocurl" run
+exits 1
+reports '- gzip is missing'
+rm -f "$tmp/nocurl/curl"
+mv "$tmp/held" "$tmp/nocurl/gzip"
 rm -f "$state/last-failure"
 
 begin 'a newer release is installed'
@@ -547,23 +554,35 @@ installs
 
 begin 'an archive without a runnable radio is refused, and not downloaded again for a day'
 mkdir -p "$tmp/site/v1.4.0" "$tmp/odd/radio-v1.4.0-linux-x86_64"
-for kind in missing link plain damaged; do
+for kind in missing link plain damaged hardlink folder; do
     new_home
     folder="$tmp/odd/radio-v1.4.0-linux-x86_64"
     rm -f "$folder/radio"
     printf 'x\n' > "$folder/LICENSE"
+    members=(radio-v1.4.0-linux-x86_64)
     case "$kind" in
         link) ln -s /usr/bin/true "$folder/radio" ;;
         plain) printf 'x\n' > "$folder/radio" ;;
+        # Listed, but only LICENSE holds its bytes, so it can't be unpacked by itself.
+        hardlink)
+            ln "$folder/LICENSE" "$folder/radio"
+            members=("${members[0]}/LICENSE" "${members[0]}/radio")
+            ;;
+        # Nothing in it can be removed until it can be written to.
+        folder)
+            mkdir "$folder/radio"
+            printf 'x\n' > "$folder/radio/file"
+            chmod 555 "$folder/radio"
+            ;;
     esac
-    tar -czf "$tmp/site/v1.4.0/radio-v1.4.0-linux-x86_64.tar.gz" -C "$tmp/odd" radio-v1.4.0-linux-x86_64
+    tar -czf "$tmp/site/v1.4.0/radio-v1.4.0-linux-x86_64.tar.gz" -C "$tmp/odd" "${members[@]}"
     [ "$kind" != damaged ] || printf 'x\n' > "$tmp/site/v1.4.0/radio-v1.4.0-linux-x86_64.tar.gz"
     (cd "$tmp/site/v1.4.0" && sha256sum radio-v1.4.0-linux-x86_64.tar.gz > SHA256SUMS)
     STUB_LATEST="$releases/tag/v1.4.0" run
     exits 1
     holds_no installed-tag
     case "$kind" in
-        missing | damaged) reports 'v1.4.0 the archive holds no radio that can be unpacked' ;;
+        missing | damaged | hardlink) reports 'v1.4.0 the archive holds no radio that can be unpacked' ;;
         *) reports 'v1.4.0 the archive holds no radio that can be run' ;;
     esac
     holds failed-tag v1.4.0
@@ -572,6 +591,7 @@ for kind in missing link plain damaged; do
     silent
     downloads 0
 done
+chmod 755 "$tmp/odd/radio-v1.4.0-linux-x86_64/radio"
 
 begin 'an old work folder is swept and a new one is left'
 new_home
@@ -580,6 +600,12 @@ touch -t 202001010000 "$state/work.old"
 clear_calls
 bash "$updater" > /dev/null 2>&1
 [ ! -e "$state/work.old" ] || fail 'the old work folder is still there'
+mkdir -p "$state/work.stuck/full"
+printf 'x\n' > "$state/work.stuck/full/file"
+chmod 555 "$state/work.stuck/full"
+touch -t 202001010000 "$state/work.stuck"
+bash "$updater" > /dev/null 2>&1 || fail 'a folder that cannot be removed stopped the run'
+chmod 755 "$state/work.stuck/full"
 mkdir "$state/work.new"
 # Two hours old: longer than any run takes, and still left for the rest of the day.
 perl -e 'utime(time - 7200, time - 7200, $ARGV[0]) == 1 or die' "$state/work.new"
@@ -715,7 +741,7 @@ PATH="$tmp/nocurl" install_run
 exits 1
 says 'curl is missing'
 nothing_written
-for tool in tar sha256sum; do
+for tool in tar gzip sha256sum; do
     mv "$tmp/nocurl/$tool" "$tmp/held"
     ln -s "$tmp/bin/curl" "$tmp/nocurl/curl"
     PATH="$tmp/nocurl" install_run

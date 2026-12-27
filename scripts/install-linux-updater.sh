@@ -55,7 +55,7 @@ if [ "$uninstall" -eq 1 ]; then
     exit 0
 fi
 
-for tool in curl tar sha256sum; do
+for tool in curl tar gzip sha256sum; do
     command -v "$tool" > /dev/null 2>&1 || stop "$tool is missing; the updater needs it"
 done
 mkdir -p "$program" "$units"
