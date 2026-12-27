@@ -4171,19 +4171,19 @@ fn answers_at(
     minor: u32,
 ) -> Arc<Mutex<Vec<serde_json::Value>>> {
     use radio_link::{
+        admit::Gate,
         frame,
         wire::{Answer, Hello, Protocol},
     };
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let relay: iroh::RelayUrl = network.relay.parse().unwrap();
+    let (relays, gate) = (
+        network.relays(),
+        Gate::new(computer.store.db.clone(), Limits::default()),
+    );
     let (key, noted, fleet) = (computer.key.clone(), asked.clone(), network.network.clone());
     let (started, online) = std::sync::mpsc::channel();
     let serve = async move {
-        let serving = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(key)
-            .alpns(vec![radio_link::endpoint::NET_ALPN.to_vec()])
-            .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from(relay)))
-            .bind()
+        let serving = radio_link::endpoint::bind_network(key, relays, None, Arc::new(gate))
             .await
             .unwrap();
         serving.online().await;
