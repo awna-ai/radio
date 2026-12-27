@@ -155,6 +155,11 @@ fn a_hidden_or_missing_room_answers_the_same_whatever_network_is_named() {
                     "{op}"
                 );
             }
+            let mut request = write(op, "shed", person, Some(network));
+            request.as_object_mut().unwrap().remove("networks");
+            let answer = server.dispatch(request).err();
+            let expected = (network != "local").then(|| ELSEWHERE.to_owned());
+            assert_eq!(answer, expected, "{op} {network}");
             let request = write(op, "nowhere", person, Some(network));
             assert_eq!(
                 server.dispatch(request).unwrap_err(),

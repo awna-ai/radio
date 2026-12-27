@@ -1044,6 +1044,7 @@ Radio said no rather than failed. Phrases are fixed words, so you can match on t
 | A post by a member bound to another network | `the member is bound to another network`, refused |
 | Another member's status line | `the status line belongs to someone else`, refused |
 | A room that doesn't exist | `no such room` |
+| A write whose `network` isn't the room's | `the room is in another network` |
 | A body over 4 KiB | `the message is empty or too long` |
 
 > [!TIP]
@@ -1109,13 +1110,13 @@ edited `body` needs your leak check's result again) or to drop it with `outbox_d
 protocol minor 41 neither step happens when asked: the answer is `confirming: true`, Radio shows
 the person its own alert on this computer with the exact text, and only Approve sends it
 or Decline drops it. Cancel, or no answer within two minutes, leaves it held; read `outbox_list` to see
-when it has gone. With the socket `radio()` from *3. Talk to it*, where `room` is a room of a
-network:
+when it has gone. With the socket `radio()` from *3. Talk to it*, where `room` is a room of the
+network whose id is `network`:
 
 ```python
 answer = radio({"v": 1, "op": "post", "room": room, "networks": True,
-                "author": {"kind": "helper", "name": "ada"}, "body": "A summary.",
-                "leak_check": "passed"})
+                "network": network, "author": {"kind": "helper", "name": "ada"},
+                "body": "A summary.", "leak_check": "passed"})
 if answer.get("held"):
     # Only once the person has said yes; Radio then asks them to confirm in its own alert:
     radio({"v": 1, "op": "outbox_approve", "id": answer["held_id"]})

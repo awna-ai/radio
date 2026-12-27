@@ -314,10 +314,12 @@ or drops it with `outbox_decline`.
   write that names only the id goes to that room's home. So a `post`, `status_set` or `status_clear` may
   name the network it expects the room in (minor 56): `network`, which is `local` or a network's id. When the
   room is in another one, the write answers `the room is in another network` and nothing is written, queued,
-  held or asked. An app that writes into a network's rooms should always send it, with the `room_network` it
-  got when it chose the room. This check comes right after the room lookup and before the room's other
-  checks: a malformed `network` answers `not a network`, and a missing or hidden room `no such room`,
-  whatever the write named. Without the field, the write goes to whichever room holds the id.
+  held or asked. An app that writes into a network's rooms should always send it: the network the person or
+  the app chose, never one just read back from the room, which would name whoever holds the id. It tells
+  networks apart, not rooms: a member of the same network who took the id first still gets the write.
+  The check comes after those of the author and the text and before every other check of the room, a left
+  network's among them: a malformed `network` answers `not a network`, and a missing or hidden room
+  `no such room`, whatever the write named. Without the field, the write goes to whichever room holds the id.
 - A room of an internal or external network (neither `local` nor this computer's personal
   network) has **participants** (minor 40): each is one computer's id in that network, the key it
   joined that network with. The computer that opened the room is its first participant, and
