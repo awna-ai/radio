@@ -16462,3 +16462,18 @@ fn a_network_cache_keeps_only_its_rooms_home_secret_while_a_member() {
         Err(ROOM_STORE)
     );
 }
+
+/// A name a participant signs is checked in `radio-link`, and a room's names in `radio-rooms`; one
+/// that a room changed would show there as something other than what was signed.
+#[test]
+fn a_room_keeps_a_signed_name_as_it_was_signed() {
+    // The planes that hold letters, and the one that holds the invisible tags.
+    let planes = ('\0'..='\u{1FFFF}').chain('\u{E0000}'..='\u{E1000}');
+    for c in planes.filter(|c| !c.is_whitespace()) {
+        let text = format!("a{c}b");
+        if let Ok(name) = radio_link::participant::clean_name(&text) {
+            let kept = radio_rooms::clean_author(&Author::member("agent", name.as_str()));
+            assert_eq!(kept.unwrap().name, name, "U+{:04X}", u32::from(c));
+        }
+    }
+}

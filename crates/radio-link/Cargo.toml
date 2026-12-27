@@ -37,6 +37,7 @@ rusqlite = { version = "=0.40.2", features = ["bundled", "hooks", "limits"] }
 sha2 = { version = "=0.11.1", default-features = false }
 getrandom = "=0.4.3"
 data-encoding = "=2.11.1"
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }

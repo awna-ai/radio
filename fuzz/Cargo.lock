@@ -2264,6 +2264,7 @@ dependencies = [
  "data-encoding",
  "futures-lite",
  "getrandom 0.4.3",
+ "icu_normalizer",
  "iroh",
  "iroh-gossip",
  "libc",

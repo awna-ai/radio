@@ -2578,6 +2578,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
  "iroh",
  "iroh-gossip",
  "iroh-relay",

@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D56. A vouch is for one key under one exact name, and counts only while its signer may vouch
+
+N12 says that an admitter may vouch for a name and that a name a second key claims is flagged. This is what the records and the store hold it to.
+
+- **The founder may vouch too, not only the admitters.** The founder names the admitters, so leaving the founder out would only mean one more step.
+- **A vouch names the key and the exact name.** When the participant signs another name, the vouch stops counting, and it counts again if the old name comes back. A vouch for the key alone would let somebody be vouched for as one name and then take another.
+- **Whether a signer may vouch is asked on every read,** not only when the vouch is taken. An admitter's vouches stop counting as soon as the founder's new record arrives, and nobody has to sign anything for that. They count again if the founder names the same computer again.
+- **Both holders of a name are flagged.** The store can't tell who had it first: a version is the signer's own word, and two computers hear of the names in different orders. The vouch is what tells the two apart.
+- **Names are compared without case, spaces, common punctuation and compatibility spellings.** Look-alike letters are not caught (SECURITY, *Gaps the design accepts*). `icu_normalizer`, which the link's own dependencies already bring in, does the Unicode part.
+- **A name is refused, not repaired, when it holds an invisible character,** since it is signed: what a repair would leave may not be what was meant. Only blanks are changed when a name is typed: a run of them, a tab or a line break included, becomes one space. A record that comes from another computer is held to that form as it is.
+- **A fingerprint is the first 16 hex digits of the key,** the 64 bits N12 asks for. Two that match are shown as whole keys.
+
+The newest version of a name, and of each signer's vouch for each key, replaces the one before. So the store holds at most one name for each member and one vouch for each member and signer. That is no fixed number: a founder who keeps naming other admitters could have every member vouch for every other. Only the founder can bring that about, so the store has no cap of its own.
+
 ## 2026-12-27: D55. A link's entry names the other network by its founder's keys, not its id alone
 
 A link between two networks is two entries, one in each network's signed record, and it stands while each names the other. Someone in only one of the two networks has to tell the other's real record from one

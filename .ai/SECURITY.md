@@ -667,9 +667,24 @@ when applying it.
   and keeps the connection's key with the line (`set_by_key`), so a member at one computer can't change the
   line of a member of the same kind and name at another, a participant's `person` changes only lines set from
   that computer, and only the person at the home changes any line.
+  **Built so far, in the link library: names and vouches** (D56; `crates/radio-link/src/participant.rs`, table rows in the
+  network's own store). A participant signs its display name with its membership key, and the founder or an
+  admitter signs a vouch, each under a domain of its own and naming the network, so neither passes for
+  the other or for another network's. The key that signed decides, not the member that handed the record over, so a
+  member may pass on another's and can change nothing in it. The store takes a record only from an accepted member of that
+  network, for an accepted member, and keeps the newest version of each; the membership and the signer's place are
+  read before the signature. A name is at most 64 bytes in one Unicode spelling (NFC), and one with a control or a character
+  on Radio's list of invisible ones is refused. A vouch is for one key and one exact name: when the
+  participant signs another name, the vouch counts for nothing until somebody vouches for the new one. Whether a
+  signer may vouch is asked on every read, so a former admitter's vouches stop counting at once. Nobody
+  vouches for their own key. A name that reads as another participant's (case, spaces, common punctuation and compatibility
+  spellings aside) is flagged on both, since the store can't tell which came first; two keys with the same first 64 bits are
+  shown whole and flagged. When a computer leaves or its inviter or the founder removes it, its name and
+  every vouch by or for it are deleted with its other rows. A moderator's removal shows none of them from then on and leaves the rows, as it does the computer's own.
+  No Radio sends, takes or shows one yet.
   **Not built:** the author's key on a pushed status line (a participant sees a line's kind and name, and the
   numbered message beside it names the computer), signed posts (so a room's home can still put words under a participant's key),
-  fingerprints, display names and vouches, holding `room_invite` for the person's review, though an invitation now
+  passing names and vouches between members and showing them with a message, holding `room_invite` for the person's review, though an invitation now
   sends the room's last thirty days to a computer already accepted in that network; it is refused
   while a write into the room waits for approval, so nobody joins between the ask and the approval,
   but an invitation after the approval brings the approved text with the rest, and so may one a room's home on another
@@ -684,7 +699,9 @@ when applying it.
   `a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order`,
   `an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room`,
   `a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself`;
-  `crates/radio-rooms/src/participants_tests.rs`.
+  `crates/radio-rooms/src/participants_tests.rs`; `crates/radio-link/src/participant_tests.rs`;
+  `crates/radio-link/src/fleet_db_participant_tests.rs`; `crates/radio/src/server_tests.rs`
+  `a_room_keeps_a_signed_name_as_it_was_signed`.
 - **N13. Moderation is signed.** Moderators named in the network record sign removals of a
   participant, hidden messages and mutes, which every Radio applies. A moderator may
   remove or mute any participant but the founder and the other moderators, whom only the founder may; a
@@ -947,7 +964,11 @@ when applying it.
   network, 64 signers at both caps, so one moderator can't keep the others' out. A former moderator's records count too: after 64
   signers have filled both caps, current or former, only the founder's still get in. A moderator who signs an act again while
   their own record of it stands adds none; a record from another computer that is kept always adds one.
-  **Not built:** the caps on seat requests and vouch records.
+  **Vouch records** have no cap of their own: the store keeps one for each signer and subject, both of them
+  members, and takes one only from the founder or an admitter (at most 64 at a time). What a former admitter signed stays
+  while that computer is a member, and counts for nothing unless the founder names it again, so a founder
+  who names one set of admitters after another can have at most one vouch from every member for every other.
+  **Not built:** the caps on seat requests, and the rate at which names and vouches are taken from a peer.
   Tests: `crates/radio-rooms/src/rates_tests.rs`; `crates/radio-rooms/src/space_tests.rs`; `crates/radio/src/server/rate_tests.rs`;
   `crates/radio-link/src/fleet_tests.rs` and `fleet_db_tests.rs` (`*rate*`); `crates/radio/src/server/room_push.rs`:
   `a_participant_is_sent_a_record_with_a_rate_before_its_next_rooms`,
@@ -1060,6 +1081,7 @@ when applying it.
 | Relay admit tokens (on a relay) | a single-use token the relay’s operator mints for a founder | `tokens.json` in the relay’s state folder, 0600, holding only each token’s SHA-256 and expiry; writes to the relay folder are serialized across processes by an exclusive lock on the folder | the file alone admits no one: it holds no token | until spent or expired; expired entries are swept at each write |
 | Who is out, for relays (D46) | the keys of members a moderator's removal puts out | on a relay, `out` and `out_version` in the network's own file in its state folder, 0600; on the founder's computer, table `relay_out` in the network's store: for each relay the last number and a hash of the list it took, never the keys | the relay's operator sees which keys are out, not who put them out or why | on a relay until a newer list, another founder or the network's removal; on the founder's computer until the relay or the network is removed |
 | Network records | each network's signed record (id, name, founder, the recovery key's public half, at most 8 HTTPS relays by the join code’s name rule, changed only by the founder and none for personal, admitters, moderators, founder-signed links), its member list, vouches, moderation records, and this computer's own display name there | `fleet.db` for personal, `networks/<id>.db` beside it for each other network | who is in each network, and where its relays are; one network's record never names another membership of this computer | until the person forgets the network after leaving |
+| Participants' names and vouches | the display name each member signed for the network, and which name the founder or an admitter vouched for, each with its signature | the network's own store, tables `participant_names` and `vouches` (schema 31) | what each member calls itself there, and who vouched for whom | until that member leaves or its inviter or the founder removes it, or the person forgets the network; after a moderator's removal the rows stay, unread, until then |
 | The person's marks and blocks | each network's scope, whether it may connect directly, which relays are the person's own (with their keys), working-together choices, blocked participants | `fleet.db`, and for blocked participants each network's own `networks/<id>.db`, table `blocked_participants`; this computer's own rows, never sent | which networks the person trusts, and whom they blocked | until the person changes them |
 | Linked networks' records | the newest signed record this computer has of each network its network links with (D55) | table `linked_networks` in the network's own store | the other network's name, founder, relays, admitters and moderators, to a computer that may not be in it | until its network's record no longer names the link, or the person forgets the network |
 | Other networks' rooms | messages, names, status lines and deliberations of a network other than personal | `rooms.db`, each room tagged with its network | other people's words, untrusted; and, if read elsewhere, that this computer is in that network | read only after leaving, until the person forgets the network |
@@ -1185,6 +1207,8 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | An app's member names, a display name reused across networks, apps' sections and roles in the computer records of two networks that both work together, and when the computer is online can still link its memberships | names are the person's choice, and the computer's own name and key never leave (N2, N12) | several-networks design, 2026-11-20 | if linking is seen in practice |
 | Every member of a network holds every message posted there, and a hidden message stays on a dishonest member's disk | a post can't be recalled from someone else's computer; honest Radios never serve a hidden message | several-networks design, 2026-11-20 | never, by design |
 | A display name is the participant's own choice; an unvouched name can copy someone's | names are shown with their fingerprint, unvouched ones are marked, and a claimed name is flagged | several-networks design, 2026-11-20 | if vouches prove too rare to help |
+| A name that copies another with look-alike letters, of one script (a small l for a capital I) or two (a Cyrillic а for a Latin a), is not flagged | such a name shows as unverified until somebody vouches for it, its fingerprint differs, and the comparison catches case, spacing, common punctuation and compatibility spellings; the Unicode table of look-alikes would be a second data set to keep | names and vouches, 2026-12-26 | if a copied name of this kind is seen, or names are shown without the vouch beside them |
+| A vouch that was taken back, or an older name, still counts on a computer that has not heard of the newer record, and its holder can hand a newcomer the old one alone | the newest record wins as soon as any member brings it, and a vouch taken back is kept and passed on as a record of its own; nothing in a record proves that no newer one exists | names and vouches, 2026-12-26 | when names and vouches are passed between members: a newcomer asks the founder and the admitters for them, not only the participant itself |
 | One person's two computers in a network are two participants, and the keys an admitter lets in each get the per-participant caps | a key is per computer (D7, D30), and copying it widens what a theft exposes; admission caps bound the keys | several-networks design, 2026-11-20 | when one identity across a person's own computers is designed |
 | Until posts are signed, a network room's home can send its participants text under another participant's key, and a home that knows an id not yet held here can take it before the room it belongs to arrives | only a computer accepted in that network can send either, the text shows as that room's, and the room that comes second is refused (`bad_post`), never mixed in. The answer is the one a malformed push gets, so an accepted member can learn that an id is held here only by sending a whole valid room, which stays visible when the id was free. What a local app then writes to that id goes to the computer that took it: the hold and a member's binding still apply by that room's network, but the person's own writes and an unbound member's in an internal network are not held, so an app should check the room's network first (CONTRACT.md, § *Rooms*) | participants' caches, 2026-12-22 | when posts are signed (N12); when room ids are kept apart by network, or a write can name the network it expects |
 | A stolen founder or recovery key rewrites its network's record (relays, admitters, moderators, links), a stolen admitter key lets strangers in and vouches names, a stolen moderator key hides and removes; a dishonest founder can do all of these | each is one network's alone; on this computer, a new relay waits for the gate (N10) and a link for this computer's own marks (N7); the recovery key replaces a stolen founder key | several-networks design, 2026-11-20 | when record changes need more than one signer |
@@ -1745,3 +1769,4 @@ missing objects, and reads ref names.
 - 2026-12-26: the Linux updater is in: an unattended download from this repository's releases, noted under *Supply
   chain* with its gap (releases are not signed).
 - 2026-12-27: a network's founder can sign a link with another network into its record (N7, D55), and a store keeps the other network's newest record beside it (`fleet.db` version 30). A link stands while each record names the other. No op, no frame and no effect yet. No protocol minor and no link minor.
+- 2026-12-26: a participant's signed display name and an admitter's vouch for it are in the link library (N12): the records, their checks and where they are kept (network stores, version 31). No Radio sends, takes or shows one yet. No protocol minor and no link minor changes.

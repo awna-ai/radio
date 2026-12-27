@@ -6,21 +6,21 @@ const ONLY_THE_FOUNDER: &str = "only the founder does that to a moderator";
 const NOT_UNDONE: &str = "only a hidden message or a mute can be undone";
 const NOTHING_TO_UNDO: &str = "nothing to undo";
 
-fn public(key: &iroh::SecretKey) -> String {
+pub(super) fn public(key: &iroh::SecretKey) -> String {
     key.public().to_string()
 }
 
 /// A founder's store with two accepted members, birch the founder, cedar and maple.
-struct Garden {
+pub(super) struct Garden {
     _temp: Temp,
-    db: FleetDb,
-    founder: iroh::SecretKey,
-    cedar: iroh::SecretKey,
-    maple: iroh::SecretKey,
+    pub(super) db: FleetDb,
+    pub(super) founder: iroh::SecretKey,
+    pub(super) cedar: iroh::SecretKey,
+    pub(super) maple: iroh::SecretKey,
 }
 
 impl Garden {
-    fn member_store(&self) -> (Temp, FleetDb) {
+    pub(super) fn member_store(&self) -> (Temp, FleetDb) {
         let (temp, db) = self.second();
         db.conn
             .execute("UPDATE local SET own_key = ?1", [public(&self.maple)])
@@ -35,7 +35,7 @@ impl Garden {
         (temp, db)
     }
 
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let temp = Temp::new();
         let (mut db, founder) = network_store(&temp);
         let (cedar, maple) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
@@ -55,7 +55,7 @@ impl Garden {
         }
     }
 
-    fn second(&self) -> (Temp, FleetDb) {
+    pub(super) fn second(&self) -> (Temp, FleetDb) {
         let temp = Temp::new();
         fs::create_dir_all(&temp.0).unwrap();
         self.db

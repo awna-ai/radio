@@ -452,7 +452,7 @@ fn check_relay_notice(
 }
 
 /// The record of the network this store is for.
-fn network(conn: &Connection) -> Result<FleetRecord, &'static str> {
+pub(super) fn network(conn: &Connection) -> Result<FleetRecord, &'static str> {
     if !network_store(conn)? {
         return Err("not a network store");
     }
@@ -599,7 +599,11 @@ fn records(
 }
 
 /// Whether `key` is this computer or an accepted one, and not removed.
-fn accepted(conn: &Connection, key: &str, own: Option<&str>) -> Result<bool, &'static str> {
+pub(super) fn accepted(
+    conn: &Connection,
+    key: &str,
+    own: Option<&str>,
+) -> Result<bool, &'static str> {
     Ok(!gone(conn, key)?
         && (own == Some(key)
             || find_computer(conn, key)?.is_some_and(|computer| computer.state == State::Accepted)))

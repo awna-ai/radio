@@ -20,6 +20,7 @@ pub mod moderation;
 pub mod moderation_link;
 pub mod network_rule;
 pub mod node;
+pub mod participant;
 mod peers;
 pub mod relay_client;
 pub mod relay_gate;
