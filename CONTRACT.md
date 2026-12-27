@@ -492,7 +492,8 @@ An admitted answer must carry a valid signed record for the code's network, or i
 `the join answer is not valid`. The signed record's relays pass the same gate before the daemon
 stores membership. A refusal keeps the joining key so marking the relay and asking again can succeed.
 After repeating the index checks, the daemon moves the key into `<link>/networks/<id>.key`, stores
-the membership and adds an `internal` network row. A successful answer carries `network`, including
+the membership and adds an `internal` network row (`external` for a network forgotten while external,
+*Changing a mark*). A successful answer carries `network`, including
 `version` and `founder`, and starts its member link using the stored record's relays.
 A store or key collision is refused without overwriting it; a failed store or index write rolls back
 the new store files and tries to put the joining key back; the original write error is returned even
