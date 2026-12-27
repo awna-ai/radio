@@ -121,7 +121,7 @@ package_in() {
 
 # What the run checks. The full tier checks everything; the touched tier only what the change since
 # the base (RADIO_CI_BASE, default origin/main) can break. The repo-wide scans run in both.
-all_shell_tests=(term_check_test release_test ci_local_test verify_main_test)
+all_shell_tests=(term_check_test release_test ci_local_test verify_main_test linux_update_test)
 shell_tests=("${all_shell_tests[@]}")
 crates=()
 fuzz=1
@@ -166,6 +166,9 @@ if [ "$tier" = touched ]; then
                 scripts/ci-local.sh | tests/ci_local_test.sh) touched_shell+=(ci_local_test) ;;
                 scripts/verify-main.sh | tests/verify_main_test.sh) touched_shell+=(verify_main_test) ;;
                 scripts/release-check.sh) touched_shell+=(verify_main_test release_test) ;;
+                scripts/linux-update.sh | scripts/install-linux-updater.sh | scripts/systemd/* | tests/linux_update_test.sh)
+                    touched_shell+=(linux_update_test)
+                    ;;
                 *.md | LICENSE | .gitignore) ;;
                 *) everything=1 ;;
             esac

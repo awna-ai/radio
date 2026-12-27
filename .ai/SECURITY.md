@@ -1326,6 +1326,9 @@ that key itself. No token, key or password belongs in the repo; gitleaks runs in
 
 ## External integrations
 
+The Linux updater, where someone turned it on, asks github.com for this repository's newest release every hour (*Supply
+chain*). It sends nothing about the computer but the request itself.
+
 The app's link dials only the user's own computers, at addresses the user configured or those
 computers gave for themselves, and uses no service of the transport library's maker (no relay,
 no address lookup). A standalone `radio-relay` now serves operator-registered member keys through
@@ -1334,6 +1337,13 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 ## Supply chain
 
+- The Linux updater (`scripts/linux-update.sh`, D53) downloads a release and runs it, unattended, as the person, on
+  computers where someone turned its timer on. It talks to GitHub over https only, redirects included, ignores
+  `~/.curlrc`, caps time and size, takes only a `vX.Y.Z` tag of this repository, and runs nothing whose SHA-256 is
+  not the one line for that archive in the release's `SHA256SUMS` (`tests/linux_update_test.sh`). Accepted gap: the
+  checksums come from the same release, so they catch a damaged download and not a hostile release. Whoever can
+  publish a release of this repository can run code on those computers, until releases are signed. The
+  updater itself is a copy made when the timer was turned on; a release never changes it.
 - Lockfile committed; every cargo command runs `--locked`.
 - The screen package (`ui/`, D35) has its own `pnpm-lock.yaml`, and the gate installs from it with
   `--frozen-lockfile`, and only with pnpm 11.5.3 or later (an older pnpm counts as missing). Its
@@ -1711,3 +1721,5 @@ missing objects, and reads ref names.
 - 2026-12-25: a message whose hide was undone reaches the participants that only got the stand-in (N13, D49): the room's home sends it once, in a frame of its own (`Request::Lifted`, still link minor 16, which no release has), and it can replace nothing but a stand-in from that home. The rooms store gains `room_stand_ins`. No protocol minor.
 - 2026-12-26: participants of a room compare its secret with each other (N13, D50, protocol minor 53): each asks the others once, over their own link (`Request::RoomCheck`, still link minor 16, which no release has), with a proof that shows neither the secret nor a message, and a `read` carries one sentence when two differ. The rooms store gains `room_checks`. This closes what N13 left to be decided.
 - 2026-12-26: a room's participants learn whom its home took out of it (N13, D51): the places come with the room's secret (`Request::RoomSecret`, still link minor 16, which no release has), and again when somebody is taken out or let back in. A copy neither asks nor answers someone who is out, and a difference found with them no longer shows the sentence. No protocol minor and no new table.
+- 2026-12-26: the Linux updater is in: an unattended download from this repository's releases, noted under *Supply
+  chain* with its gap (releases are not signed).

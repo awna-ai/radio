@@ -323,6 +323,12 @@ under `~/.local/state/radio`.
   can do it for another account with `sudo loginctl enable-linger <user>`). Radio then takes
   connections from your other computers and runs your apps' handlers with no one at the computer, and
   every other user service of that account starts at boot too.
+- **Let it update itself.** Where no app brings a newer Radio, as on a server, run
+  `bash scripts/install-linux-updater.sh` from a checkout of this repo. Every hour a systemd user timer
+  then looks for a newer release, checks the download against the release's `SHA256SUMS`, and installs
+  it the same way an app does, so it never replaces a newer Radio. It is listed as the app
+  `radio-updater`, which keeps Radio installed when the last other app leaves. A release with no Linux
+  copy, which is every release so far, installs nothing. `--uninstall` removes the timer and keeps Radio.
 - **Leave its keys out of your backups.** On a Mac, Radio keeps this computer's keys in
   `~/.config/radio` out of Time Machine. Linux has no common way to do that, so leave that folder out
   of your own backup: anyone holding a copy of those keys can speak as this computer.

@@ -2,6 +2,26 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-26: D53. On Linux, Radio can install its own newest release
+
+On a Mac, the apps that bring Radio keep it new. A Linux server may have no such app, so a script run by a
+systemd user timer does it there, and only where someone turned it on.
+
+**It installs through `radio install`, never beside it.** The script downloads and checks; the new copy's own
+install command replaces, keeps or puts back, as for any app (D6). So the rule that a newer Radio is never replaced
+is still written once. That command needs an app's name and a program to run for its messages, so the updater is the
+app `radio-updater`, and its program is `false`, which refuses every message.
+
+**Newest means what GitHub calls the latest release,** read from the address its `releases/latest` page
+redirects to: no token, no JSON, and no drafts or pre-releases. Anything but a `vX.Y.Z` tag of this repository
+is refused.
+
+**A release that doesn't install is tried again after a day, not every hour,** because each try restarts Radio.
+The network being away is not a failure.
+
+**The checksum file proves the download, not its maker:** it comes from the same release as the archive. Until
+releases are signed, whoever can publish a release here can run code on a computer with the timer on.
+
 ## 2026-12-26: D52. A hide also covers the status line a message set, and refuses a deliberation's result that may quote a turn
 
 A hidden message could still be read in two places: in the live line it had set, when it was a status edit, and in a deliberation's result, when it was a turn. Both now go by the records held when they are

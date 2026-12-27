@@ -33,32 +33,50 @@ case "$*" in
 esac
 STUB
 
-# It answers the newest-release address with a redirect, and any other address with a file of the stand-in site.
+# It answers the newest-release address with a redirect, and any other address with a file of the stand-in site. It
+# prints the status and redirect address as asked. STUB_LATEST_HTTP and STUB_FILE_HTTP set the status of an answer;
+# STUB_LATEST_CODE and STUB_FILE_CODE end the request before one. Without --fail, a refusal's page is saved and the
+# exit is 0; with it, the exit differs between curl versions, so 56 here, as seen from a real one.
 cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ROOT/calls/curl"
 out=
 url=
+format=
+refusal=0
 first=$1
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o | --output) out=$2; shift ;;
+        -w | --write-out) format=$2; shift ;;
+        --fail) refusal=56 ;;
         https://*) url=$1 ;;
     esac
     shift
 done
 [ "$first" = -q ] || exit 90
 [ -n "$out" ] && [ -n "$url" ] || exit 91
+[ "$format" = '%{http_code} %{redirect_url}' ] || exit 92
+end() {
+    printf '%s %s' "$1" "$2"
+    exit "$3"
+}
 case "$url" in
     */releases/latest)
-        [ "${STUB_LATEST_CODE:-0}" -eq 0 ] || exit "$STUB_LATEST_CODE"
-        printf '%s' "${STUB_LATEST-https://github.com/awna-ai/radio/releases/tag/v1.2.0}"
+        [ "${STUB_LATEST_CODE:-0}" -eq 0 ] || end 000 '' "$STUB_LATEST_CODE"
+        [ -z "${STUB_LATEST_HTTP:-}" ] || end "$STUB_LATEST_HTTP" '' "$refusal"
+        end 302 "${STUB_LATEST-https://github.com/awna-ai/radio/releases/tag/v1.2.0}" 0
         ;;
     *)
-        [ "${STUB_FILE_CODE:-0}" -eq 0 ] || exit "$STUB_FILE_CODE"
+        [ "${STUB_FILE_CODE:-0}" -eq 0 ] || end "${STUB_FILE_HTTP:-000}" '' "$STUB_FILE_CODE"
         file="$STUB_ROOT/site/${url#https://github.com/awna-ai/radio/releases/download/}"
-        [ -f "$file" ] || exit 22
+        [ -f "$file" ] || STUB_FILE_HTTP=404
+        if [ -n "${STUB_FILE_HTTP:-}" ]; then
+            printf 'a page\n' > "$out"
+            end "$STUB_FILE_HTTP" '' "$refusal"
+        fi
         cp "$file" "$out"
+        end 200 '' 0
         ;;
 esac
 STUB
@@ -114,8 +132,10 @@ STUB
 
 updater="$root/scripts/linux-update.sh"
 state=''
+homes=0
 new_home() {
-    HOME="$tmp/home-$cases"
+    homes=$((homes + 1))
+    HOME="$tmp/home-$homes"
     export HOME
     mkdir -p "$HOME"
     state="$HOME/.local/state/radio-updater"
@@ -275,27 +295,49 @@ holds_no installed-tag
 holds_no last-failure
 cp "$tmp/good/SHA256SUMS" "$tmp/site/v1.2.0/SHA256SUMS"
 
-begin 'no network is not a failure'
+begin 'no network is not a failure, and neither is a server that is busy'
 new_home
+unreached() {
+    exits 0
+    says 'could not be reached'
+    installs_nothing
+    holds_no last-failure
+}
 STUB_LATEST_CODE=6 run
-exits 0
-says 'could not be reached'
-installs_nothing
-holds_no last-failure
+unreached
 STUB_FILE_CODE=28 run
-exits 0
-says 'could not be reached'
-installs_nothing
-holds_no last-failure
+unreached
+# A download cut short has a good status and a bad exit.
+STUB_FILE_CODE=18 STUB_FILE_HTTP=200 run
+unreached
+for http in 429 500 503; do
+    STUB_LATEST_HTTP=$http run
+    unreached
+    STUB_FILE_HTTP=$http run
+    unreached
+done
 
 begin 'an answer that refuses is a failure'
-STUB_LATEST_CODE=22 run
+for http in 403 404; do
+    new_home
+    STUB_LATEST_HTTP=$http run
+    exits 1
+    reports '- the newest release could not be read'
+    STUB_FILE_HTTP=$http run
+    exits 1
+    downloads 1
+    reports 'v1.2.0 the release files could not be downloaded'
+    installs_nothing
+done
+
+begin 'a release whose archive is missing is a failure'
+new_home
+mv "$tmp/site/v1.2.0/radio-v1.2.0-linux-x86_64.tar.gz" "$tmp/kept.tar.gz"
+run
 exits 1
-reports '- the newest release could not be read'
-STUB_FILE_CODE=22 run
-exits 1
+downloads 2
 reports 'v1.2.0 the release files could not be downloaded'
-installs_nothing
+mv "$tmp/kept.tar.gz" "$tmp/site/v1.2.0/radio-v1.2.0-linux-x86_64.tar.gz"
 
 begin 'only a release address of this repository names a tag'
 for latest in '' "$releases" https://github.com/awna-ai/other/releases/tag/v1.2.0 \

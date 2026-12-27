@@ -30,6 +30,7 @@ public, so it names no app and holds no one's data (`.ai/DECISIONS.md` D3).
 | `scripts/ci-local.sh` | Every check, run before anything lands on `main` | itself |
 | `scripts/term-check.sh` | Refuses a file, path or commit message that names a private term | `tests/term_check_test.sh` |
 | `scripts/release.sh` | Builds a tag's release (a binary per Mac architecture, a checksum file) and, with `--publish`, uploads it (D14) | `tests/release_test.sh` (stand-ins for the toolchain and `gh`) |
+| `scripts/linux-update.sh` | Installs the newest release on a Linux computer, through that release's own `radio install` (D53); `scripts/install-linux-updater.sh` copies it to the account and turns on its hourly timer (`scripts/systemd/`) | `tests/linux_update_test.sh` (stand-ins for `curl` and `systemctl`) |
 | `.ai/SECURITY.md` | The threat model | read before touching a trust boundary |
 
 The link library also builds a separate network endpoint; with direct connections off it binds no UDP socket, speaks only `radio-net/1` and `radio-net-join/1`, runs no gossip yet, reaches only its network's relays, and reports no address. The daemon does not start it yet.
@@ -46,6 +47,7 @@ unbuffered TLS server connection with a separate pooled read scratch buffer to k
 | Config | `~/.config/radio/` (0700): `node.key`, 0600, made by the first `id` or fleet op; `recovery.key`, 0600, written once by `fleet_init` for the person to move into a password manager and delete |
 | Binaries | `~/.local/libexec/radio/<version>/radio` |
 | Launch agent | `~/Library/LaunchAgents/ai.awna.radio.plist` |
+| Linux updater | `~/.local/libexec/radio-updater/linux-update.sh`, `~/.config/systemd/user/ai.awna.radio.updater.{service,timer}`, and `~/.local/state/radio-updater/` (0700): `installed-tag`, `failed-tag`, `last-failure`; only where someone turned it on |
 | Services manifest | `~/.config/awna/services.d/radio.toml` (0644, macOS only): names the launch agent and its log for a services page; written by every install, removed by the last uninstall |
 
 ## Installing
