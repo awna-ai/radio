@@ -112,7 +112,7 @@ cat > "$tmp/bin/loginctl" <<'STUB'
 printf '%s\n' "${STUB_LINGER:-yes}"
 STUB
 
-# STUB_TAR_FULL makes unpacking fail as it does on a full disk; the archive can still be listed.
+# STUB_TAR_FULL makes unpacking fail as it does on a full disk; the archive can still be read.
 cat > "$tmp/bin/tar" <<'STUB'
 #!/usr/bin/env bash
 if [ -n "${STUB_TAR_FULL:-}" ] && [ "$1" = -xzf ]; then
