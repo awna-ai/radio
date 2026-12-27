@@ -4052,7 +4052,7 @@ fn the_founder_reads_names_from_every_admitter_and_moderator() {
     let others = [cedar, maple, &birch].map(|computer| answers_at(&network, computer, 17));
     let node = network.starts(founder, ONCE);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    for (_, asked) in &others {
+    for asked in &others {
         while !(asked.lock().unwrap().iter()).any(|request| request["type"] == "participants_after")
         {
             assert!(std::time::Instant::now() < deadline);
@@ -4060,9 +4060,6 @@ fn the_founder_reads_names_from_every_admitter_and_moderator() {
         }
     }
     drop(node);
-    for (endpoint, _) in others {
-        network.runtime.block_on(endpoint.close());
-    }
 }
 
 #[test]
@@ -4172,7 +4169,7 @@ fn answers_at(
     network: &Moderated,
     computer: &Computer,
     minor: u32,
-) -> (iroh::endpoint::Endpoint, Arc<Mutex<Vec<serde_json::Value>>>) {
+) -> Arc<Mutex<Vec<serde_json::Value>>> {
     use radio_link::{
         frame,
         wire::{Answer, Hello, Protocol},
@@ -4180,7 +4177,7 @@ fn answers_at(
     let asked = Arc::new(Mutex::new(Vec::new()));
     let relay: iroh::RelayUrl = network.relay.parse().unwrap();
     let (key, noted, fleet) = (computer.key.clone(), asked.clone(), network.network.clone());
-    let (started, endpoint) = std::sync::mpsc::channel();
+    let (started, online) = std::sync::mpsc::channel();
     let serve = async move {
         let serving = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(key)
@@ -4190,7 +4187,7 @@ fn answers_at(
             .await
             .unwrap();
         serving.online().await;
-        started.send(serving.clone()).unwrap();
+        started.send(()).unwrap();
         while let Some(incoming) = serving.accept().await {
             let Ok(connection) = incoming.await else {
                 continue;
@@ -4229,9 +4226,11 @@ fn answers_at(
         .enable_all()
         .build()
         .unwrap();
-    // On a thread of its own, so it answers while a test blocks.
+    // On a thread of its own, so it answers while a test blocks, until the tests end: closing the
+    // endpoint would end the runtime that has to finish the close.
     std::thread::spawn(move || runtime.block_on(serve));
-    (endpoint.recv().unwrap(), asked)
+    online.recv().unwrap();
+    asked
 }
 
 #[test]
@@ -4239,7 +4238,7 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
     for (minor, sent) in [(16, false), (17, true)] {
         let network = Moderated::new();
         let (founder, cedar) = (&network.garden, &network.cedar);
-        let (endpoint, asked) = answers_at(&network, founder, minor);
+        let asked = answers_at(&network, founder, minor);
         let node = network.starts(cedar, ONCE);
         let name = cedar.names_itself("Sam");
         let pending = node.push_participants(vec![name]).unwrap();
@@ -4265,6 +4264,5 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
             assert_eq!(hello["hello"]["sha"], "0".repeat(64));
         }
         drop(node);
-        network.runtime.block_on(endpoint.close());
     }
 }
