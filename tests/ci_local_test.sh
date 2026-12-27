@@ -246,6 +246,18 @@ for path in scripts/verify-main.sh tests/verify_main_test.sh scripts/release-che
     fi
 done
 
+# The Linux updater, its installer and its units select their own test without Rust checks.
+for path in scripts/linux-update.sh scripts/install-linux-updater.sh tests/linux_update_test.sh \
+    scripts/systemd/ai.awna.radio.updater.service scripts/systemd/ai.awna.radio.updater.timer; do
+    reset
+    mkdir -p "$(dirname "$repo/$path")"
+    printf '# touched\n' >> "$repo/$path"
+    list --tier touched --list || fail "$path: exit $?"
+    has "$path" 'bash tests/linux_update_test.sh'
+    lacks "$path" 'cargo test'
+    lacks "$path" 'bash tests/release_test.sh'
+done
+
 # A document no check reads runs only the repo-wide scans.
 reset
 printf 'x\n' > "$repo/NOTES.md"
@@ -285,6 +297,7 @@ for path in Cargo.lock unknown.txt; do
     has "$path" 'bash tests/term_check_test.sh'
     has "$path" 'bash tests/ci_local_test.sh'
     has "$path" 'bash tests/verify_main_test.sh'
+    has "$path" 'bash tests/linux_update_test.sh'
     has "$path" "$ui_install"
     has "$path" "$ui_test"
 done
@@ -337,6 +350,7 @@ has full 'cargo test --locked -p radio-link --features relay'
 has full "$fuzz_test"
 has full 'bash tests/ci_local_test.sh'
 has full 'bash tests/verify_main_test.sh'
+has full 'bash tests/linux_update_test.sh'
 before full "$ui_install" "$ui_types"
 before full "$daemon_build" "$ui_test"
 
