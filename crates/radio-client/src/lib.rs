@@ -619,7 +619,8 @@ pub enum ModerationAct {
 #[serde(deny_unknown_fields)]
 pub struct Member {
     /// The member kind. No app's member has one Radio uses itself: `human` is the person at the computer,
-    /// `person` a person at another one, and `hidden` marks a message a moderator hid.
+    /// `person` one at another computer of an internal or external network, and `hidden` marks a message a
+    /// moderator hid.
     pub kind: String,
     /// The member name within its kind.
     pub name: String,

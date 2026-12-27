@@ -68,7 +68,7 @@ with no `fleet.db` yet is not shared, and one whose `fleet.db` can't be read ans
 - A Radio upgraded from before minor 57 drops the members apps had registered under `person` or `hidden` when it
   starts, and keeps each app's other members. What a dropped member had queued for a room kept on
   another computer becomes `unreachable: true` and is not sent again; one already on its way may still arrive. The status
-  lines it had set in rooms kept here go; its messages stay, and what was held for the person stays held. A seat
+  lines it had set in rooms kept here go (another computer shows one until the room's next push); its messages stay, and what was held for the person stays held. A seat
   it had in a deliberation can take no more turns.
 - `register` replaces that app's whole list. A post or status change by anyone but the human is refused
   `not a member` unless some registered app lists that kind and name. Registrations are kept across

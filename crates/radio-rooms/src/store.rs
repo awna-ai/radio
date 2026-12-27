@@ -300,7 +300,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
 ",
     // Radio uses these kinds itself: no app's member has one. What such a member queued is not sent, and its
-    // status lines go from the rooms kept here, where a line another computer set has that computer's key.
+    // status lines go from the rooms kept here. In a network's room, a line somebody else's computer set has a key.
     "
     DELETE FROM members WHERE kind IN ('person', 'hidden');
     UPDATE outbox SET failed_at = unixepoch()
