@@ -9,7 +9,7 @@ Room ids are shared across networks and the first room to arrive under one keeps
 - **The app says which network it means.** `post`, `status_set` and `status_clear` take an optional `network`, and a room of another one refuses the write before anything is kept, asked or sent.
 - **Ids are not kept apart by network instead.** That is the fuller fix, but every op names a room by its id alone, so two rooms under one id would leave today's apps with no way to say which: it needs a new major, and a new key in every table that holds a room or its rows. The field is not lost then: it is how such an op would choose, which is why it has the name `create_room` uses.
 - **It stays optional.** A required field would break every app of this major. An app that leaves it out is as exposed as before, and one that sends it is still exposed to a member of the same network who takes the id first (SECURITY, *Gaps the design accepts*).
-- **The deliberation ops do not take it.** They write only into rooms this computer opened, so a room somebody else sent takes none of them. Two apps here that pick one id are told so when the second opens the room.
+- **The deliberation ops do not take it.** They write only into rooms this computer opened, so a room somebody else sent takes none of them.
 
 ## 2026-12-27: D58. What waits while the person confirms a turn or a deliberation
 

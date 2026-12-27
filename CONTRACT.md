@@ -317,8 +317,8 @@ or drops it with `outbox_decline`.
   held or asked. An app that writes into a network's rooms should always send it: the network the person or
   the app chose, never one just read back from the room, which would name whoever holds the id. It tells
   networks apart, not rooms: a member of the same network who took the id first still gets the write.
-  The check comes after those of the author and the text and before every other check of the room, a left
-  network's among them: a malformed `network` answers `not a network`, and a missing or hidden room
+  The check comes after those of the author and of what the write carries, and before every other check of
+  the room, a left network's among them: a malformed `network` answers `not a network`, and a missing or hidden room
   `no such room`, whatever the write named. Without the field, the write goes to whichever room holds the id.
 - A room of an internal or external network (neither `local` nor this computer's personal
   network) has **participants** (minor 40): each is one computer's id in that network, the key it
