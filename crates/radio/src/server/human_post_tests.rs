@@ -130,11 +130,9 @@ fn a_human_post_into_a_local_or_personal_room_asks_nothing() {
     let (confirm, asked) = answering(Answer::Cancelled);
     let mut server = server.with_confirm(Some(confirm));
     let personal = room_post_network(&mut server);
-    written(
-        &mut server,
-        room_network_open("create_room", "maple", &personal),
-    )
-    .unwrap();
+    server
+        .dispatch(room_network_open("create_room", "maple", &personal))
+        .unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"create_room","room":"lime","title":"Lime"}))
         .unwrap();

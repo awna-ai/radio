@@ -115,7 +115,9 @@ fn the_persons_own_networks_have_neither_rate_nor_cap() {
         .id;
     let person = serde_json::json!({"kind":"human","name":"ash"});
     for (room, network) in [("hearth", personal.as_str()), ("porch", "local")] {
-        written(&mut server, room_network_open("create_room", room, network)).unwrap();
+        server
+            .dispatch(room_network_open("create_room", room, network))
+            .unwrap();
         for _ in 0..25 {
             server.dispatch(held_write("post", room, &person)).unwrap();
             server

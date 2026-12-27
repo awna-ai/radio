@@ -419,6 +419,29 @@ fn a_confirmed_write_of_the_persons_no_longer_allowed_is_not_made() {
 }
 
 #[test]
+fn a_seat_gone_or_an_expiry_passed_while_the_alert_is_up_refuses_the_write() {
+    let (_fixture, mut server, outside, _) = held_fixture();
+    let mut open = convene("panel", &outside);
+    open["seats"] = serde_json::json!([person("finch"), {"kind":"helper","name":"juniper"}]);
+    waits(&server.dispatch(open).unwrap());
+    let mut line = status_set("cedar", "work", "Digging");
+    line["expires_at"] = (now().unwrap() + 0.5).into();
+    waits(&server.dispatch(line).unwrap());
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"lantern","app_version":"1.0","members":[]
+        }))
+        .unwrap();
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        refusals(&mut server),
+        ["not a member", "the expiry is not in the future"]
+    );
+    assert!(server.store.room("panel").unwrap().is_none());
+    assert!(keys(&server, "cedar").is_empty());
+}
+
+#[test]
 fn a_write_of_the_persons_that_cannot_be_asked_for_is_refused() {
     let (_fixture, mut server, outside, _) = held_fixture();
     written(&mut server, convene("panel", &outside)).unwrap();

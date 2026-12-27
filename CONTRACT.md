@@ -125,7 +125,7 @@ or drops it with `outbox_decline`.
   marks `external`, or drafted (`drafted_from`) in a network that ranks above the room's. A held
   room is not opened: its id stays free, nothing reaches a peer, and it is opened, as this
   computer, only when the person approves it. A `create_room` with no `author` is the person's, as
-  before minor 35, and is never held. A convene is checked in full first (its author, seats, kind,
+  before minor 35, and is never held; in another network it waits for their confirmation (minor 55). A convene is checked in full first (its author, seats, kind,
   `n` and time box); its seats are checked again at approval, and its time box counts from then.
 - **A clear is never held, but may be left out.** In a cached room where the member's `status_set` would be
   held for its network, a `status_clear` is queued only while the room shows a live line under that key.
@@ -212,7 +212,7 @@ or drops it with `outbox_decline`.
     computer keeps the room, who it is sent as, its key, when it expires and its text; for a clear, the same without a text; for a
     turn, the seat, the round and the text; for a room, its title; for a deliberation, its question,
     kind, seats, results needed and time box.
-  - **One at a time.** The same line under the same key, or the same clear, by the same author in one
+  - **One at a time.** The same line under the same key with the same expiry, or the same clear, by the same author in one
     room waits once; so does one seat's turn in a room, whatever its text, and one room of a given
     id, whether a room or a deliberation. Another answers `that write already waits for confirmation`.
   - **A turn that waits is not counted,** and holds no round open: `posted` does not name its seat,
@@ -229,8 +229,7 @@ or drops it with `outbox_decline`.
     `deliberation_step` and `deliberation_time_box` never wait.
 - **Listing.** `outbox_list` shows held writes in every network's rooms without `networks: true`:
   only an app showing them to the person should call it.
-- **Not held yet:** seat requests and display names (no op takes them yet), and a `create_room` that
-  names no `author`.
+- **Not held yet:** seat requests and display names (no op takes them yet).
 
 ## Rooms
 
