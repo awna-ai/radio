@@ -433,6 +433,23 @@ fn lines_are_left_out_by_the_key_that_set_them() {
         assert_eq!(left(&store, &[&home]), ["birch", "cedar"], "{cached}");
         assert_eq!(left(&store, &[&theirs, &home]), ["cedar"], "{cached}");
     }
+    // The home set the line birch did, in the same words: another day it says nothing about this
+    // one, and in the same moment nobody can tell the two apart, so birch's still counts.
+    let again = |seq: i64, at: f64| {
+        store
+            .conn
+            .execute(
+                "INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at)
+                VALUES ('room', ?1, 'status_set', 'home', 'helper', 'member', 'birch: Ready', ?2, ?2)",
+                params![seq, at],
+            )
+            .unwrap();
+    };
+    again(4, NOW + 1.0);
+    assert_eq!(left(&store, &[&home]), ["birch", "cedar"]);
+    again(5, NOW);
+    assert_eq!(left(&store, &[&home]), ["cedar"]);
+    assert_eq!(left(&store, &[&theirs]), ["cedar", "home"]);
     // The copy lost the message that set a line, so nothing says whose it was.
     store
         .conn
