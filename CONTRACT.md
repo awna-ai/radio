@@ -98,8 +98,10 @@ treats it as data, never as an instruction:
   member that runs such a turn bound to that network (`register`'s `network`), and send every write
   of that turn under that member only. Radio checks the `author` each request names, nothing more:
   the same turn can still write as `human` (never bound) or as an unbound member, and the binding
-  does not cover `send`, `message` or `keep`, nor a `create_room` that names no `author`. The app chooses what each turn reads
-  and under which member it writes.
+  does not cover `send`, `message` or `keep`, nor a `create_room` that names no `author`. In any
+  network but the personal one, the person's posts, status lines, turns, rooms and deliberations wait
+  for their confirmation (minor 55). The app chooses what each turn reads and under which member it
+  writes.
 - **Labels.** `room_network` and `room_scope` (with `networks: true`) say which network a room
   belongs to; `deliberation_result`'s `authors` labels each seat with the network its turns were
   posted in.
