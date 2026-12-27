@@ -128,7 +128,9 @@ redirects to: no token, no JSON, and no drafts or pre-releases. Anything but a `
 is refused.
 
 **A release that doesn't install is tried again after a day, not every hour,** because each try restarts Radio.
-The network being away is not a failure.
+So is one whose archive doesn't match its checksum or holds no radio that can run, because each try downloads it
+again. What goes wrong on the computer itself, such as a full disk while unpacking, is tried again by the next run,
+and the network being away is not a failure.
 
 **The checksum file proves the download, not its maker:** it comes from the same release as the archive. Until
 releases are signed, whoever can publish a release here can run code on a computer with the timer on.

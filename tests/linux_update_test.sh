@@ -9,6 +9,8 @@ tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/calls" "$tmp/site"
 export STUB_ROOT="$tmp"
+# Where a stand-in finds the tool it stands in for.
+export STUB_PATH="$PATH"
 export PATH="$tmp/bin:$PATH"
 unset RADIO_SYSTEMCTL
 failed=0
@@ -110,6 +112,26 @@ cat > "$tmp/bin/loginctl" <<'STUB'
 printf '%s\n' "${STUB_LINGER:-yes}"
 STUB
 
+# STUB_TAR_FULL makes unpacking fail as it does on a full disk; the archive can still be listed.
+cat > "$tmp/bin/tar" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${STUB_TAR_FULL:-}" ] && [ "$1" = -xzf ]; then
+    echo 'tar: radio: Cannot write: No space left on device' >&2
+    exit 2
+fi
+PATH=$STUB_PATH exec tar "$@"
+STUB
+
+# The first time a run removes its work folder, this notes what the run had written down by then.
+cat > "$tmp/bin/rm" <<'STUB'
+#!/usr/bin/env bash
+noted="$STUB_ROOT/calls/before-removal"
+case "$*" in
+    "-rf $HOME/.local/state/radio-updater/work."*) [ -e "$noted" ] || ls "$HOME/.local/state/radio-updater" > "$noted" ;;
+esac
+PATH=$STUB_PATH exec rm "$@"
+STUB
+
 # macOS before 15 has no sha256sum; Linux always does.
 if ! command -v sha256sum > /dev/null 2>&1; then
     printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$tmp/bin/sha256sum"
@@ -160,7 +182,7 @@ exits() {
     [ "$status" -eq "$1" ] || fail "exit $status, want $1: $(cat "$tmp/out" "$tmp/err")"
 }
 says() {
-    cat "$tmp/out" "$tmp/err" | grep -F -q -- "$1" || fail "does not say: $1"
+    grep -F -q -- "$1" "$tmp/out" "$tmp/err" || fail "does not say: $1"
 }
 silent() {
     [ ! -s "$tmp/out" ] && [ ! -s "$tmp/err" ] || fail "said: $(cat "$tmp/out" "$tmp/err")"
@@ -180,6 +202,11 @@ holds() {
 }
 holds_no() {
     [ ! -e "$state/$1" ] || fail "$1 exists: $(cat "$state/$1")"
+}
+# The download may be what filled the disk, so it goes before anything is written down.
+removes_work_before() {
+    [ -f "$tmp/calls/before-removal" ] || fail 'the work folder was not removed'
+    ! grep -F -x -q -- "$1" "$tmp/calls/before-removal" || fail "$1 was written before the work folder was removed"
 }
 reports() {
     grep -E -q "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z $1$" "$state/last-failure" 2> /dev/null \
@@ -204,6 +231,7 @@ grep -F "$releases/download/" "$tmp/calls/curl" | grep -v -F -- '--proto-redir =
 grep -v -E -- '--max-filesize [0-9]+' "$tmp/calls/curl" && fail 'a request has no size limit'
 grep -v -E -- '--max-time [0-9]+' "$tmp/calls/curl" && fail 'a request has no time limit'
 holds installed-tag v1.2.0
+removes_work_before installed-tag
 holds_no failed-tag
 holds_no last-failure
 says 'radio 1.2.0 installed for radio-updater'
@@ -297,7 +325,16 @@ reports 'v1.2.0 the archive does not match its checksum'
 rm -rf "$tmp/site/v1.2.0"
 cp -R "$tmp/good" "$tmp/site/v1.2.0"
 
+begin 'it is not downloaded again for a day'
+holds failed-tag v1.2.0
+run
+exits 0
+silent
+downloads 0
+installs_nothing
+
 begin 'the next good run clears the failure'
+touch -t 202001010000 "$state/failed-tag"
 run
 exits 0
 installs
@@ -415,6 +452,8 @@ exits 1
 installs
 says 'radio: Radio could not be restarted'
 holds failed-tag v1.2.0
+removes_work_before failed-tag
+removes_work_before last-failure
 holds_no installed-tag
 reports 'v1.2.0 the release did not install \(exit 1\)'
 run
@@ -428,6 +467,25 @@ run
 exits 0
 installs
 holds installed-tag v1.2.0
+holds_no failed-tag
+
+begin 'a release that does not install is still named when that cannot be written down'
+new_home
+mkdir -p "$state/failed-tag"
+STUB_INSTALL_CODE=1 run
+exits 1
+installs
+says 'radio-updater: v1.2.0: the release did not install (exit 1)'
+reports 'v1.2.0 the release did not install \(exit 1\)'
+
+begin 'an install that cannot be written down says so'
+new_home
+mkdir -p "$state/installed-tag"
+run
+exits 1
+installs
+says 'radio-updater: v1.2.0: Radio was installed, but that could not be written down'
+reports 'v1.2.0 Radio was installed, but that could not be written down, so the next run installs it again'
 holds_no failed-tag
 
 begin '--force and a newer release both try again at once'
@@ -475,10 +533,22 @@ exits 0
 says 'turned off'
 installs_nothing
 
-begin 'an archive without a runnable radio is refused'
+begin 'an archive that cannot be unpacked here is not the fault of the release'
 new_home
+STUB_TAR_FULL=1 run
+exits 1
+installs_nothing
+says 'No space left on device'
+reports 'v1.2.0 the archive could not be unpacked'
+holds_no failed-tag
+run
+exits 0
+installs
+
+begin 'an archive without a runnable radio is refused, and not downloaded again for a day'
 mkdir -p "$tmp/site/v1.4.0" "$tmp/odd/radio-v1.4.0-linux-x86_64"
-for kind in missing link plain; do
+for kind in missing link plain damaged; do
+    new_home
     folder="$tmp/odd/radio-v1.4.0-linux-x86_64"
     rm -f "$folder/radio"
     printf 'x\n' > "$folder/LICENSE"
@@ -487,11 +557,20 @@ for kind in missing link plain; do
         plain) printf 'x\n' > "$folder/radio" ;;
     esac
     tar -czf "$tmp/site/v1.4.0/radio-v1.4.0-linux-x86_64.tar.gz" -C "$tmp/odd" radio-v1.4.0-linux-x86_64
+    [ "$kind" != damaged ] || printf 'x\n' > "$tmp/site/v1.4.0/radio-v1.4.0-linux-x86_64.tar.gz"
     (cd "$tmp/site/v1.4.0" && sha256sum radio-v1.4.0-linux-x86_64.tar.gz > SHA256SUMS)
     STUB_LATEST="$releases/tag/v1.4.0" run
     exits 1
     holds_no installed-tag
-    reports 'v1.4.0 the archive holds no radio'
+    case "$kind" in
+        missing | damaged) reports 'v1.4.0 the archive holds no radio that can be unpacked' ;;
+        *) reports 'v1.4.0 the archive holds no radio that can be run' ;;
+    esac
+    holds failed-tag v1.4.0
+    STUB_LATEST="$releases/tag/v1.4.0" run
+    exits 0
+    silent
+    downloads 0
 done
 
 begin 'an old work folder is swept and a new one is left'
@@ -570,6 +649,14 @@ new_install_home
 [ -f "$script" ] && [ -d "$state" ] || fail 'nothing was installed'
 [ -z "$(find "$HOME/.local" "$HOME/.config" \( -perm -020 -o -perm -002 \) -print)" ] \
     || fail "others can write to: $(find "$HOME/.local" "$HOME/.config" \( -perm -020 -o -perm -002 \) -print)"
+
+begin 'a stricter umask is kept'
+new_install_home
+(umask 077; bash "$installer" > /dev/null 2>&1; bash "$updater" > /dev/null 2>&1)
+[ -f "$state/installed-tag" ] && [ -d "$units" ] || fail 'nothing was installed'
+[ -z "$(find "$HOME/.local" "$HOME/.config" -type d \( -perm -040 -o -perm -004 \) -print)" ] \
+    || fail 'others can read a folder it made'
+[ -z "$(find "$state" -type f \( -perm -040 -o -perm -004 \) -print)" ] || fail 'others can read what the updater wrote'
 
 begin 'without linger it warns'
 STUB_LINGER=no install_run

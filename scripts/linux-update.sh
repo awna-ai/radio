@@ -10,7 +10,7 @@
 #
 # In ~/.local/state/radio-updater:
 #   installed-tag  the newest release this updater installed, or found no newer than the Radio already here
-#   failed-tag     a release that did not install; it is tried again after a day
+#   failed-tag     a release that did not install, or whose archive is no good; it is tried again after a day
 #   last-failure   when, which release and why; gone after the next good run
 set -euo pipefail
 export LC_ALL=C
@@ -48,11 +48,18 @@ work=$(mktemp -d "$state/work.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 
 tag=''
+at_fault=''
 fail() {
     # The download goes first: it may be what filled the disk. A reason that can't be written is still said.
     rm -rf "${work:?}"
+    [ -z "$at_fault" ] || printf '%s\n' "$at_fault" > "$state/failed-tag" || true
     printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${tag:--}" "$1" > "$state/last-failure" || true
     stop "${tag:+$tag: }$1"
+}
+# For a failure that is the release's own, which the next run would only meet again: it waits a day.
+refuse() {
+    at_fault=$tag
+    fail "$1"
 }
 # A run that finds nothing wrong and nothing to do.
 fine() {
@@ -135,22 +142,30 @@ fi
 [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail 'the checksum file is not readable'
 download "$archive" 600 200000000
 got=$(sha256sum "$work/$archive")
-[ "${got%% *}" = "$want" ] || fail 'the archive does not match its checksum'
-tar -xzf "$work/$archive" -C "$work" "$folder/radio" 2> /dev/null || fail 'the archive holds no radio'
+[ "${got%% *}" = "$want" ] || refuse 'the archive does not match its checksum'
+if ! tar -xzf "$work/$archive" -C "$work" "$folder/radio"; then
+    # Listing writes nothing. When it finds radio, what stopped the unpacking is here, such as a full disk.
+    ! tar -tzf "$work/$archive" "$folder/radio" > /dev/null 2>&1 || fail 'the archive could not be unpacked'
+    refuse 'the archive holds no radio that can be unpacked'
+fi
 radio="$work/$folder/radio"
-[ -f "$radio" ] && [ ! -L "$radio" ] && [ -x "$radio" ] || fail 'the archive holds no radio'
+[ -f "$radio" ] && [ ! -L "$radio" ] && [ -x "$radio" ] || refuse 'the archive holds no radio that can be run'
 
 code=0
 answer=$("$radio" install --app "$app" --app-version "${tag#v}" --handler "$handler" 2>&1) || code=$?
 printf '%s\n' "$answer"
 if [ "$code" -ne 0 ]; then
     # Exit 3 is no user service manager, which says nothing about the release.
-    [ "$code" -eq 3 ] || printf '%s\n' "$tag" > "$state/failed-tag"
-    fail "the release did not install (exit $code)"
+    [ "$code" -ne 3 ] || fail "the release did not install (exit $code)"
+    refuse "the release did not install (exit $code)"
 fi
+rm -rf "${work:?}"
 rm -f "${state:?}/failed-tag" "${state:?}/last-failure"
 case "$answer" in
     # Not installed yet: a run after it is turned on does it.
     *'radio is turned off on this computer'*) ;;
-    *) printf '%s\n' "$tag" > "$state/installed-tag" ;;
+    *)
+        printf '%s\n' "$tag" > "$state/installed-tag" ||
+            fail 'Radio was installed, but that could not be written down, so the next run installs it again'
+        ;;
 esac
