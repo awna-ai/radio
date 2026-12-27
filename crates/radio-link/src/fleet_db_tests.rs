@@ -7164,6 +7164,10 @@ fn a_left_network_is_known_again_after_its_recovery_key_named_another_founder() 
     assert!(!left.is_of(&changed(Founder, &next, &|body| {
         body.founder = next.public().to_string();
     })));
+    // Nor does the recovery key name one without a new epoch.
+    assert!(!left.is_of(&changed(Recovery, &recovery, &|body| {
+        body.founder = next.public().to_string();
+    })));
     // Only the recovery key starts an epoch, so a founder it replaced can't bring the network back.
     assert!(!left.is_of(&changed(Founder, &founder, &|body| body.epoch = 1)));
     // Another recovery key is another network, whoever signed.

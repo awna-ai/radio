@@ -174,6 +174,84 @@ fn a_network_code_under_the_id_of_a_left_personal_network_is_refused_before_it_i
     assert!(!fixture.0.join("link/joining").exists());
 }
 
+#[test]
+fn a_refused_network_code_does_not_mark_the_computer_shared() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    sign_under(&fixture, &source.code.network);
+    let mut server = source.joiner(&fixture);
+    server.fleet_db().unwrap().forget().unwrap();
+    let before = network_tables(&fixture.0.join("fleet.db"));
+    assert_eq!(
+        server
+            .apply(Request::NetworkJoin {
+                code: source.code.encode(),
+                shared: true,
+                port: None,
+            })
+            .unwrap_err(),
+        WAS_PERSONAL
+    );
+    assert!(!server.shared_computer().unwrap());
+    assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+}
+
+#[test]
+fn a_later_network_left_with_an_unreadable_store_is_logged_and_its_rooms_refuse_a_code() {
+    let fixture = Fixture::new();
+    let (server, network, path, _) = later_cleanup_fixture(&fixture, true);
+    let log = fixture.0.join("radio.log");
+    let mut server = server.with_log(Log::to_file(fs::File::create(&log).unwrap(), u64::MAX));
+    server
+        .store
+        .create_room("garden", "birch", "Garden", now().unwrap(), &network)
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"not a store").unwrap();
+    server
+        .apply(Request::NetworkLeave {
+            network: network.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        server.fleet_db().unwrap().left_personal(&network).unwrap(),
+        None
+    );
+    assert_eq!(
+        join_later(&mut server, unanswered_code(&network)).unwrap_err(),
+        UNKNOWN_ROOMS
+    );
+    drop(server);
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .contains("later_keys_missing")
+    );
+}
+
+#[test]
+fn a_later_network_left_before_its_older_store_was_opened_again_keeps_its_keys() {
+    let fixture = Fixture::new();
+    let (mut server, network, path, _) = later_cleanup_fixture(&fixture, true);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE left_personal; PRAGMA user_version = 33;")
+        .unwrap();
+    server
+        .apply(Request::NetworkLeave {
+            network: network.clone(),
+        })
+        .unwrap();
+    assert!(
+        server
+            .fleet_db()
+            .unwrap()
+            .left_personal(&network)
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// A server whose `garden` belongs to `network`, which has no row in the index and left no keys, as
 /// one that left it under an older Radio.
 fn left_long_ago(mut server: Server, network: &str) -> Server {

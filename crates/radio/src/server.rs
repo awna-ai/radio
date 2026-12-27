@@ -2798,14 +2798,24 @@ impl Server {
         Ok(())
     }
 
-    /// The keys to keep for a later personal network as its row goes. A store that can't be read has
-    /// none to give, and then the network's rooms refuse every join under its id.
+    /// The keys to keep for a later personal network as its row goes. The store is opened to write, so
+    /// one an older Radio left is brought up to date first. The log says when it has none to give: it
+    /// can't be read, or an older Radio cleared it. The index then has only keys an earlier leave kept,
+    /// or none, and with none any rooms of the network here refuse every join under its id.
     fn leaving_later(&self, id: &str) -> Option<radio_link::fleet_db::LeftPersonal> {
-        self.network_store_reader(id)
-            .ok()?
-            .leaving_personal(id)
+        let left = self
+            .network_store(id)
+            .and_then(|store| store.leaving_personal(id).map_err(String::from))
             .ok()
-            .flatten()
+            .flatten();
+        if left.is_none() {
+            self.log.event(
+                "network",
+                "later_keys_missing",
+                &[("network", Field::Text(id))],
+            );
+        }
+        left
     }
 
     fn later_personal_row(
@@ -3046,8 +3056,8 @@ impl Server {
             self.fleet_db = Some(Arc::new(Mutex::new(db)));
         }
         self.fleet_db()?.relay_gate(&code.hints.relays)?;
-        self.mark_membership(shared, false)?;
         self.check_network_join(&code.network)?;
+        self.mark_membership(shared, false)?;
         let link_dir = self.link_dir.clone().ok_or("the link is not set up")?;
         let id = &code.network;
         let networks = self.fleet_db()?.networks()?;
