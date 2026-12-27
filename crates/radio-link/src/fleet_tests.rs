@@ -714,3 +714,36 @@ fn recovery_cannot_change_only_the_rate() {
         Err("the recovery key changes only the founding member and the release key")
     );
 }
+
+/// The entry is signed into records, so its form never changes: SHA-256 of the domain line and the
+/// JSON of the id, the epoch, the founder and the recovery key.
+#[test]
+fn a_link_entry_names_a_network_by_its_id_epoch_founder_and_recovery_key_alone() {
+    let (record, _) = found(&iroh::SecretKey::generate(), "garden").unwrap();
+    let mut body = record.body;
+    body.id = "a".repeat(64);
+    body.epoch = 3;
+    body.founder = "b".repeat(64);
+    body.recovery = "c".repeat(64);
+    let entry = body.link_entry();
+    assert_eq!(
+        entry,
+        "da64298c325c41671ad982c59c74dd2cebc846f95de57bfb8f915a35bb944fd0"
+    );
+    let mut later = body.clone();
+    later.version += 9;
+    later.name = "orchard".into();
+    later.relays = vec!["https://relay.example".into()];
+    later.links = vec!["d".repeat(64)];
+    assert_eq!(later.link_entry(), entry);
+    for change in 0..4 {
+        let mut other = body.clone();
+        match change {
+            0 => other.id = "e".repeat(64),
+            1 => other.epoch += 1,
+            2 => other.founder = "e".repeat(64),
+            _ => other.recovery = "e".repeat(64),
+        }
+        assert_ne!(other.link_entry(), entry, "{change}");
+    }
+}

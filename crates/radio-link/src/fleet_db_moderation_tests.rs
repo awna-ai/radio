@@ -1059,7 +1059,7 @@ fn leaving_forgets_the_records_and_an_older_store_opens_empty() {
         let record = db.fleet().unwrap();
         db.conn
             .execute_batch(&format!(
-                "DROP TABLE blocked_participants; DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; {older} PRAGMA user_version = {version};"
+                "DROP TABLE linked_networks; DROP TABLE blocked_participants; DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered; DROP TABLE moderation; {older} PRAGMA user_version = {version};"
             ))
             .unwrap();
         drop(db);
@@ -2350,7 +2350,7 @@ fn a_recovery_with_the_same_founder_orders_notices_by_epoch_before_version() {
 #[test]
 fn version_27_adds_an_empty_notice_table() {
     let garden = Garden::new();
-    garden.db.conn.execute_batch("DROP TABLE IF EXISTS blocked_participants; DROP TABLE IF EXISTS out_notice; PRAGMA user_version = 27;").unwrap();
+    garden.db.conn.execute_batch("DROP TABLE linked_networks; DROP TABLE IF EXISTS blocked_participants; DROP TABLE IF EXISTS out_notice; PRAGMA user_version = 27;").unwrap();
     let path = garden._temp.path();
     drop(garden.db);
     let db = FleetDb::open(&path).unwrap();

@@ -98,7 +98,7 @@ fn version_28_adds_an_empty_block_list_and_forget_empties_it() {
     let (db, _) = network_store(&temp);
     let path = temp.path();
     db.conn
-        .execute_batch("DROP TABLE blocked_participants; PRAGMA user_version = 28;")
+        .execute_batch("DROP TABLE linked_networks; DROP TABLE blocked_participants; PRAGMA user_version = 28;")
         .unwrap();
     drop(db);
     let mut db = FleetDb::open(&path).unwrap();

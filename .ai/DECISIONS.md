@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D55. A link's entry names the other network by its founder's keys, not its id alone
+
+A link between two networks is two entries, one in each network's signed record, and it stands while each names the other. Someone in only one of the two networks has to tell the other's real record from one
+made up under the same id, and an id is a random number that proves nothing. So the entry is a hash of the other network's id, epoch, founder and recovery key. Whoever holds both records can check the link,
+with nothing else to sign, send or keep.
+
+- **The record's form is unchanged.** `links` already took up to 8 values of 64 hex digits, and no release has put one there, so a Radio of v0.4.0 takes a record with a link and keeps it.
+- **A new founder ends the link** until it is signed again, on either side. The recovery key may not change `links`, so it can't renew one, and the founder it replaced may be the one whose key was stolen. Following
+  the change by itself would need the record the recovery key signed, passed on and kept for good.
+- **A separate signed document for each link was left out.** It would need a version of its own, and an old one could be played back after the link had ended. The network's record already has a version and one
+  signer.
+- **The other network's record can come from anyone,** because its signature and the entry say whose it is. One not newer than the one held is left.
+
+The personal network can't link yet: an older Radio joins no personal network whose record names a link, and nothing carries a changed personal record to the person's other computers.
+
 ## 2026-12-26: D54. A participant's block is this computer's own row, applied only when it answers
 
 Each person may block a participant on their own computer (N13). The block has to be invisible to everybody else, so it must change nothing this computer sends.

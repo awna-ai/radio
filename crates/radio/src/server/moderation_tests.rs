@@ -1268,7 +1268,7 @@ fn older_moderation_store(server: &Server, network: &str) {
     let conn = rusqlite::Connection::open(server.network_store_file(network).unwrap()).unwrap();
     // The version 25 table, before a mute carried its message number.
     conn.execute_batch(
-        "DROP TABLE blocked_participants; DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
+        "DROP TABLE linked_networks; DROP TABLE blocked_participants; DROP TABLE out_notice; DROP TABLE relay_out; ALTER TABLE relay_outbox DROP COLUMN answered;
         DROP TABLE moderation;
         CREATE TABLE moderation (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,

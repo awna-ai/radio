@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 pub const RELAY_WEIGHT_MAX: u16 = 100;
 pub const RELAYS_MAX: usize = 8;
 pub const RECORD_DOMAIN: &[u8] = b"radio fleet record 1\n";
+const LINK_DOMAIN: &[u8] = b"radio network link 1\n";
 
 /// How often one participant may write into a network's rooms: posts, and as many status edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,7 @@ pub struct FleetBody {
     pub admitters: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moderators: Vec<String>,
+    /// The `link_entry` of each network this one links with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
     /// None while the rate is the default and never was higher.
@@ -133,6 +135,16 @@ fn valid_list(values: &[String], limit: usize, valid: impl Fn(&str) -> bool) -> 
 }
 
 impl FleetBody {
+    /// What another network's founder signs into `links` to link with this one. It pins the founder
+    /// and the recovery key, so a record someone else signs under this id is not this network's, and
+    /// the epoch, so a founder this network replaced no longer speaks for it.
+    pub fn link_entry(&self) -> String {
+        crate::moderation::hash(
+            LINK_DOMAIN,
+            &(&self.id, self.epoch, &self.founder, &self.recovery),
+        )
+    }
+
     /// Returns a relay's weight; meaningful only on a verified record.
     pub fn relay_weight(&self, index: usize) -> u16 {
         self.relay_weights.get(index).copied().unwrap_or(1)

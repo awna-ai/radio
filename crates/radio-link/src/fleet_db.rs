@@ -33,13 +33,15 @@ use std::{
 
 mod blocks;
 mod catch_up;
+mod linked;
 mod moderation;
 
 pub use blocks::BLOCKED_PARTICIPANTS_MAX;
+pub use linked::LinkedNetwork;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -59,6 +61,7 @@ const WRITE: &str = "fleet.db could not be written";
 const OPEN: &str = "fleet.db could not be opened";
 const RECOVERY_WRITE: &str = "the recovery key could not be written";
 const NOT_LIVE: &str = "not a live join code";
+const NOT_THE_FOUNDER: &str = "only the founder changes the network's record";
 /// The refusal for a rate no founder may set.
 pub const NOT_A_RATE: &str =
     "not a rate; 1 to 100 a minute and 1 to 3000 a day, and no more a minute than a day";
@@ -381,6 +384,15 @@ const SCHEMA_29: &str = "
 CREATE TABLE blocked_participants (
     key TEXT PRIMARY KEY CHECK (length(key) = 64 AND key NOT GLOB '*[^0-9a-f]*')
 ) STRICT, WITHOUT ROWID;
+";
+
+/// The newest record this computer has of each network the store's own network links with, under the
+/// entry its founder signed.
+const SCHEMA_30: &str = "
+CREATE TABLE linked_networks (
+    entry TEXT PRIMARY KEY CHECK (length(entry) = 64),
+    record TEXT NOT NULL
+) STRICT;
 ";
 
 /// The most relays this computer marks as the person's or their household's.
@@ -4212,7 +4224,7 @@ fn next_founder_record(
 ) -> Result<FleetRecord, &'static str> {
     let current = load_fleet(conn)?.ok_or("not in a fleet")?;
     if key.public().to_string() != current.body.founder {
-        return Err("only the founder changes the network's record");
+        return Err(NOT_THE_FOUNDER);
     }
     let mut body = current.body.clone();
     change(&mut body)?;
@@ -4243,6 +4255,7 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
     if network_store(conn)? {
         keep_fleet_record(conn, record)?;
     }
+    linked::drop_unlinked(conn, record)?;
     if is_founder_store(conn)? {
         // Across a recovery, a relay may have dropped the list for a founder in between.
         if !was_founder || old.body.epoch != record.body.epoch {
@@ -4399,7 +4412,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -4764,7 +4777,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=28 => {}
+        3..=29 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4861,6 +4874,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 29 {
         tx.execute_batch(SCHEMA_29).map_err(|_| WRITE)?;
     }
+    if version < 30 {
+        tx.execute_batch(SCHEMA_30).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -4888,6 +4904,10 @@ mod tests {
 
     mod blocks_tests {
         include!("fleet_db_blocks_tests.rs");
+    }
+
+    mod linked_tests {
+        include!("fleet_db_linked_tests.rs");
     }
 }
 
