@@ -395,6 +395,29 @@ impl Node {
         })
     }
 
+    /// Hands names and vouches this computer keeps to every other member it can reach; waiting counts
+    /// the members that hold them all. One that is off, or that has not heard of a computer they
+    /// name, reads them later, in a catch-up round.
+    pub fn push_participants(
+        &self,
+        records: Vec<crate::participant::Record>,
+    ) -> Result<PendingParticipants, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_peers(&self.link.id())?;
+        Ok(PendingParticipants {
+            records: records.into(),
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            to,
+        })
+    }
+
     /// Signs, stores and sends this computer's choice. With `asked`, only while those are
     /// exactly the network's members.
     pub fn set_work_together(
@@ -903,6 +926,29 @@ impl PendingModeration {
     }
 }
 
+pub struct PendingParticipants {
+    records: Arc<[crate::participant::Record]>,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingParticipants {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let sent = self.records;
+            let delivered = tell_each(&self.link, self.to, move |peer| {
+                let records = sent.clone();
+                async move { crate::participant_link::hand_over(&peer, &records).await }
+            })
+            .await;
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
 /// Runs `tell` with each member it can reach, eight at once, and counts those it was true for.
 async fn tell_each<F>(
     link: &Arc<Link>,
@@ -1099,6 +1145,16 @@ async fn drive(
             )
             .await;
         });
+        // Apart as well: a long list of names never delays a removal.
+        let (names_link, names_db) = (link.clone(), db.clone());
+        joins.spawn(async move {
+            let reading = crate::participant_link::Reading::default();
+            catch_up_loop(
+                || crate::participant_link::round(&names_link, &names_db, &reading),
+                catch_up_pause(catch_up),
+            )
+            .await;
+        });
     }
     let stopped = loop {
         tokio::select! {
@@ -1154,6 +1210,13 @@ async fn drive(
                     {
                         link.refresh_membership(&db);
                     }
+                }
+                Some(Event::Participant { from, record, held }) => {
+                    let applied = db
+                        .lock()
+                        .ok()
+                        .and_then(|mut db| db.apply_participant(&record, &from).ok());
+                    let _ = held.send(applied.is_some());
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     let key = from.to_string();

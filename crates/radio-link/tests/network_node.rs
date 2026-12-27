@@ -8,6 +8,7 @@ use radio_link::{
     fleet_db::{FleetDb, Role, State},
     moderation::{Act, ModerationRecord},
     node::Node,
+    participant::Record,
 };
 use std::{
     fs,
@@ -2269,6 +2270,30 @@ impl Computer {
         self.db().moderate(&self.key, act).unwrap()
     }
 
+    fn names_itself(&self, name: &str) -> Record {
+        let (record, _) = self
+            .db()
+            .set_participant_name(&self.key, name, 10.0)
+            .unwrap();
+        Record::Name(record)
+    }
+
+    /// Vouches for the name another computer shows here, or takes that back.
+    fn vouches(&self, subject: &Computer, name: Option<&str>) -> Record {
+        let subject = subject.key.public().to_string();
+        let (record, _) = self.db().vouch(&self.key, &subject, name, 10.0).unwrap();
+        Record::Vouch(record)
+    }
+
+    fn takes(&self, record: &Record, from: &Computer) {
+        let taken = self.db().apply_participant(record, &from.key.public());
+        assert_eq!(taken, Ok(true));
+    }
+
+    fn names(&self) -> Vec<Record> {
+        self.db().participant_page(0).unwrap().records
+    }
+
     /// Hides a message of that room.
     fn hides(&self, seq: u64) -> ModerationRecord {
         let act = Act::Hide {
@@ -2558,6 +2583,23 @@ impl Moderated {
 
     fn waits<T>(&self, future: impl Future<Output = T>) -> T {
         self.runtime.block_on(bounded(future))
+    }
+
+    /// Waits until `computer` holds exactly these names and vouches, in any order.
+    fn until_names(&self, computer: &Computer, records: &[&Record]) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let names = computer.names();
+            if names.len() == records.len() && records.iter().all(|record| names.contains(record)) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} holds {names:?}",
+                computer.name
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Waits until `computer` holds exactly `records`, in any order.
@@ -3895,5 +3937,305 @@ fn a_relays_bad_refusals_keep_nothing_and_do_not_prevent_a_later_connection() {
             assert!(bounded(peer.hello(&hello)).await.is_ok(), "case {case}");
         });
         drop((node, founder_node));
+    }
+}
+
+#[test]
+fn a_new_name_and_vouch_reach_who_is_on_and_a_member_that_was_off_reads_them() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let garden = network.starts(founder, ONCE);
+    let node = network.starts(cedar, ONCE);
+    let name = cedar.names_itself("Sam");
+    let pending = node.push_participants(vec![name.clone()]).unwrap();
+    assert_eq!(pending.wait(), Ok(1), "the founder, whom alone cedar knows");
+    assert_eq!(founder.names(), std::slice::from_ref(&name));
+    let vouch = founder.vouches(cedar, Some("Sam"));
+    let pending = garden.push_participants(vec![vouch.clone()]).unwrap();
+    assert_eq!(pending.wait(), Ok(1), "cedar; maple is off");
+    assert_eq!(cedar.names(), [name.clone(), vouch.clone()]);
+    // The founder has both, so cedar need not be on.
+    drop(node);
+    let off = network.starts(maple, ONCE);
+    network.until_names(maple, &[&name, &vouch]);
+    // A member that refused one record does not count, but still takes the next.
+    let later = founder.names_itself("Kit");
+    let mut broken = founder.vouches(cedar, None);
+    if let Record::Vouch(record) = &mut broken {
+        record.signature = "a".repeat(128);
+    }
+    let pending = garden
+        .push_participants(vec![broken, later.clone()])
+        .unwrap();
+    assert_eq!(pending.wait(), Ok(0));
+    assert_eq!(maple.names(), [name, vouch, later]);
+    drop((off, garden));
+}
+
+#[test]
+fn a_name_signed_while_the_founder_was_off_reaches_the_founder() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    // Cedar is a moderator, maple neither that nor an admitter: nobody would read from maple.
+    let every = Duration::from_secs(1);
+    let node = network.starts(cedar, every);
+    let name = maple.names_itself("Lee Park");
+    let maples = network.starts(maple, every);
+    network.until_names(cedar, &[&name]);
+    drop(maples);
+    let garden = network.starts(founder, every);
+    network.until_names(founder, &[&name]);
+    drop((node, garden));
+    // With the founder alone on, it is handed over there.
+    let garden = network.starts(founder, ONCE);
+    let next = maple.names_itself("Lee Q");
+    let maples = network.starts(maple, ONCE);
+    network.until_names(founder, &[&next]);
+    drop((maples, garden));
+}
+
+#[test]
+fn a_name_refused_before_its_member_was_known_is_read_again() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let maples = maple.names_itself("Lee Park");
+    founder.takes(&maples, maple);
+    // It comes after in the founder's list, so cedar holding it shows that cedar read the list.
+    let known = founder.names_itself("Kit");
+    let every = Duration::from_secs(1);
+    let nodes = [founder, cedar].map(|computer| network.starts(computer, every));
+    network.until_names(cedar, &[&known]);
+    std::thread::sleep(every * 3);
+    assert_eq!(cedar.names(), std::slice::from_ref(&known));
+    network.cedar_hears_of_maple();
+    network.until_names(cedar, &[&known, &maples]);
+    drop(nodes);
+}
+
+#[test]
+fn with_the_founder_off_one_computers_word_is_not_enough() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let birch = Computer::new("birch");
+    let (key, store) = (&birch.key, &birch.store);
+    let introduction = let_in(&mut founder.db(), &founder.key, store, key, "birch");
+    for computer in [cedar, maple] {
+        computer.hears_of(&introduction);
+    }
+    let told = [cedar, maple, &birch];
+    network.changes(Role::Moderator, &birch, true, &told);
+    // Cedar comes before birch in the record, and says nothing of what birch knows.
+    let name = cedar.names_itself("Sam");
+    founder.takes(&name, cedar);
+    let vouch = founder.vouches(cedar, Some("Sam"));
+    let back = founder.vouches(cedar, None);
+    birch.takes(&back, founder);
+    cedar.takes(&vouch, founder);
+    let nodes = [cedar, &birch].map(|computer| network.starts(computer, ONCE));
+    let node = network.starts(maple, ONCE);
+    network.until_names(maple, &[&name, &back]);
+    drop((node, nodes));
+}
+
+#[test]
+fn a_member_hands_over_and_asks_for_names_only_so_often() {
+    use radio_link::{
+        participant_link::{PAGES, PUSHES},
+        wire::{BUSY, NOT_KEPT},
+    };
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let name = cedar.names_itself("Sam");
+    let maples = maple.names_itself("Lee Park");
+    let node = network.starts(founder, ONCE);
+    let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
+    let mut refused = maples.clone();
+    if let Record::Name(record) = &mut refused {
+        record.body.name = "Lee Z".into();
+    }
+    network.waits(async {
+        let [cedar, maple] =
+            [&cedar_link, &maple_link].map(|link| link.peer(founder.key.public(), &[]));
+        let (cedar, maple) = (cedar.await.unwrap(), maple.await.unwrap());
+        for sent in 0..PUSHES {
+            // Refused ones count, and known ones.
+            let (record, answer) = if sent % 2 == 0 {
+                (&refused, Err(NOT_KEPT))
+            } else {
+                (&name, Ok(()))
+            };
+            assert_eq!(cedar.send_participant(record).await, answer, "{sent}");
+        }
+        assert_eq!(cedar.send_participant(&name).await, Err(BUSY));
+        assert_eq!(maple.send_participant(&maples).await, Ok(()), "maple's own");
+        for asked in 0..PAGES {
+            let page = maple.participants_after(0).await.unwrap();
+            assert_eq!(page.records, [name.clone(), maples.clone()], "{asked}");
+        }
+        assert_eq!(maple.participants_after(0).await, Err(BUSY));
+        assert!(cedar.participants_after(0).await.is_ok(), "cedar's own");
+        assert!(maple.moderation_after(0).await.is_ok(), "counted apart");
+        cedar_link.close().await;
+        maple_link.close().await;
+    });
+    drop(node);
+}
+
+#[test]
+fn a_computer_outside_the_network_is_sent_no_name_and_answered_none() {
+    let network = Moderated::new();
+    let (founder, maple) = (&network.garden, &network.maple);
+    let node = network.starts(founder, ONCE);
+    let name = founder.names_itself("Kit");
+    let maples = maple.names_itself("Lee Park");
+    let link = network.dials(maple);
+    network.waits(async {
+        // Connections maple opened while it was in: a refusal closes the one it came on.
+        let asks = link.dial(founder.key.public(), &[]).await.unwrap();
+        let sends = link.dial(founder.key.public(), &[]).await.unwrap();
+        assert!(asks.participants_after(0).await.is_ok());
+        assert_eq!(sends.send_participant(&maples).await, Ok(()));
+        founder.db().block("maple").unwrap();
+        assert!(asks.participants_after(0).await.is_err());
+        assert!(sends.send_participant(&maples).await.is_err());
+        link.close().await;
+    });
+    // Maple's own link would take the record if one came.
+    let outside = network.starts(maple, ONCE);
+    let pending = node.push_participants(vec![name]).unwrap();
+    assert_eq!(pending.wait(), Ok(0), "cedar is off");
+    assert_eq!(maple.names(), [maples]);
+    drop((outside, node));
+}
+
+#[test]
+fn personal_links_reset_both_requests_about_names() {
+    use radio_link::admit::Standing;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let name = Moderated::new().cedar.names_itself("Sam");
+    runtime.block_on(async {
+        let left_book = common::Book::new();
+        let right_book = common::Book::new();
+        let (left, _left_events) = common::bind(left_book.clone(), Limits::default()).await;
+        let (right, mut right_events) = common::bind(right_book.clone(), Limits::default()).await;
+        left_book.set(right.id(), Standing::Accepted);
+        right_book.set(left.id(), Standing::Accepted);
+        let peer = bounded(left.peer(right.id(), &right.addrs()))
+            .await
+            .unwrap();
+        while right_events.try_recv().is_ok() {}
+        let reset = "the computer did not answer";
+        assert_eq!(bounded(peer.send_participant(&name)).await, Err(reset));
+        assert_eq!(bounded(peer.participants_after(0)).await, Err(reset));
+        common::empty(&mut right_events).await;
+        left.close().await;
+        right.close().await;
+    });
+}
+
+/// Answers as a member's Radio at link minor `minor` would, and notes what it was asked.
+fn answers_at(
+    network: &Moderated,
+    computer: &Computer,
+    minor: u32,
+) -> (iroh::endpoint::Endpoint, Arc<Mutex<Vec<serde_json::Value>>>) {
+    use radio_link::{
+        frame,
+        wire::{Answer, Hello, Protocol},
+    };
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let relay: iroh::RelayUrl = network.relay.parse().unwrap();
+    let (key, noted, fleet) = (computer.key.clone(), asked.clone(), network.network.clone());
+    let (started, endpoint) = std::sync::mpsc::channel();
+    let serve = async move {
+        let serving = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(key)
+            .alpns(vec![radio_link::endpoint::NET_ALPN.to_vec()])
+            .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from(relay)))
+            .bind()
+            .await
+            .unwrap();
+        serving.online().await;
+        started.send(serving.clone()).unwrap();
+        while let Some(incoming) = serving.accept().await {
+            let Ok(connection) = incoming.await else {
+                continue;
+            };
+            let (noted, fleet) = (noted.clone(), fleet.clone());
+            tokio::spawn(async move {
+                while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                    let Ok(request) =
+                        frame::read::<serde_json::Value, _>(&mut recv, frame::CONTROL_CAP).await
+                    else {
+                        continue;
+                    };
+                    let answer = match request["type"].as_str() {
+                        Some("hello") => Answer::Hello {
+                            hello: Hello {
+                                protocol: Protocol { major: 1, minor },
+                                fleet: fleet.clone(),
+                                sha: SHA.into(),
+                                arch: "arm64".into(),
+                                name: "birch".into(),
+                            },
+                        },
+                        Some("participants_after") => Answer::Participants {
+                            page: Default::default(),
+                        },
+                        _ => Answer::Ok,
+                    };
+                    noted.lock().unwrap().push(request);
+                    let _ = frame::write(&mut send, &answer, frame::CONTROL_CAP).await;
+                    let _ = send.finish();
+                }
+            });
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // On a thread of its own, so it answers while a test blocks.
+    std::thread::spawn(move || runtime.block_on(serve));
+    (endpoint.recv().unwrap(), asked)
+}
+
+#[test]
+fn an_older_radio_is_sent_no_name_and_asked_for_none() {
+    for (minor, sent) in [(16, false), (17, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let (endpoint, asked) = answers_at(&network, founder, minor);
+        let node = network.starts(cedar, ONCE);
+        let name = cedar.names_itself("Sam");
+        let pending = node.push_participants(vec![name]).unwrap();
+        assert_eq!(pending.wait(), Ok(usize::from(sent)), "minor {minor}");
+        let of = |kind: &str| {
+            let asked = asked.lock().unwrap();
+            let of_kind = asked.iter().filter(|request| request["type"] == kind);
+            of_kind.cloned().collect::<Vec<_>>()
+        };
+        // The push asked once, and the round that ran as the link started once.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while of("hello").len() < 2 || (sent && of("participants_after").is_empty()) {
+            assert!(std::time::Instant::now() < deadline, "minor {minor}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        for kind in ["participant", "participants_after"] {
+            assert_eq!(!of(kind).is_empty(), sent, "{kind} at minor {minor}");
+        }
+        // The question names neither the computer nor its build.
+        for hello in of("hello") {
+            assert_eq!(hello["hello"]["name"], "member");
+            assert_eq!(hello["hello"]["sha"], "0".repeat(64));
+        }
+        drop(node);
+        network.waits(endpoint.close());
     }
 }

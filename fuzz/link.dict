@@ -47,3 +47,8 @@
 "\"room_secret\""
 "\"lifted\""
 "\"room_check\""
+"\"participant\""
+"\"participants_after\""
+"\"participants\""
+"\"vouch\""
+"\"subject\""

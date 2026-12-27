@@ -1,7 +1,8 @@
 //! What a network's participants are called: the name each one signs for that network with its
 //! membership key, and the vouch its founder or an admitter signs for one. This is the records'
 //! form and signature, and how two names compare; what is kept, and which vouch counts, is the
-//! store's (`FleetDb::apply_participant_name`, `FleetDb::apply_vouch`, `FleetDb::participants`).
+//! store's (`FleetDb::apply_participant`, `FleetDb::participants`), and how they reach the other
+//! members is `participant_link`'s.
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,8 @@ pub const VOUCH_DOMAIN: &[u8] = b"radio name vouch 1\n";
 /// The most bytes in a participant's name. A room's author name may have as many characters.
 pub const NAME_MAX: usize = 64;
 pub const NOT_A_NAME: &str = "not a display name";
+/// The most records in one `Page`, so it fits a 1 MiB frame.
+pub const PAGE_MAX: usize = 1024;
 /// How many of a key's hex digits its fingerprint shows: 64 bits.
 const FINGERPRINT_DIGITS: usize = 16;
 
@@ -47,6 +50,74 @@ pub struct VouchBody {
 pub struct VouchRecord {
     pub body: VouchBody,
     pub signature: String,
+}
+
+/// Either of the two, as the computers of a network pass them on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Record {
+    Name(NameRecord),
+    Vouch(VouchRecord),
+}
+
+impl Record {
+    pub fn network(&self) -> &str {
+        match self {
+            Self::Name(record) => &record.body.network,
+            Self::Vouch(record) => &record.body.network,
+        }
+    }
+
+    pub fn signer(&self) -> &str {
+        match self {
+            Self::Name(record) => &record.body.key,
+            Self::Vouch(record) => &record.body.signer,
+        }
+    }
+
+    /// Whom it names; for a name, its signer.
+    pub fn subject(&self) -> &str {
+        match self {
+            Self::Name(record) => &record.body.key,
+            Self::Vouch(record) => &record.body.subject,
+        }
+    }
+
+    /// What decides between two records by one signer about one key: the higher one is kept. Two of
+    /// one version are told apart by their signatures, so every computer keeps the same one
+    /// whichever came first.
+    pub fn rank(&self) -> (u64, &str) {
+        match self {
+            Self::Name(record) => (record.body.version, &record.signature),
+            Self::Vouch(record) => (record.body.version, &record.signature),
+        }
+    }
+
+    pub fn verify(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Name(record) => record.verify(),
+            Self::Vouch(record) => record.verify(),
+        }
+    }
+}
+
+/// The records one computer took after some place, in the order it took them. The order is that
+/// computer's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub records: Vec<Record>,
+    /// What to ask for the next page with: the place of the last record here.
+    pub through: u64,
+    /// Whether that computer took more after it.
+    pub more: bool,
+}
+
+impl Page {
+    /// Whether an asker takes it: no longer than an honest page, and never empty with more to come.
+    pub(crate) fn valid(&self) -> bool {
+        self.records.len() <= PAGE_MAX && !(self.more && self.records.is_empty())
+    }
 }
 
 /// A participant as this computer's store knows it.

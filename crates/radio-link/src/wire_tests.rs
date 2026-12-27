@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -745,7 +745,7 @@ fn room_secret() -> RoomSecret {
 }
 
 #[test]
-fn a_room_secret_round_trips_at_minor_sixteen() {
+fn a_room_secret_round_trips_within_the_link_minor() {
     let secret = room_secret();
     assert!(valid_room_secret(&secret));
     let request = Request::RoomSecret { secret };
@@ -755,7 +755,7 @@ fn a_room_secret_round_trips_at_minor_sixteen() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -870,14 +870,14 @@ fn a_room_secrets_debug_hides_the_secret() {
 }
 
 #[test]
-fn a_lifted_message_round_trips_at_minor_sixteen() {
+fn a_lifted_message_round_trips_within_the_link_minor() {
     let value = json!({"type":"lifted", "message":{
         "room":"garden-1", "seq":7, "author_kind":"helper", "author":"wren", "body":"hello"
     }});
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -990,7 +990,7 @@ fn room_check() -> RoomCheck {
 }
 
 #[test]
-fn a_room_check_round_trips_at_minor_sixteen() {
+fn a_room_check_round_trips_within_the_link_minor() {
     let request = Request::RoomCheck {
         check: room_check(),
     };
@@ -1008,7 +1008,7 @@ fn a_room_check_round_trips_at_minor_sixteen() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 16);
+    assert_eq!(LINK_MINOR, 17);
 }
 
 #[test]
@@ -1088,4 +1088,72 @@ fn a_room_checks_debug_hides_every_proof() {
         )
         .contains(&check.proof.0)
     );
+}
+
+#[test]
+fn name_and_vouch_frames_round_trip_and_refuse_unknown_fields() {
+    use crate::participant::{NameBody, Page, Record, VouchBody, sign_name, sign_vouch};
+    let key = crate::SecretKey::from_bytes(&[7; 32]);
+    let name = sign_name(
+        NameBody {
+            network: "a".repeat(64),
+            key: key.public().to_string(),
+            version: 5,
+            name: "Lee Park".into(),
+        },
+        &key,
+    );
+    let vouch = sign_vouch(
+        VouchBody {
+            network: "a".repeat(64),
+            signer: key.public().to_string(),
+            subject: "b".repeat(64),
+            version: 5,
+            name: None,
+        },
+        &key,
+    );
+    let shapes = json!([{"name": name}, {"vouch": vouch}]);
+    let records = vec![Record::Name(name), Record::Vouch(vouch)];
+    assert_eq!(serde_json::to_value(&records).unwrap(), shapes);
+    let mut requests: Vec<_> = records
+        .iter()
+        .zip(shapes.as_array().unwrap())
+        .map(|(record, shape)| {
+            let record = record.clone();
+            let shape = json!({"type":"participant","record":shape});
+            (Request::Participant { record }, shape)
+        })
+        .collect();
+    requests.push((
+        Request::ParticipantsAfter { after: 7 },
+        json!({"type":"participants_after","after":7}),
+    ));
+    for (request, shape) in requests {
+        let mut value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value, shape);
+        let read = serde_json::from_value::<Request>(value.clone());
+        assert_eq!(read.unwrap(), request);
+        value["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(value).is_err());
+    }
+    let mut extra = json!({"type":"participant","record":shapes[0]});
+    extra["record"]["name"]["body"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<Request>(extra).is_err());
+    let answer = Answer::Participants {
+        page: Page {
+            records,
+            through: 9,
+            more: true,
+        },
+    };
+    let mut value = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        value,
+        json!({"type":"participants","page":{"records":shapes,"through":9,"more":true}})
+    );
+    let read = serde_json::from_value::<Answer>(value.clone());
+    assert_eq!(read.unwrap(), answer);
+    value["page"]["extra"] = json!(true);
+    assert!(serde_json::from_value::<Answer>(value).is_err());
 }

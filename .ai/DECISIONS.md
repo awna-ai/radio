@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D57. Names and vouches are read from the founder, or from two others while it is off
+
+A computer hands each name or vouch it signs to every member it can reach. One that was off reads them later, and nothing in a record proves that no newer one exists, so it matters whom it reads from.
+
+- **The founder is asked first, and alone is enough.** The founder names the admitters, so a network already takes its word for who may vouch. While the founder can't be asked, two others are read from,
+  admitters before moderators: the first may be the very computer a vouch was taken back from, or the holder of the name, and it could leave that out. If only one can be reached, its list is taken and the next round tries again.
+- **The founder reads from every admitter and moderator,** since any of them may have been handed a name while it was off.
+- **Whoever is read from is handed the reader's own records that its list lacked.** Otherwise a name signed while the founder was off would reach it only if that computer signed again.
+- **Two records of one version are told apart by their signatures.** Without that, two computers that heard of them in different orders would keep different ones for good. Which one wins means nothing: a signer that wants one to win signs a higher version.
+- **Names and vouches are in one table, in the order this computer took them,** so one number says how far a reader got. A record that replaces another goes to the end, and a number is never used twice, so a reader neither misses one nor
+  starts over. The two tables of version 31 were in no release and nothing filled them, so version 32 drops them.
+- **How far each list was read is kept in memory only.** A restart reads the lists again, which also finds what a round missed. A new founder or admitter, or a member that joins or leaves, sends the reader back to what it refused before, or to the start.
+- **An older Radio is sent none of it.** The link's hello is asked first, and it carries no name, build or processor of this computer's, only made-up ones.
+- **Names have allowances of their own,** apart from the moderation records': a member that uses up one can still hand over a removal.
+
 ## 2026-12-26: D56. A vouch is for one key under one exact name, and counts only while its signer may vouch
 
 N12 says that an admitter may vouch for a name and that a name a second key claims is flagged. This is what the records and the store hold it to.

@@ -100,6 +100,10 @@ pub trait Admission: Send + Sync + 'static {
     fn moderation_page(&self, _after: u64) -> Option<crate::moderation::Page> {
         None
     }
+    /// The names and vouches this computer took after place `after`, for another member.
+    fn participant_page(&self, _after: u64) -> Option<crate::participant::Page> {
+        None
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -174,6 +178,10 @@ impl Admission for Mutex<FleetDb> {
 
     fn moderation_page(&self, after: u64) -> Option<crate::moderation::Page> {
         self.lock().ok()?.moderation_page(after).ok()
+    }
+
+    fn participant_page(&self, after: u64) -> Option<crate::participant::Page> {
+        self.lock().ok()?.participant_page(after).ok()
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

@@ -71,12 +71,14 @@ impl Together {
 }
 
 /// When this computer last answered each member's network version ask, the personal network's
-/// catch-up turns, and what each member may still ask about moderation records.
+/// catch-up turns, and what each member may still ask about moderation records, names and vouches.
 #[derive(Default)]
 pub(crate) struct CatchUpWindow {
     answered: std::sync::Mutex<std::collections::HashMap<EndpointId, Instant>>,
     turns: crate::catch_up_link::Turns,
     moderation: crate::moderation_link::Allowances,
+    participants: crate::moderation_link::Allowance,
+    participant_pages: crate::moderation_link::Allowance,
     room_checks: crate::moderation_link::Allowance,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
     pub(crate) moderation_rounds: std::sync::atomic::AtomicU64,
@@ -156,6 +158,12 @@ pub enum Event {
         from: EndpointId,
         record: crate::moderation::ModerationRecord,
         /// Told whether this computer now holds the record.
+        held: tokio::sync::oneshot::Sender<bool>,
+    },
+    Participant {
+        from: EndpointId,
+        record: crate::participant::Record,
+        /// Told whether this computer now holds it, or a later one.
         held: tokio::sync::oneshot::Sender<bool>,
     },
     Record {
@@ -1498,6 +1506,66 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, RECORD_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::Participant { record } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                // Counted before the record is looked at, as a moderation record is.
+                let answer = if !catch_up.participants.take(
+                    from,
+                    Instant::now(),
+                    crate::moderation_link::PUSH_WINDOW,
+                    crate::participant_link::PUSHES,
+                ) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else {
+                    let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
+                    if !gate.serving(&connection) {
+                        drop(permit);
+                        return gate.refuse(&connection);
+                    }
+                    let (held, kept) = tokio::sync::oneshot::channel();
+                    permit.send(Event::Participant { from, record, held });
+                    if kept.await.unwrap_or(false) {
+                        Answer::Ok
+                    } else {
+                        Answer::Refused {
+                            reason: wire::NOT_KEPT.into(),
+                        }
+                    }
+                };
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
+            Request::ParticipantsAfter { after } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                let answer = if !catch_up.participant_pages.take(
+                    from,
+                    Instant::now(),
+                    gate.limits.catch_up,
+                    crate::participant_link::PAGES,
+                ) {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                } else {
+                    Answer::Participants {
+                        page: gate.admission.participant_page(after).ok_or(UNANSWERED)?,
+                    }
+                };
+                frame::write(&mut send, &answer, RECORD_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::Computer { record } => {
                 if record.verify().is_err()
                     || !sections_allowed(local.rooms_only, together.as_deref(), &record)
@@ -1933,6 +2001,22 @@ impl Peer {
         }
     }
 
+    /// Whether the other computer's link is at this minor or a later one. Asking tells it nothing
+    /// about this computer but the link's version: the name, build and processor are made up.
+    pub(crate) async fn speaks(&self, minor: u32) -> Result<bool, &'static str> {
+        let hello = Hello {
+            protocol: Protocol {
+                major: LINK_MAJOR,
+                minor: LINK_MINOR,
+            },
+            fleet: self.gate.admission.fleet().ok_or(UNANSWERED)?,
+            sha: "0".repeat(64),
+            arch: "any".into(),
+            name: "member".into(),
+        };
+        Ok(self.hello(&hello).await?.protocol.minor >= minor)
+    }
+
     pub async fn send_file(
         &self,
         app: &str,
@@ -2238,6 +2322,37 @@ impl Peer {
         }
     }
 
+    /// Hands over one signed name or vouch: `NOT_KEPT` when the other computer refused it.
+    pub async fn send_participant(
+        &self,
+        record: &crate::participant::Record,
+    ) -> Result<(), &'static str> {
+        match self
+            .request(&Request::Participant {
+                record: record.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            Answer::Refused { reason } if reason == wire::NOT_KEPT => Err(wire::NOT_KEPT),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// The names and vouches the other computer took after place `after`. They are not checked yet.
+    pub async fn participants_after(
+        &self,
+        after: u64,
+    ) -> Result<crate::participant::Page, &'static str> {
+        match self
+            .exchange(&Request::ParticipantsAfter { after }, RECORD_CAP)
+            .await?
+        {
+            Answer::Participants { page } if page.valid() => Ok(page),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
     pub async fn fetch(&self, key: &EndpointId) -> Result<ComputerRecord, &'static str> {
         match self
             .request(&Request::Fetch {
@@ -2295,7 +2410,8 @@ fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
         | Request::CatchUp { .. }
         | Request::CatchUpEntries { .. }
         | Request::CatchUpRecords { .. }
-        | Request::ModerationAfter { .. } => limits.frame * 3,
+        | Request::ModerationAfter { .. }
+        | Request::ParticipantsAfter { .. } => limits.frame * 3,
         _ => limits.frame,
     }
 }

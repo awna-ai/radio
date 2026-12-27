@@ -199,3 +199,32 @@ fn a_fingerprint_is_the_keys_first_64_bits() {
     let digits = "0123456789abcdef";
     assert_eq!(fingerprint(&digits.repeat(4)), digits);
 }
+
+#[test]
+fn a_full_page_of_the_longest_records_fits_one_frame() {
+    let [key, other] = [[7; 32], [8; 32]].map(|bytes| iroh::SecretKey::from_bytes(&bytes));
+    // Each quote is two bytes in the frame.
+    let name = "\"".repeat(NAME_MAX);
+    let body = VouchBody {
+        network: "a".repeat(64),
+        signer: key.public().to_string(),
+        subject: other.public().to_string(),
+        version: i64::MAX as u64,
+        name: Some(name),
+    };
+    let longest = Record::Vouch(sign_vouch(body, &key));
+    assert_eq!(longest.verify(), Ok(()));
+    let page = |count, more| Page {
+        records: vec![longest.clone(); count],
+        through: u64::MAX,
+        more,
+    };
+    assert!(page(PAGE_MAX, true).valid());
+    assert!(!page(PAGE_MAX + 1, false).valid());
+    assert!(page(0, false).valid() && !page(0, true).valid());
+    let answer = crate::wire::Answer::Participants {
+        page: page(PAGE_MAX, false),
+    };
+    let length = serde_json::to_vec(&answer).unwrap().len();
+    assert!(length <= crate::frame::RECORD_CAP, "{length}");
+}

@@ -2,11 +2,10 @@
 use super::moderation::{accepted, network, stored_own_key};
 use super::*;
 use crate::participant::{
-    self, NameBody, NameRecord, Participant, VouchBody, VouchRecord, compared, fingerprint,
+    self, NameBody, NameRecord, PAGE_MAX, Page, Participant, Record, VouchBody, VouchRecord,
+    compared, fingerprint,
 };
 
-/// A name for each key, and a vouch for each signer and key, the newest version of each. A row
-/// goes with its computer; what a former admitter signed stays, and `participants` leaves it out.
 pub(super) const SCHEMA_31: &str = "
 CREATE TABLE IF NOT EXISTS participant_names (
     key TEXT PRIMARY KEY CHECK (length(key) = 64),
@@ -21,6 +20,26 @@ CREATE TABLE IF NOT EXISTS vouches (
     name TEXT,
     record TEXT NOT NULL,
     PRIMARY KEY (signer, subject)
+) STRICT;
+";
+
+/// A name for each key, held as what that key says of itself, and a vouch for each signer and key;
+/// the newest of each. `seq` is the order this computer took them in: a record that replaces another
+/// takes a new place, and a place is never used again, so whoever read up to one reads on from it.
+/// A row goes with its computer; what a former admitter signed stays, and `participants` leaves it
+/// out. No Radio wrote a record into the tables before, so none is carried over.
+pub(super) const SCHEMA_32: &str = "
+DROP TABLE participant_names;
+DROP TABLE vouches;
+CREATE TABLE IF NOT EXISTS participant_records (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    signer TEXT NOT NULL CHECK (length(signer) = 64),
+    subject TEXT NOT NULL CHECK (length(subject) = 64),
+    version INTEGER NOT NULL CHECK (version >= 1),
+    name TEXT CHECK (name IS NOT NULL OR signer <> subject),
+    signature TEXT NOT NULL,
+    record TEXT NOT NULL,
+    UNIQUE (signer, subject)
 ) STRICT;
 ";
 
@@ -39,7 +58,7 @@ impl FleetDb {
         let name = participant::clean_name(name)?;
         let tx = write(&mut self.conn)?;
         let (fleet, own) = signer(&tx, key)?;
-        let held: Option<NameRecord> = held(&tx, NAME, [&own])?;
+        let held = held_name(&tx, &own)?;
         if let Some(record) = held.as_ref().filter(|record| record.body.name == name) {
             return Ok((record.clone(), false));
         }
@@ -51,7 +70,7 @@ impl FleetDb {
         };
         let record = participant::sign_name(body, key);
         record.verify()?;
-        store_name(&tx, &record)?;
+        store(&tx, &Record::Name(record.clone()))?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, true))
     }
@@ -77,11 +96,14 @@ impl FleetDb {
         if !accepted(&tx, subject, Some(&own))? {
             return Err(NOT_A_MEMBER);
         }
-        let shown: Option<NameRecord> = held(&tx, NAME, [subject])?;
+        let shown = held_name(&tx, subject)?;
         if name.is_some() && shown.as_ref().map(|record| record.body.name.as_str()) != name {
             return Err("that computer shows another name");
         }
-        let held: Option<VouchRecord> = held(&tx, VOUCH, [own.as_str(), subject])?;
+        let held = match held(&tx, &own, subject)? {
+            Some(Record::Vouch(record)) => Some(record),
+            _ => None,
+        };
         if name.is_none() && held.is_none() {
             return Err("nothing to take back");
         }
@@ -100,28 +122,33 @@ impl FleetDb {
         };
         let record = participant::sign_vouch(body, key);
         record.verify()?;
-        store_vouch(&tx, &record)?;
+        store(&tx, &Record::Vouch(record.clone()))?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((record, true))
     }
 
-    /// Checks a name that `from`, a member, handed over, and keeps it when it is newer than the one
-    /// held. It may be another member's, or this computer's own from before its store was put back:
-    /// the signature says whose. `from` is the key the link authenticated, never one read from a
-    /// message.
-    pub fn apply_participant_name(
+    /// Checks a name or a vouch that `from`, a member, handed over, and keeps it when it is newer than
+    /// the one held. It may be another member's, or this computer's own from before its store was put
+    /// back: the signature says whose. `from` is the key the link authenticated, never one read from a
+    /// message. A vouch's signer must be the founder or an admitter now; whether it counts is asked
+    /// again on every read.
+    pub fn apply_participant(
         &mut self,
-        record: &NameRecord,
+        record: &Record,
         from: &iroh::EndpointId,
     ) -> Result<bool, &'static str> {
-        let body = &record.body;
         let newer = |conn: &Connection| {
             let own = stored_own_key(conn)?;
-            handed_over(conn, &body.network, from, own.as_deref())?;
-            if !accepted(conn, &body.key, own.as_deref())? {
-                return Err(NOT_A_MEMBER);
+            let fleet = handed_over(conn, record.network(), from, own.as_deref())?;
+            if matches!(record, Record::Vouch(_)) && !may_vouch(&fleet, record.signer()) {
+                return Err(NOT_AN_ADMITTER);
             }
-            is_newer(conn, NAME, [&body.key], body.version)
+            for key in [record.signer(), record.subject()] {
+                if !accepted(conn, key, own.as_deref())? {
+                    return Err(NOT_A_MEMBER);
+                }
+            }
+            is_newer(conn, record)
         };
         // Asked first on a plain read, so what is refused or known never takes the write lock.
         if !newer(&self.conn)? {
@@ -132,58 +159,97 @@ impl FleetDb {
         if !newer(&tx)? {
             return Ok(false);
         }
-        store_name(&tx, record)?;
+        store(&tx, record)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(true)
     }
 
-    /// Checks and keeps a vouch as `apply_participant_name` does a name. Its signer must be the
-    /// founder or an admitter now; whether it counts is asked again on every read.
-    pub fn apply_vouch(
+    /// Checks and keeps what it can of the records `from` answered a catch-up with; only a store that
+    /// fails stops it. True when one was left out because a key it names is not a member's here,
+    /// which may be so only until this computer hears of that member.
+    pub fn apply_participant_page(
         &mut self,
-        record: &VouchRecord,
+        records: &[Record],
         from: &iroh::EndpointId,
     ) -> Result<bool, &'static str> {
-        let body = &record.body;
-        let newer = |conn: &Connection| {
-            let own = stored_own_key(conn)?;
-            let fleet = handed_over(conn, &body.network, from, own.as_deref())?;
-            if !may_vouch(&fleet, &body.signer) {
-                return Err(NOT_AN_ADMITTER);
+        let mut unknown = false;
+        for record in records {
+            match self.apply_participant(record, from) {
+                Err(error @ (READ | WRITE)) => return Err(error),
+                applied => unknown |= applied == Err(NOT_A_MEMBER),
             }
-            for key in [&body.signer, &body.subject] {
-                if !accepted(conn, key, own.as_deref())? {
-                    return Err(NOT_A_MEMBER);
-                }
+        }
+        Ok(unknown)
+    }
+
+    /// The records taken after place `after`, at most `PAGE_MAX`. A place this store has not reached
+    /// is read as 0: the asker knew it before it was put back from a copy.
+    pub fn participant_page(&self, after: u64) -> Result<Page, &'static str> {
+        // Not the last row's: that one may have gone with its computer.
+        let newest: i64 = self
+            .conn
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'participant_records'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| READ)?
+            .unwrap_or(0);
+        let after = i64::try_from(after)
+            .ok()
+            .filter(|after| *after <= newest)
+            .unwrap_or(0);
+        let mut kept = records(
+            &self.conn,
+            "SELECT seq, record FROM participant_records WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            params![after, PAGE_MAX as i64 + 1],
+        )?;
+        let more = kept.len() > PAGE_MAX;
+        kept.truncate(PAGE_MAX);
+        Ok(Page {
+            through: kept.last().map_or(after, |(seq, _)| *seq) as u64,
+            records: kept.into_iter().map(|(_, record)| record).collect(),
+            more,
+        })
+    }
+
+    /// The name and the vouches this computer signed, as far as another member would take them now.
+    pub fn own_participant_records(&self) -> Result<Vec<Record>, &'static str> {
+        let fleet = network(&self.conn)?;
+        let own = own_key(&self.conn)?;
+        let signed = records(
+            &self.conn,
+            "SELECT seq, record FROM participant_records WHERE signer = ?1 ORDER BY seq",
+            [&own],
+        )?;
+        let mut own_records = Vec::new();
+        for (_, record) in signed {
+            let may_sign = matches!(record, Record::Name(_)) || may_vouch(&fleet, &own);
+            if may_sign && accepted(&self.conn, record.subject(), Some(&own))? {
+                own_records.push(record);
             }
-            is_newer(conn, VOUCH, [&body.signer, &body.subject], body.version)
-        };
-        if !newer(&self.conn)? {
-            return Ok(false);
         }
-        record.verify()?;
-        let tx = write(&mut self.conn)?;
-        if !newer(&tx)? {
-            return Ok(false);
-        }
-        store_vouch(&tx, record)?;
-        tx.commit().map_err(|_| WRITE)?;
-        Ok(true)
+        Ok(own_records)
     }
 
     /// This computer and every accepted member, by key.
     pub fn participants(&self) -> Result<Vec<Participant>, &'static str> {
         let fleet = network(&self.conn)?;
         let keys = self.network_members()?;
-        let names: HashMap<String, String> =
-            pairs(&self.conn, "SELECT key, name FROM participant_names", [])?;
+        let names: HashMap<String, String> = pairs(
+            &self.conn,
+            "SELECT signer, name FROM participant_records WHERE signer = subject",
+            [],
+        )?;
         // The founder first, then the admitters as the record lists them.
         let mut vouches = Vec::new();
         for signer in std::iter::once(&fleet.body.founder).chain(&fleet.body.admitters) {
             if keys.contains(signer) {
                 let given: HashMap<String, String> = pairs(
                     &self.conn,
-                    "SELECT subject, name FROM vouches WHERE signer = ?1 AND name IS NOT NULL",
+                    "SELECT subject, name FROM participant_records
+                    WHERE signer = ?1 AND subject <> signer AND name IS NOT NULL",
                     [signer],
                 )?;
                 vouches.push((signer, given));
@@ -221,9 +287,6 @@ impl FleetDb {
             .collect())
     }
 }
-
-const NAME: &str = "FROM participant_names WHERE key = ?1";
-const VOUCH: &str = "FROM vouches WHERE signer = ?1 AND subject = ?2";
 
 fn write(conn: &mut Connection) -> Result<Transaction<'_>, &'static str> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
@@ -272,56 +335,76 @@ fn next_version(held: Option<u64>, now: f64) -> u64 {
         .max((now * 1000.0).floor() as u64)
 }
 
-fn held<T: serde::de::DeserializeOwned>(
-    conn: &Connection,
-    of: &str,
-    keys: impl rusqlite::Params,
-) -> Result<Option<T>, &'static str> {
-    conn.query_row(&format!("SELECT record {of}"), keys, |row| {
-        row.get::<_, String>(0)
-    })
-    .optional()
-    .map_err(|_| READ)?
-    .map(|text| serde_json::from_str(&text).map_err(|_| READ))
-    .transpose()
+fn held(conn: &Connection, signer: &str, subject: &str) -> Result<Option<Record>, &'static str> {
+    let kept = records(
+        conn,
+        "SELECT seq, record FROM participant_records WHERE signer = ?1 AND subject = ?2",
+        [signer, subject],
+    )?;
+    Ok(kept.into_iter().next().map(|(_, record)| record))
 }
 
-fn is_newer(
+fn held_name(conn: &Connection, key: &str) -> Result<Option<NameRecord>, &'static str> {
+    Ok(match held(conn, key, key)? {
+        Some(Record::Name(record)) => Some(record),
+        _ => None,
+    })
+}
+
+/// Records and their places.
+fn records(
     conn: &Connection,
-    of: &str,
-    keys: impl rusqlite::Params,
-    version: u64,
-) -> Result<bool, &'static str> {
-    let held: Option<i64> = conn
-        .query_row(&format!("SELECT version {of}"), keys, |row| row.get(0))
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<(i64, Record)>, &'static str> {
+    conn.prepare(sql)
+        .and_then(|mut stmt| {
+            stmt.query_map(params, |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|_| READ)?
+        .into_iter()
+        .map(|(seq, text)| Ok((seq, serde_json::from_str(&text).map_err(|_| READ)?)))
+        .collect()
+}
+
+fn is_newer(conn: &Connection, record: &Record) -> Result<bool, &'static str> {
+    let held: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT version, signature FROM participant_records WHERE signer = ?1 AND subject = ?2",
+            [record.signer(), record.subject()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()
         .map_err(|_| READ)?;
+    let (version, signature) = record.rank();
     // One past the store's numbers is refused by `verify`, which comes next.
-    Ok(held.is_none_or(|held| i64::try_from(version).is_ok_and(|version| version > held)))
+    Ok(held.is_none_or(|(held, by)| {
+        i64::try_from(version).is_ok_and(|version| (version, signature) > (held, by.as_str()))
+    }))
 }
 
-fn store_name(conn: &Connection, record: &NameRecord) -> Result<(), &'static str> {
-    let body = &record.body;
+fn store(conn: &Connection, record: &Record) -> Result<(), &'static str> {
+    let (version, signature) = record.rank();
+    let name = match record {
+        Record::Name(record) => Some(&record.body.name),
+        Record::Vouch(record) => record.body.name.as_ref(),
+    };
+    let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute(
-        "INSERT OR REPLACE INTO participant_names (key, version, name, record) VALUES (?1, ?2, ?3, ?4)",
-        params![body.key, body.version as i64, body.name, text(record)?],
+        "INSERT OR REPLACE INTO participant_records
+            (signer, subject, version, name, signature, record) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            record.signer(),
+            record.subject(),
+            version as i64,
+            name,
+            signature,
+            text
+        ],
     )
     .map(drop)
     .map_err(|_| WRITE)
-}
-
-fn store_vouch(conn: &Connection, record: &VouchRecord) -> Result<(), &'static str> {
-    let body = &record.body;
-    conn.execute(
-        "INSERT OR REPLACE INTO vouches (signer, subject, version, name, record) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![body.signer, body.subject, body.version as i64, body.name, text(record)?],
-    )
-    .map(drop)
-    .map_err(|_| WRITE)
-}
-
-fn text(record: &impl serde::Serialize) -> Result<String, &'static str> {
-    serde_json::to_string(record).map_err(|_| WRITE)
 }
 
 fn pairs(
@@ -348,13 +431,10 @@ fn counts<T: std::hash::Hash + Eq>(items: impl Iterator<Item = T>) -> HashMap<T,
 /// Drops a computer's name and the vouches by and for it, with its other rows. A moderator's removal
 /// keeps the rows, and `accepted` leaves them out of every answer.
 pub(super) fn forget(conn: &Connection, key: &str) -> Result<(), &'static str> {
-    conn.execute("DELETE FROM participant_names WHERE key = ?1", [key])
-        .and_then(|_| {
-            conn.execute(
-                "DELETE FROM vouches WHERE signer = ?1 OR subject = ?1",
-                [key],
-            )
-        })
-        .map(drop)
-        .map_err(|_| WRITE)
+    conn.execute(
+        "DELETE FROM participant_records WHERE ?1 IN (signer, subject)",
+        [key],
+    )
+    .map(drop)
+    .map_err(|_| WRITE)
 }

@@ -59,6 +59,8 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::NetworkVersion { .. } => true,
                 Request::Moderation { record } => record.verify().is_ok(),
                 Request::ModerationAfter { .. } => true,
+                Request::Participant { record } => record.verify().is_ok(),
+                Request::ParticipantsAfter { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
                 Request::RoomCheck { check } => radio_link::wire::valid_room_check(&check),
                 Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
@@ -95,6 +97,9 @@ pub fn frame(data: &[u8]) -> u32 {
                         && reply.computers.iter().all(|record| record.verify().is_ok())
                 }
                 Answer::Moderation { page } => {
+                    page.records.iter().all(|record| record.verify().is_ok())
+                }
+                Answer::Participants { page } => {
                     page.records.iter().all(|record| record.verify().is_ok())
                 }
                 Answer::RoomCheck { .. }
@@ -155,6 +160,8 @@ pub fn records(data: &[u8]) -> u32 {
         + check!(FleetRecord)
         + check!(radio_link::work_together::WorkTogetherRecord)
         + check!(radio_link::moderation::ModerationRecord)
+        + check!(radio_link::participant::NameRecord)
+        + check!(radio_link::participant::VouchRecord)
         + topic
 }
 
@@ -193,6 +200,7 @@ mod tests {
         fleet,
         membership::{self, JoinAnswer, RecordBody},
         moderation::{self, Act, ModerationBody},
+        participant::{self, NameBody, Record, VouchBody},
         wire::{Answer, Hello, JoinRequest, Protocol, Request, RoomPost},
         work_together::{self, WorkTogetherBody},
     };
@@ -252,6 +260,29 @@ mod tests {
                     seq: 1,
                     message: "ef".repeat(32),
                 },
+            },
+            &node(),
+        )
+    }
+    fn named() -> participant::NameRecord {
+        participant::sign_name(
+            NameBody {
+                network: "ab".repeat(32),
+                key: node().public().to_string(),
+                name: "Wren".into(),
+                version: 1,
+            },
+            &node(),
+        )
+    }
+    fn vouched() -> participant::VouchRecord {
+        participant::sign_vouch(
+            VouchBody {
+                network: "ab".repeat(32),
+                signer: node().public().to_string(),
+                subject: SecretKey::from_bytes(&[2; 32]).public().to_string(),
+                name: Some("Birch".into()),
+                version: 1,
             },
             &node(),
         )
@@ -375,6 +406,23 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Request::Participant {
+                record: Record::Name(named()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::Participant {
+                record: Record::Vouch(vouched()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::ParticipantsAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Answer::Participants {
+                page: participant::Page {
+                    records: vec![Record::Name(named()), Record::Vouch(vouched())],
+                    through: 7,
+                    more: true,
+                },
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::Lifted {
                 message: radio_link::wire::LiftedMessage {
                     room: "garden-1".into(),
@@ -545,6 +593,8 @@ mod tests {
         for json in [
             serde_json::to_vec(&computer()).unwrap(),
             serde_json::to_vec(&work_together()).unwrap(),
+            serde_json::to_vec(&named()).unwrap(),
+            serde_json::to_vec(&vouched()).unwrap(),
             serde_json::to_vec(&introduction).unwrap(),
             serde_json::to_vec(&removal).unwrap(),
             serde_json::to_vec(&found).unwrap(),

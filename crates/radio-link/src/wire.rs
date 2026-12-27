@@ -41,7 +41,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// An older computer resets the stream, and keeps the stand-in until it upgrades.
 /// `Request::RoomCheck` compares participants' copies; an older computer resets the stream, and
 /// nothing is learned about the room.
-pub const LINK_MINOR: u32 = 16;
+/// Minor 17 adds `Request::Participant` and `Request::ParticipantsAfter` on network links: a member
+/// hands over a signed name or vouch, and one that was off reads the ones it lacks. Neither is sent
+/// to a computer whose hello says an older minor.
+pub const LINK_MINOR: u32 = 17;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -169,6 +172,13 @@ pub enum Request {
         /// The `through` of the page before; 0 for the first.
         after: u64,
     },
+    Participant {
+        record: crate::participant::Record,
+    },
+    ParticipantsAfter {
+        /// The `through` of the page before; 0 for the first.
+        after: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +229,9 @@ pub enum Answer {
     Moderation {
         page: crate::moderation::Page,
     },
+    Participants {
+        page: crate::participant::Page,
+    },
     Ok,
 }
 
@@ -264,6 +277,9 @@ enum AnswerFields {
     Moderation {
         page: crate::moderation::Page,
     },
+    Participants {
+        page: crate::participant::Page,
+    },
     Ok {},
 }
 
@@ -288,6 +304,7 @@ impl From<AnswerFields> for Answer {
             AnswerFields::CatchUpEntries { entries } => Self::CatchUpEntries { entries },
             AnswerFields::CatchUpRecords { reply } => Self::CatchUpRecords { reply },
             AnswerFields::Moderation { page } => Self::Moderation { page },
+            AnswerFields::Participants { page } => Self::Participants { page },
             AnswerFields::Ok {} => Self::Ok,
         }
     }
