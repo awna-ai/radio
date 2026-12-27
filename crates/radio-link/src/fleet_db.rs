@@ -42,7 +42,7 @@ pub use linked::LinkedNetwork;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -394,6 +394,14 @@ CREATE TABLE linked_networks (
     entry TEXT PRIMARY KEY CHECK (length(entry) = 64),
     record TEXT NOT NULL
 ) STRICT;
+";
+
+/// The networks forgotten while they were marked external, by id and nothing else. Each is kept until
+/// that network is added again: only the person's confirmation takes the mark off.
+const SCHEMA_33: &str = "
+CREATE TABLE IF NOT EXISTS forgotten_external (
+    id TEXT PRIMARY KEY CHECK (length(id) = 64 AND id NOT GLOB '*[^0-9a-f]*')
+) STRICT, WITHOUT ROWID;
 ";
 
 /// The most relays this computer marks as the person's or their household's.
@@ -1473,6 +1481,8 @@ impl FleetDb {
         Ok(network)
     }
 
+    /// Removes a left network from the index. One marked external leaves its id behind, so that
+    /// `add_network` brings it back external.
     pub fn forget_network(&mut self, id: &str) -> Result<Network, &'static str> {
         let tx = self
             .conn
@@ -1484,6 +1494,13 @@ impl FleetDb {
         }
         if network.state != "left" {
             return Err("leave the network first");
+        }
+        if network.scope == Scope::External {
+            tx.execute(
+                "INSERT OR IGNORE INTO forgotten_external (id) VALUES (?1)",
+                [id],
+            )
+            .map_err(|_| WRITE)?;
         }
         tx.execute("DELETE FROM networks WHERE id = ?1", [id])
             .map_err(|_| WRITE)?;
@@ -1525,7 +1542,8 @@ impl FleetDb {
         Ok(network)
     }
 
-    /// Adds a non-personal network to this computer's index, subject to the membership cap.
+    /// Adds a non-personal network to this computer's index, subject to the membership cap. One that
+    /// was external when it was forgotten is external again, whatever `scope` says.
     pub fn add_network(
         &mut self,
         id: &str,
@@ -1571,6 +1589,11 @@ impl FleetDb {
         if count >= NETWORKS_OTHER_MAX as i64 {
             return Err("too many networks; at most 8 besides the personal one");
         }
+        let was_external = tx
+            .execute("DELETE FROM forgotten_external WHERE id = ?1", [id])
+            .map_err(|_| WRITE)?
+            > 0;
+        let scope = if was_external { Scope::External } else { scope };
         insert_network(&tx, id, name, scope)?;
         let network = load_network(&tx, id)?.ok_or(READ)?;
         tx.commit().map_err(|_| WRITE)?;
@@ -4778,7 +4801,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=31 => {}
+        3..=32 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -4885,6 +4908,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 32 {
         tx.execute_batch(participants::SCHEMA_32)
             .map_err(|_| WRITE)?;
+    }
+    if version < 33 {
+        tx.execute_batch(SCHEMA_33).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

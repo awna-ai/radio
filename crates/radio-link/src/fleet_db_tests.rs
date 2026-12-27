@@ -6911,6 +6911,144 @@ fn scoped_index_leave_and_forget_touch_only_the_selected_row() {
     assert!(db.fleet().unwrap().is_some());
 }
 
+/// Leaves and forgets `id`, as a person who wants it gone does.
+fn leave_and_forget(db: &mut FleetDb, id: &str) {
+    db.leave_network(id).unwrap();
+    db.forget_network(id).unwrap();
+}
+
+/// Every table of the store whose rows hold `text`.
+fn tables_holding(db: &FleetDb, text: &str) -> Vec<String> {
+    let mut stmt = db
+        .conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let tables: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .filter(|table| {
+            let mut stmt = db
+                .conn
+                .prepare(&format!("SELECT * FROM {table}"))
+                .unwrap();
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let held = |i| {
+                    let value = row.get::<_, rusqlite::types::Value>(i).unwrap();
+                    format!("{value:?}").contains(text)
+                };
+                if (0..columns).any(held) {
+                    return true;
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+#[test]
+fn a_forgotten_external_network_is_added_back_external() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let (id, other) = ("b".repeat(64), "c".repeat(64));
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    db.set_network_scope(&id, Scope::External).unwrap();
+    leave_and_forget(&mut db, &id);
+    drop(db);
+
+    let mut db = temp.open();
+    assert_eq!(db.network(&id), Err("no such network"));
+    // Another network is not held to it, and does not use it up.
+    let row = db.add_network(&other, "garden", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::Internal);
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!((row.scope, row.state), (Scope::External, "member"));
+    assert_eq!(db.network(&id), Ok(row));
+    // Forgotten again without a change, it is still external.
+    leave_and_forget(&mut db, &id);
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::External);
+}
+
+#[test]
+fn a_forgotten_network_comes_back_as_it_was_last_marked() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let id = "b".repeat(64);
+    // Never external, so forgetting keeps nothing.
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    leave_and_forget(&mut db, &id);
+    assert_eq!(tables_holding(&db, &id), Vec::<String>::new());
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::Internal);
+    // External once, then internal again: the last mark is the one that counts.
+    db.set_network_scope(&id, Scope::External).unwrap();
+    leave_and_forget(&mut db, &id);
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    db.set_network_scope(&id, Scope::Internal).unwrap();
+    leave_and_forget(&mut db, &id);
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::Internal);
+}
+
+#[test]
+fn forgetting_an_external_network_keeps_its_id_and_nothing_else() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let id = "b".repeat(64);
+    db.add_network(&id, "orchard", Scope::External).unwrap();
+    leave_and_forget(&mut db, &id);
+    assert_eq!(tables_holding(&db, &id), ["forgotten_external"]);
+    assert_eq!(tables_holding(&db, "orchard"), Vec::<String>::new());
+    let kept: Vec<String> = db
+        .conn
+        .prepare("SELECT * FROM forgotten_external")
+        .unwrap()
+        .query_map([], |row| {
+            assert_eq!(row.as_ref().column_count(), 1);
+            row.get(0)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [id]);
+}
+
+#[test]
+fn leaving_the_personal_network_keeps_the_forgotten_external_ones() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let id = "b".repeat(64);
+    db.add_network(&id, "orchard", Scope::External).unwrap();
+    leave_and_forget(&mut db, &id);
+    db.forget().unwrap();
+    assert!(db.fleet().unwrap().is_none());
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::External);
+}
+
+#[test]
+fn an_older_index_starts_to_keep_the_mark_of_a_forgotten_network() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let id = "b".repeat(64);
+    db.add_network(&id, "orchard", Scope::External).unwrap();
+    db.conn
+        .execute_batch("DROP TABLE forgotten_external; PRAGMA user_version = 32;")
+        .unwrap();
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    leave_and_forget(&mut db, &id);
+    let row = db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::External);
+}
+
 #[test]
 fn personal_join_refuses_relays_without_storing_anything() {
     let temp = Temp::new();

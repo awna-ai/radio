@@ -746,6 +746,88 @@ fn a_mark_that_fails_leaves_the_queued_writes_held_and_one_that_cannot_hold_them
     }
 }
 
+/// Leaves and forgets `network` over the socket, then joins it again as an admitter there lets in.
+fn rejoined(source: &NetworkJoinFixture, server: &mut Server) -> radio_client::NetworkInfo {
+    let network = source.code.network.clone();
+    for op in ["network_leave", "network_forget"] {
+        server
+            .dispatch(serde_json::json!({"v":1,"op":op,"network":network}))
+            .unwrap();
+    }
+    assert!(server.require_network(&network).is_err());
+    // The admitter drops the computer that left, so its name is free again.
+    source
+        .db
+        .lock()
+        .unwrap()
+        .remove(&source.key, "test-host", now().unwrap())
+        .unwrap();
+    joined(source, server)
+}
+
+fn joined(source: &NetworkJoinFixture, server: &mut Server) -> radio_client::NetworkInfo {
+    assert_eq!(source.ask(server).unwrap().waiting, Some(true));
+    source.accept();
+    source.ask(server).unwrap().network.unwrap()
+}
+
+/// What Radio answers a post by the unbound `wren` into `garden`, a room of `network` kept elsewhere.
+fn unbound_post(server: &mut Server, network: &str) -> Response {
+    cached_garden(server, network);
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"wren"}
+            ]}),
+        )
+        .unwrap();
+    server
+        .dispatch(
+            serde_json::json!({"v":1,"op":"post","room":"garden","networks":true,"body":"An unbound post",
+                "author":{"kind":"helper","name":"wren"}}),
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_external_network_left_forgotten_and_rejoined_over_the_socket_is_still_external() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    let network = source.code.network.clone();
+    let scope =
+        |scope| serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":scope});
+    assert_eq!(joined(&source, &mut server).scope, "internal");
+    marked(&mut server, scope("external")).unwrap();
+
+    // From here the person confirms nothing.
+    server.confirm = None;
+    assert_eq!(rejoined(&source, &mut server).scope, "external");
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap();
+    assert_eq!(listed.networks.unwrap()[0].scope, "external");
+    held_id(unbound_post(&mut server, &network));
+    assert!(server.store.outbox("garden").unwrap().is_empty());
+
+    // The mark changes only as any other does, and what the person last chose is what comes back.
+    assert!(server.dispatch(scope("internal")).is_err());
+    assert_eq!(server.require_network(&network).unwrap().scope, "external");
+    marked(&mut server, scope("internal")).unwrap();
+    assert_eq!(rejoined(&source, &mut server).scope, "internal");
+}
+
+#[test]
+fn an_internal_network_left_forgotten_and_rejoined_is_internal() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    joined(&source, &mut server);
+    assert_eq!(rejoined(&source, &mut server).scope, "internal");
+    let answer = unbound_post(&mut server, &source.code.network);
+    assert_eq!((answer.queued, answer.held), (Some(true), None));
+}
+
 #[test]
 fn the_command_line_asks_nothing_over_stores_an_older_radio_keeps() {
     let (fixture, server, network, _) = marks_fixture(Answer::Confirmed);
