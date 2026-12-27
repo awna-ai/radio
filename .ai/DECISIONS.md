@@ -12,7 +12,7 @@ with nothing else to sign, send or keep.
 - **A new founder ends the link** until it is signed again. The recovery key may not change `links`, so it can't renew one, and the founder it replaced may be the one whose key was stolen. The other side learns of it from
   the record the recovery key signed, which it can check because it holds the network's earlier record. It keeps that one under the old entry, so nothing the replaced founder signs counts again. A computer with no earlier
   record can't tell, so what passes records on has to bring that one too.
-- **Any other record the recovery key signs is refused,** or that key could make a link its network's founder never signed. So a new founder signs a record of its own before it is linked again.
+- **Nothing else the recovery key signs is kept,** or that key could make a link its network's founder never signed. So a new founder signs a record of its own before it is linked again.
 - **A record doesn't prove a right to its id.** Anyone can write another network's id and recovery key into a record and sign it as its founder. So a network linked here is linked again only under the founder its newest
   record here names, and for any other the founder unlinks first.
 - **A separate signed document for each link was left out.** It would need a version of its own, and an old one could be played back after the link had ended. The network's record already has a version and one

@@ -382,7 +382,47 @@ fn only_the_recovery_key_the_link_was_signed_for_ends_it() {
     let other_key = fleet::sign(body, fleet::Signer::Recovery, &recovery);
     assert!(other_key.verify().is_ok());
     assert_eq!(garden.db.apply_linked_record(&other_key), Err(NOT_LINKED));
+    // The same recovery key may be another network's too.
+    let mut body = library.record().body;
+    body.id = "c".repeat(64);
+    body.epoch += 1;
+    let other_id = fleet::sign(body, fleet::Signer::Recovery, &library.recovery());
+    assert!(other_id.verify().is_ok());
+    assert_eq!(garden.db.apply_linked_record(&other_id), Err(NOT_LINKED));
     assert_eq!(garden.only(), held);
+}
+
+#[test]
+fn a_recovery_without_a_new_epoch_changes_nothing() {
+    let (mut garden, library) = linked();
+    let held = garden.only();
+    let mut body = library.record().body;
+    body.version = u64::MAX;
+    body.founder = iroh::SecretKey::generate().public().to_string();
+    let same_epoch = fleet::sign(body, fleet::Signer::Recovery, &library.recovery());
+    assert!(same_epoch.verify().is_ok());
+    assert_eq!(garden.db.apply_linked_record(&same_epoch), Ok(false));
+    assert_eq!(garden.only(), held);
+    assert_eq!(
+        garden.db.apply_linked_record(&library.next(|_| ())),
+        Ok(true)
+    );
+}
+
+#[test]
+fn a_network_with_every_link_taken_can_follow_one_to_its_new_founder() {
+    let (mut garden, mut library) = linked();
+    for id in "cdef012".chars() {
+        garden.link(&Side::new(id, "orchard").record()).unwrap();
+    }
+    assert_eq!(garden.record().body.links.len(), 8);
+    let recovered = library.recover(&iroh::SecretKey::generate());
+    garden.db.apply_linked_record(&recovered).unwrap();
+    let signed = library.next(|_| ());
+    garden.link(&signed).unwrap();
+    let links = garden.record().body.links;
+    assert_eq!(links.len(), 8);
+    assert_eq!(links.last(), Some(&signed.body.link_entry()));
 }
 
 #[test]

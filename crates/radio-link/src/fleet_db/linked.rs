@@ -129,9 +129,10 @@ impl FleetDb {
             founder_signed(other)?;
             keep_linked(&tx, &entry, other)?
         } else {
-            let entry = recovered_from(&tx, &current, other)?.ok_or(NOT_LINKED)?;
+            let (entry, epoch) = recovered_from(&tx, &current, other)?.ok_or(NOT_LINKED)?;
             other.verify()?;
-            keep_linked(&tx, &entry, other)?
+            // Only a new epoch names a new founder, as `fleet::accept` has it.
+            other.body.epoch > epoch && keep_linked(&tx, &entry, other)?
         };
         tx.commit().map_err(|_| WRITE)?;
         Ok(kept)
@@ -170,21 +171,23 @@ fn founder_signed(other: &FleetRecord) -> Result<(), &'static str> {
     other.verify()
 }
 
-/// The entry of the linked network that `other` names a new founder of. Only a recovery-signed
-/// record can: anyone may write that network's recovery key into a record of their own.
+/// The entry of the linked network that `other` names a new founder of, and the epoch of the record
+/// held for it. Only a recovery-signed record can: anyone may write that network's recovery key into
+/// a record of their own.
 fn recovered_from(
     conn: &Connection,
     current: &FleetRecord,
     other: &FleetRecord,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<(String, u64)>, &'static str> {
     if other.signer != fleet::Signer::Recovery {
         return Ok(None);
     }
     for entry in &current.body.links {
-        if load_linked(conn, entry)?.is_some_and(|held| {
-            held.body.id == other.body.id && held.body.recovery == other.body.recovery
-        }) {
-            return Ok(Some(entry.clone()));
+        if let Some(held) = load_linked(conn, entry)?
+            && held.body.id == other.body.id
+            && held.body.recovery == other.body.recovery
+        {
+            return Ok(Some((entry.clone(), held.body.epoch)));
         }
     }
     Ok(None)
