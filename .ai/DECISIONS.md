@@ -17,7 +17,7 @@ A computer hands each name or vouch it signs to every member it can reach. One t
 - **An older Radio is sent none of it.** The link's hello is asked first, and it carries no name, build or processor of this computer's, only made-up ones. The answer's build and processor are made up too on a network's link; its name is still the computer's own.
 - **Names have allowances of their own,** apart from the moderation records': a member that uses up one can still hand over a removal.
 - **They are read in the pause after the moderation records,** and cut off when those are due again. Each round dials a connection of its own, and a member takes only four from one computer at a time: the pooled one, the network record's
-  round, one of these two, and a room check. A third round beside them could have taken the place a room's push needed.
+  round, one of these two, and a room check. A third round beside them could have taken the place a room's push needed. (As a link starts it also tells each member of a stored choice to work together, over one more.)
 
 ## 2026-12-26: D56. A vouch is for one key under one exact name, and counts only while its signer may vouch
 

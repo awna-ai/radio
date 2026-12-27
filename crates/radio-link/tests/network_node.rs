@@ -4004,10 +4004,10 @@ fn a_name_refused_before_its_member_was_known_is_read_again() {
     founder.takes(&maples, maple);
     // It comes after in the founder's list, so cedar holding it shows that cedar read the list.
     let known = founder.names_itself("Kit");
-    let every = Duration::from_secs(1);
+    let every = Duration::from_secs(3);
     let nodes = [founder, cedar].map(|computer| network.starts(computer, every));
     network.until_names(cedar, &[&known]);
-    std::thread::sleep(every * 3);
+    std::thread::sleep(every * 2);
     assert_eq!(cedar.names(), std::slice::from_ref(&known));
     network.cedar_hears_of_maple();
     network.until_names(cedar, &[&known, &maples]);
@@ -4049,13 +4049,21 @@ fn the_founder_reads_names_from_every_admitter_and_moderator() {
     let_in(&mut founder.db(), &founder.key, store, key, "birch");
     network.changes(Role::Moderator, maple, true, &[maple]);
     network.changes(Role::Admitter, &birch, true, &[&birch]);
-    // Signed while the founder was off, and none of the three knows the others.
-    let names = [(cedar, "Sam"), (maple, "Lee Park"), (&birch, "Ash")]
-        .map(|(computer, name)| computer.names_itself(name));
-    let nodes = [cedar, maple, &birch].map(|computer| network.starts(computer, ONCE));
+    // Each only answers and hands nothing over, so what it is asked is the founder's own round.
+    let others = [cedar, maple, &birch].map(|computer| answers_at(&network, computer, 17));
     let node = network.starts(founder, ONCE);
-    network.until_names(founder, &names.each_ref());
-    drop((node, nodes));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    for (_, asked) in &others {
+        while !(asked.lock().unwrap().iter()).any(|request| request["type"] == "participants_after")
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    drop(node);
+    for (endpoint, _) in others {
+        network.runtime.block_on(endpoint.close());
+    }
 }
 
 #[test]

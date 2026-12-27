@@ -47,7 +47,7 @@ struct Progress {
     signers: Vec<String>,
     members: Vec<String>,
     from: HashMap<EndpointId, List>,
-    /// Whom the founder read from last.
+    /// Whom this computer was done with last. Only the founder goes by it.
     last: Option<EndpointId>,
 }
 
@@ -95,8 +95,8 @@ impl Reading {
         (*old_record, *old_signers, *old_members) = (record, signers, members);
     }
 
-    /// Begins after the one that was read from last. A round may be cut off, and those at the end
-    /// would otherwise never have their turn.
+    /// Begins after the one that was done last. A round may be cut off, and those at the end would
+    /// otherwise never have their turn.
     fn turns(&self, order: &mut [Recipient]) {
         let last = self.lock().last;
         if let Some(at) = order.iter().position(|(key, _)| Some(*key) == last) {
@@ -169,8 +169,9 @@ pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>, reading: &Reading) {
     };
     let mut answered = 0;
     for (key, addrs) in order {
-        reading.lock().last = Some(key);
         let read = tokio::time::timeout(ROUND_MAX, read_from(link, db, reading, key, &addrs)).await;
+        // Only now, so one that was cut off goes first in the next round.
+        reading.lock().last = Some(key);
         answered += usize::from(matches!(read, Ok(Ok(()))));
         let enough = key == founder && answered == 1 || answered == IN_THE_FOUNDERS_PLACE;
         if enough && founder != own {
