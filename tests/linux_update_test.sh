@@ -44,12 +44,14 @@ out=
 url=
 format=
 refusal=0
+follow=0
 first=$1
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o | --output) out=$2; shift ;;
         -w | --write-out) format=$2; shift ;;
         --fail) refusal=56 ;;
+        --location) follow=1 ;;
         https://*) url=$1 ;;
     esac
     shift
@@ -69,6 +71,8 @@ case "$url" in
         ;;
     *)
         [ "${STUB_FILE_CODE:-0}" -eq 0 ] || end "${STUB_FILE_HTTP:-000}" '' "$STUB_FILE_CODE"
+        # GitHub serves release files from another address, so a request that does not follow it gets nothing.
+        [ "$follow" = 1 ] || end 302 https://example.invalid/file 0
         file="$STUB_ROOT/site/${url#https://github.com/awna-ai/radio/releases/download/}"
         [ -f "$file" ] || STUB_FILE_HTTP=404
         if [ -n "${STUB_FILE_HTTP:-}" ]; then
@@ -213,6 +217,32 @@ silent
 downloads 0
 installs_nothing
 
+begin 'any run that finds nothing wrong clears an older failure'
+for clean in installed masked nocopy; do
+    printf 'old\n' > "$state/last-failure"
+    case "$clean" in
+        installed) run ;;
+        masked) STUB_ENABLED=masked run --force ;;
+        nocopy) STUB_ARCH=arm64 STUB_LATEST="$releases/tag/v1.3.0" run --force ;;
+    esac
+    exits 0
+    installs_nothing
+    holds_no last-failure
+done
+
+begin 'a missing tool is a failure that shows'
+mkdir "$tmp/nocurl"
+for dir in "$tmp/bin" /usr/bin /bin /sbin; do
+    for path in "$dir"/*; do
+        tool=${path##*/}
+        [ "$tool" = curl ] || [ -e "$tmp/nocurl/$tool" ] || [ -L "$tmp/nocurl/$tool" ] || ln -s "$path" "$tmp/nocurl/$tool"
+    done
+done
+PATH="$tmp/nocurl" run
+exits 1
+reports '- curl is missing'
+rm -f "$state/last-failure"
+
 begin 'a newer release is installed'
 STUB_LATEST="$releases/tag/v1.3.0" run
 exits 0
@@ -315,6 +345,18 @@ for http in 429 500 503; do
     unreached
     STUB_FILE_HTTP=$http run
     unreached
+done
+
+begin 'a connection that cannot be trusted, or a file over the limit, is a failure'
+for code in 1 2 23 60 63 77; do
+    new_home
+    STUB_LATEST_CODE=$code run
+    exits 1
+    reports "- the newest release could not be read \\(curl exit $code\\)"
+    STUB_FILE_CODE=$code STUB_FILE_HTTP=200 run
+    exits 1
+    reports "v1.2.0 the release files could not be downloaded \\(curl exit $code\\)"
+    installs_nothing
 done
 
 begin 'an answer that refuses is a failure'
@@ -445,6 +487,8 @@ clear_calls
 bash "$updater" > /dev/null 2>&1
 [ ! -e "$state/work.old" ] || fail 'the old work folder is still there'
 mkdir "$state/work.new"
+# Two hours old: longer than any run takes, and still left for the rest of the day.
+perl -e 'utime(time - 7200, time - 7200, $ARGV[0]) == 1 or die' "$state/work.new"
 bash "$updater" > /dev/null 2>&1
 [ -d "$state/work.new" ] || fail 'a work folder that may be in use was removed'
 
@@ -473,9 +517,6 @@ install_run() {
 }
 called() {
     grep -F -x -q -- "$1" "$tmp/calls/systemctl" 2> /dev/null || fail "systemctl was not called: $1"
-}
-not_called() {
-    ! grep -F -x -q -- "$1" "$tmp/calls/systemctl" 2> /dev/null || fail "systemctl was called: $1"
 }
 nothing_written() {
     [ -z "$(find "$HOME" -type f -print)" ] || fail "files were written: $(find "$HOME" -type f -print)"
@@ -508,6 +549,13 @@ exits 0
 cmp -s "$updater" "$script" || fail 'the older updater is still there'
 [ -z "$(find "$HOME" -name '.*.??????' -type f -print)" ] || fail 'a temporary file was left'
 
+begin 'no other account can write where the updater lives, whatever the umask'
+new_install_home
+(umask 000; bash "$installer" > /dev/null 2>&1; bash "$updater" > /dev/null 2>&1)
+[ -f "$script" ] && [ -d "$state" ] || fail 'nothing was installed'
+[ -z "$(find "$HOME/.local" "$HOME/.config" \( -perm -020 -o -perm -002 \) -print)" ] \
+    || fail "others can write to: $(find "$HOME/.local" "$HOME/.config" \( -perm -020 -o -perm -002 \) -print)"
+
 begin 'without linger it warns'
 STUB_LINGER=no install_run
 exits 0
@@ -537,7 +585,8 @@ STUB_ACTIVE=activating install_run --uninstall
 exits 1
 says 'updating now'
 [ -f "$script" ] || fail 'the updater was removed while it ran'
-not_called '--user disable --now ai.awna.radio.updater.timer'
+[ "$(sed -n '/disable --now/=' "$tmp/calls/systemctl")" -lt "$(sed -n '/is-active/=' "$tmp/calls/systemctl")" ] \
+    || fail 'a new update could start after the check'
 
 begin 'a timer that will not turn off is not removed'
 STUB_DISABLE_CODE=1 install_run --uninstall
@@ -552,9 +601,18 @@ for unit in service timer; do
     install_run
     exits 1
     says "ai.awna.radio.updater.$unit"
+    install_run --uninstall
+    exits 1
     [ -L "$units/ai.awna.radio.updater.$unit" ] || fail "the masked $unit was replaced"
     nothing_written
 done
+
+begin 'without a tool the updater needs nothing is installed'
+new_install_home
+PATH="$tmp/nocurl" install_run
+exits 1
+says 'curl is missing'
+nothing_written
 
 begin 'with no user service manager nothing is written'
 new_install_home

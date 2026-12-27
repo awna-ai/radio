@@ -14,6 +14,8 @@
 #   last-failure   when, which release and why; gone after the next good run
 set -euo pipefail
 export LC_ALL=C
+# Folders made here hold what this account runs, so no other account may write to them.
+umask 022
 
 usage() {
     echo 'usage: linux-update.sh [--force]' >&2
@@ -35,18 +37,6 @@ stop() {
 }
 [ "$(uname -s)" = Linux ] || stop 'this updates Radio on Linux only'
 [ -n "${HOME:-}" ] || stop 'HOME is not set'
-for tool in curl tar sha256sum; do
-    command -v "$tool" > /dev/null 2>&1 || stop "$tool is missing"
-done
-# Radio needs a program to run for each app that uses it. This one takes no messages, so it is one that refuses.
-handler=$(type -P false) || stop 'false is missing'
-machine=$(uname -m)
-case "$machine" in
-    x86_64) arch=x86_64 ;;
-    aarch64 | arm64) arch=arm64 ;;
-    *) stop "Radio has no release for $machine" ;;
-esac
-
 readonly releases=https://github.com/awna-ai/radio/releases
 readonly app=radio-updater
 state="${HOME:?}/.local/state/radio-updater"
@@ -62,9 +52,28 @@ fail() {
     printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${tag:--}" "$1" > "$state/last-failure"
     stop "${tag:+$tag: }$1"
 }
+# A run that finds nothing wrong and nothing to do.
+fine() {
+    rm -f "${state:?}/last-failure"
+    exit 0
+}
+
+for tool in curl tar sha256sum; do
+    command -v "$tool" > /dev/null 2>&1 || fail "$tool is missing"
+done
+# Radio needs a program to run for each app that uses it. This one takes no messages, so it is one that refuses.
+handler=$(type -P false) || fail 'false is missing'
+machine=$(uname -m)
+case "$machine" in
+    x86_64) arch=x86_64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) fail "Radio has no release for $machine" ;;
+esac
+
 # Asks for one address and leaves where it redirects to in `sent`: curl without the person's own settings file, over
 # https only, with limits on time and size. $1 is what to say when the answer refuses. It goes by the answer's status,
-# since curl's exit for a refusal differs between versions. The network, or a busy server, is not a failure.
+# since curl's exit for a refusal differs between versions. The network, or a busy server, is not a failure; any other
+# curl exit is, such as 60, a certificate that does not check out.
 sent=''
 get() {
     local refused=$1 told status code=0
@@ -77,6 +86,10 @@ get() {
         429) ;;
         4??) fail "$refused" ;;
         2?? | 3??) [ "$code" -ne 0 ] || return 0 ;;
+    esac
+    case "$code" in
+        0 | 5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92) ;;
+        *) fail "$refused (curl exit $code)" ;;
     esac
     say "GitHub could not be reached (curl exit $code, status ${status:-none}); the next run tries again"
     exit 0
@@ -91,7 +104,7 @@ fi
 tag=$found
 
 if [ "$force" -eq 0 ]; then
-    [ "$(cat "$state/installed-tag" 2> /dev/null)" != "$tag" ] || exit 0
+    [ "$(cat "$state/installed-tag" 2> /dev/null)" != "$tag" ] || fine
     if [ "$(cat "$state/failed-tag" 2> /dev/null)" = "$tag" ] &&
         [ -n "$(find "$state/failed-tag" -mmin -1440)" ]; then
         exit 0
@@ -101,7 +114,7 @@ fi
 case "$("${RADIO_SYSTEMCTL:-systemctl}" --user is-enabled ai.awna.radio.service 2> /dev/null)" in
     masked*)
         say "Radio is turned off on this computer, so $tag was not installed"
-        exit 0
+        fine
         ;;
 esac
 
@@ -115,7 +128,7 @@ download SHA256SUMS 60 1000000
 want=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
 if [ -z "$want" ]; then
     say "$tag has no copy for this computer ($archive)"
-    exit 0
+    fine
 fi
 [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail 'the checksum file is not readable'
 download "$archive" 600 200000000

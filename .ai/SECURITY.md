@@ -1326,8 +1326,8 @@ that key itself. No token, key or password belongs in the repo; gitleaks runs in
 
 ## External integrations
 
-The Linux updater, where someone turned it on, asks github.com for this repository's newest release every hour (*Supply
-chain*). It sends nothing about the computer but the request itself.
+The Linux updater, where someone turned it on, asks github.com for this repository's newest release every hour, and
+takes its files from the storage address github.com redirects to (*Supply chain*). It sends nothing about the computer but the request itself.
 
 The app's link dials only the user's own computers, at addresses the user configured or those
 computers gave for themselves, and uses no service of the transport library's maker (no relay,
@@ -1339,7 +1339,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 
 - The Linux updater (`scripts/linux-update.sh`, D53) downloads a release and runs it, unattended, as the person, on
   computers where someone turned its timer on. It talks to GitHub over https only, redirects included, ignores
-  `~/.curlrc`, caps time and size, takes only a `vX.Y.Z` tag of this repository, and runs nothing whose SHA-256 is
+  `~/.curlrc`, caps time, and size (curl before 8.4 does so only when the server declares one), takes only a `vX.Y.Z` tag of this repository, and runs nothing whose SHA-256 is
   not the one line for that archive in the release's `SHA256SUMS` (`tests/linux_update_test.sh`). Accepted gap: the
   checksums come from the same release, so they catch a damaged download and not a hostile release. Whoever can
   publish a release of this repository can run code on those computers, until releases are signed. The

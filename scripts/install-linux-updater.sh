@@ -6,6 +6,8 @@
 #   --uninstall  remove the timer and the updater; Radio stays
 set -euo pipefail
 export LC_ALL=C
+# Folders made here hold what this account runs, so no other account may write to them.
+umask 022
 
 usage() {
     echo 'usage: scripts/install-linux-updater.sh [--uninstall]' >&2
@@ -32,13 +34,19 @@ units="${HOME:?}/.config/systemd/user"
 program="${HOME:?}/.local/libexec/radio-updater"
 "$systemctl" --user show-environment > /dev/null 2>&1 || stop 'no user service manager for this user' 3
 
+# A masked unit is a link to /dev/null, and writing over it or removing it would undo that.
+for unit in service timer; do
+    [ ! -L "$units/$name.$unit" ] || stop "$name.$unit is masked or a link; remove that first"
+done
+
 if [ "$uninstall" -eq 1 ]; then
-    case "$("$systemctl" --user is-active "$name.service" 2> /dev/null)" in
-        active | activating) stop 'Radio is updating now; run this again when it is done' ;;
-    esac
     if [ -e "$units/$name.timer" ]; then
         "$systemctl" --user disable --now "$name.timer" > /dev/null 2>&1 || stop 'the timer could not be turned off'
     fi
+    # Turning the timer off first means no new update starts after this check.
+    case "$("$systemctl" --user is-active "$name.service" 2> /dev/null)" in
+        active | activating) stop 'Radio is updating now, and the timer is off; run this again when it is done' ;;
+    esac
     rm -f "${units:?}/${name:?}.timer" "${units:?}/${name:?}.service"
     rm -rf "${program:?}" "${HOME:?}/.local/state/radio-updater"
     "$systemctl" --user daemon-reload || stop 'systemd could not read its units again'
@@ -47,9 +55,8 @@ if [ "$uninstall" -eq 1 ]; then
     exit 0
 fi
 
-# A masked unit is a link to /dev/null, and writing over it would turn it on again.
-for unit in service timer; do
-    [ ! -L "$units/$name.$unit" ] || stop "$name.$unit is masked or a link; remove that first"
+for tool in curl tar sha256sum; do
+    command -v "$tool" > /dev/null 2>&1 || stop "$tool is missing; the updater needs it"
 done
 mkdir -p "$program" "$units"
 # Each file is written beside its place and moved over it, so a running update keeps the copy it started with.

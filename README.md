@@ -329,6 +329,7 @@ under `~/.local/state/radio`.
   it the same way an app does, so it never replaces a newer Radio. It is listed as the app
   `radio-updater`, which keeps Radio installed when the last other app leaves. A release with no Linux
   copy, which is every release so far, installs nothing. `--uninstall` removes the timer and keeps Radio.
+  Releases aren't signed yet, so whoever can publish one here can run code on that computer.
 - **Leave its keys out of your backups.** On a Mac, Radio keeps this computer's keys in
   `~/.config/radio` out of Time Machine. Linux has no common way to do that, so leave that folder out
   of your own backup: anyone holding a copy of those keys can speak as this computer.
