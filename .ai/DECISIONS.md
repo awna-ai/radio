@@ -10,12 +10,14 @@ A computer hands each name or vouch it signs to every member it can reach. One t
   admitters before moderators: the first may be the very computer a vouch was taken back from, or the holder of the name, and it could leave that out. If only one can be reached, its list is taken and the next round tries again.
 - **The founder reads from every admitter and moderator,** since any of them may have been handed a name while it was off.
 - **Whoever is read from is handed the reader's own records that its list lacked.** Otherwise a name signed while the founder was off would reach it only if that computer signed again.
-- **Two records of one version are told apart by their signatures.** Without that, two computers that heard of them in different orders would keep different ones for good. Which one wins means nothing: a signer that wants one to win signs a higher version.
+- **Two records of one version are told apart by their signatures.** Without that, two computers that heard of them in different orders would keep different ones for good. Which one wins means nothing: a signer that wants one to win signs a higher version (all but the highest there is, which only a program of its own would sign).
 - **Names and vouches are in one table, in the order this computer took them,** so one number says how far a reader got. A record that replaces another goes to the end, and a number is never used twice, so a reader neither misses one nor
   starts over. The two tables of version 31 were in no release and nothing filled them, so version 32 drops them.
-- **How far each list was read is kept in memory only.** A restart reads the lists again, which also finds what a round missed. A new founder or admitter, or a member that joins or leaves, sends the reader back to what it refused before, or to the start.
-- **An older Radio is sent none of it.** The link's hello is asked first, and it carries no name, build or processor of this computer's, only made-up ones.
+- **How far each list was read is kept in memory only.** A restart reads the lists again, which also finds what a round missed. A new founder or admitter sends the reader back to the start, and so does a member that left and came back. Any other new record of the network, and a new member, send it back to what it refused before.
+- **An older Radio is sent none of it.** The link's hello is asked first, and it carries no name, build or processor of this computer's, only made-up ones. The answer's build and processor are made up too on a network's link; its name is still the computer's own.
 - **Names have allowances of their own,** apart from the moderation records': a member that uses up one can still hand over a removal.
+- **They are read in the pause after the moderation records,** and cut off when those are due again. Each round dials a connection of its own, and a member takes only four from one computer at a time: the pooled one, the network record's
+  round, one of these two, and a room check. A third round beside them could have taken the place a room's push needed.
 
 ## 2026-12-26: D56. A vouch is for one key under one exact name, and counts only while its signer may vouch
 

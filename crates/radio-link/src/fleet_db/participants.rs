@@ -429,7 +429,8 @@ fn counts<T: std::hash::Hash + Eq>(items: impl Iterator<Item = T>) -> HashMap<T,
 }
 
 /// Drops a computer's name and the vouches by and for it, with its other rows. A moderator's removal
-/// keeps the rows, and `accepted` leaves them out of every answer.
+/// keeps the rows, which no read here shows; `participant_page` still passes them on, and a reader
+/// that knows of the removal refuses them.
 pub(super) fn forget(conn: &Connection, key: &str) -> Result<(), &'static str> {
     conn.execute(
         "DELETE FROM participant_records WHERE ?1 IN (signer, subject)",

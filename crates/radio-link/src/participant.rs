@@ -114,9 +114,14 @@ pub struct Page {
 }
 
 impl Page {
-    /// Whether an asker takes it: no longer than an honest page, and never empty with more to come.
+    /// Whether an asker takes it: no longer than an honest page, never empty with more to come, and
+    /// with one record at most by one signer about one key. A list keeps no more than that, and
+    /// taking each of a thousand versions of one name would write a thousand times.
     pub(crate) fn valid(&self) -> bool {
-        self.records.len() <= PAGE_MAX && !(self.more && self.records.is_empty())
+        let mut pairs = std::collections::HashSet::new();
+        self.records.len() <= PAGE_MAX
+            && !(self.more && self.records.is_empty())
+            && (self.records.iter()).all(|record| pairs.insert((record.signer(), record.subject())))
     }
 }
 

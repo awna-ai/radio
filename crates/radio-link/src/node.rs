@@ -1135,22 +1135,14 @@ async fn drive(
         // newer network record.
         let (reader_link, reader_db) = (link.clone(), db.clone());
         joins.spawn(async move {
-            let reading = crate::moderation_link::Reading::default();
-            catch_up_loop(
+            let moderation = crate::moderation_link::Reading::default();
+            let names = crate::participant_link::Reading::default();
+            catch_up_in_turn(
                 || async {
-                    crate::moderation_link::round(&reader_link, &reader_db, &reading).await;
+                    crate::moderation_link::round(&reader_link, &reader_db, &moderation).await;
                     reader_link.moderation_round_done();
                 },
-                catch_up_pause(catch_up),
-            )
-            .await;
-        });
-        // Apart as well: a long list of names never delays a removal.
-        let (names_link, names_db) = (link.clone(), db.clone());
-        joins.spawn(async move {
-            let reading = crate::participant_link::Reading::default();
-            catch_up_loop(
-                || crate::participant_link::round(&names_link, &names_db, &reading),
+                || crate::participant_link::round(&reader_link, &reader_db, &names),
                 catch_up_pause(catch_up),
             )
             .await;
@@ -1392,6 +1384,24 @@ async fn catch_up_loop<F: Future<Output = ()>>(mut round: impl FnMut() -> F, pau
     loop {
         round().await;
         tokio::time::sleep(pause).await;
+    }
+}
+
+/// As `catch_up_loop` does with `first`, and runs `second` in the pause after it. The next `first`
+/// is never late: it cuts off a `second` that is still running. The two take turns because one
+/// member may hold only `Limits::per_key` of another's inbound places, and each round dials its own.
+async fn catch_up_in_turn<F, S>(
+    mut first: impl FnMut() -> F,
+    mut second: impl FnMut() -> S,
+    pause: Duration,
+) where
+    F: Future<Output = ()>,
+    S: Future<Output = ()>,
+{
+    loop {
+        first().await;
+        let second = tokio::time::timeout(pause, second());
+        let _ = tokio::join!(tokio::time::sleep(pause), second);
     }
 }
 
@@ -1670,6 +1680,43 @@ mod tests {
             assert_eq!(count.load(Ordering::SeqCst), expected);
         }
         task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rounds_in_turn_never_overlap_and_the_first_is_never_late() {
+        // How long the second one takes, and whether it ends before it is cut off.
+        for (seconds, ends) in [(5, true), (5_000, false)] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let start = tokio::time::Instant::now();
+            let note = |what: &'static str| {
+                let log = log.clone();
+                move || log.lock().unwrap().push((what, start.elapsed().as_secs()))
+            };
+            let first = || {
+                let (begins, ends) = (note("first"), note("first ends"));
+                async move {
+                    begins();
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    ends();
+                }
+            };
+            let second = || {
+                let (begins, ends) = (note("second"), note("second ends"));
+                async move {
+                    begins();
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
+                    ends();
+                }
+            };
+            let rounds = catch_up_in_turn(first, second, Duration::from_secs(600));
+            let _ = tokio::time::timeout(Duration::from_secs(615), rounds).await;
+            let mut expected = vec![("first", 0), ("first ends", 10), ("second", 10)];
+            if ends {
+                expected.push(("second ends", 15));
+            }
+            expected.push(("first", 610));
+            assert_eq!(*log.lock().unwrap(), expected);
+        }
     }
 
     #[test]

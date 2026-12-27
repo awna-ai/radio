@@ -1246,6 +1246,12 @@ async fn serve_stream(
                     connection.close(REFUSED.into(), &[]);
                     return Ok(());
                 };
+                // Another network's members learn the link's version, not this computer's build.
+                let (sha, arch) = if matches!(reach, Reach::Personal(_)) {
+                    (local.sha, std::env::consts::ARCH.into())
+                } else {
+                    made_up_build()
+                };
                 let answer = Answer::Hello {
                     hello: Hello {
                         protocol: Protocol {
@@ -1253,8 +1259,8 @@ async fn serve_stream(
                             minor: LINK_MINOR,
                         },
                         fleet,
-                        sha: local.sha,
-                        arch: std::env::consts::ARCH.into(),
+                        sha,
+                        arch,
                         name: local.name,
                     },
                 };
@@ -2004,14 +2010,15 @@ impl Peer {
     /// Whether the other computer's link is at this minor or a later one. Asking tells it nothing
     /// about this computer but the link's version: the name, build and processor are made up.
     pub(crate) async fn speaks(&self, minor: u32) -> Result<bool, &'static str> {
+        let (sha, arch) = made_up_build();
         let hello = Hello {
             protocol: Protocol {
                 major: LINK_MAJOR,
                 minor: LINK_MINOR,
             },
             fleet: self.gate.admission.fleet().ok_or(UNANSWERED)?,
-            sha: "0".repeat(64),
-            arch: "any".into(),
+            sha,
+            arch,
             name: "member".into(),
         };
         Ok(self.hello(&hello).await?.protocol.minor >= minor)
@@ -2322,7 +2329,8 @@ impl Peer {
         }
     }
 
-    /// Hands over one signed name or vouch: `NOT_KEPT` when the other computer refused it.
+    /// Hands over one signed name or vouch: `NOT_KEPT` when the other computer refused it. Ask
+    /// `speaks` first, as `participant_link` does: an older computer is sent none.
     pub async fn send_participant(
         &self,
         record: &crate::participant::Record,
@@ -2395,6 +2403,11 @@ impl Peer {
         .map_err(|_| UNANSWERED)?
         .map_err(|_| UNANSWERED)
     }
+}
+
+/// The build and processor a hello names on a network's link.
+fn made_up_build() -> (String, String) {
+    ("0".repeat(64), "any".into())
 }
 
 /// How long one request may take, the same on the serving and the asking side.

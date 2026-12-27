@@ -3642,7 +3642,9 @@ fn a_relay_tells_an_off_removed_computer_with_no_member_on_and_lets_it_back_in()
         let mut hello = common::hello();
         hello.fleet = network.network.clone();
         hello.name = "maple".into();
-        assert!(bounded(peer.hello(&hello)).await.is_ok());
+        let answer = bounded(peer.hello(&hello)).await.unwrap();
+        assert_eq!(answer.sha, "0".repeat(64), "a network learns no build");
+        assert_eq!(answer.arch, "any");
     });
     assert!(
         maple
@@ -3978,13 +3980,12 @@ fn a_name_signed_while_the_founder_was_off_reaches_the_founder() {
     let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
     network.cedar_hears_of_maple();
     // Cedar is a moderator, maple neither that nor an admitter: nobody would read from maple.
-    let every = Duration::from_secs(1);
-    let node = network.starts(cedar, every);
+    let node = network.starts(cedar, ONCE);
     let name = maple.names_itself("Lee Park");
-    let maples = network.starts(maple, every);
+    let maples = network.starts(maple, ONCE);
     network.until_names(cedar, &[&name]);
     drop(maples);
-    let garden = network.starts(founder, every);
+    let garden = network.starts(founder, ONCE);
     network.until_names(founder, &[&name]);
     drop((node, garden));
     // With the founder alone on, it is handed over there.
@@ -4014,7 +4015,7 @@ fn a_name_refused_before_its_member_was_known_is_read_again() {
 }
 
 #[test]
-fn with_the_founder_off_one_computers_word_is_not_enough() {
+fn with_the_founder_off_a_second_computer_is_read_too() {
     let network = Moderated::new();
     let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
     network.cedar_hears_of_maple();
@@ -4040,6 +4041,24 @@ fn with_the_founder_off_one_computers_word_is_not_enough() {
 }
 
 #[test]
+fn the_founder_reads_names_from_every_admitter_and_moderator() {
+    let network = Moderated::new();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let birch = Computer::new("birch");
+    let (key, store) = (&birch.key, &birch.store);
+    let_in(&mut founder.db(), &founder.key, store, key, "birch");
+    network.changes(Role::Moderator, maple, true, &[maple]);
+    network.changes(Role::Admitter, &birch, true, &[&birch]);
+    // Signed while the founder was off, and none of the three knows the others.
+    let names = [(cedar, "Sam"), (maple, "Lee Park"), (&birch, "Ash")]
+        .map(|(computer, name)| computer.names_itself(name));
+    let nodes = [cedar, maple, &birch].map(|computer| network.starts(computer, ONCE));
+    let node = network.starts(founder, ONCE);
+    network.until_names(founder, &names.each_ref());
+    drop((node, nodes));
+}
+
+#[test]
 fn a_member_hands_over_and_asks_for_names_only_so_often() {
     use radio_link::{
         participant_link::{PAGES, PUSHES},
@@ -4049,6 +4068,7 @@ fn a_member_hands_over_and_asks_for_names_only_so_often() {
     let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
     let name = cedar.names_itself("Sam");
     let maples = maple.names_itself("Lee Park");
+    let hide = cedar.hides(1);
     let node = network.starts(founder, ONCE);
     let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
     let mut refused = maples.clone();
@@ -4069,6 +4089,7 @@ fn a_member_hands_over_and_asks_for_names_only_so_often() {
             assert_eq!(cedar.send_participant(record).await, answer, "{sent}");
         }
         assert_eq!(cedar.send_participant(&name).await, Err(BUSY));
+        assert_eq!(cedar.send_moderation(&hide).await, Ok(()), "counted apart");
         assert_eq!(maple.send_participant(&maples).await, Ok(()), "maple's own");
         for asked in 0..PAGES {
             let page = maple.participants_after(0).await.unwrap();
@@ -4236,6 +4257,6 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
             assert_eq!(hello["hello"]["sha"], "0".repeat(64));
         }
         drop(node);
-        network.waits(endpoint.close());
+        network.runtime.block_on(endpoint.close());
     }
 }

@@ -5,7 +5,7 @@
 //! What is kept is the store's to decide: see `FleetDb::apply_participant`.
 use crate::{
     EndpointId,
-    fleet_db::FleetDb,
+    fleet_db::{FleetDb, Recipient},
     link::{IDLE, Link, Peer},
     participant::{Page, Record},
     wire,
@@ -41,10 +41,14 @@ pub(crate) struct Reading(Mutex<Progress>);
 
 #[derive(Default)]
 struct Progress {
+    /// The epoch and version of the network's record.
+    record: (u64, u64),
     /// Who may vouch: the founder and the admitters.
     signers: Vec<String>,
     members: Vec<String>,
     from: HashMap<EndpointId, List>,
+    /// Whom the founder read from last.
+    last: Option<EndpointId>,
 }
 
 /// One computer's list, as far as it was read.
@@ -66,12 +70,14 @@ impl Reading {
     /// Goes back to what was refused for a reason that is gone. A new admitter's vouches may be
     /// anywhere in a list, and so may the records of a member that left and came back, since the
     /// store dropped them when it left.
-    fn begin(&self, signers: Vec<String>, members: Vec<String>) {
+    fn begin(&self, record: (u64, u64), signers: Vec<String>, members: Vec<String>) {
         let mut progress = self.lock();
         let Progress {
+            record: old_record,
             signers: old_signers,
             members: old_members,
             from,
+            ..
         } = &mut *progress;
         if *old_signers != signers {
             from.clear();
@@ -79,12 +85,23 @@ impl Reading {
         if old_members.iter().any(|key| !members.contains(key)) {
             from.values_mut().for_each(|list| list.refused = Some(0));
         }
-        if members.iter().any(|key| !old_members.contains(key)) {
+        // A new record can end a removal too: one whose signer is no longer a moderator, or whose
+        // subject is one now.
+        if *old_record != record || members.iter().any(|key| !old_members.contains(key)) {
             for list in from.values_mut() {
                 list.through = list.refused.take().unwrap_or(list.through);
             }
         }
-        (*old_signers, *old_members) = (signers, members);
+        (*old_record, *old_signers, *old_members) = (record, signers, members);
+    }
+
+    /// Begins after the one that was read from last. A round may be cut off, and those at the end
+    /// would otherwise never have their turn.
+    fn turns(&self, order: &mut [Recipient]) {
+        let last = self.lock().last;
+        if let Some(at) = order.iter().position(|(key, _)| Some(*key) == last) {
+            order.rotate_left(at + 1);
+        }
     }
 
     fn through(&self, from: EndpointId) -> u64 {
@@ -97,9 +114,14 @@ impl Reading {
         let mut progress = self.lock();
         let list = progress.from.entry(from).or_default();
         list.through = page.through;
+        // That computer's store was put back from an older copy, so its list was read from its start
+        // and may lack what it held before.
+        let put_back = page.through < after;
+        if put_back {
+            list.own.clear();
+        }
         if unknown {
-            // A list that ends before the place asked for was read from its start.
-            let start = if page.through < after { 0 } else { after };
+            let start = if put_back { 0 } else { after };
             list.refused = Some(list.refused.map_or(start, |refused| refused.min(start)));
         }
         // Only this computer's own, so another one's list can't grow what is remembered.
@@ -135,14 +157,19 @@ pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>, reading: &Reading) {
         let signers: Vec<_> = std::iter::once(body.founder)
             .chain(body.admitters)
             .collect();
-        let order = crate::node::ask_order(signers.iter().chain(&body.moderators), &own, &peers);
-        reading.begin(signers, members);
+        let mut order =
+            crate::node::ask_order(signers.iter().chain(&body.moderators), &own, &peers);
+        reading.begin((body.epoch, body.version), signers, members);
+        if founder == own {
+            reading.turns(&mut order);
+        }
         Some((founder, order))
     }) else {
         return;
     };
     let mut answered = 0;
     for (key, addrs) in order {
+        reading.lock().last = Some(key);
         let read = tokio::time::timeout(ROUND_MAX, read_from(link, db, reading, key, &addrs)).await;
         answered += usize::from(matches!(read, Ok(Ok(()))));
         let enough = key == founder && answered == 1 || answered == IN_THE_FOUNDERS_PLACE;
