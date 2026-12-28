@@ -390,12 +390,18 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         bounded(node.link().endpoint().online()).await;
         for accepted in [false, true] {
             if accepted {
-                store
+                let (_, introduction) = store
                     .db
                     .lock()
                     .unwrap()
                     .admit_accept(&founder, &newcomer.public().to_string(), now)
                     .unwrap();
+                let radio_link::membership::RecordBody::Introduction { name, .. } =
+                    introduction.body
+                else {
+                    panic!("not an introduction")
+                };
+                assert_eq!(name, named(&newcomer), "the name its ask carried");
             }
             let key = newcomer.clone();
             let relay = relay.clone();
@@ -419,7 +425,10 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
                         State::Pending
                     );
                 }
-                (true, NetworkAsk::Admitted(view)) => assert_eq!(view.fleet, record),
+                (true, NetworkAsk::Admitted(view)) => {
+                    assert_eq!(view.fleet, record);
+                    assert_eq!(view.computers[0].name, named(&founder));
+                }
                 _ => panic!("the network ask answered with the wrong admission state"),
             }
         }

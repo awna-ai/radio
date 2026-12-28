@@ -12,7 +12,7 @@ In an internal or external network every computer goes by `m-` and the first 30 
 - **The store works it out too.** An older Radio still sends the name it goes by, and one that asks to join could send any. Neither is kept as the computer's name, so nobody is refused because a name is taken, and nobody learns that it is.
 - **The name asked under stays with its signature.** The ask to join is signed over it, and every member checks that signature in the introduction, older ones too. So it stays in the ask and in the introduction, and is shown nowhere.
 - **`home` and `author_host` answer it as well.** An agent that reads a room may repeat what it reads into that room. The rooms store still holds the computer's own name, by which it knows its own rooms, and only the answer changes.
-- **No link minor.** The frames are the same and an older Radio takes the new name as it took the old. It keeps the name it first got, and so refuses this computer's newer record until it is updated.
+- **No link minor.** The frames are the same and an older Radio takes the new name as it took the old. Where it already has this computer under another name it keeps that one: until it is updated, it refuses this computer's newer record, and an ask that was waiting there is refused when it is made again. An updated Radio in turn keeps no record that says any other name than the key's.
 
 ## 2026-12-28: D64. An answer says whose computer wrote it, as known now
 

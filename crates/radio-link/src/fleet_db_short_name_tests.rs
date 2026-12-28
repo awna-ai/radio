@@ -199,14 +199,18 @@ fn an_older_radios_answer_joins_and_its_names_are_not_kept() {
         );
     }
 
-    // Its record still says what it calls itself, and so does the next one, until it is updated.
+    // Nor is a record that says such a name, in the answer or after it, until it is updated.
+    assert_eq!(count(&joined, "computer_records"), 0);
     let newer = computer_record(&db, &maple, "maple", 2);
-    joined
-        .apply_computer(&cedar.public(), &newer)
-        .unwrap();
+    assert_eq!(
+        joined.apply_computer(&cedar.public(), &newer),
+        Err("the record's name is not the computer's")
+    );
+    let updated = computer_record(&db, &maple, &short_name(&public(&maple)), 3);
+    joined.apply_computer(&cedar.public(), &updated).unwrap();
     assert_eq!(
         joined.served_record(&cedar.public(), &maple.public()),
-        Ok(Some(newer))
+        Ok(Some(updated))
     );
 }
 
@@ -214,14 +218,7 @@ fn an_older_radios_answer_joins_and_its_names_are_not_kept() {
 fn a_computers_own_record_in_a_network_says_its_key_name() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
-    let old = computer_record(&db, &founder, "birch", 1);
-    store_computer_record(&db.conn, &old).unwrap();
     let own = founder.public();
-    assert_eq!(
-        db.served_record(&own, &own),
-        Ok(None),
-        "one an older build signed is not shown to anyone"
-    );
     let new = db
         .resign(&founder, "birch", &[], "garden", None, None, 10.0)
         .unwrap();
@@ -255,7 +252,7 @@ const GONE: &str = "SELECT name FROM tombstones WHERE key = ?1";
 #[test]
 fn migrates_schema_thirty_five_naming_a_networks_computers_by_key() {
     let temp = Temp::new();
-    let (db, _) = network_store(&temp);
+    let (db, founder) = network_store(&temp);
     let keys: Vec<_> = (0..4)
         .map(|_| public(&iroh::SecretKey::generate()))
         .collect();
@@ -278,10 +275,18 @@ fn migrates_schema_thirty_five_naming_a_networks_computers_by_key() {
             )
             .unwrap();
     }
+    let kept = iroh::SecretKey::generate();
+    let kept_record = computer_record(&db, &kept, &short_name(&public(&kept)), 1);
+    store_computer_record(&db.conn, &kept_record).unwrap();
+    for (key, name) in [(&founder, "birch"), (&iroh::SecretKey::generate(), "cedar")] {
+        store_computer_record(&db.conn, &computer_record(&db, key, name, 1)).unwrap();
+    }
     db.conn.pragma_update(None, "user_version", 35).unwrap();
     drop(db);
     let db = temp.open();
     assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    assert_eq!(count(&db, "computer_records"), 1);
+    assert_eq!(db.computer_record(&kept.public()), Ok(Some(kept_record)));
     for key in &keys[..2] {
         assert_eq!(stored(&db, NAMES, key), Some(short_name(key)));
     }

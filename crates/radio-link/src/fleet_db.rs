@@ -424,11 +424,13 @@ CREATE TABLE IF NOT EXISTS left_personal (
 
 /// A network's store before 36 named its computers by what they called themselves. Every name moves
 /// aside first, as one may be the name another computer's key makes. A removal known only from a join
-/// answer keeps having none, which is how it is told apart.
+/// answer keeps having none, which is how it is told apart. A record that says another name goes.
 const NAMES_FROM_KEYS_36: &str = "
 UPDATE computers SET name = 'x-' || key;
 UPDATE computers SET name = 'm-' || substr(key, 1, 30);
 UPDATE tombstones SET name = 'm-' || substr(key, 1, 30) WHERE name IS NOT NULL;
+DELETE FROM computer_records
+WHERE json_extract(record, '$.body.name') IS NOT 'm-' || substr(key, 1, 30);
 ";
 
 /// Refused for a join whose record is under a left personal network's id and not that network's.
@@ -2474,12 +2476,8 @@ impl FleetDb {
         if gone(&self.conn, &text)? {
             return Ok(None);
         }
-        let network = network_store(&self.conn)?;
         if key == own {
-            // One signed before a network's computers went by their keys says what this one is called.
-            return Ok(self
-                .computer_record(key)?
-                .filter(|record| !network || record.body.name == wire::short_name(&text)));
+            return self.computer_record(key);
         }
         let Some(computer) = find_computer(&self.conn, &text)? else {
             return Ok(None);
@@ -2487,9 +2485,9 @@ impl FleetDb {
         if computer.state != State::Accepted {
             return Ok(None);
         }
-        Ok(self.computer_record(key)?.filter(|record| {
-            network || computer.name.as_deref() == Some(record.body.name.as_str())
-        }))
+        Ok(self
+            .computer_record(key)?
+            .filter(|record| computer.name.as_deref() == Some(record.body.name.as_str())))
     }
 
     /// The records an app may read, by key: `own` and those of accepted computers, those after
@@ -2980,7 +2978,9 @@ impl FleetDb {
         keep_fleet_record(&tx, &answer.fleet)?;
         store_members(&tx, answer, &inviter, now)?;
         for record in &answer.records {
-            if record.body.apps.is_empty() {
+            let body = &record.body;
+            // An older Radio's answer may hold records that say what a computer calls itself.
+            if body.apps.is_empty() && body.name == wire::short_name(&body.key) {
                 store_computer_record(&tx, record)?;
             }
         }
@@ -3669,7 +3669,7 @@ fn apply_computer_record(
         return Err("the computer was removed");
     }
     let computer = find_computer(tx, &body.key)?.ok_or("no such computer")?;
-    if computer.name.as_deref() != Some(&body.name) && !network_store(tx)? {
+    if computer.name.as_deref() != Some(&body.name) {
         return Err("the record's name is not the computer's");
     }
     if load_computer_record(tx, &body.key)?
