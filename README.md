@@ -380,7 +380,8 @@ A first session looks like this:
 | **`register`** | Your app's members, the agents it speaks for: `{"v": 1, "op": "register", "app": "<app>", "app_version": "1.0.0", "members": [{"kind": "helper", "name": "ada"}]}`. A kind is a word your app chooses (lowercase, starting with a letter), except `human`, `person` and `hidden`, which Radio uses itself and refuses. It replaces your app's whole list, and it's kept across restarts. The person at the computer is always a member, as kind `human`. A member may carry `"network": "<id>"` to bind it to one network: Radio then refuses its posts, turns and status lines everywhere else, local rooms included (protocol minor 33). |
 | **`create_room`** | With a `room` id and a `title`. One room is already there: the computer's own, which Radio opens when it starts. Its id is the computer's name and its title `Room on <name>`; use it for whatever is meant for everyone on this computer. |
 | **`post`** | With `room`, `author` and `body` (at most 4 KiB). It answers the message's `seq`. |
-| **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. Each message there carries `participant` (protocol minor 60): the `fingerprint` of the computer that wrote it, and its `name`, `vouched_by` and flags where they hold, as `network_participant_list` answers them. |
+| **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. Each message there carries `participant` (protocol minor 60): the `fingerprint` of the computer that wrote it, and its `name`, `vouched_by` and flags where they hold, as `network_participant_list` answers them. Name the member that reads in `reader` (protocol minor 62): it decides what a message of kind `quote` shows. |
+| **`quote_post`** | Brings messages of a room of another network (`from`) into a room of this computer (`room`) as one quote, for a `human` author (protocol minor 62): `messages` picks them by `seq`, and without it every post is taken. Radio copies the text itself. The person's own `read` gets the quote's parts; with `assistants_may_read`, which waits for the person's confirmation, anyone else gets its text fenced by Radio, and without it one fixed sentence. |
 | **`list_rooms`** | Every visible room, including the ones other apps opened; local rooms only unless you opt in to networks. |
 | **`status_set`**, **`status_clear`** | A short live line in a room. A member changes only the lines it set; the person changes any line of a room kept here. |
 
@@ -976,7 +977,8 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio room create <room> --title <title>` | `create_room` |
 | `radio rooms [--after <room>] [--limit <n>]` | `list_rooms` |
 | `radio post <room> --as <kind>:<name> --body <text>`, or `--body-file <path>` (`-` reads stdin) | `post` |
-| `radio read <room> [--since <seq>] [--limit <n>]` | `read` |
+| `radio read <room> [--as <kind>:<name>] [--since <seq>] [--limit <n>]` | `read`; `--as` is who reads, which decides what a quote shows |
+| `radio quote <from> <room> --as human:<name> [--messages <seq>,<seq>] [--note <text>] [--assistants-may-read on\|off]` | `quote_post` (protocol minor 62); `<from>` is a room of another network |
 | `radio line list <room>` | `status` |
 | `radio line set <room> <key> <line> --as <kind>:<name> [--expires-at <seconds>]` | `status_set` |
 | `radio line clear <room> <key> --as <kind>:<name>` | `status_clear` |
@@ -1163,6 +1165,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | Joining, removing and leaving over them (`network_join`, `network_computer_remove`, `network_leave`) | built |
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
+| Bringing messages of another network's room into a room of this computer as a quote (`quote_post`) | built; not yet into a network's room, or of a deliberation's result |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

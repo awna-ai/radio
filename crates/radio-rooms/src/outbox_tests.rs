@@ -821,8 +821,9 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         .execute_batch(&format!(
             "INSERT INTO members (app, kind, name, network) VALUES
                  ('lantern', 'person', 'wren', '{NETWORK}'), ('lantern', 'hidden', 'Hidden', NULL);
+             DROP TABLE room_quotes;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     let writers = [
@@ -909,8 +910,9 @@ fn an_older_store_loses_the_status_lines_of_the_kinds_radio_uses_only_where_it_k
                  ('kept', 'helper', 'Digging', 'wren', 'helper', {NOW}, NULL),
                  ('kept', 'mine', 'Here', 'wren', 'human', {NOW}, NULL),
                  ('copy', 'home', 'Away', 'birch', 'person', {NOW}, NULL);
+             DROP TABLE room_quotes;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);

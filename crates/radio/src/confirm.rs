@@ -1,6 +1,6 @@
 //! Radio's own confirmation of the person's steps: an alert it shows itself, outside the socket.
 use crate::log::{Field, Log};
-use radio_client::{HeldConvene, Member, Request};
+use radio_client::{HeldConvene, Member, Quote, Request};
 use std::{
     collections::VecDeque,
     panic::{self, AssertUnwindSafe},
@@ -89,6 +89,17 @@ pub(crate) enum StepKind {
     Write(HumanWrite),
     /// A room or deliberation the person opens in a network other than personal.
     Open(HumanRoom),
+    /// A quote from another network's room that assistants may read.
+    Quote(HumanQuote),
+}
+
+/// A quote as the person was shown it, and the room of this computer it goes into, as it was then.
+pub(crate) struct HumanQuote {
+    pub(crate) home: String,
+    pub(crate) created: f64,
+    pub(crate) room: String,
+    pub(crate) author: Member,
+    pub(crate) quote: Quote,
 }
 
 /// A write by the person, with the room as it was when they were asked: only that very room, not
@@ -151,13 +162,14 @@ impl StepKind {
             },
             Self::Open(open) if open.terms.is_some() => "deliberation_convene",
             Self::Open(_) => "create_room",
+            Self::Quote(_) => "quote_post",
         }
     }
 
     /// True for the person's own writes, a room or deliberation they open included.
     fn is_own_write(&self) -> bool {
         match self {
-            Self::Write(_) | Self::Open(_) => true,
+            Self::Write(_) | Self::Open(_) | Self::Quote(_) => true,
             Self::Approve { .. } | Self::Decline | Self::Mark { .. } => false,
         }
     }
@@ -166,6 +178,7 @@ impl StepKind {
     fn writes_into(&self) -> Option<&str> {
         match self {
             Self::Write(write) => Some(&write.room),
+            Self::Quote(quote) => Some(&quote.room),
             // Nobody is in a room that is not open yet.
             Self::Approve { .. } | Self::Decline | Self::Mark { .. } | Self::Open(_) => None,
         }

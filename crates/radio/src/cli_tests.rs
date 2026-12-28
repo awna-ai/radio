@@ -54,6 +54,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 room: "--garden".into(),
                 since: None,
                 limit: None,
+                reader: None,
             },
             None,
         ),
@@ -211,6 +212,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 room: "garden".into(),
                 since: None,
                 limit: None,
+                reader: None,
             },
             None,
         ),
@@ -221,6 +223,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 room: "garden".into(),
                 since: Some(2),
                 limit: Some(1),
+                reader: None,
             },
             None,
         ),
@@ -238,6 +241,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 room: "garden".into(),
                 since: Some(u64::MAX),
                 limit: Some(501),
+                reader: None,
             },
             None,
         ),
@@ -248,6 +252,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
                 room: "garden".into(),
                 since: Some(0),
                 limit: None,
+                reader: None,
             },
             None,
         ),
@@ -772,7 +777,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 61);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 62);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1846,6 +1851,33 @@ fn network_code_uses_and_role_commands_parse() {
             vec!["network", "left", "delete", "garden"],
             serde_json::json!({"op":"network_left_delete","network":"garden"}),
         ),
+        (
+            vec!["read", "porch", "--as", "human:ash", "--limit", "7"],
+            serde_json::json!({"op":"read","room":"porch","limit":7,"reader":{"kind":"human","name":"ash"}}),
+        ),
+        (
+            vec!["quote", "garden", "porch", "--as", "human:ash"],
+            serde_json::json!({"op":"quote_post","from":"garden","room":"porch","author":{"kind":"human","name":"ash"}}),
+        ),
+        (
+            vec![
+                "quote",
+                "garden",
+                "porch",
+                "--as",
+                "human:ash",
+                "--messages",
+                "7,2",
+                "--note",
+                "Worth a try",
+                "--assistants-may-read",
+                "on",
+            ],
+            serde_json::json!({
+                "op":"quote_post","from":"garden","room":"porch","messages":[7,2],
+                "author":{"kind":"human","name":"ash"},"note":"Worth a try","assistants_may_read":true
+            }),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
@@ -1853,6 +1885,36 @@ fn network_code_uses_and_role_commands_parse() {
         );
     }
     for words in [
+        vec!["quote", "garden", "--as", "human:ash"],
+        vec!["quote", "garden", "porch"],
+        vec![
+            "quote",
+            "garden",
+            "porch",
+            "--as",
+            "human:ash",
+            "--messages",
+            "",
+        ],
+        vec![
+            "quote",
+            "garden",
+            "porch",
+            "--as",
+            "human:ash",
+            "--messages",
+            "2,",
+        ],
+        vec![
+            "quote",
+            "garden",
+            "porch",
+            "--as",
+            "human:ash",
+            "--assistants-may-read",
+            "yes",
+        ],
+        vec!["read", "porch", "--as", "ash"],
         vec!["network", "participant", "garden", "birch"],
         vec!["network", "participant", "block", "garden"],
         vec![

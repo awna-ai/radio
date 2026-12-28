@@ -308,6 +308,15 @@ const MIGRATIONS: &[&str] = &[
     DELETE FROM room_status WHERE set_by_kind IN ('person', 'hidden') AND set_by_key IS NULL
         AND NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = room_status.room);
 ",
+    // What a message brings in from another network's room. The message itself says only that it does,
+    // so nothing that reads messages alone gives the quoted text away.
+    "
+    CREATE TABLE room_quotes (
+        room TEXT NOT NULL, seq INTEGER NOT NULL, quote TEXT NOT NULL,
+        PRIMARY KEY (room, seq),
+        FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
+",
 ];
 
 /// The most participants one room keeps.
@@ -496,6 +505,9 @@ pub use remote_status::StatusEdit;
 mod cache;
 pub use cache::{Batch, CachedPush, HOMED_ELSEWHERE, ROOM_HELD};
 
+#[path = "quotes.rs"]
+mod quotes;
+pub use quotes::QUOTE_BODY;
 #[path = "import.rs"]
 mod import;
 pub use import::{Import, ImportReport};

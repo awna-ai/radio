@@ -342,7 +342,7 @@ impl RoomStore {
 }
 
 /// Message numbers as the JSON list a query takes.
-fn json_numbers(seqs: &[u64]) -> String {
+pub(super) fn json_numbers(seqs: &[u64]) -> String {
     let seqs: Vec<_> = seqs.iter().map(u64::to_string).collect();
     format!("[{}]", seqs.join(","))
 }

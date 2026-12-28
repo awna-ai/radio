@@ -93,10 +93,7 @@ impl Server {
                 .store
                 .titles_in(network, TITLES_MAX)?
                 .iter()
-                .map(|title| {
-                    let title = radio_rooms::clean_status_line(title).replace(['“', '”'], "\"");
-                    format!("“{title}”")
-                })
+                .map(|title| in_quotes(title))
                 .collect::<Vec<_>>()
                 .join(", ");
             if left.rooms > TITLES_MAX as u64 {

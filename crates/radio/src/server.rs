@@ -6,6 +6,7 @@ mod moderation_ops;
 mod mutes;
 mod name_ops;
 mod network_links;
+mod quotes;
 mod rate_ops;
 mod relay_ops;
 mod relay_push;
@@ -29,7 +30,7 @@ use radio_rooms::{
 };
 use relay_ops::WaitingRelay;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
     net::IpAddr,
@@ -1475,38 +1476,17 @@ impl Server {
                 since,
                 limit,
                 networks,
+                reader,
             } => {
+                let person = self.person_reads(reader)?;
                 self.require_room(&room, networks)?;
                 if limit.is_some_and(|limit| limit == 0 || limit as usize > READ_MAX) {
                     return Err("not a limit".into());
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
                 let records = self.moderation_store(&room)?;
-                let own_name = match &records {
-                    Some((_, members)) => Some(name_ops::own_name(Some(members))),
-                    None => self
-                        .others_network(&room)?
-                        .map(|_| name_ops::own_name(None)),
-                };
-                let own_host = self.host.clone();
-                let author_host = |host: String| match &own_name {
-                    Some(name) if host == own_host => name.clone(),
-                    _ => host,
-                };
-                let left_out = match &records {
-                    Some((network, members)) => {
-                        let mut keys = mutes::room_mutes(&self.store, members, network, &room)?;
-                        // After the mutes, so that a block of somebody muted leaves out everything.
-                        keys.extend(
-                            members
-                                .blocked_participants()?
-                                .into_iter()
-                                .map(|key| (key, 0)),
-                        );
-                        keys
-                    }
-                    None => Vec::new(),
-                };
+                let author_host = self.answered_hosts(&room, records.as_ref())?;
+                let left_out = self.left_out(&room, records.as_ref())?;
                 let (messages, outbox, mut authors) = self
                     .store
                     .read_with_outbox(&room, since, limit, &left_out)?;
@@ -1540,13 +1520,7 @@ impl Server {
                 }
                 let shown = match &records {
                     Some((_, members)) => {
-                        let home = self.home_member(&room, members)?;
-                        for message in &messages {
-                            if let (None, Some(home)) = (authors.get(&message.seq), &home) {
-                                authors.insert(message.seq, home.clone());
-                            }
-                        }
-                        name_ops::shown(members, authors.values())?
+                        self.shown_authors(&room, members, &messages, &mut authors)?
                     }
                     None => Default::default(),
                 };
@@ -1567,30 +1541,31 @@ impl Server {
                         })
                         .collect()
                 });
-                response.messages = Some(
-                    messages
-                        .into_iter()
-                        .map(|mut row| {
-                            let hide = hides.get(&row.seq);
-                            let (hidden, note) = hides::for_read(&mut row, hide, moderated_copy);
-                            Message {
-                                seq: row.seq,
-                                kind: row.kind.word().into(),
-                                author_host: author_host(row.author_host),
-                                author: member(row.author),
-                                body: row.body,
-                                sent_at: row.sent_at,
-                                delivered_at: row.delivered_at,
-                                hidden,
-                                note,
-                                participant: authors
-                                    .get(&row.seq)
-                                    .and_then(|key| shown.get(key))
-                                    .cloned(),
-                            }
-                        })
-                        .collect(),
-                );
+                let mut messages: Vec<_> = messages
+                    .into_iter()
+                    .map(|mut row| {
+                        let hide = hides.get(&row.seq);
+                        let (hidden, note) = hides::for_read(&mut row, hide, moderated_copy);
+                        Message {
+                            seq: row.seq,
+                            kind: row.kind.word().into(),
+                            author_host: author_host(row.author_host),
+                            author: member(row.author),
+                            body: row.body,
+                            sent_at: row.sent_at,
+                            delivered_at: row.delivered_at,
+                            hidden,
+                            note,
+                            participant: authors
+                                .get(&row.seq)
+                                .and_then(|key| shown.get(key))
+                                .cloned(),
+                            quote: None,
+                        }
+                    })
+                    .collect();
+                self.answer_quotes(&room, &mut messages, person)?;
+                response.messages = Some(messages);
             }
             Request::Status { room, networks } => {
                 self.require_room(&room, networks)?;
@@ -1688,6 +1663,27 @@ impl Server {
                     self.write_post(&room, &author, &body, post_id, now, networks, &mut response)?;
                 }
             }
+            Request::QuotePost {
+                from,
+                from_network,
+                messages,
+                room,
+                author,
+                note,
+                assistants_may_read,
+            } => self.quote_post(
+                quotes::Ask {
+                    from,
+                    from_network,
+                    messages,
+                    room,
+                    author,
+                    note,
+                    assistants_may_read,
+                },
+                now,
+                &mut response,
+            )?,
             Request::StatusSet {
                 network,
                 room,
@@ -3322,6 +3318,62 @@ impl Server {
         Ok(())
     }
 
+    /// Whose messages this computer leaves out of `room`, and after which number, by the records of
+    /// its network.
+    fn left_out(
+        &self,
+        room: &str,
+        records: Option<&(String, radio_link::fleet_db::FleetDb)>,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let Some((network, members)) = records else {
+            return Ok(Vec::new());
+        };
+        let mut keys = mutes::room_mutes(&self.store, members, network, room)?;
+        // After the mutes, so that a block of somebody muted leaves out everything.
+        keys.extend(
+            members
+                .blocked_participants()?
+                .into_iter()
+                .map(|key| (key, 0)),
+        );
+        Ok(keys)
+    }
+
+    /// What an answer about `room` says for the computer a message is from: its name, or for this one
+    /// its name in the room's network (SECURITY N12).
+    fn answered_hosts(
+        &mut self,
+        room: &str,
+        records: Option<&(String, radio_link::fleet_db::FleetDb)>,
+    ) -> Result<impl Fn(String) -> String + use<>, String> {
+        let own_name = match records {
+            Some((_, members)) => Some(name_ops::own_name(Some(members))),
+            None => self.others_network(room)?.map(|_| name_ops::own_name(None)),
+        };
+        let own_host = self.host.clone();
+        Ok(move |host: String| match &own_name {
+            Some(name) if host == own_host => name.clone(),
+            _ => host,
+        })
+    }
+
+    /// Who wrote each of these messages, by computer. One nobody signed for is put to its room's
+    /// home in `authors`, when that is known.
+    fn shown_authors(
+        &self,
+        room: &str,
+        members: &radio_link::fleet_db::FleetDb,
+        messages: &[radio_rooms::Message],
+        authors: &mut HashMap<u64, String>,
+    ) -> Result<HashMap<String, radio_client::Participant>, String> {
+        if let Some(home) = self.home_member(room, members)? {
+            for message in messages {
+                authors.entry(message.seq).or_insert_with(|| home.clone());
+            }
+        }
+        Ok(name_ops::shown(members, authors.values())?)
+    }
+
     fn room_scope(&mut self, network: &str) -> Result<String, String> {
         if network == "local" {
             return Ok("local".into());
@@ -3978,15 +4030,19 @@ impl Server {
     /// The alert's line for a network. The name is shown only when it reads cleanly; the id
     /// alone never fails the ask.
     fn network_line(&mut self, network: &str) -> String {
+        self.network_name(network).map_or_else(
+            || format!("Network: {network}"),
+            |name| format!("Network: {network} ({name})"),
+        )
+    }
+
+    /// The name of a network this computer is in, when it reads cleanly.
+    fn network_name(&mut self, network: &str) -> Option<String> {
         self.fleet_db()
             .ok()
             .and_then(|db| db.network(network).ok())
             .map(|row| row.name)
             .filter(|name| radio_link::wire::member_name(name))
-            .map_or_else(
-                || format!("Network: {network}"),
-                |name| format!("Network: {network} ({name})"),
-            )
     }
 
     /// The alert for approving (with the edited body and `as` asked for) or declining `held`.
@@ -4164,6 +4220,7 @@ impl Server {
                 self.confirmed_room(&open)?;
                 self.wake_rooms();
             }
+            StepKind::Quote(quote) => self.confirmed_quote(quote, &mut response)?,
         }
         Ok(response)
     }
@@ -4734,6 +4791,40 @@ fn one_line_member(member: &Member) -> String {
     }
 }
 
+/// Marks that read as a double quote, or could pass for one.
+const DOUBLE_QUOTES: &[char] = &[
+    '"',
+    '“',
+    '”',
+    '„',
+    '‟',
+    '❝',
+    '❞',
+    '❠',
+    '〝',
+    '〞',
+    '〟',
+    '＂',
+    '\u{1F676}',
+    '\u{1F677}',
+    '\u{1F678}',
+    '\u{2BA}',
+    '\u{2DD}',
+    '\u{2EE}',
+    '\u{5F4}',
+    '\u{2033}',
+    '\u{2036}',
+    '\u{2E42}',
+    '\u{3003}',
+];
+
+/// Somebody else's title or name as Radio shows it among its own words: on one line, and in quotes it
+/// can't close.
+fn in_quotes(text: &str) -> String {
+    let text = radio_rooms::clean_status_line(text).replace(DOUBLE_QUOTES, "'");
+    format!("“{text}”")
+}
+
 /// `n` and the word, plural unless `n` is one.
 fn counted(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
@@ -4772,6 +4863,11 @@ fn push_text(lines: &mut Vec<String>, text: &str) {
     lines.push(collapse_blank_runs(text));
 }
 
+/// Whether nothing is drawn for this character: a space, or one of those a name may not hold.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || radio_link::participant::is_invisible(c)
+}
+
 /// The alert's text: each run of three or more blank lines shown as one counted line, so a
 /// long gap cannot push the rest of the text out of view. Nothing else changes.
 fn collapse_blank_runs(text: &str) -> String {
@@ -4786,7 +4882,7 @@ fn collapse_blank_runs(text: &str) -> String {
     let mut shown = Vec::new();
     let mut run = Vec::new();
     for line in text.lines() {
-        if line.trim().is_empty() {
+        if line.chars().all(is_blank) {
             run.push(line);
         } else {
             flush(&mut shown, &mut run);

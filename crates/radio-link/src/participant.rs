@@ -233,7 +233,7 @@ fn is_clean(name: &str) -> bool {
 
 /// The characters a room's text never keeps, and a few more that are drawn as nothing. A test in
 /// the daemon fails when a room would change a name taken here.
-fn is_invisible(c: char) -> bool {
+pub fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}'..='\u{1160}'

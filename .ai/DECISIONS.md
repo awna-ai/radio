@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D66. A quote is Radio's own copy, kept apart from the message that carries it
+
+`quote_post` brings messages of another network's room into a room of this computer (SECURITY N6).
+
+- **The app names the messages, never their text.** An app that sent the text could put words under somebody's name.
+- **The message says one fixed sentence; the quote is in a table beside it.** Every path that reads messages without knowing quotes, now or later, then gives nothing away. With the text in the message, each such path would have to remember the tick.
+- **`read` takes a `reader`, and no reader counts as an assistant.** An older app gets the fixed sentence or the fenced text, never the parts. The reader is the app's word, as an `author` is.
+- **An assistant gets the text only as Radio fenced it.** Parts beside the fence would invite an app to build its own prompt from them. The marker is drawn for each answer, so nobody who wrote a message can have put it there, and every quoted line starts with `> `, so none passes for a line of Radio's.
+- **Who wrote each message is kept as it read then.** `read` works that out anew each time (D64), but a quote may outlive this computer's membership, and it is what the person saw when they chose it.
+- **The confirmed quote is copied again and compared.** The person agrees to the exact text on the alert. When a message was hidden, a name changed or the network marked anew meanwhile, nothing is posted, and the app has to ask again.
+- **Into this computer's own rooms only, for now.** The personal network's and an internal network's rooms are sent over the link, which carries messages and no quotes yet.
+- **12 KiB for one quote.** A page of 500 of the largest still fits the 8 MiB answer.
+
 ## 2026-12-28: D65. In a network a computer's name comes from its key
 
 In an internal or external network every computer goes by `m-` and the first 30 hexadecimal digits of its key there, in what is sent, kept and answered. Before, a computer sent the name it goes by at home, which told strangers whose it is and joined its memberships together.

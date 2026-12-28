@@ -584,7 +584,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":61},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":62},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -919,6 +919,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
         room: "garden".into(),
         since,
         limit,
+        reader: None,
     };
     let tail = request(&socket, &read(None, None))
         .unwrap()
@@ -967,6 +968,7 @@ fn reads_have_defaults_limits_room_checks_and_live_status() {
             room: "missing".into(),
             since: None,
             limit: None,
+            reader: None,
         },
         Request::Status {
             networks: false,
@@ -1324,6 +1326,7 @@ fn id_refuses_a_loose_key_without_stopping_rooms_or_repairing_it() {
             room: "garden".into(),
             since: None,
             limit: None,
+            reader: None,
         },
     )
     .unwrap();
@@ -10216,6 +10219,8 @@ fn a_shared_computer_refuses_members_rooms_and_personal_app_ops() {
         serde_json::json!({"v":1,"op":"deliberation_turn","room":"missing","author":who,"body":"hello"}),
         serde_json::json!({"v":1,"op":"deliberation_time_box","room":"missing","author":who,"time_box":"15m"}),
         serde_json::json!({"v":1,"op":"deliberation_step","room":"missing","author":who}),
+        serde_json::json!({"v":1,"op":"quote_post","from":"missing","room":"missing","author":who}),
+        serde_json::json!({"v":1,"op":"read","room":"missing","reader":who}),
     ] {
         assert_eq!(
             server.dispatch(value.clone()).unwrap_err(),

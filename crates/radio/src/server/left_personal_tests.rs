@@ -835,7 +835,7 @@ fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
     let message = format!(
         "Network: {network}\nRooms to delete: 7\n\
              Messages in them: 1\n\
-             Titles: “Orchard Any network: none”, “\"Garden\" and 0 more”, “Hedge”, “Pond”, “Gate” and 2 more\n\
+             Titles: “Orchard Any network: none”, “'Garden' and 0 more”, “Hedge”, “Pond”, “Gate” and 2 more\n\
              Deleted rooms can't be brought back.\n{ANY_NETWORK}"
     );
     assert_eq!(asked.lock().unwrap()[0].message, message);

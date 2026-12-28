@@ -233,7 +233,13 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["room", "create", rest @ ..] => ("create", 1, rest, &["--title"]),
         ["rooms", rest @ ..] => ("rooms", 0, rest, &["--after", "--limit"]),
         ["post", rest @ ..] => ("post", 1, rest, &["--as", "--body", "--body-file"]),
-        ["read", rest @ ..] => ("read", 1, rest, &["--since", "--limit"]),
+        ["read", rest @ ..] => ("read", 1, rest, &["--as", "--since", "--limit"]),
+        ["quote", rest @ ..] => (
+            "quote",
+            2,
+            rest,
+            &["--as", "--messages", "--note", "--assistants-may-read"],
+        ),
         ["line", "list", rest @ ..] => ("list", 1, rest, &[]),
         ["line", "set", rest @ ..] => ("set", 3, rest, &["--as", "--expires-at"]),
         ["line", "clear", rest @ ..] => ("clear", 2, rest, &["--as"]),
@@ -668,6 +674,23 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             room: positionals[0].into(),
             since: seen.get("--since").map(|value| digits(value)).transpose()?,
             limit: limit()?,
+            reader: seen.get("--as").map(|_| author()).transpose()?,
+        },
+        "quote" => Request::QuotePost {
+            from: positionals[0].into(),
+            from_network: None,
+            messages: seen
+                .get("--messages")
+                .map(|list| list.split(',').map(digits).collect::<Result<_, _>>())
+                .transpose()?,
+            room: positionals[1].into(),
+            author: author()?,
+            note: seen.get("--note").map(|note| (*note).into()),
+            assistants_may_read: match seen.get("--assistants-may-read") {
+                None | Some(&"off") => false,
+                Some(&"on") => true,
+                Some(_) => return Err(()),
+            },
         },
         "list" => Request::Status {
             networks: false,

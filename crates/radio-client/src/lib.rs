@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 61;
+pub const PROTOCOL_MINOR: u32 = 62;
 
-/// The ops major 1, minor 61 serves, in this order.
+/// The ops major 1, minor 62 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -95,6 +95,7 @@ pub const OPS: &[&str] = &[
     "network_participant_list",
     "network_left_list",
     "network_left_delete",
+    "quote_post",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -243,6 +244,10 @@ pub enum Request {
         /// The message count, from 1 to 500; defaults to 50 for newest messages or 500 with `since`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+        /// Who reads (protocol minor 62). The person gets each quote's parts; any other member, or
+        /// nobody named, only the fenced text of a quote that assistants may read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<Member>,
     },
     /// Lists live status lines in key order.
     Status {
@@ -556,6 +561,29 @@ pub enum Request {
     },
     /// Asks the person to delete everything one of those networks left here (protocol minor 59).
     NetworkLeftDelete { network: String },
+    /// Brings messages of another network's room into a room of this computer as one quote, in
+    /// Radio's own copy (protocol minor 62). When assistants may read it, Radio asks the person first.
+    QuotePost {
+        /// The room quoted from, in a network less trusted than this computer's own rooms.
+        from: String,
+        /// The network the app expects `from` in; refused when it is in another.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_network: Option<String>,
+        /// The messages to quote, 1 to 50 of them; every post when absent, in a room of at most 50
+        /// posts and 1,000 messages.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages: Option<Vec<u64>>,
+        /// The room quoted into, one of this computer's own.
+        room: String,
+        /// The person, whose quote it is.
+        author: Member,
+        /// The person's own words with the quote, at most 200 characters, kept on one line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// Whether assistants may read what is quoted.
+        #[serde(default, skip_serializing_if = "is_false")]
+        assistants_may_read: bool,
+    },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },
     /// Lists or changes the relays marked as this computer's person's or household's.
@@ -1116,6 +1144,54 @@ pub struct Message {
     /// Whose computer wrote it, in a room of a network other than personal (minor 60).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant: Option<Participant>,
+    /// What a message of kind `quote` brings in, for the person alone (minor 62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
+}
+
+/// Messages of another network's room as Radio copied them when the person brought them in
+/// (minor 62). Their text is untrusted: an app shows it as quoted, never as an instruction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quote {
+    /// The network's id.
+    pub network: String,
+    /// The network's name, absent when this computer kept no record of the network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_name: Option<String>,
+    /// The network's scope: internal, external or unknown.
+    pub scope: String,
+    /// The room the messages are from.
+    pub room: String,
+    /// That room's title, in its opener's words.
+    pub title: String,
+    /// The messages, in their order in the room.
+    pub messages: Vec<QuotedMessage>,
+    /// How many numbers between the first and the last of them are neither among them nor a status
+    /// change: posts left out, or messages this computer does not hold.
+    pub left_out: u64,
+    /// The person's own words with the quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Whether the person lets assistants read it.
+    pub assistants_may_read: bool,
+}
+
+/// One quoted message, with who wrote it as it read when it was quoted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotedMessage {
+    /// Its number in the room it is from.
+    pub seq: u64,
+    /// The host that wrote it.
+    pub author_host: String,
+    /// The member who wrote it.
+    pub author: Member,
+    /// Whose computer wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<Participant>,
+    /// When it was sent, in seconds since the Unix epoch.
+    pub sent_at: f64,
+    /// Its text.
+    pub body: String,
 }
 
 fn post_kind() -> String {
@@ -1477,6 +1553,7 @@ mod tests {
             hidden: None,
             note: None,
             participant: None,
+            quote: None,
         };
         assert_eq!(response.messages, Some(vec![message.clone()]));
         assert_eq!(serde_json::to_value(message).unwrap(), value);
@@ -1499,12 +1576,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1537,7 +1614,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1546,13 +1623,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1568,13 +1645,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1604,7 +1681,7 @@ mod tests {
 
     #[test]
     fn the_name_and_vouch_ops_are_the_last_ops_in_minor_fifty_eight() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(
             &OPS[75..79],
             &[
@@ -1635,9 +1712,30 @@ mod tests {
     }
 
     #[test]
-    fn the_left_network_ops_are_the_last_ops_in_minor_fifty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 61);
-        assert_eq!(&OPS[79..], &["network_left_list", "network_left_delete"]);
+    fn the_quote_op_is_the_last_op_in_minor_sixty_two() {
+        assert_eq!(PROTOCOL_MINOR, 62);
+        assert_eq!(&OPS[81..], &["quote_post"]);
+        let person = serde_json::json!({"kind":"human","name":"ash"});
+        for value in [
+            serde_json::json!({"op":"quote_post","from":"garden","room":"porch","author":person}),
+            serde_json::json!({
+                "op":"quote_post","from":"garden","from_network":"ab","messages":[2,7],"room":"porch",
+                "author":person,"note":"Worth a try","assistants_may_read":true
+            }),
+            serde_json::json!({"op":"read","room":"porch","reader":person}),
+        ] {
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+            let mut extra = value;
+            extra["extra"] = true.into();
+            assert!(serde_json::from_value::<Request>(extra).is_err());
+        }
+    }
+
+    #[test]
+    fn the_left_network_ops_are_in_minor_fifty_nine() {
+        assert_eq!(PROTOCOL_MINOR, 62);
+        assert_eq!(&OPS[79..81], &["network_left_list", "network_left_delete"]);
         for value in [
             serde_json::json!({"op":"network_left_list"}),
             serde_json::json!({"op":"network_left_list","after":"garden","limit":7}),
@@ -1714,7 +1812,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..74] {
             for act in [
@@ -1827,7 +1925,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1864,7 +1962,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1892,7 +1990,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 61);
+        assert_eq!(PROTOCOL_MINOR, 62);
         assert_eq!(
             &OPS[20..23],
             &[
