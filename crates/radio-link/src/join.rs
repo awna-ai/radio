@@ -11,6 +11,7 @@ use crate::{
     frame::{self, CONTROL_CAP, RECORD_CAP},
     link::{Link, REFUSED},
     membership::{self, JoinAnswer, JoinAssembly, JoinChunk, NetworkJoinAnswer, SignedRecord},
+    participant::{NameRecord, Record},
     wire::{JoinMore, JoinRequest},
 };
 
@@ -19,6 +20,7 @@ pub const LEAVE_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 const READ: &str = "fleet.db could not be read";
 const UNANSWERED: &str = "the computer did not answer";
+const ASK_REFUSED: &str = "the join was refused";
 
 pub async fn join(
     link: &Link,
@@ -52,6 +54,7 @@ pub async fn join(
                 ),
                 name: link.name().into(),
                 addrs: link.addrs(),
+                chosen: None,
             },
             CONTROL_CAP,
         )
@@ -111,6 +114,7 @@ pub async fn join_network(
     db: &Mutex<FleetDb>,
     code: &NetworkCode,
     dial: &[std::net::SocketAddr],
+    chosen: Option<&NameRecord>,
     now: f64,
 ) -> Result<NetworkJoin, &'static str> {
     if key.public() != link.id() {
@@ -122,27 +126,45 @@ pub async fn join_network(
     if dial.is_empty() {
         return Err("the join code has no address to dial");
     }
-    match ask_network(link, key, code, dial).await? {
+    match ask_network(link, key, code, dial, chosen).await? {
         NetworkAsk::Waiting => Ok(NetworkJoin::Waiting),
         NetworkAsk::Admitted(view) => {
-            db.lock()
-                .map_err(|_| READ)?
-                .joined_network(&link.id(), code, &view, now)?;
+            let mut db = db.lock().map_err(|_| READ)?;
+            db.joined_network(&link.id(), code, &view, now)?;
+            if let Some(chosen) = chosen {
+                db.apply_participant(&Record::Name(chosen.clone()), &link.id())?;
+            }
             Ok(NetworkJoin::Joined)
         }
     }
 }
 
-/// Exchanges a join request without writing any local membership state.
+/// Exchanges a join request without writing any local membership state. A Radio before link minor 19
+/// refuses one with a name, in the words it refuses any, so a refused one is sent again without it:
+/// the one who lets this computer in then sees its fingerprint alone.
 pub async fn ask_network(
     link: &Link,
     key: &SecretKey,
     code: &NetworkCode,
     dial: &[std::net::SocketAddr],
+    chosen: Option<&NameRecord>,
 ) -> Result<NetworkAsk, &'static str> {
     if key.public() != link.id() {
         return Err("the key is not this link's");
     }
+    match ask_once(link, key, code, dial, chosen).await {
+        Err(ASK_REFUSED) if chosen.is_some() => ask_once(link, key, code, dial, None).await,
+        answer => answer,
+    }
+}
+
+async fn ask_once(
+    link: &Link,
+    key: &SecretKey,
+    code: &NetworkCode,
+    dial: &[std::net::SocketAddr],
+    chosen: Option<&NameRecord>,
+) -> Result<NetworkAsk, &'static str> {
     let connection = link.dial_join(code.inviter, dial).await?;
     let result = timeout(link.limits().frame, async {
         let (mut send, mut recv) = connection.open_bi().await.map_err(|_| UNANSWERED)?;
@@ -159,6 +181,7 @@ pub async fn ask_network(
                 ),
                 name: link.name().into(),
                 addrs: vec![],
+                chosen: chosen.cloned(),
             },
             CONTROL_CAP,
         )
@@ -173,7 +196,7 @@ pub async fn ask_network(
             Some(ConnectionError::ApplicationClosed(close))
                 if close.error_code == REFUSED.into() =>
             {
-                Err("the join was refused")
+                Err(ASK_REFUSED)
             }
             _ => Err(UNANSWERED),
         },
@@ -226,16 +249,24 @@ pub async fn answer(
         let request: JoinRequest = frame::read(&mut recv, CONTROL_CAP).await?;
         if request.code.starts_with("rn1.") {
             let code = NetworkCode::parse(&request.code)?;
-            let answer = db.lock().map_err(|_| READ)?.admit_network(
+            let newcomer = connection.remote_id();
+            let mut db = db.lock().map_err(|_| READ)?;
+            let answer = db.admit_network(
                 key,
                 &code,
-                &connection.remote_id(),
+                &newcomer,
                 &request.name,
                 &request.addrs,
                 &request.consent,
                 now,
             )?;
+            if let Some(chosen) = &request.chosen {
+                db.keep_join_name(&newcomer, chosen)?;
+            }
             return Ok((send, Answer::Network(answer), None));
+        }
+        if request.chosen.is_some() {
+            return Err("a personal network's computers go by their own names");
         }
         let code = JoinCode::parse(&request.code)?;
         let (answer, introduction) = db.lock().map_err(|_| READ)?.admit(

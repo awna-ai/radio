@@ -8,7 +8,7 @@ use radio_link::{
 };
 use std::collections::{BTreeSet, HashMap};
 
-const PERSONAL: &str = "the personal network's computers go by their own names";
+pub(super) const PERSONAL: &str = "the personal network's computers go by their own names";
 /// The most participants in one answer.
 pub(super) const PAGE_MAX: usize = 1000;
 
@@ -94,6 +94,17 @@ impl Server {
             network_participant: participant,
             ..success()
         })
+    }
+
+    /// Hands on the name a computer asked with, once it is let in. A name that can't be read, or
+    /// handed on, now goes with a later catch-up: the computer is let in either way.
+    pub(super) fn pass_on_name(&mut self, id: &str, computer: &str) {
+        let name = self
+            .network_store(id)
+            .and_then(|store| Ok(store.participant_name(computer)?));
+        if let Ok(Some(name)) = name {
+            self.pass_on(id, vec![Record::Name(name)]);
+        }
     }
 
     /// Whom a message or a status line nobody signed for belongs to: a room homed here is this
@@ -238,14 +249,18 @@ fn listed(
     };
     let participants = participants.into_iter().map(|one| NetworkParticipant {
         own: own.as_ref() == Some(&one.key),
-        computer: one.key,
-        participant: Participant {
-            fingerprint: one.fingerprint,
-            same_fingerprint: one.same_fingerprint,
-            name: one.name,
-            vouched_by: one.vouched_by,
-            duplicate_name: one.duplicate_name,
-        },
+        computer: one.key.clone(),
+        participant: participant(one),
     });
     Ok(participants.collect())
+}
+
+pub(super) fn participant(one: radio_link::participant::Participant) -> Participant {
+    Participant {
+        fingerprint: one.fingerprint,
+        same_fingerprint: one.same_fingerprint,
+        name: one.name,
+        vouched_by: one.vouched_by,
+        duplicate_name: one.duplicate_name,
+    }
 }

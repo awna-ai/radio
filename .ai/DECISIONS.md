@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D67. An ask to join carries the display name, signed
+
+Since D65 a computer asks to join under a name made from its key, so the person who lets it in had only a fingerprint to go by. `network_join` now takes the name the person chose.
+
+- **It is the record a member signs (D56).** The same words, the same signature and the same checks, so nothing new can be forged, and what the admitter kept is passed on as it is.
+- **Beside the consent, not in it.** The consent is signed over the computer name, and every member checks it in the introduction, older ones too. A display name in it would stay in the introduction for good, after the person has changed it.
+- **A name that fails a check is left out, and the ask goes on.** The name is a help to the person who decides, not a condition for asking. Without one they see the fingerprint, as before.
+- **The first name stays while the computer waits.** The person may read a name and answer an hour later. If the asker could replace it meanwhile, they would let in somebody they had not read about. The joining computer keeps the name it asked with last, and as the newer record that one wins once it is in.
+- **In a table of its own until the computer is let in.** The network's records are what members read from each other. A name kept there before the answer would reach them all from someone nobody let in.
+- **Flagged against the others who wait too.** Two that ask under one name at once are the case where a person most needs to look at the fingerprints.
+- **A refused ask is sent again without the name.** A Radio before link minor 19 refuses a field it doesn't know, and a refusal carries no reason. The hello, which says the version, comes only after joining. So any refused ask with a name is made twice, which costs the asker a second dial and tells the other side nothing.
+- **The joining computer keeps its own record.** Its link hands it to the members, so the name arrives even where the one who let it in runs an older Radio.
+
 ## 2026-12-28: D66. A quote is Radio's own copy, kept apart from the message that carries it
 
 `quote_post` brings messages of another network's room into a room of this computer (SECURITY N6).

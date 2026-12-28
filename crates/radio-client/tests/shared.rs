@@ -35,5 +35,29 @@ fn network_join_round_trips_optional_personal_port() {
 
 #[test]
 fn later_personal_port_is_minor_32() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 62);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 63);
+}
+
+#[test]
+fn network_join_carries_a_name_only_when_one_is_given() {
+    let mut value = json!({"op":"network_join","code":"rn1.example"});
+    let request: Request = serde_json::from_value(value.clone()).unwrap();
+    assert!(matches!(&request, Request::NetworkJoin { name: None, .. }));
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+    value["name"] = json!("Lee Park");
+    let request: Request = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+}
+
+#[test]
+fn a_waiting_computer_carries_what_to_show_of_it() {
+    let mut value = json!({"id":"ab","state":"pending","trusted":false,"last_seen":null});
+    let older: radio_client::Computer = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(older.participant, None);
+    assert_eq!(serde_json::to_value(older).unwrap(), value);
+    value["participant"] = json!({
+        "fingerprint":"0123456789abcdef","name":"Lee Park","duplicate_name":true
+    });
+    let one: radio_client::Computer = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(one).unwrap(), value);
 }

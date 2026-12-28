@@ -515,6 +515,10 @@ mod tests {
             .unwrap(),
             serde_json::to_vec(&JoinRequest {
                 code: code().encode(),
+                chosen: Some(
+                    radio_link::participant::own_name(&node(), &"ab".repeat(32), "birch", 1.0)
+                        .unwrap(),
+                ),
                 consent: String::new(),
                 name: "birch".into(),
                 addrs: vec![],
@@ -719,6 +723,7 @@ mod tests {
             frame(&framed(
                 serde_json::to_vec(&JoinRequest {
                     code: "garbage".into(),
+                    chosen: None,
                     consent: String::new(),
                     name: "birch".into(),
                     addrs: vec![]

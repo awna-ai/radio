@@ -51,7 +51,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 18 adds `set_by_key` to a pushed status line on network links: the membership key of the
 /// computer that set it. A computer whose hello says an older minor would refuse the push, so it is
 /// sent the line without.
-pub const LINK_MINOR: u32 = 18;
+/// Minor 19 adds `chosen` to a join request for a network that is not the personal one: the name its
+/// person chose, signed. An older computer refuses it, and has said no hello yet, so a refused
+/// request is sent once more without it.
+pub const LINK_MINOR: u32 = 19;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 pub const NO_HANDLER: &str = "no_handler";
@@ -86,6 +89,10 @@ pub struct JoinRequest {
     pub consent: String,
     pub name: String,
     pub addrs: Vec<std::net::SocketAddr>,
+    /// The name the person chose for that network, signed (link minor 19). An older Radio refuses an
+    /// ask that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<crate::participant::NameRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +108,7 @@ impl std::fmt::Debug for JoinRequest {
             .field("consent", &"<hidden>")
             .field("name", &self.name)
             .field("addrs", &self.addrs)
+            .field("chosen", &self.chosen)
             .finish()
     }
 }

@@ -61,6 +61,7 @@ pub fn ask_network(
     key: SecretKey,
     relays: &[iroh::RelayUrl],
     code: &crate::code::NetworkCode,
+    chosen: Option<&crate::participant::NameRecord>,
     sha: String,
     limits: Limits,
 ) -> Result<join::NetworkAsk, &'static str> {
@@ -97,7 +98,7 @@ pub fn ask_network(
             Arc::new(Together::new(code.network.clone(), false)),
         )
         .await?;
-        let answer = join::ask_network(&link, &key, code, &[]).await;
+        let answer = join::ask_network(&link, &key, code, &[], chosen).await;
         link.close().await;
         answer
     })

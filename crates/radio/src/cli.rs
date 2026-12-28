@@ -73,7 +73,6 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let mut relay_unmark = false;
     let mut shared = false;
-    let mut join_port = None;
     let (op, positional_count, rest, allowed): (&str, usize, &[&str], &[&str]) = match words
         .as_slice()
     {
@@ -127,16 +126,18 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["about", rest @ ..] => ("about", 0, rest, &[]),
         ["log", rest @ ..] => ("log_read", 0, rest, &["--after", "--limit"]),
         ["network", "init", rest @ ..] => ("network_init", 1, rest, &["--scope"]),
-        ["network", "join"] => ("network_join", 0, &[], &[]),
-        ["network", "join", "--shared"] => {
-            shared = true;
-            ("network_join", 0, &[], &[])
-        }
-        ["network", "join", "--shared", "--port", port]
-        | ["network", "join", "--port", port, "--shared"] => {
-            shared = true;
-            join_port = Some(digits(port)?);
-            ("network_join", 0, &[], &[])
+        ["network", "join", rest @ ..] => {
+            let (alone, rest) = match rest {
+                ["--shared", rest @ ..] | [rest @ .., "--shared"] => (true, rest),
+                _ => (false, rest),
+            };
+            shared = alone;
+            let flags: &[&str] = if shared {
+                &["--port", "--name"]
+            } else {
+                &["--name"]
+            };
+            ("network_join", 0, rest, flags)
         }
         ["network", "leave", rest @ ..] => ("network_leave", 1, rest, &[]),
         ["network", "forget", rest @ ..] => ("network_forget", 1, rest, &[]),
@@ -536,7 +537,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             Request::NetworkJoin {
                 shared,
                 code: String::new(),
-                port: join_port,
+                port: seen.get("--port").map(|value| digits(value)).transpose()?,
+                name: seen.get("--name").map(|name| (*name).into()),
             }
         }
         "network_left_list" => Request::NetworkLeftList {

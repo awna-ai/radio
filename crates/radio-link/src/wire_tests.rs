@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -175,14 +175,25 @@ fn join_request_round_trips_and_refuses_unknown_fields() {
         consent: "opaque".into(),
         name: "garden".into(),
         addrs: vec!["127.0.0.1:7000".parse().unwrap()],
+        chosen: None,
     };
     let mut value = serde_json::to_value(&request).unwrap();
     assert_eq!(
         serde_json::from_value::<JoinRequest>(value.clone()).unwrap(),
         request
     );
+    assert!(value.get("chosen").is_none(), "an older Radio reads it");
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<JoinRequest>(value).is_err());
+    let key = iroh::SecretKey::generate();
+    let network = "ab".repeat(32);
+    let named = JoinRequest {
+        chosen: Some(crate::participant::own_name(&key, &network, "Lee Park", 1.0).unwrap()),
+        ..request
+    };
+    let value = serde_json::to_value(&named).unwrap();
+    assert_eq!(value["chosen"]["body"]["name"], "Lee Park");
+    assert_eq!(serde_json::from_value::<JoinRequest>(value).unwrap(), named);
 }
 
 #[test]
@@ -205,6 +216,7 @@ fn join_request_debug_hides_code_and_consent() {
         consent: consent.clone(),
         name: "garden".into(),
         addrs: vec!["127.0.0.1:7000".parse().unwrap()],
+        chosen: None,
     };
     let debug = format!("{request:?}");
     assert!(!debug.contains(&encoded));
@@ -237,7 +249,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -275,7 +287,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -346,7 +358,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -443,7 +455,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -871,7 +883,7 @@ fn a_room_secret_round_trips_within_the_link_minor() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]
@@ -993,7 +1005,7 @@ fn a_lifted_message_round_trips_within_the_link_minor() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -1124,7 +1136,7 @@ fn a_room_check_round_trips_within_the_link_minor() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 18);
+    assert_eq!(LINK_MINOR, 19);
 }
 
 #[test]

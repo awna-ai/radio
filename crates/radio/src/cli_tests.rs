@@ -777,7 +777,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 62);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 63);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -2247,6 +2247,46 @@ fn network_join_shared_port_accepts_either_order() {
             serde_json::to_value(command.resolve("rj1.example\n".as_bytes()).unwrap()).unwrap(),
             serde_json::json!({"op":"network_join","code":"rj1.example","shared":true,"port":7400})
         );
+    }
+}
+
+#[test]
+fn network_join_takes_the_name_to_ask_with() {
+    for (words, mut request) in [
+        (
+            vec!["--name", "Lee Park"],
+            serde_json::json!({"name":"Lee Park"}),
+        ),
+        (
+            vec!["--shared", "--name", "Lee Park"],
+            serde_json::json!({"shared":true,"name":"Lee Park"}),
+        ),
+        (
+            vec!["--name", "Lee Park", "--shared"],
+            serde_json::json!({"shared":true,"name":"Lee Park"}),
+        ),
+        (
+            vec!["--shared", "--port", "7400", "--name", "Lee Park"],
+            serde_json::json!({"shared":true,"port":7400,"name":"Lee Park"}),
+        ),
+    ] {
+        let words = [vec!["network", "join"], words].concat();
+        let command = parse(&args(&words)).unwrap();
+        assert_eq!(command.body, Some(BodySource::File("-".into())));
+        request["op"] = "network_join".into();
+        request["code"] = "rn1.example".into();
+        let resolved = command.resolve("rn1.example\n".as_bytes()).unwrap();
+        assert_eq!(serde_json::to_value(resolved).unwrap(), request);
+    }
+    for words in [
+        vec!["--name"],
+        vec!["--name", "--shared"],
+        vec!["--name", "Lee", "--name", "Park"],
+        vec!["--name", "Lee", "--port", "7400"],
+        vec!["--name", "Lee", "Park"],
+    ] {
+        let words = [vec!["network", "join"], words].concat();
+        assert!(parse(&args(&words)).is_err(), "{words:?}");
     }
 }
 

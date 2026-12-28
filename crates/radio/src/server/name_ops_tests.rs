@@ -425,3 +425,145 @@ fn a_removal_has_a_push_apart_from_the_names() {
     });
     assert_eq!(waiting(&fixture), Some(vec![]), "the names are still held");
 }
+
+fn computers(server: &mut Server, network: &str) -> Vec<Computer> {
+    let list = serde_json::json!({"v":1,"op":"network_computer_list","network":network});
+    server.dispatch(list).unwrap().computers.unwrap()
+}
+
+fn computer_of(server: &mut Server, network: &str, key: &radio_link::SecretKey) -> Computer {
+    let id = key.public().to_string();
+    let mut computers = computers(server, network).into_iter();
+    computers.find(|one| one.id == id).unwrap()
+}
+
+/// A computer that waits to be let in, and asked under `name`.
+fn waits_as(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
+    let key = network_waiter(server, network, "cedar");
+    let chosen = radio_link::participant::own_name(&key, network, name, 1.0).unwrap();
+    let mut db = server.network_store(network).unwrap();
+    assert_eq!(db.keep_join_name(&key.public(), &chosen), Ok(true));
+    key
+}
+
+fn let_in(server: &mut Server, network: &str, key: &radio_link::SecretKey) {
+    let accept = serde_json::json!({
+        "v":1,"op":"network_computer_accept","network":network,"computer":key.public().to_string()
+    });
+    server.dispatch(accept).unwrap();
+}
+
+#[test]
+fn a_waiting_computer_is_listed_by_its_fingerprint_and_the_name_it_asked_with() {
+    let (_fixture, mut server, network, _own, cedar) = invite_fixture();
+    put_name(&server, &network, &cedar, "Wren");
+    let named = waits_as(&mut server, &network, "wren");
+    let nameless = network_waiter(&mut server, &network, "cedar");
+
+    let one = computer_of(&mut server, &network, &named);
+    assert_eq!(one.state, "pending");
+    let called = radio_link::wire::short_name(&one.id);
+    assert_eq!(
+        one.name,
+        Some(called),
+        "a computer name, not the chosen one"
+    );
+    let one = one.participant.unwrap();
+    assert_eq!(one.fingerprint, named.public().to_string()[..16]);
+    assert_eq!(one.name.as_deref(), Some("wren"));
+    assert!(one.duplicate_name, "it reads as a member's");
+    assert_eq!(one.vouched_by, None);
+    let one = computer_of(&mut server, &network, &nameless);
+    let one = one.participant.unwrap();
+    assert_eq!(one.fingerprint, nameless.public().to_string()[..16]);
+    assert_eq!((one.name, one.duplicate_name), (None, false));
+    let member = computer_of(&mut server, &network, &cedar);
+    assert_eq!(member.participant, None, "a member is in the participants");
+    assert_eq!(list(&mut server, &network).len(), 2, "no waiting one is");
+
+    let_in(&mut server, &network, &named);
+    let key = named.public().to_string();
+    assert_eq!(
+        shown(of(list(&mut server, &network), &key)),
+        (Some("wren".into()), None)
+    );
+    let listed = computer_of(&mut server, &network, &named);
+    assert_eq!(listed.participant, None);
+}
+
+#[test]
+fn letting_a_computer_in_hands_its_name_to_the_others() {
+    let mut fixture = held_names();
+    let network = fixture.network.clone();
+    let nameless = network_waiter(&mut fixture.founder, &network, "cedar");
+    let_in(&mut fixture.founder, &network, &nameless);
+    assert_eq!(waiting(&fixture), Some(vec![]));
+    let named = waits_as(&mut fixture.founder, &network, "wren");
+    assert_eq!(waiting(&fixture), Some(vec![]), "not before it is let in");
+    let_in(&mut fixture.founder, &network, &named);
+    let handed = waiting(&fixture).unwrap();
+    assert_eq!(handed, signed(&fixture.founder, &network));
+    assert_eq!(handed[0].signer(), named.public().to_string());
+}
+
+#[test]
+fn a_join_asks_with_the_name_and_shows_it_once_let_in() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    let network = source.code.network.clone();
+    let asked = source.ask_as(&mut joiner, "  Lee \t Park ").unwrap();
+    assert_eq!(asked.waiting, Some(true));
+    let waiting = source.db.lock().unwrap().waiting_participants().unwrap();
+    let names: Vec<_> = waiting.into_values().map(|one| one.name).collect();
+    assert_eq!(names, [Some("Lee Park".to_owned())]);
+
+    source.accept();
+    let joined = source.ask_as(&mut joiner, "Lee Park").unwrap();
+    assert!(joined.network.is_some());
+    let own = list(&mut joiner, &network)
+        .into_iter()
+        .find(|one| one.own)
+        .unwrap();
+    assert_eq!(shown(own), (Some("Lee Park".into()), None));
+}
+
+#[test]
+fn a_join_that_names_nobody_shows_no_name() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source.joiner(&fixture);
+    let network = source.code.network.clone();
+    source.ask(&mut joiner).unwrap();
+    source.accept();
+    source.ask(&mut joiner).unwrap();
+    let listed = list(&mut joiner, &network);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|one| one.participant.name.is_none()));
+}
+
+#[test]
+fn a_join_under_no_display_name_or_into_the_personal_network_asks_nobody() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut joiner = source
+        .joiner(&fixture)
+        .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
+    let before = network_tables(&fixture.0.join("fleet.db"));
+    for not_a_name in ["", "  ", "wr\u{200b}en", &"a".repeat(65)] {
+        let answer = source.ask_as(&mut joiner, not_a_name);
+        assert_eq!(answer.unwrap_err(), "not a display name", "{not_a_name:?}");
+    }
+    let key = radio_link::SecretKey::generate();
+    let hints = radio_link::code::Hints {
+        direct: vec!["127.0.0.1:9".parse().unwrap()],
+    };
+    let personal = radio_link::code::JoinCode::new("ab".repeat(32), key.public(), hints).unwrap();
+    let join = serde_json::json!({
+        "v":1,"op":"network_join","code":personal.encode(),"name":"Lee Park"
+    });
+    let refused = "the personal network's computers go by their own names";
+    assert_eq!(joiner.dispatch(join).unwrap_err(), refused);
+    assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
+    assert!(!fixture.0.join("link/joining").exists());
+}

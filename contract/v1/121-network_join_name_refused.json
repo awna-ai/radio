@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_join",
+    "code": "rn1.nope",
+    "name": "wren"
+  },
+  "response": {
+    "ok": false,
+    "error": "not a join code"
+  },
+  "exact": true
+}

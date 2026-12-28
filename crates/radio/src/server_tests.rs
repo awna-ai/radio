@@ -584,7 +584,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":62},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":63},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -8240,7 +8240,7 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_waits() {
     let called = asks.clone();
     let mut joiner = joiner
         .with_relay_transport(fake.clone())
-        .with_network_ask(Arc::new(move |_, _, _, _, _| {
+        .with_network_ask(Arc::new(move |_, _, _, _, _, _| {
             called.fetch_add(1, Ordering::SeqCst);
             Ok(radio_link::join::NetworkAsk::Waiting)
         }));
@@ -8793,7 +8793,7 @@ impl NetworkJoinFixture {
         .unwrap();
         let db = self.db.clone();
         let founder = self.key.clone();
-        server.with_network_ask(Arc::new(move |key, relays, code, _sha, _limits| {
+        server.with_network_ask(Arc::new(move |key, relays, code, chosen, _sha, _limits| {
             let name = radio_link::wire::short_name(&key.public().to_string());
             assert_eq!(
                 relays.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -8806,7 +8806,8 @@ impl NetworkJoinFixture {
                 &name,
                 &[],
             );
-            match db.lock().unwrap().admit_network(
+            let mut db = db.lock().unwrap();
+            let answer = db.admit_network(
                 &founder,
                 code,
                 &key.public(),
@@ -8814,7 +8815,11 @@ impl NetworkJoinFixture {
                 &[],
                 &consent,
                 now().unwrap(),
-            )? {
+            )?;
+            if let Some(chosen) = chosen {
+                db.keep_join_name(&key.public(), chosen)?;
+            }
+            match answer {
                 radio_link::membership::NetworkJoinAnswer::Waiting => {
                     Ok(radio_link::join::NetworkAsk::Waiting)
                 }
@@ -8827,6 +8832,11 @@ impl NetworkJoinFixture {
 
     fn ask(&self, server: &mut Server) -> Result<Response, String> {
         server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":self.code.encode()}))
+    }
+
+    fn ask_as(&self, server: &mut Server, name: &str) -> Result<Response, String> {
+        let code = self.code.encode();
+        server.dispatch(serde_json::json!({"v":1,"op":"network_join","code":code,"name":name}))
     }
 
     fn accept(&self) {
@@ -8995,20 +9005,21 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
         let during_ask = store.clone();
         let ask = joiner.network_ask.clone();
         let other_record = other.db.lock().unwrap().fleet().unwrap().unwrap();
-        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
-            let radio_link::join::NetworkAsk::Admitted(mut view) =
-                ask(key, relays, code, sha, limits)?
-            else {
-                panic!("not admitted")
-            };
-            fs::write(&during_ask, b"keep").unwrap();
-            if wrong_id {
-                view.fleet = other_record.clone();
-            } else {
-                view.fleet.body.name = "changed".into();
-            }
-            Ok(radio_link::join::NetworkAsk::Admitted(view))
-        }));
+        joiner =
+            joiner.with_network_ask(Arc::new(move |key, relays, code, chosen, sha, limits| {
+                let radio_link::join::NetworkAsk::Admitted(mut view) =
+                    ask(key, relays, code, chosen, sha, limits)?
+                else {
+                    panic!("not admitted")
+                };
+                fs::write(&during_ask, b"keep").unwrap();
+                if wrong_id {
+                    view.fleet = other_record.clone();
+                } else {
+                    view.fleet.body.name = "changed".into();
+                }
+                Ok(radio_link::join::NetworkAsk::Admitted(view))
+            }));
         let before = network_tables(&fixture.0.join("fleet.db"));
         assert_eq!(
             source.ask(&mut joiner).unwrap_err(),
@@ -9036,7 +9047,7 @@ fn network_join_checks_index_hints_and_name_before_asking() {
         let fixture = Fixture::new();
         let mut joiner = source
             .joiner(&fixture)
-            .with_network_ask(Arc::new(|_, _, _, _, _| panic!("the ask must not run")));
+            .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
         let mut code = source.code.clone();
         let expected = match case {
             "member" | "left" => {
@@ -9143,7 +9154,7 @@ fn network_join_store_directory_collision_refuses_before_asking() {
     let fixture = Fixture::new();
     let mut joiner = source
         .joiner(&fixture)
-        .with_network_ask(Arc::new(|_, _, _, _, _| panic!("the ask must not run")));
+        .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
     let id = &source.code.network;
     let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
     fs::create_dir_all(&store).unwrap();
@@ -9171,11 +9182,12 @@ fn network_join_store_collisions_keep_the_joining_key_and_existing_files() {
         let collision = store.with_file_name(format!("{id}.db{suffix}"));
         let ask = joiner.network_ask.clone();
         let during_ask = collision.clone();
-        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
-            let answer = ask(key, relays, code, sha, limits)?;
-            fs::write(&during_ask, b"keep").unwrap();
-            Ok(answer)
-        }));
+        joiner =
+            joiner.with_network_ask(Arc::new(move |key, relays, code, chosen, sha, limits| {
+                let answer = ask(key, relays, code, chosen, sha, limits)?;
+                fs::write(&during_ask, b"keep").unwrap();
+                Ok(answer)
+            }));
         let before = network_tables(&fixture.0.join("fleet.db"));
         assert_eq!(
             source.ask(&mut joiner).unwrap_err(),
@@ -9209,8 +9221,9 @@ fn network_join_failed_membership_write_removes_files_and_demotes_the_key() {
     let id = &source.code.network;
     let key = radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
     let ask = joiner.network_ask.clone();
-    joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
-        let radio_link::join::NetworkAsk::Admitted(mut view) = ask(key, relays, code, sha, limits)?
+    joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, chosen, sha, limits| {
+        let radio_link::join::NetworkAsk::Admitted(mut view) =
+            ask(key, relays, code, chosen, sha, limits)?
         else {
             panic!("not admitted")
         };
@@ -10414,6 +10427,7 @@ fn a_shared_computers_personal_link_takes_no_app_ops() {
                 code: code.encode(),
                 shared,
                 port: None,
+                name: None,
             })
             .unwrap();
         let stored = receiver
@@ -10524,6 +10538,7 @@ fn later_personal_memberships_are_isolated_and_restart_and_leave() {
             code: code(&mut first),
             shared: true,
             port: None,
+            name: None,
         })
         .unwrap();
     let first_key = shared.link.as_ref().unwrap().id();
@@ -10537,6 +10552,7 @@ fn later_personal_memberships_are_isolated_and_restart_and_leave() {
             code: code(&mut second),
             shared: true,
             port: Some(port),
+            name: None,
         })
         .unwrap();
     let info = answer.network.unwrap();

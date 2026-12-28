@@ -296,6 +296,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
                 ),
                 name: "orchard".into(),
                 addrs: vec![],
+                chosen: None,
             },
             CONTROL_CAP,
         ))
@@ -333,6 +334,7 @@ fn a_network_ask_refuses_no_relays_before_binding() {
             SecretKey::generate(),
             &[],
             &code,
+            None,
             SHA.into(),
             Limits::default(),
         )
@@ -411,7 +413,14 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
             let relay = relay.clone();
             let code = code.clone();
             let answer = bounded(tokio::task::spawn_blocking(move || {
-                radio_link::node::ask_network(key, &[relay], &code, SHA.into(), Limits::default())
+                radio_link::node::ask_network(
+                    key,
+                    &[relay],
+                    &code,
+                    None,
+                    SHA.into(),
+                    Limits::default(),
+                )
             }))
             .await
             .unwrap()
@@ -629,6 +638,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
                 key,
                 &[joining_relay],
                 &joining_code,
+                None,
                 SHA.into(),
                 Limits::default(),
             )
@@ -678,7 +688,14 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         .await
         .expect("the other member did not receive the introduction");
         let answer = bounded(tokio::task::spawn_blocking(move || {
-            radio_link::node::ask_network(newcomer, &[relay], &code, SHA.into(), Limits::default())
+            radio_link::node::ask_network(
+                newcomer,
+                &[relay],
+                &code,
+                None,
+                SHA.into(),
+                Limits::default(),
+            )
         }))
         .await
         .unwrap()

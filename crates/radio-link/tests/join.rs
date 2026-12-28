@@ -13,6 +13,7 @@ use radio_link::{
     join,
     link::{BAD_FRAME, Event, Link, Local, REFUSED},
     membership::{self, JoinAnswer, RecordBody, SignedRecord},
+    participant,
     wire::{Hello, JoinRequest, Protocol, Request},
 };
 use std::{
@@ -47,6 +48,8 @@ struct Computer {
     key: SecretKey,
     db: Arc<Mutex<FleetDb>>,
     applied: Arc<AtomicU64>,
+    /// How many of the next joins it refuses unread, as a Radio does that doesn't know a field.
+    refuses: Arc<AtomicU64>,
     driver: JoinHandle<()>,
     server: JoinHandle<()>,
     _dir: Temp,
@@ -113,11 +116,20 @@ async fn with_handlers_rooms_only(
     let (receiver_link, receiver_db, receiver_key) = (link.clone(), db.clone(), key.clone());
     let applied = Arc::new(AtomicU64::new(0));
     let applied_events = applied.clone();
+    let refuses = Arc::new(AtomicU64::new(0));
+    let refusing = refuses.clone();
     let driver = tokio::spawn(async move {
         let mut joins = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 event = events.recv() => match event {
+                    Some(Event::Join { connection, .. })
+                        if refusing
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                            .is_ok() =>
+                    {
+                        connection.close(REFUSED.into(), &[]);
+                    }
                     Some(Event::Join { connection, .. }) => {
                         let (link, db, key) = (receiver_link.clone(), receiver_db.clone(), receiver_key.clone());
                         joins.spawn(async move {
@@ -146,6 +158,7 @@ async fn with_handlers_rooms_only(
         key,
         db,
         applied,
+        refuses,
         driver,
         server,
         _dir: dir,
@@ -276,6 +289,7 @@ fn join_request(key: &SecretKey, code: &JoinCode, name: &str) -> JoinRequest {
         ),
         name: name.into(),
         addrs: vec!["127.0.0.1:7000".parse().unwrap()],
+        chosen: None,
     }
 }
 async fn raw_request(
@@ -1329,6 +1343,7 @@ async fn network_enter(inviter: &Computer, newcomer: &Computer) -> SignedRecord 
             &newcomer.db,
             &code,
             &inviter.link.addrs(),
+            None,
             now()
         ))
         .await,
@@ -1349,6 +1364,7 @@ async fn network_enter(inviter: &Computer, newcomer: &Computer) -> SignedRecord 
             &newcomer.db,
             &code,
             &inviter.link.addrs(),
+            None,
             now()
         ))
         .await,
@@ -1388,6 +1404,7 @@ async fn an_ordinary_computers_accept_is_refused() {
             &c.db,
             &code,
             &b.link.addrs(),
+            None,
             now()
         ))
         .await,
@@ -1404,6 +1421,7 @@ async fn an_ordinary_computers_accept_is_refused() {
             &c.db,
             &code,
             &b.link.addrs(),
+            None,
             now()
         ))
         .await,
@@ -1435,6 +1453,7 @@ async fn an_admitters_introduction_reaches_the_others_as_accepted() {
             &d.db,
             &code,
             &b.link.addrs(),
+            None,
             now()
         ))
         .await,
@@ -1474,6 +1493,7 @@ async fn a_network_join_request_never_carries_an_address() {
             code: code.encode(),
             name: "cedar".into(),
             addrs: addrs.clone(),
+            chosen: None,
             consent: membership::consent(
                 &b.key,
                 &code.network,
@@ -2009,4 +2029,121 @@ async fn the_inviter_comes_first_again_in_the_next_fleet() {
     // Enough of them that `a` is unlikely to pick `b`: `b` has to dial `a`.
     add_accepted(&a, 200, &asleep);
     enter(&a, &b).await;
+}
+
+/// Asks `inviter` to be let in, under a name the newcomer signs at `at`.
+async fn ask_as(
+    inviter: &Computer,
+    newcomer: &Computer,
+    code: &radio_link::code::NetworkCode,
+    name: &str,
+    at: f64,
+) -> Result<join::NetworkJoin, &'static str> {
+    let chosen = participant::own_name(&newcomer.key, &code.network, name, at).unwrap();
+    bounded(join::join_network(
+        &newcomer.link,
+        &newcomer.key,
+        &newcomer.db,
+        code,
+        &inviter.link.addrs(),
+        Some(&chosen),
+        now(),
+    ))
+    .await
+}
+
+/// What `computer` shows the one that waits to be let in under.
+fn waiting_name(computer: &Computer, newcomer: &Computer) -> Option<String> {
+    let waiting = computer.db.lock().unwrap().waiting_participants().unwrap();
+    waiting[&newcomer.link.id().to_string()].name.clone()
+}
+
+fn member_name(computer: &Computer, member: &Computer) -> Option<String> {
+    let members = computer.db.lock().unwrap().participants().unwrap();
+    let key = member.link.id().to_string();
+    members.into_iter().find(|one| one.key == key).unwrap().name
+}
+
+fn let_in(inviter: &Computer, newcomer: &Computer) {
+    let newcomer = newcomer.link.id().to_string();
+    join::admit_accept(&inviter.link, &inviter.key, &inviter.db, &newcomer, now()).unwrap();
+}
+
+#[tokio::test]
+async fn a_join_carries_the_name_it_was_asked_with_to_both_sides() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    let code = network_code(&a);
+    let waits = Ok(join::NetworkJoin::Waiting);
+    assert_eq!(ask_as(&a, &b, &code, "Lee Park", 1.0).await, waits);
+    assert_eq!(waiting_name(&a, &b).as_deref(), Some("Lee Park"));
+    assert_eq!(ask_as(&a, &b, &code, "Maple", 2.0).await, waits);
+    assert_eq!(waiting_name(&a, &b).as_deref(), Some("Lee Park"));
+    let_in(&a, &b);
+    assert_eq!(member_name(&a, &b).as_deref(), Some("Lee Park"));
+    let joined = ask_as(&a, &b, &code, "Maple", 2.0).await;
+    assert_eq!(joined, Ok(join::NetworkJoin::Joined));
+    assert_eq!(member_name(&b, &b).as_deref(), Some("Maple"));
+    stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn an_admitter_that_refuses_the_name_is_asked_again_without_it() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    let code = network_code(&a);
+    a.refuses.store(1, Ordering::SeqCst);
+    let waits = Ok(join::NetworkJoin::Waiting);
+    assert_eq!(ask_as(&a, &b, &code, "Lee Park", 1.0).await, waits);
+    assert_eq!(waiting_name(&a, &b), None);
+    let_in(&a, &b);
+    a.refuses.store(1, Ordering::SeqCst);
+    let joined = ask_as(&a, &b, &code, "Lee Park", 1.0).await;
+    assert_eq!(joined, Ok(join::NetworkJoin::Joined));
+    assert_eq!(member_name(&a, &b), None);
+    assert_eq!(member_name(&b, &b).as_deref(), Some("Lee Park"));
+
+    a.refuses.store(2, Ordering::SeqCst);
+    let c = computer("maple", Limits::default()).await;
+    let refused = ask_as(&a, &c, &network_code(&a), "Lee Park", 1.0).await;
+    assert_eq!(refused, Err("the join was refused"));
+    assert_eq!(a.refuses.load(Ordering::SeqCst), 0, "asked twice, not more");
+    stop(&[&a, &b, &c]).await;
+}
+
+#[tokio::test]
+async fn a_join_without_a_name_is_asked_once() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    a.refuses.store(2, Ordering::SeqCst);
+    let (code, addrs) = (network_code(&a), a.link.addrs());
+    let asked = join::join_network(&b.link, &b.key, &b.db, &code, &addrs, None, now());
+    assert_eq!(bounded(asked).await, Err("the join was refused"));
+    assert_eq!(a.refuses.load(Ordering::SeqCst), 1);
+    stop(&[&a, &b]).await;
+}
+
+#[tokio::test]
+async fn a_personal_join_with_a_name_is_refused() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found(&a);
+    let code = code(&a);
+    let chosen = participant::own_name(&b.key, &code.fleet, "Lee Park", 1.0).unwrap();
+    let named = JoinRequest {
+        chosen: Some(chosen),
+        ..join_request(&b.key, &code, "cedar")
+    };
+    let addrs = a.link.addrs();
+    let dial = || b.link.dial_join(a.link.id(), &addrs);
+    let connection = bounded(dial()).await.unwrap();
+    assert!(raw_request(&connection, &named).await.is_err());
+    assert!(row(&a, b.link.id()).is_none());
+    let connection = bounded(dial()).await.unwrap();
+    let plain = join_request(&b.key, &code, "cedar");
+    assert!(raw_request(&connection, &plain).await.is_ok());
+    stop(&[&a, &b]).await;
 }

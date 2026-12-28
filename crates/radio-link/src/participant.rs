@@ -174,6 +174,33 @@ pub fn sign_name(body: NameBody, key: &iroh::SecretKey) -> NameRecord {
     }
 }
 
+/// `name`, cleaned, as `key` signs it for a network it asks to join. The version is the clock's, so a
+/// name the person asks with later is the newer one.
+pub fn own_name(
+    key: &iroh::SecretKey,
+    network: &str,
+    name: &str,
+    now: f64,
+) -> Result<NameRecord, &'static str> {
+    let record = sign_name(
+        NameBody {
+            network: network.to_owned(),
+            key: key.public().to_string(),
+            version: version_at(now),
+            name: clean_name(name)?,
+        },
+        key,
+    );
+    record.verify()?;
+    Ok(record)
+}
+
+/// The first version a computer signs at `now`: while its clock only goes forward, above every one it
+/// signed before.
+pub(crate) fn version_at(now: f64) -> u64 {
+    ((now * 1000.0).floor() as u64).max(1)
+}
+
 pub fn sign_vouch(body: VouchBody, key: &iroh::SecretKey) -> VouchRecord {
     VouchRecord {
         signature: signature(VOUCH_DOMAIN, &body, key),

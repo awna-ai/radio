@@ -44,7 +44,7 @@ pub use linked::{LinkedNetwork, OtherSide};
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 36;
+pub const SCHEMA_VERSION: i64 = 37;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -2641,7 +2641,8 @@ impl FleetDb {
     }
 
     /// Takes in a computer's ask to join. The `name` it sends is kept with the ask, as its consent
-    /// covers it, and nowhere else: here it goes by the name its key makes.
+    /// covers it, and nowhere else: here it goes by the name its key makes. The name the person at it
+    /// chose is another one: see `keep_join_name`.
     #[allow(clippy::too_many_arguments)]
     pub fn admit_network(
         &mut self,
@@ -2794,6 +2795,7 @@ impl FleetDb {
             node,
         );
         keep_record(&tx, &introduction, false)?;
+        participants::admit_name(&tx, &computer.key)?;
         computer.state = State::Accepted;
         computer.invited_by = Some(node.public().to_string());
         tx.commit().map_err(|_| WRITE)?;
@@ -4632,7 +4634,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
         keep_left(tx, &LeftPersonal::of(&record))?;
     }
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
-    tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
+    tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_names; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
     tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
@@ -4976,7 +4978,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=35 => {}
+        3..=36 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5096,6 +5098,10 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 36 && network_store(&tx)? {
         tx.execute_batch(NAMES_FROM_KEYS_36).map_err(|_| WRITE)?;
     }
+    if version < 37 {
+        tx.execute_batch(participants::SCHEMA_37)
+            .map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -5135,6 +5141,10 @@ mod tests {
 
     mod participant_tests {
         include!("fleet_db_participant_tests.rs");
+    }
+
+    mod join_name_tests {
+        include!("fleet_db_join_name_tests.rs");
     }
 
     mod short_name_tests {

@@ -138,6 +138,7 @@ type NetworkAsk = dyn Fn(
         radio_link::SecretKey,
         &[radio_link::RelayUrl],
         &radio_link::code::NetworkCode,
+        Option<&radio_link::participant::NameRecord>,
         String,
         radio_link::admit::Limits,
     ) -> Result<radio_link::join::NetworkAsk, &'static str>
@@ -2259,6 +2260,7 @@ impl Server {
                 code,
                 shared: join_shared,
                 port,
+                name,
             } => {
                 self.prune_removed_later()?;
                 shared = join_shared;
@@ -2266,9 +2268,12 @@ impl Server {
                     if port.is_some() {
                         return Err(LATER_PORT_ONLY.into());
                     }
-                    return self.join_scoped_network(code, shared, now);
+                    return self.join_scoped_network(code, shared, name.as_deref(), now);
                 }
                 let personal = radio_link::code::JoinCode::parse(&code)?;
+                if name.is_some() {
+                    return Err(name_ops::PERSONAL.into());
+                }
                 if port.is_some()
                     && self.fleet_db.is_none()
                     && self.fleet_db_path.as_deref().is_none_or(|path| {
@@ -2523,7 +2528,9 @@ impl Server {
             Request::NetworkComputerList { network } => {
                 let info = self.require_network(&network)?;
                 if info.scope != "personal" {
-                    let rows = self.network_store(&network)?.computers()?;
+                    let store = self.network_store(&network)?;
+                    let rows = store.computers()?;
+                    let mut waiting = store.waiting_participants()?;
                     let links = self
                         .network_links
                         .lock()
@@ -2533,7 +2540,12 @@ impl Server {
                         network: Some(info),
                         computers: Some(
                             rows.into_iter()
-                                .map(|row| listed_computer(row, node, now as u64))
+                                .map(|row| {
+                                    let mut one = listed_computer(row, node, now as u64);
+                                    one.participant =
+                                        waiting.remove(&one.id).map(name_ops::participant);
+                                    one
+                                })
                                 .collect(),
                         ),
                         ..success()
@@ -2565,6 +2577,7 @@ impl Server {
                         let (row, _) = db.admit_accept(&key, &target, now)?;
                         (row, 0)
                     };
+                    self.pass_on_name(&network, &row.key);
                     return Ok(Response {
                         network: Some(self.require_network(&network)?),
                         computer: Some(computer(row)),
@@ -3104,12 +3117,16 @@ impl Server {
         &mut self,
         code: radio_link::code::NetworkCode,
         shared: bool,
+        name: Option<&str>,
         now: f64,
     ) -> Result<Response, String> {
         use radio_link::{
             fleet_db::{FleetDb, Scope, network_store_path},
             join::NetworkAsk,
+            participant::{Record, clean_name, own_name},
         };
+        // Before anything is written: a name that can't be shown asks nobody.
+        let name = name.map(clean_name).transpose()?;
         if code.hints.relays.is_empty() {
             return Err("the join code has no address to dial".into());
         }
@@ -3167,10 +3184,14 @@ impl Server {
             .map(|url| url.parse())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| radio_link::relay_gate::REFUSED)?;
+        let chosen = name
+            .map(|name| own_name(&key, id, &name, now))
+            .transpose()?;
         let answer = (self.network_ask)(
             key.clone(),
             &relays,
             &code,
+            chosen.as_ref(),
             build_hash()?.into(),
             radio_link::admit::Limits::default(),
         )?;
@@ -3192,6 +3213,9 @@ impl Server {
         let result = (|| {
             let mut store = FleetDb::open(&store_path)?;
             store.joined_network(&key.public(), &code, &answer, now)?;
+            if let Some(chosen) = chosen {
+                store.apply_participant(&Record::Name(chosen), &key.public())?;
+            }
             let row = self
                 .fleet_db()?
                 .add_network(id, &answer.fleet.body.name, Scope::Internal)?;
@@ -4731,6 +4755,7 @@ fn computer(row: radio_link::fleet_db::Computer) -> Computer {
         invited_by: row.invited_by,
         trusted: row.trusted,
         last_seen: row.last_seen,
+        participant: None,
     }
 }
 

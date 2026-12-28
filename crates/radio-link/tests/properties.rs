@@ -359,6 +359,7 @@ fn frame_body(g: &mut Gen) -> Vec<u8> {
             consent: text(g, 128),
             name: text(g, 64),
             addrs: addrs(g),
+            chosen: None,
         })
         .unwrap(),
         _ => {
@@ -612,6 +613,7 @@ fn frames_round_trip_in_any_chunking() {
                 consent: text(g, 128),
                 name: text(g, 64),
                 addrs: addrs(g),
+                chosen: None,
             };
             round_trip!(join, JoinRequest, CONTROL_CAP, g);
         });

@@ -187,6 +187,7 @@ fn a_refused_network_code_does_not_mark_the_computer_shared() {
                 code: source.code.encode(),
                 shared: true,
                 port: None,
+                name: None,
             })
             .unwrap_err(),
         WAS_PERSONAL
@@ -341,6 +342,7 @@ fn join_later(server: &mut Server, code: String) -> Result<Response, String> {
         code,
         shared: true,
         port: Some(port),
+        name: None,
     })
 }
 
@@ -352,6 +354,7 @@ fn shared_in_both(fixture: &Fixture, first: &mut Server, home: &mut Server) -> S
             code: code(first),
             shared: true,
             port: None,
+            name: None,
         })
         .unwrap();
     join_later(&mut server, code(home)).unwrap();
