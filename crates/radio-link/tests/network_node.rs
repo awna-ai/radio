@@ -268,6 +268,10 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         ))
         .await
         .unwrap();
+        assert_eq!(
+            link.name(),
+            radio_link::wire::short_name(&newcomer.public().to_string())
+        );
         bounded(node.link().endpoint().online()).await;
         bounded(link.endpoint().online()).await;
         let connection = bounded(link.dial_join(node.id(), &[])).await.unwrap();
