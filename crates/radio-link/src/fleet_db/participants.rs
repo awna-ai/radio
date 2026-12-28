@@ -555,7 +555,6 @@ pub(super) fn forget(conn: &Connection, key: &str) -> Result<(), &'static str> {
         "DELETE FROM participant_records WHERE ?1 IN (signer, subject)",
         [key],
     )
-    .and_then(|_| conn.execute("DELETE FROM join_names WHERE key = ?1", [key]))
     .map(drop)
     .map_err(|_| WRITE)
 }
