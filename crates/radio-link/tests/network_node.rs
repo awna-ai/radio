@@ -2088,8 +2088,16 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
     let hook_calls = calls.clone();
     let hook_store = member_store.db.clone();
     let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        // The store lock must be released before invoking the hook.
-        assert!(hook_store.try_lock().is_ok());
+        // The store lock must be released before invoking the hook. The wait below may hold it for
+        // a moment; the caller's own would never come free.
+        let free = (0..100).any(|_| {
+            let free = hook_store.try_lock().is_ok();
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            free
+        });
+        assert!(free);
         hook_calls.fetch_add(1, Ordering::SeqCst);
     });
     let member_node = start(&member, &member_store, "orchard", Some(hook));
