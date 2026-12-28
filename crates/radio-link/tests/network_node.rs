@@ -4599,10 +4599,8 @@ fn rounds_that_share_a_turn_never_ask_one_member_at_once() {
     let slow = Duration::from_secs(1);
     let asked = answers_at(&network, &network.garden, 17, slow);
     let _node = network.starts(&network.cedar, ONCE);
-    let turns = [
-        ("network_version", "linked"),
-        ("moderation_after", "participants_after"),
-    ];
+    // The first question of each second round: the names round asks for a hello before anything else.
+    let turns = [("network_version", "linked"), ("moderation_after", "hello")];
     let at = |field: &str, kind: &str| {
         let asked = asked.lock().unwrap();
         asked.iter().position(|request| request[field] == kind)
@@ -4616,7 +4614,7 @@ fn rounds_that_share_a_turn_never_ask_one_member_at_once() {
         let answered = at("answered", first).unwrap_or(usize::MAX);
         assert!(
             answered < at("type", second).unwrap(),
-            "{second} was asked while {first} was not answered yet"
+            "{second} was asked before {first} was answered"
         );
     }
 }
