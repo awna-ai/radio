@@ -1853,7 +1853,7 @@ impl Server {
                 networks,
             } => {
                 let keys = self.room_invite(&room, &computer, networks)?;
-                response.room_participants = self.room_participants(&room, &keys)?;
+                response.room_participants = self.room_participants(&room, &keys);
                 response.participants = Some(keys);
             }
             Request::RoomRemove {
@@ -1862,7 +1862,7 @@ impl Server {
                 networks,
             } => {
                 let keys = self.room_remove(&room, &computer, networks)?;
-                response.room_participants = self.room_participants(&room, &keys)?;
+                response.room_participants = self.room_participants(&room, &keys);
                 response.participants = Some(keys);
             }
             Request::OutboxList { network } => {

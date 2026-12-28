@@ -276,6 +276,10 @@ impl super::Server {
                 }
                 line.key = key.into();
                 line.line = text.into();
+                line.set_by_key = self
+                    .store
+                    .author_keys(room, std::slice::from_ref(&event))?
+                    .remove(&event.seq);
                 line.set_by = event.author;
             } else if hidden.iter().any(|(other, _)| *other == index) {
                 continue;

@@ -137,7 +137,8 @@ fn a_computer_that_left_the_network_keeps_its_fingerprint_and_no_name() {
     fixture
         .founder
         .dispatch(serde_json::json!({
-            "v":1,"op":"network_computer_remove","network":network,"computer":member
+            "v":1,"op":"network_moderate","network":network,
+            "act":{"kind":"remove","computer":member}
         }))
         .unwrap();
     let gone = Some(stranger(&member));
@@ -250,7 +251,8 @@ fn a_copy_that_was_not_told_who_set_a_line_names_nobody() {
 fn a_copy_refuses_an_edit_of_another_computers_line_at_once() {
     let mut fixture = status_conversation();
     let register = serde_json::json!({
-        "v":1,"op":"register","member":{"kind":"helper","name":"wren"},"app":"notes"
+        "v":1,"op":"register","app":"notes","app_version":"1",
+        "members":[{"kind":"helper","name":"wren"}]
     });
     fixture.member.dispatch(register).unwrap();
     let helper = serde_json::json!({"kind":"helper","name":"wren"});
@@ -267,4 +269,32 @@ fn a_copy_refuses_an_edit_of_another_computers_line_at_once() {
         assert_eq!(edit("home", op), Err(radio_rooms::OWNED.into()), "{op}");
         assert_eq!(edit("member", op), Ok(Some(true)), "{op}");
     }
+}
+
+/// Rooms from before participants were kept hold only what this computer wrote, or took as its home.
+#[test]
+fn a_room_kept_here_without_participants_is_this_computers_own() {
+    let mut fixture = status_conversation();
+    let home = fixture.founder_key.public().to_string();
+    let conn = rusqlite::Connection::open(&fixture.founder.rooms_db_path).unwrap();
+    conn.execute("DELETE FROM room_participants", []).unwrap();
+    let ours = Some(stranger(&home));
+    assert_eq!(authors(&mut fixture.founder)[0], (1, ours.clone()));
+    assert_eq!(setters(&mut fixture.founder)[0], ("home".into(), ours));
+}
+
+#[test]
+fn a_hidden_message_still_says_whose_it_is() {
+    let mut fixture = status_conversation();
+    let network = fixture.network.clone();
+    let home = Some(stranger(&fixture.founder_key.public().to_string()));
+    let hide = serde_json::json!({"kind":"hide","room":"garden","seq":1});
+    let request = serde_json::json!({
+        "v":1,"op":"network_moderate","network":network,"act":hide
+    });
+    fixture.founder.dispatch(request).unwrap();
+    let read = serde_json::json!({"v":1,"op":"read","room":"garden","networks":true});
+    let messages = fixture.founder.dispatch(read).unwrap().messages.unwrap();
+    assert!(messages[0].hidden.is_some());
+    assert_eq!(messages[0].participant, home);
 }

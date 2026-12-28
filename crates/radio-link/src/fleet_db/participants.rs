@@ -235,6 +235,20 @@ impl FleetDb {
 
     /// This computer and every accepted member, by key.
     pub fn participants(&self) -> Result<Vec<Participant>, &'static str> {
+        self.participants_vouched(None)
+    }
+
+    /// [`Self::participants`], with vouches looked up for `keys` alone: the founder and each admitter
+    /// may have signed one for every member, and an answer about a few needs only theirs.
+    pub fn participants_for(&self, keys: &[String]) -> Result<Vec<Participant>, &'static str> {
+        let among = serde_json::to_string(keys).map_err(|_| READ)?;
+        self.participants_vouched(Some(among))
+    }
+
+    fn participants_vouched(
+        &self,
+        among: Option<String>,
+    ) -> Result<Vec<Participant>, &'static str> {
         let fleet = network(&self.conn)?;
         let keys = self.network_members()?;
         let names: HashMap<String, String> = pairs(
@@ -249,8 +263,9 @@ impl FleetDb {
                 let given: HashMap<String, String> = pairs(
                     &self.conn,
                     "SELECT subject, name FROM participant_records
-                    WHERE signer = ?1 AND subject <> signer AND name IS NOT NULL",
-                    [signer],
+                    WHERE signer = ?1 AND subject <> signer AND name IS NOT NULL
+                        AND (?2 IS NULL OR subject IN (SELECT value FROM json_each(?2)))",
+                    params![signer, among],
                 )?;
                 vouches.push((signer, given));
             }

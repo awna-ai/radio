@@ -33,6 +33,19 @@ fn push() -> CachedPush {
     }
 }
 #[test]
+fn a_push_without_participants_leaves_no_lines_key() {
+    let fixture = Store::new("cache-no-key");
+    let mut store = fixture.open();
+    let mut batch = push();
+    batch.status[0].set_by_key = Some(key());
+    store
+        .cache_push(NETWORK, "home", &key(), &batch, NOW)
+        .unwrap();
+    let lines = store.status("shared-room", NOW).unwrap();
+    assert_eq!((lines.len(), &lines[0].set_by_key), (1, &None));
+}
+
+#[test]
 fn cache_push_creates_room_messages_and_snapshot() {
     let fixture = Store::new("cache-create");
     let mut store = fixture.open();

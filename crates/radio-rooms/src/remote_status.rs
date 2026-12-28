@@ -53,9 +53,9 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// Takes out of `lines`, read a moment ago, those one of `keys` set. A copy whose home did not say
-    /// who set a line goes by the held message that set it; a line with none goes too, while one of
-    /// `keys` is, was or may be in the room.
+    /// Takes out of `lines`, read a moment ago, those one of `keys` set. A copy goes by the held message
+    /// that set a line too, whatever its home said of the line; one its home said nothing of, and no
+    /// message set, goes as well, while one of `keys` is, was or may be in the room.
     pub fn status_lines_without(
         &self,
         room: &str,
@@ -82,7 +82,7 @@ impl RoomStore {
                 told.then(|| theirs(line.set_by_key.clone()))
             })
             .collect();
-        if found.contains(&None) {
+        if cached {
             let set: Vec<_> = lines
                 .iter()
                 .map(|line| (line.set_at, status_event(&line.key, &line.line)))
@@ -94,9 +94,8 @@ impl RoomStore {
             let mut events = events.query([room]).map_err(|_| UNREADABLE)?;
             while let Some(event) = events.next().map_err(|_| UNREADABLE)? {
                 let at: f64 = event.get(0).map_err(|_| UNREADABLE)?;
-                for ((line, (set_at, body)), found) in lines.iter().zip(&set).zip(&mut found) {
-                    if line.set_by_key.is_none()
-                        && *set_at == at
+                for ((set_at, body), found) in set.iter().zip(&mut found) {
+                    if *set_at == at
                         && event.get_ref(1).ok().and_then(|text| text.as_str().ok())
                             == Some(body.as_str())
                     {
@@ -115,7 +114,7 @@ impl RoomStore {
     }
 
     /// The computer that wrote each of these messages; one that wrote its own room's is its home.
-    pub(super) fn author_keys(
+    pub fn author_keys(
         &self,
         room: &str,
         messages: &[Message],

@@ -62,7 +62,7 @@ impl Server {
         }
         let limit = page(limit)?;
         // Every name in the network is compared for the flags, so it is the answer that is a page.
-        let mut listed = listed(&self.network_store(id)?)?;
+        let mut listed = listed(&self.network_store(id)?, None)?;
         listed.retain(|one| after.is_none_or(|after| one.computer.as_str() > after));
         listed.truncate(limit);
         Ok(Response {
@@ -86,7 +86,7 @@ impl Server {
         let (mut db, key) = self.network_store_and_key(id)?;
         let records = Vec::from_iter(sign(&mut db, &key)?);
         self.pass_on(id, records);
-        let participant = listed(&db)?.into_iter().find(|one| match computer {
+        let participant = listed(&db, None)?.into_iter().find(|one| match computer {
             Some(computer) => one.computer == computer,
             None => one.own,
         });
@@ -112,17 +112,15 @@ impl Server {
         })
     }
 
-    /// Who the computers in a room are, in the order given; nothing where the network has no
-    /// participants to name.
+    /// Who the computers in a room are, in the order given. Nothing when that can't be read: the
+    /// change it is answered with is already made.
     pub(super) fn room_participants(
         &mut self,
         room: &str,
         keys: &[String],
-    ) -> Result<Option<Vec<NetworkParticipant>>, String> {
-        let Some((_, members)) = self.moderation_store(room)? else {
-            return Ok(None);
-        };
-        Ok(Some(named(&members, keys)?))
+    ) -> Option<Vec<NetworkParticipant>> {
+        let (_, members) = self.moderation_store(room).ok()??;
+        named(&members, keys).ok()
     }
 
     /// Refuses a change to a line someone else set, as its home would: in another computer's room
@@ -169,7 +167,7 @@ pub(super) fn named(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let members: HashMap<_, _> = listed(db)?
+    let members: HashMap<_, _> = listed(db, Some(keys))?
         .into_iter()
         .map(|one| (one.computer.clone(), one))
         .collect();
@@ -204,25 +202,30 @@ pub(super) fn named(
         .collect())
 }
 
-/// Nobody, once a removal took the network's record and members off this computer.
-fn listed(db: &FleetDb) -> Result<Vec<NetworkParticipant>, &'static str> {
+/// Nobody, once a removal took the network's record and members off this computer. With `vouched`,
+/// only those keys come with a vouch.
+fn listed(
+    db: &FleetDb,
+    vouched: Option<&[String]>,
+) -> Result<Vec<NetworkParticipant>, &'static str> {
     if db.fleet()?.is_none() {
         return Ok(Vec::new());
     }
     let own = db.own_network_key()?;
-    let participants = db
-        .participants()?
-        .into_iter()
-        .map(|one| NetworkParticipant {
-            own: own.as_ref() == Some(&one.key),
-            computer: one.key,
-            participant: Participant {
-                fingerprint: one.fingerprint,
-                same_fingerprint: one.same_fingerprint,
-                name: one.name,
-                vouched_by: one.vouched_by,
-                duplicate_name: one.duplicate_name,
-            },
-        });
+    let participants = match vouched {
+        Some(keys) => db.participants_for(keys)?,
+        None => db.participants()?,
+    };
+    let participants = participants.into_iter().map(|one| NetworkParticipant {
+        own: own.as_ref() == Some(&one.key),
+        computer: one.key,
+        participant: Participant {
+            fingerprint: one.fingerprint,
+            same_fingerprint: one.same_fingerprint,
+            name: one.name,
+            vouched_by: one.vouched_by,
+            duplicate_name: one.duplicate_name,
+        },
+    });
     Ok(participants.collect())
 }

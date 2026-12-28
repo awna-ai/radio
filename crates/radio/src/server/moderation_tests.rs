@@ -3528,6 +3528,8 @@ fn a_copy_with_the_original_restores_a_stand_in_line_as_soon_as_the_undo_arrives
             == 1
     });
     let before = status_answer(&mut fixture.member, "garden");
+    let home = fixture.founder_key.public().to_string();
+    assert_eq!(before[0]["participant"]["fingerprint"], home[..16]);
     let hide = serde_json::json!({"kind":"hide","room":"garden","seq":seq});
     act(&mut fixture.founder, &network, hide.clone()).unwrap();
     fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);

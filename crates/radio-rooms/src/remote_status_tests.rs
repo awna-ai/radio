@@ -408,11 +408,24 @@ fn lines_are_left_out_by_the_key_that_set_them() {
     store
         .set_status("room", "home", "Ready", "home", &member(), None, NOW)
         .unwrap();
-    let lines = store.status("room", NOW).unwrap();
-    let left = |store: &RoomStore, keys: &[&String]| -> Vec<String> {
+    let mut lines = store.status("room", NOW).unwrap();
+    let read_at_home = lines.clone();
+    // A copy whose home says a line another computer's message set is somebody else's.
+    let said = |key: &str| StatusLine {
+        set_by_key: Some(key.into()),
+        ..lines[0].clone()
+    };
+    let (told, lied) = (said(&theirs), said(&"c".repeat(64)));
+    let left_of = |store: &RoomStore, line: &StatusLine, key: &String| {
+        store
+            .status_lines_without("room", vec![line.clone()], std::slice::from_ref(key))
+            .unwrap()
+            .len()
+    };
+    let left = |store: &RoomStore, lines: &[StatusLine], keys: &[&String]| -> Vec<String> {
         let keys: Vec<_> = keys.iter().map(|key| (*key).clone()).collect();
         store
-            .status_lines_without("room", lines.clone(), &keys)
+            .status_lines_without("room", lines.to_vec(), &keys)
             .unwrap()
             .into_iter()
             .map(|line| line.key)
@@ -427,11 +440,34 @@ fn lines_are_left_out_by_the_key_that_set_them() {
                     params![home, NOW],
                 )
                 .unwrap();
+            // As a home on an older Radio sends them.
+            for line in &mut lines {
+                line.set_by_key = None;
+            }
+            assert_eq!(left_of(&store, &told, &theirs), 0);
+            assert_eq!(left_of(&store, &told, &home), 1);
+            assert_eq!(left_of(&store, &lied, &theirs), 0, "its message is theirs");
         }
-        assert_eq!(left(&store, &[]), ["birch", "cedar", "home"], "{cached}");
-        assert_eq!(left(&store, &[&theirs]), ["cedar", "home"], "{cached}");
-        assert_eq!(left(&store, &[&home]), ["birch", "cedar"], "{cached}");
-        assert_eq!(left(&store, &[&theirs, &home]), ["cedar"], "{cached}");
+        assert_eq!(
+            left(&store, &lines, &[]),
+            ["birch", "cedar", "home"],
+            "{cached}"
+        );
+        assert_eq!(
+            left(&store, &lines, &[&theirs]),
+            ["cedar", "home"],
+            "{cached}"
+        );
+        assert_eq!(
+            left(&store, &lines, &[&home]),
+            ["birch", "cedar"],
+            "{cached}"
+        );
+        assert_eq!(
+            left(&store, &lines, &[&theirs, &home]),
+            ["cedar"],
+            "{cached}"
+        );
     }
     // The home set the line birch did, in the same words: another day it says nothing about this
     // one, and in the same moment nobody can tell the two apart, so birch's still counts.
@@ -446,25 +482,29 @@ fn lines_are_left_out_by_the_key_that_set_them() {
             .unwrap();
     };
     again(4, NOW + 1.0);
-    assert_eq!(left(&store, &[&home]), ["birch", "cedar"]);
+    assert_eq!(left(&store, &lines, &[&home]), ["birch", "cedar"]);
     again(5, NOW);
-    assert_eq!(left(&store, &[&home]), ["cedar"]);
-    assert_eq!(left(&store, &[&theirs]), ["cedar", "home"]);
+    assert_eq!(left(&store, &lines, &[&home]), ["cedar"]);
+    assert_eq!(left(&store, &lines, &[&theirs]), ["cedar", "home"]);
     // The copy lost the message that set a line, so nothing says whose it was.
     store
         .conn
         .execute("DELETE FROM messages WHERE body = 'cedar: Ready'", [])
         .unwrap();
-    assert_eq!(left(&store, &[&theirs]), ["home"]);
-    assert_eq!(left(&store, &[]), ["birch", "cedar", "home"]);
+    assert_eq!(left(&store, &lines, &[&theirs]), ["home"]);
+    assert_eq!(left(&store, &lines, &[]), ["birch", "cedar", "home"]);
     let stranger = "d".repeat(64);
     assert_eq!(
-        left(&store, &[&stranger]),
+        left(&store, &lines, &[&stranger]),
         ["birch", "cedar", "home"],
         "a key that was never in the room set none of its lines"
     );
     for place in 3..PARTICIPANTS_BATCH {
-        assert_eq!(left(&store, &[&stranger]).len(), 3, "{place} participants");
+        assert_eq!(
+            left(&store, &lines, &[&stranger]).len(),
+            3,
+            "{place} participants"
+        );
         store
             .conn
             .execute(
@@ -474,12 +514,12 @@ fn lines_are_left_out_by_the_key_that_set_them() {
             .unwrap();
     }
     assert_eq!(
-        left(&store, &[&stranger]),
+        left(&store, &lines, &[&stranger]),
         ["birch", "home"],
         "more participants may be on their way, the stranger among them"
     );
 
-    // At the home, a line somebody else replaced after it was read.
+    // At the home, a line goes by the key it was read with, though somebody else replaced it since.
     store.conn.execute("DELETE FROM room_cache", []).unwrap();
     store
         .conn
@@ -488,11 +528,12 @@ fn lines_are_left_out_by_the_key_that_set_them() {
             [&others],
         )
         .unwrap();
-    assert_eq!(left(&store, &[&theirs]), ["cedar", "home"]);
+    assert_eq!(left(&store, &read_at_home, &[&theirs]), ["cedar", "home"]);
 
     store.conn.execute("DELETE FROM rooms", []).unwrap();
-    assert!(
-        left(&store, &[&theirs]).is_empty(),
+    assert_eq!(
+        left(&store, &read_at_home, &[&theirs]),
+        ["cedar", "home"],
         "the room was deleted after its lines were read"
     );
 }

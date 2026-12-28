@@ -785,8 +785,15 @@ fn a_personal_push_names_no_participants_and_a_network_push_must() {
     // A status line's own computer: a membership key on a network link, and nothing on a personal one.
     let set_by = |push: &wire::RoomPush, by: Option<String>| {
         let mut push = push.clone();
-        push.status.truncate(1);
-        push.status[0].set_by_key = by;
+        push.status = vec![wire::PushedStatus {
+            key: "work".into(),
+            line: "ready".into(),
+            set_by_kind: "helper".into(),
+            set_by: "wren".into(),
+            set_at: 1,
+            expires_at: None,
+            set_by_key: by,
+        }];
         push
     };
     assert!(wire::valid_network_push(&set_by(&network, Some(key(7)))));

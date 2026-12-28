@@ -274,10 +274,6 @@ fn a_copy_that_cannot_tell_who_set_a_line_leaves_it_out_only_while_someone_there
     block(&mut fixture.member, &network, &home, true).unwrap();
     assert_eq!(status_keys(&mut fixture.member), ["member"]);
     block(&mut fixture.member, &network, &home, false).unwrap();
-    let member = fixture.member_key.public().to_string();
-    block(&mut fixture.member, &network, &member, true).unwrap();
-    assert_eq!(status_keys(&mut fixture.member), ["home"]);
-    block(&mut fixture.member, &network, &member, false).unwrap();
     // As a home on an older Radio leaves it.
     conn.execute("UPDATE room_status SET set_by_key = NULL", [])
         .unwrap();
