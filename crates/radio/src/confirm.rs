@@ -3,6 +3,7 @@ use crate::log::{Field, Log};
 use radio_client::{HeldConvene, Member, Request};
 use std::{
     collections::VecDeque,
+    panic::{self, AssertUnwindSafe},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -45,6 +46,10 @@ pub(crate) type Confirm = dyn Fn(&Ask) -> Answer + Send + Sync;
 // Only the macOS alert reads it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const ALERT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long Radio leaves the screen clear after one alert before it shows the next, so a quick
+/// second click or key press meant for the first does not land on the second.
+pub(crate) const ALERT_PAUSE: Duration = Duration::from_secs(1);
 
 /// This computer's backend, or None where Radio cannot show an alert.
 pub(crate) fn system() -> Option<Arc<Confirm>> {
@@ -149,6 +154,14 @@ impl StepKind {
         }
     }
 
+    /// True for the person's own writes, a room or deliberation they open included.
+    fn is_own_write(&self) -> bool {
+        match self {
+            Self::Write(_) | Self::Open(_) => true,
+            Self::Approve { .. } | Self::Decline | Self::Mark { .. } => false,
+        }
+    }
+
     /// The room a write of the person's goes into.
     fn writes_into(&self) -> Option<&str> {
         match self {
@@ -170,6 +183,13 @@ pub(crate) struct Queue {
     pub(crate) confirmed: VecDeque<Step>,
 }
 
+/// The most steps that wait for the person's confirmation behind the one on screen.
+pub(crate) const WAITING_MAX: usize = 16;
+/// The most of those places the person's own writes take. An app needs nothing but new text, a new
+/// status key or a new room id to ask for another, so the rest are kept for steps on held posts
+/// and marks, which can still take every place.
+pub(crate) const OWN_WRITES_WAITING_MAX: usize = 8;
+
 /// What the queue keeps of the step on screen, which the dialog thread holds.
 pub(crate) struct OnScreen {
     about: String,
@@ -187,6 +207,13 @@ impl Queue {
                 .iter()
                 .chain(&self.confirmed)
                 .any(|step| step.about == about)
+    }
+
+    /// True when a step like `kind` finds no place to wait.
+    pub(crate) fn full(&self, kind: &StepKind) -> bool {
+        let own = self.waiting.iter().filter(|step| step.kind.is_own_write());
+        self.waiting.len() >= WAITING_MAX
+            || kind.is_own_write() && own.count() >= OWN_WRITES_WAITING_MAX
     }
 
     /// True while a write of the person's into `room` waits, is on screen, or is confirmed and
@@ -210,20 +237,14 @@ pub(crate) fn lock(confirmations: &Confirmations) -> std::sync::MutexGuard<'_, Q
     confirmations.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The dialog thread: shows the waiting steps one at a time, oldest first, until none waits.
-pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log: &Log) {
-    // A backend that panics ends the thread; the next ask starts another.
-    struct Ended<'a>(&'a Confirmations);
-    impl Drop for Ended<'_> {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                let mut queue = lock(self.0);
-                queue.showing = false;
-                queue.on_screen = None;
-            }
-        }
-    }
-    let _ended = Ended(confirmations);
+/// The dialog thread: shows the waiting steps one at a time, oldest first, until none waits. It
+/// lets `pause` pass after each alert, the last one too, so a step asked for meanwhile waits it out.
+pub(crate) fn show_waiting(
+    confirmations: &Confirmations,
+    confirm: &Confirm,
+    pause: Duration,
+    log: &Log,
+) {
     loop {
         let step = {
             let mut queue = lock(confirmations);
@@ -238,17 +259,22 @@ pub(crate) fn show_waiting(confirmations: &Confirmations, confirm: &Confirm, log
             });
             step
         };
-        let answer = confirm(&step.ask);
+        // A backend that panics is an alert that failed: the thread goes on to the next step.
+        let answer =
+            panic::catch_unwind(AssertUnwindSafe(|| confirm(&step.ask))).unwrap_or(Answer::Failed);
         log.event(
             "confirm",
             answer.word(),
             &[("op", Field::Text(step.kind.op()))],
         );
-        let mut queue = lock(confirmations);
-        queue.on_screen = None;
-        if answer == Answer::Confirmed {
-            queue.confirmed.push_back(step);
+        {
+            let mut queue = lock(confirmations);
+            queue.on_screen = None;
+            if answer == Answer::Confirmed {
+                queue.confirmed.push_back(step);
+            }
         }
+        std::thread::sleep(pause);
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::confirm::Answer;
+use crate::confirm::{Answer, OWN_WRITES_WAITING_MAX, WAITING_MAX};
 use radio_client::{Member, REQUEST_MAX_BYTES, Request, Response, request, socket_path};
 use radio_rooms::{Author, RoomStore};
 use std::net::SocketAddr;
@@ -5631,6 +5631,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         stopping: Arc::new(AtomicBool::new(false)),
         confirm: None,
         confirmations: Arc::default(),
+        alert_pause: Duration::ZERO,
     }
 }
 
@@ -16134,6 +16135,131 @@ fn at_most_sixteen_steps_wait_for_confirmation() {
     assert!(server.settle_confirmations().is_empty());
     assert_eq!(held_list(&mut server).len(), WAITING_MAX + 2);
     assert!(messages(&server, "cedar").is_empty());
+}
+
+/// A backend that confirms every alert, with when each was shown and closed.
+#[allow(clippy::type_complexity)]
+fn timed() -> (Arc<confirm::Confirm>, Arc<Mutex<Vec<(Instant, Instant)>>>) {
+    let alerts = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&alerts);
+    let confirm: Arc<confirm::Confirm> = Arc::new(move |_: &Ask| {
+        let shown = Instant::now();
+        seen.lock().unwrap().push((shown, Instant::now()));
+        Answer::Confirmed
+    });
+    (confirm, alerts)
+}
+
+/// Waits until `ready`, and fails with `what` when it does not come.
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn radio_leaves_a_second_between_two_alerts() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.bind().alert_pause, confirm::ALERT_PAUSE);
+    assert_eq!(confirm::ALERT_PAUSE, Duration::from_secs(1));
+}
+
+#[test]
+fn the_next_alert_waits_for_the_pause() {
+    let pause = Duration::from_millis(300);
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, alerts) = timed();
+    let mut server = server.with_confirm(Some(confirm)).with_alert_pause(pause);
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..3)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    server.dispatch(approve_request(&ids[0])).unwrap();
+    server.dispatch(approve_request(&ids[1])).unwrap();
+    // Asked with nothing left waiting: it takes the pause all the same.
+    wait_until("two alerts are shown", || alerts.lock().unwrap().len() == 2);
+    server.dispatch(approve_request(&ids[2])).unwrap();
+    let settled = server.settle_confirmations();
+    assert_eq!(settled.len(), 3);
+    assert!(settled.iter().all(Result::is_ok), "{settled:?}");
+    let alerts = alerts.lock().unwrap();
+    for pair in alerts.windows(2) {
+        assert!(pair[1].0 - pair[0].1 >= pause, "{alerts:?}");
+    }
+}
+
+#[test]
+fn the_pause_holds_up_neither_a_confirmed_step_nor_an_ask() {
+    // A pause no test outlasts: the second alert is never shown.
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, alerts) = timed();
+    let mut server = server
+        .with_confirm(Some(confirm))
+        .with_alert_pause(Duration::from_secs(3600));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..2)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    server.dispatch(approve_request(&ids[0])).unwrap();
+    // `try_lock`, so a pause that kept the queue would fail this test and not hang it.
+    wait_until("the first step is confirmed and the queue is free", || {
+        let queue = server.confirmations.try_lock();
+        queue.is_ok_and(|queue| queue.confirmed.len() == 1)
+    });
+    thread::sleep(Duration::from_millis(50));
+    assert!(server.confirmations.try_lock().is_ok());
+    assert_eq!(
+        server
+            .dispatch(approve_request(&ids[1]))
+            .unwrap()
+            .confirming,
+        Some(true)
+    );
+    assert_eq!(
+        server.dispatch(decline_request(&ids[1])).unwrap_err(),
+        ALREADY_ASKED
+    );
+    let applied = server.apply_confirmed();
+    assert_eq!(applied.len(), 1);
+    assert!(applied[0].is_ok(), "{applied:?}");
+    assert_eq!(messages(&server, "cedar").len(), 1);
+    assert_eq!(alerts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_alert_that_breaks_drops_its_step_and_the_next_is_shown() {
+    let (_fixture, server, _, _) = held_fixture();
+    let shown = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&shown);
+    let confirm: Arc<confirm::Confirm> = Arc::new(move |_: &Ask| {
+        let first = {
+            let mut shown = count.lock().unwrap();
+            *shown += 1;
+            *shown == 1
+        };
+        assert!(!first, "the alert broke");
+        Answer::Confirmed
+    });
+    let mut server = server
+        .with_confirm(Some(confirm))
+        .with_alert_pause(Duration::from_millis(300));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..2)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    server.dispatch(approve_request(&ids[0])).unwrap();
+    server.dispatch(approve_request(&ids[1])).unwrap();
+    let settled = server.settle_confirmations();
+    assert_eq!(settled.len(), 1);
+    assert!(settled[0].is_ok(), "{settled:?}");
+    assert_eq!(*shown.lock().unwrap(), 2);
+    let held = held_list(&mut server);
+    assert_eq!(held.len(), 1, "the broken alert's post stays held");
+    // Its step was dropped, so it can be asked for again.
+    confirmed(&mut server, approve_request(&ids[0])).unwrap();
+    assert!(held_list(&mut server).is_empty());
 }
 
 #[test]

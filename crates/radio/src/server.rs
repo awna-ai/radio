@@ -95,8 +95,6 @@ const WRITE_ASKED: &str = "that write already waits for confirmation";
 const ROUND_ENDED: &str = "that round has ended";
 const KEPT_ELSEWHERE: &str = "Kept by: another computer, which chooses who gets it, now and later";
 const TOO_MANY_ASKS: &str = "too many steps wait for confirmation";
-/// The most steps that wait for the person's confirmation behind the one on screen.
-const WAITING_MAX: usize = 16;
 /// The longest the server waits for a connection before it applies confirmed steps.
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
 /// The longest author name the home's link takes in a member's post.
@@ -191,6 +189,8 @@ pub struct Server {
     /// The person's confirmation outside the socket, or None where Radio cannot ask for it.
     confirm: Option<Arc<confirm::Confirm>>,
     confirmations: Arc<confirm::Confirmations>,
+    /// How long the screen stays clear between two alerts.
+    alert_pause: Duration,
 }
 
 /// The running build's hash, read once per process: the build cannot change while it runs.
@@ -268,9 +268,16 @@ impl Server {
         self
     }
 
+    /// Answers alerts with `confirm`, one straight after the other.
     #[cfg(test)]
     pub(crate) fn with_confirm(mut self, confirm: Option<Arc<confirm::Confirm>>) -> Self {
         self.confirm = confirm;
+        self.with_alert_pause(Duration::ZERO)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_alert_pause(mut self, pause: Duration) -> Self {
+        self.alert_pause = pause;
         self
     }
 
@@ -383,6 +390,7 @@ impl Server {
             // Tests never show a real alert: each picks its own backend with `with_confirm`.
             confirm: if cfg!(test) { None } else { confirm::system() },
             confirmations: Arc::default(),
+            alert_pause: confirm::ALERT_PAUSE,
         }
     }
 
@@ -4009,15 +4017,15 @@ impl Server {
         if queue.asked(&step.about) {
             return Err(asked.into());
         }
-        if queue.waiting.len() >= WAITING_MAX {
+        if queue.full(&step.kind) {
             return Err(TOO_MANY_ASKS.into());
         }
         queue.waiting.push_back(step);
         if !queue.showing {
             let confirmations = Arc::clone(&self.confirmations);
-            let log = self.log.clone();
+            let (pause, log) = (self.alert_pause, self.log.clone());
             let spawned = std::thread::Builder::new()
-                .spawn(move || confirm::show_waiting(&confirmations, &*backend, &log));
+                .spawn(move || confirm::show_waiting(&confirmations, &*backend, pause, &log));
             if spawned.is_err() {
                 queue.waiting.pop_back();
                 return Err(NO_CONFIRM.into());

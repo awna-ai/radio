@@ -323,3 +323,78 @@ fn nobody_joins_a_room_while_a_human_post_into_it_waits() {
         Ok(vec![opener, cedar])
     );
 }
+
+#[test]
+fn human_posts_alone_never_take_every_place() {
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, shown, release) = holding();
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..WAITING_MAX - OWN_WRITES_WAITING_MAX)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    waits(&server.dispatch(human_post("cedar", "on screen")).unwrap());
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    for at in 0..OWN_WRITES_WAITING_MAX {
+        waits(
+            &server
+                .dispatch(human_post("cedar", &format!("post {at}")))
+                .unwrap(),
+        );
+    }
+    for room in ["cedar", "birch"] {
+        assert_eq!(
+            server
+                .dispatch(human_post(room, "one too many"))
+                .unwrap_err(),
+            TOO_MANY_ASKS,
+            "{room}"
+        );
+    }
+    assert_eq!((WAITING_MAX, OWN_WRITES_WAITING_MAX), (16, 8));
+    // A change to a mark, an approval and declines take the places kept for them, to the last.
+    let mark = serde_json::json!({"v":1,"op":"network_relay_known","url":"https://relay.example"});
+    assert_eq!(server.dispatch(mark).unwrap().confirming, Some(true));
+    server.dispatch(approve_request(&ids[0])).unwrap();
+    for id in &ids[1..ids.len() - 1] {
+        server.dispatch(decline_request(id)).unwrap();
+    }
+    assert_eq!(
+        server
+            .dispatch(decline_request(&ids[ids.len() - 1]))
+            .unwrap_err(),
+        TOO_MANY_ASKS
+    );
+    drop(release);
+    assert!(server.settle_confirmations().is_empty());
+    // With the queue empty again, a post is asked for as before.
+    waits(&server.dispatch(human_post("cedar", "later")).unwrap());
+    assert!(server.settle_confirmations().is_empty());
+}
+
+#[test]
+fn held_steps_never_count_as_human_posts() {
+    let (_fixture, server, _, _) = held_fixture();
+    let (confirm, shown, release) = holding();
+    let mut server = server.with_confirm(Some(confirm));
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    // One on screen, and all places but one taken.
+    for at in 0..WAITING_MAX {
+        let id = held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap());
+        server.dispatch(approve_request(&id)).unwrap();
+        if at == 0 {
+            shown.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+    waits(
+        &server
+            .dispatch(human_post("cedar", "the last place"))
+            .unwrap(),
+    );
+    assert_eq!(
+        server.dispatch(human_post("cedar", "hello")).unwrap_err(),
+        TOO_MANY_ASKS
+    );
+    drop(release);
+    assert!(server.settle_confirmations().is_empty());
+}

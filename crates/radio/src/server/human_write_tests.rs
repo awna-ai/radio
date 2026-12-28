@@ -84,8 +84,6 @@ fn answered(server: &Server) {
 fn the_persons_other_writes_over_the_socket_alone_write_nothing_in_another_network() {
     let (_fixture, mut server, outside, inside) = held_fixture();
     written(&mut server, convene("panel", &outside)).unwrap();
-    let (confirm, shown, release) = holding();
-    let mut server = server.with_confirm(Some(confirm));
     cached_garden(&mut server, &outside);
     for room in ["cedar", "birch"] {
         show_line(&mut server, room);
@@ -105,17 +103,6 @@ fn the_persons_other_writes_over_the_socket_alone_write_nothing_in_another_netwo
         convene("jury", &outside),
         convene("bench", &inside),
     ]);
-    for request in asked {
-        let answer = server.dispatch(request.clone()).unwrap();
-        waits(&answer);
-        assert_eq!(
-            (&answer.removed, &answer.deliberation),
-            (&None, &None),
-            "{request}"
-        );
-    }
-    shown.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(server.apply_confirmed().is_empty());
     let unchanged = |server: &mut Server| {
         for room in ["cedar", "birch"] {
             assert_eq!(messages(server, room).len(), before, "{room}");
@@ -128,13 +115,29 @@ fn the_persons_other_writes_over_the_socket_alone_write_nothing_in_another_netwo
             assert!(server.store.room(room).unwrap().is_none(), "{room}");
         }
     };
-    unchanged(&mut server);
-    drop(release);
-    assert!(
-        server.settle_confirmations().is_empty(),
-        "each is cancelled"
-    );
-    unchanged(&mut server);
+    // No more at a time than their places hold.
+    for some in asked.chunks(OWN_WRITES_WAITING_MAX) {
+        let (confirm, shown, release) = holding();
+        server = server.with_confirm(Some(confirm));
+        for request in some {
+            let answer = server.dispatch(request.clone()).unwrap();
+            waits(&answer);
+            assert_eq!(
+                (&answer.removed, &answer.deliberation),
+                (&None, &None),
+                "{request}"
+            );
+        }
+        shown.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(server.apply_confirmed().is_empty());
+        unchanged(&mut server);
+        drop(release);
+        assert!(
+            server.settle_confirmations().is_empty(),
+            "each is cancelled"
+        );
+        unchanged(&mut server);
+    }
     assert!(held_list(&mut server).is_empty());
 }
 
@@ -534,4 +537,55 @@ fn nobody_joins_a_room_while_a_write_of_the_persons_into_it_waits() {
         room_invite(&mut server, "garden", &cedar, true),
         Ok(vec![opener, cedar])
     );
+}
+
+#[test]
+fn every_write_of_the_persons_takes_one_of_their_own_places() {
+    let (_fixture, mut server, outside, inside) = held_fixture();
+    written(&mut server, convene("panel", &outside)).unwrap();
+    show_line(&mut server, "cedar");
+    let wren = serde_json::json!({"kind":"helper","name":"wren"});
+    let ids: Vec<_> = (0..=WAITING_MAX - OWN_WRITES_WAITING_MAX)
+        .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
+        .collect();
+    let (confirm, shown, release) = holding();
+    let mut server = server.with_confirm(Some(confirm));
+    waits(&server.dispatch(create("on-screen", &outside)).unwrap());
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    // A room or deliberation that waits is in no room yet, and takes a place all the same.
+    for at in 1..OWN_WRITES_WAITING_MAX {
+        waits(
+            &server
+                .dispatch(create(&format!("room-{at}"), &outside))
+                .unwrap(),
+        );
+    }
+    waits(&server.dispatch(convene("jury", &inside)).unwrap());
+    for request in [
+        create("lime", &outside),
+        convene("bench", &outside),
+        status_set("cedar", "work", "Digging"),
+        status_clear("cedar", "old"),
+        turn("panel", "wren", TURN),
+        serde_json::json!({
+            "v":1,"op":"post","room":"cedar","networks":true,"body":"hello","author":person("ash")
+        }),
+    ] {
+        assert_eq!(
+            server.dispatch(request.clone()).unwrap_err(),
+            TOO_MANY_ASKS,
+            "{request}"
+        );
+    }
+    // The places kept for steps on held posts are still free, to the last.
+    let (last, kept) = ids.split_last().unwrap();
+    for id in kept {
+        server.dispatch(approve_request(id)).unwrap();
+    }
+    assert_eq!(
+        server.dispatch(approve_request(last)).unwrap_err(),
+        TOO_MANY_ASKS
+    );
+    drop(release);
+    assert!(server.settle_confirmations().is_empty());
 }

@@ -168,15 +168,18 @@ or drops it with `outbox_decline`.
   the write stays held. A refusal at that moment changes
   nothing either, and is in Radio's log, not in any answer. What can be checked first is checked
   when asked (`no such held post`, from minor 52 the refusals of a network that was left, that this computer was removed from, or that has no row here, `an edited post needs its leak check again`, a leak check
-  word, and `that network's rooms are full on this computer` for a held write). Radio shows one alert at a time and keeps at most 16 more steps waiting, in memory only,
-  so they are dropped when Radio stops. Refused with nothing changed:
+  word, and `that network's rooms are full on this computer` for a held write). Radio shows one alert at a time, the next no sooner than
+  a second after the last one closed, and keeps at most 16 more steps waiting, in memory only,
+  so they are dropped when Radio stops. The person's own writes (below: posts, status lines, clears,
+  turns, and rooms and deliberations they open) take at most 8 of the 16 together, so the rest
+  are kept for held writes and marks. Refused with nothing changed:
   `this computer cannot show Radio's confirmation` where Radio cannot show an alert (only macOS
   can today), `that held post already waits for confirmation` for a held write whose last
-  step is not taken or dropped yet, and `too many steps wait for confirmation` past the 16. Read `outbox_list` to see
+  step is not taken or dropped yet, and `too many steps wait for confirmation` past the 16, or past the 8 for a write of the person's own. Read `outbox_list` to see
   when a step was taken. An app shows held writes to the person and asks only on the person's word.
 - **Changing a mark** (minor 43, SECURITY N15). `network_scope_set`, `network_work_together_set`,
   `network_direct_set`, and `network_relay_known` with a `url` change nothing when asked. They
-  answer `confirming: true` and wait for the person as an approval does: one alert at a time, the same 16
+  answer `confirming: true` and wait for the person as an approval does: one alert at a time, the same pause and 16
   places, the same 2 minutes, a Cancel that Return presses. The alert names the network (for a relay,
   its URL), the mark, its value now and the new one, what else marking a network external turns
   off, and, for turning working together on, the members the agreement covers by name (the first 20,
