@@ -4572,7 +4572,7 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
     for (minor, told) in [(17, false), (18, true)] {
         let network = Moderated::new();
         let (founder, cedar) = (&network.garden, &network.cedar);
-        let asked = answers_at(&network, cedar, minor);
+        let asked = answers_at(&network, cedar, minor, Duration::ZERO);
         let node = network.starts(founder, ONCE);
         let pusher = node.room_pusher();
         let own = founder.key.public().to_string();
