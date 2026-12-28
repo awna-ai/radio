@@ -498,7 +498,7 @@ when applying it.
   founder agrees or declines, or the asker takes it back. Agreeing signs the entry; the asker's side signs its own only
   while its ask is open, and only for a record that names it. A new founder ends every ask it finds in its own network's store.
   The founder agrees to one exact entry, the one shown, and an ask is refused from a founder known here to be replaced.
-  For a computer in both networks, `Node::bring_linked` shows each the other's record, and once a recovery key named a new
+  A computer in both networks shows each the other's record (`linked_link::bring`, `Node::pass_linked`), and once a recovery key named a new
   founder that record too, beside the one the entry is for, so a computer with no earlier record also learns that the link
   ended. It shows a network only to one that network's founder key named: the records that name it, and the first one after
   them that doesn't. A recovery is shown to every network that holds a record from the founder it replaced. Members compare what they hold as their links start and every ten minutes, with the founder or, while it is off, with two others. That runs
@@ -520,9 +520,10 @@ when applying it.
   entries and the asker's side are signed under the same guard as a relay change, which adding a relay now holds from
   before it reads the record, so no two records are signed under one version. The marks are checked under it, right before
   the asker's side is signed; a mark that changes in that instant leaves a signed link that doesn't count here. A computer in both networks shows each the other's record in the background whatever its marks are, as
-  a record may say that a link has ended. A shared computer asks, agrees, signs and passes on nothing (N8); it can still
-  decline and unlink, and then tells the other network nothing. An ask is handed over until the founder's computer
-  answers, and not again after Radio restarts, so one that was declined doesn't come back by itself. The five are socket ops, so any process of this
+  a record may say that a link has ended. A shared computer asks, agrees and passes on nothing and signs no link (N8); it can still
+  decline and unlink, and then tells the other network nothing. One side's yes stands until its founder ends it too, so
+  a link one founder ended and asks for again needs no new yes from the other. An ask is handed over until the founder's computer
+  answers, each round going on after the ask the last one was at so no founder keeps the others' waiting, and not again after Radio restarts, so one that was declined doesn't come back by itself. The five are socket ops, so any process of this
   user can link, agree and unlink as the founder on the founder's computer (N15's gap). Proven by
   `crates/radio/src/server/link_ops_tests.rs`.
 - **N8. A shared computer never bridges.** Each of its memberships has its own key, store and

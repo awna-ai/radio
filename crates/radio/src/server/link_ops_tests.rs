@@ -105,7 +105,9 @@ fn quiet(server: &Server) {
     server.network_links_for_test().linking = Some(false);
 }
 
+/// One round by itself, with no other asked for meanwhile.
 fn round(server: &mut Server) {
+    quiet(server);
     server.network_sync().unwrap().link_round().unwrap();
 }
 
@@ -288,6 +290,9 @@ fn every_mark_is_checked_again_when_the_links_are_listed() {
         .unwrap();
     let left = (true, false, Some("no_mark".into()));
     assert_eq!(one(&mut server, &garden), left);
+    let refused = Err("that network was left".to_owned());
+    assert_eq!(request(&mut server, &garden, &library), refused);
+    assert_eq!(unlink(&mut server, &library, "ab"), refused);
 }
 
 #[test]
@@ -447,6 +452,8 @@ fn an_ask_waits_for_a_founder_that_cannot_be_reached() {
     server.network_links_for_test().stop_one(&joined, &log);
     request(&mut server, &orchard, &joined).unwrap();
     round(&mut server);
+    let tried = server.network_links_for_test().handed.clone();
+    assert_eq!(tried, Some((orchard.clone(), joined)));
     let (_, asks) = list(&mut server, &orchard);
     assert_eq!(asks[0].delivered, None);
     assert_eq!(asks[0].why_not, None);
@@ -506,6 +513,21 @@ fn unlinking_ends_the_link_for_both() {
     assert_eq!(list(&mut server, &garden), (vec![], vec![]));
 }
 
+/// The other founder's yes stands until that founder takes it back.
+#[test]
+fn linking_again_after_one_side_ended_it_needs_no_new_yes() {
+    let (_fixture, mut server, garden, library) = linked();
+    let asked = entry(&server, &library);
+    unlink(&mut server, &garden, &asked).unwrap();
+    round(&mut server);
+    request(&mut server, &garden, &library).unwrap();
+    round(&mut server);
+    for network in [&garden, &library] {
+        assert_eq!(one(&mut server, network), (true, true, None));
+        assert_eq!(list(&mut server, network).1, []);
+    }
+}
+
 /// A record says that a link has ended, whatever this computer calls the two networks.
 #[test]
 fn an_ending_is_passed_on_between_networks_marked_apart() {
@@ -521,11 +543,15 @@ fn an_ending_is_passed_on_between_networks_marked_apart() {
 #[test]
 fn a_link_is_not_signed_while_a_relay_change_signs_the_next_record() {
     let (_fixture, mut server, garden, library) = both();
+    let busy = "a relay change for this network is still running";
+    let held = server.relay_guard(&garden, false).unwrap();
+    let asked = request(&mut server, &garden, &library);
+    assert_eq!(asked, Err(busy.into()));
+    drop(held);
     request(&mut server, &garden, &library).unwrap();
     round(&mut server);
     let (asker, asks) = (key(&server, &library), entry(&server, &garden));
     let asked = entry(&server, &library);
-    let busy = "a relay change for this network is still running";
     let held = server.relay_guard(&library, false).unwrap();
     let accepted = answer(&mut server, "accept", &library, &asker, &asks);
     assert_eq!(accepted, Err(busy.into()));
@@ -564,17 +590,33 @@ fn a_round_asked_for_while_one_runs_starts_over_and_then_ends() {
     assert_eq!(one(&mut server, &garden), (true, true, None));
 }
 
-/// Handing over may wait for a computer that is off; what another round has to pass on may not.
+/// Handing over may wait for a computer that is off; what another round has to pass on may not. That
+/// round goes on after the ask this one was at, so one founder can't keep the others' waiting.
 #[test]
-fn an_ask_waits_while_another_round_is_asked_for() {
-    let (_fixture, mut server, garden, library) = both();
-    request(&mut server, &garden, &library).unwrap();
-    server.network_links_for_test().linking = Some(true);
-    round(&mut server);
-    assert_eq!(list(&mut server, &garden).1[0].delivered, None);
+fn each_round_hands_over_one_ask_while_another_is_asked_for() {
+    let (_source, _home, mut server, joined, orchard) = member_and_founder();
+    let meadow = founded(&mut server, "meadow", "internal");
+    let willow = founded(&mut server, "willow", "internal");
     quiet(&server);
-    round(&mut server);
-    assert_eq!(list(&mut server, &garden).1[0].delivered, Some(true));
+    let log = Log::none();
+    server.network_links_for_test().stop_one(&joined, &log);
+    for other in [&joined, &meadow, &willow] {
+        request(&mut server, &orchard, other).unwrap();
+    }
+    server.network_links_for_test().linking = Some(true);
+    let arrived = |server: &mut Server| {
+        let (_, asks) = list(server, &orchard);
+        let there = asks.iter().filter(|ask| ask.delivered == Some(true));
+        there.count()
+    };
+    let mut after_each = vec![];
+    for _ in 0..3 {
+        server.network_sync().unwrap().link_round().unwrap();
+        after_each.push(arrived(&mut server));
+    }
+    // The one whose founder can't be reached takes one of the three rounds, not all of them.
+    assert_eq!(after_each[2], 2, "{after_each:?}");
+    assert!(after_each[0] <= 1, "{after_each:?}");
 }
 
 /// A link that stops holds the links until its work ends, and that work may read the index.
@@ -658,6 +700,17 @@ fn two_founders_link_their_networks_over_the_link() {
     let asked = entry(&fixture.member, &network);
     request(&mut fixture.member, &orchard, &network).unwrap();
     let store = |server: &Server, network: &str| server.network_store(network).unwrap();
+    fixture.wait_for(|| {
+        let asks = store(&fixture.founder, &network).link_asks();
+        !asks.unwrap().is_empty()
+    });
+    // Taken back, it goes there too; then it is asked again.
+    unlink(&mut fixture.member, &orchard, &asked).unwrap();
+    fixture.wait_for(|| {
+        let asks = store(&fixture.founder, &network).link_asks();
+        asks.unwrap().is_empty()
+    });
+    request(&mut fixture.member, &orchard, &network).unwrap();
     fixture.wait_for(|| {
         let asks = store(&fixture.founder, &network).link_asks();
         !asks.unwrap().is_empty()

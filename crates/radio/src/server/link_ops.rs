@@ -59,7 +59,7 @@ pub(super) struct Handing {
 }
 
 /// The networks of an ask: the one that asks, then the one it asks.
-type Pair = (String, String);
+pub(super) type Pair = (String, String);
 
 /// This computer's own marks, as the index and each network's store hold them.
 struct Marks<'a> {
@@ -120,11 +120,7 @@ impl Marks<'_> {
 }
 
 fn open(index_path: &Path, id: &str) -> Result<FleetDb, &'static str> {
-    let path = network_store_path(index_path, id)?;
-    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-        return Err("no such network");
-    }
-    FleetDb::open_existing(&path)
+    open_store(&network_store_path(index_path, id)?)
 }
 
 impl Server {
@@ -449,10 +445,11 @@ impl NetworkSync {
 
     /// Signs this founder's side of what the other founder agreed to, shows each network the record
     /// of the ones it links with, and hands over the asks that have not arrived. The last can wait
-    /// for a computer that is off, so it holds up neither of the others, and stops when another
-    /// round is asked for.
+    /// for a computer that is off, so it holds up neither of the others, and stops after the ask it
+    /// is at when another round is asked for. That one goes on with the ask after it, so no founder
+    /// keeps the others' waiting.
     pub(super) fn link_round(&self) -> Result<(), &'static str> {
-        let index = open_index(&self.index_path)?;
+        let index = open_store(&self.index_path)?;
         if index.shared_computer()? {
             return Ok(());
         }
@@ -475,10 +472,14 @@ impl NetworkSync {
             self.show_linked(to, &member)
                 .unwrap_or_else(|error| self.linking_failed(to, error));
         }
+        let mut asks = vec![];
         for id in &member {
-            self.hand_asks(&marks, id)
-                .unwrap_or_else(|error| self.linking_failed(id, error));
+            match self.due_asks(&marks, id) {
+                Ok(due) => asks.extend(due),
+                Err(error) => self.linking_failed(id, error),
+            }
         }
+        self.hand_asks(asks);
         Ok(())
     }
 
@@ -543,32 +544,44 @@ impl NetworkSync {
         Ok(())
     }
 
-    fn hand_asks(&self, marks: &Marks, id: &str) -> Result<(), &'static str> {
+    /// The asks of the network `id` that no founder's computer has answered since they were made.
+    fn due_asks(&self, marks: &Marks, id: &str) -> Result<Vec<(Pair, LinkAsk)>, &'static str> {
+        let mut asks = vec![];
         for (other, ask) in open(&self.index_path, id)?.open_link_asks()? {
             let pair: Pair = (id.to_owned(), other);
             let due = links(self).handing.get(&pair).is_some_and(|handing| {
                 handing.signature == ask.signature && handing.delivered.is_none()
             });
-            if !due || marks.why_not(id, &pair.1, &ask.body.to)?.is_some() {
-                continue;
-            }
-            // The next round has a yes or an ending to pass on, and hands this over after them.
-            if links(self).linking == Some(true) {
-                return Ok(());
-            }
-            // Any other error may pass: the founder's computer is off, or busy.
-            let delivered = match self.hand(&pair.1, &ask) {
-                Ok(()) => true,
-                Err(radio_link::wire::NOT_KEPT) => false,
-                Err(_) => continue,
-            };
-            if let Some(handing) = links(self).handing.get_mut(&pair)
-                && handing.signature == ask.signature
-            {
-                handing.delivered = Some(delivered);
+            if due && marks.why_not(id, &pair.1, &ask.body.to)?.is_none() {
+                asks.push((pair, ask));
             }
         }
-        Ok(())
+        Ok(asks)
+    }
+
+    fn hand_asks(&self, mut asks: Vec<(Pair, LinkAsk)>) {
+        asks.sort_by(|(one, _), (other, _)| one.cmp(other));
+        let last = links(self).handed.clone();
+        let after = asks.partition_point(|(pair, _)| Some(pair) <= last.as_ref());
+        asks.rotate_left(after);
+        for (pair, ask) in asks {
+            links(self).handed = Some(pair.clone());
+            // Any other error may pass: the founder's computer is off, or busy.
+            let delivered = match self.hand(&pair.1, &ask) {
+                Ok(()) => Some(true),
+                Err(radio_link::wire::NOT_KEPT) => Some(false),
+                Err(_) => None,
+            };
+            let mut links = links(self);
+            if let Some(handing) = links.handing.get_mut(&pair)
+                && handing.signature == ask.signature
+            {
+                handing.delivered = delivered;
+            }
+            if links.linking == Some(true) {
+                return;
+            }
+        }
     }
 
     /// Hands an ask to the other network's founder, which may be this computer.
@@ -612,7 +625,7 @@ fn founded_here(db: &FleetDb, ask: &LinkAsk) -> Result<bool, &'static str> {
         .is_some_and(|record| record.body.founder == ask.body.from))
 }
 
-fn open_index(path: &Path) -> Result<FleetDb, &'static str> {
+fn open_store(path: &Path) -> Result<FleetDb, &'static str> {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err("no such network");
     }

@@ -51,6 +51,8 @@ pub(super) struct NetworkLinks {
     naming: HashMap<String, Vec<participant::Record>>,
     /// The asks to link that this computer made since it started, and whether each arrived.
     pub(super) handing: HashMap<(String, String), super::link_ops::Handing>,
+    /// The ask handed over last, so the next round goes on after it.
+    pub(super) handed: Option<super::link_ops::Pair>,
     /// While the round between networks runs: whether it is to go round once more.
     pub(super) linking: Option<bool>,
 }
