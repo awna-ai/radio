@@ -2,6 +2,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport, type RadioTransport } from '../src/transport'
+import { useRooms } from '../src/views/useRooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
 const reader = { kind: 'human', name: 'sam' }
@@ -21,6 +22,12 @@ function screen(fake: RadioTransport = fakeRooms(), props = {}, attachTo?: HTMLE
   const wrapper = mount(RadioScreen, { attachTo, props: { words, ...props }, global: { provide: { [radioTransport.key as symbol]: fake } } })
   mounted.push(wrapper)
   return wrapper
+}
+/** Rooms with nothing drawn, since hundreds of bubbles take seconds on a busy computer. */
+function undrawnRooms(fake: RadioTransport) {
+  let rooms!: ReturnType<typeof useRooms>
+  mounted.push(mount({ setup() { rooms = useRooms(fake, () => 'sam'); return () => null } }))
+  return rooms
 }
 function room(w: ReturnType<typeof screen>, title: string) {
   const item = w.findAll('.list-group-item').find(item => item.text().includes(title))
@@ -291,15 +298,15 @@ it('keeps only the newest five hundred messages while paging forward', async () 
   const message = fixture('09-read').messages[0]
   const fake = fakeRooms({ read: request => {
     if (request?.limit === 1) return { ok: true, messages: [{ ...message, seq: 4 }] }
-    if (request?.since === undefined) return { ok: true, messages: [] }
-    if (request.since === 500) return { ok: true, messages: [{ ...message, seq: 501, body: 'Last reply' }] }
-    return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...message, seq: i + 1, body: `Reply ${i + 1}` })) }
+    if (request?.since === undefined) return { ok: true, messages: [{ ...message, seq: 1, body: 'Reply 1' }] }
+    if (request.since === 501) return { ok: true, messages: [{ ...message, seq: 502, body: 'Last reply' }] }
+    return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...message, seq: i + 2, body: `Reply ${i + 2}` })) }
   } })
-  const w = screen(fake); await flushPromises(); await tick()
-  expect(w.findAll('.chat-bubble')).toHaveLength(500)
-  expect(w.findAll('.chat-bubble-body')[0].text()).toBe('Reply 2')
-  expect(w.findAll('.chat-bubble-body').at(-1)!.text()).toBe('Last reply')
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 500 } })
+  const { messages } = undrawnRooms(fake); await flushPromises(); await tick()
+  expect(messages.value).toHaveLength(500)
+  expect(messages.value[0]!.body).toBe('Reply 3')
+  expect(messages.value.at(-1)!.body).toBe('Last reply')
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 501 } })
 })
 it('disables sending while a post is in flight', async () => {
   let finish!: (answer: unknown) => void
@@ -407,10 +414,11 @@ it('stops catch up after ten full pages and keeps the newest five hundred', asyn
     const since = Number(request?.since ?? 0)
     return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...message, seq: since + i + 1 })) }
   } })
-  const w = screen(fake); await flushPromises()
+  const { messages } = undrawnRooms(fake); await flushPromises()
   catchingUp = true; await tick()
   expect(reads).toBe(10)
-  expect(w.findAll('.chat-bubble')).toHaveLength(500)
+  expect(messages.value).toHaveLength(500)
+  expect(messages.value[0]!.seq).toBe(4501)
   expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!).garden).toBe(5000)
 })
 

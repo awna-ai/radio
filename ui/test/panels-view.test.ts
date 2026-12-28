@@ -1,7 +1,8 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
-import { radioTransport } from '../src/transport'
+import { radioTransport, type RadioTransport } from '../src/transport'
+import { usePanel } from '../src/views/usePanel'
 import { fixture, fixtureTransport } from './fake-transport'
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const mounted: ReturnType<typeof mount>[] = []
@@ -17,6 +18,12 @@ function fakePanels(overrides: Parameters<typeof fixtureTransport>[0] = {}) {
 }
 function screen(fake = fakePanels(), tab = 'deliberations') {
   const w = mount(RadioScreen, { props: { words, tab: tab as 'deliberations' | 'rooms' }, global: { provide: { [radioTransport.key as symbol]: fake } } }); mounted.push(w); return w
+}
+/** One panel with nothing drawn, since hundreds of turns take seconds on a busy computer. */
+function undrawnPanel(fake: RadioTransport) {
+  let panel!: ReturnType<typeof usePanel>
+  mounted.push(mount({ setup() { panel = usePanel(fake, 'council', () => 'sam'); return () => null } }))
+  return panel
 }
 function button(w: ReturnType<typeof screen>, text: string) { return w.findAll('button').find(b => b.text() === text)! }
 async function open(fake = fakePanels()) { const w = screen(fake); await flushPromises(); await w.get('.list-group-item').trigger('click'); await flushPromises(); return w }
@@ -166,12 +173,28 @@ it('limits panel discovery to four calls and retries unknown rooms', async () =>
 })
 it('catches up at most ten pages and keeps only the newest five hundred messages', async () => {
   const base = messages().messages[1]; let seq = 2
-  const fake = fakePanels({ read: r => !r?.since ? messages() : { ok: true, messages: Array.from({ length: 500 }, () => ({ ...base, seq: ++seq, body: `Post ${seq}` })) } })
-  const w = await open(fake); await tick()
+  const fake = fakePanels({ read: r => {
+    if (!r?.since) return messages()
+    // Stop an unbounded implementation so the assertion can report the extra request.
+    if (seq > 5002) throw new Error('Too many reads')
+    return { ok: true, messages: Array.from({ length: 500 }, () => ({ ...base, seq: ++seq, body: `Post ${seq}` })) }
+  } })
+  const panel = undrawnPanel(fake); await flushPromises(); await tick()
   expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(11)
   expect(fake.calls.filter(c => c.op === 'read').at(-1)?.request?.since).toBe(4502)
-  expect(w.findAll('.border-warning')).toHaveLength(500)
-  expect(w.text()).not.toContain('Post 4502'); expect(w.text()).toContain('Post 5002')
+  expect(panel.messages.value).toHaveLength(500)
+  expect(panel.messages.value[0]!.body).toBe('Post 4503'); expect(panel.messages.value.at(-1)!.body).toBe('Post 5002')
+})
+it('keeps the pages before a short last page', async () => {
+  const base = messages().messages[1]
+  const fake = fakePanels({ read: r => {
+    if (!r?.since) return messages()
+    if (r.since === 502) return { ok: true, messages: [{ ...base, seq: 503, body: 'Last post' }] }
+    return { ok: true, messages: Array.from({ length: 500 }, (_, i) => ({ ...base, seq: i + 3, body: `Post ${i + 3}` })) }
+  } })
+  const panel = undrawnPanel(fake); await flushPromises(); await tick()
+  expect(panel.messages.value).toHaveLength(500)
+  expect(panel.messages.value[0]!.body).toBe('Post 4'); expect(panel.messages.value.at(-1)!.body).toBe('Last post')
 })
 it('shows an interjection read before the first turn', async () => {
   const read = messages(); read.messages = []
