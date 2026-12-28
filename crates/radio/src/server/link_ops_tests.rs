@@ -624,29 +624,58 @@ fn a_round_asked_for_while_one_runs_starts_over_and_then_ends() {
 /// round goes on after the ask this one was at, so one founder can't keep the others' waiting.
 #[test]
 fn each_round_hands_over_one_ask_while_another_is_asked_for() {
-    let (_source, _home, mut server, joined, orchard) = member_and_founder();
+    let (_fixture, mut server, garden, library) = both();
     let meadow = founded(&mut server, "meadow", "internal");
     let willow = founded(&mut server, "willow", "internal");
-    quiet(&server);
-    let log = Log::none();
-    server.network_links_for_test().stop_one(&joined, &log);
-    for other in [&joined, &meadow, &willow] {
-        request(&mut server, &orchard, other).unwrap();
+    for other in [&library, &meadow, &willow] {
+        request(&mut server, &garden, other).unwrap();
     }
     server.network_links_for_test().linking = Some(true);
-    let arrived = |server: &mut Server| {
-        let (_, asks) = list(server, &orchard);
-        let there = asks.iter().filter(|ask| ask.delivered == Some(true));
-        there.count()
-    };
-    let mut after_each = vec![];
+    let mut tried = std::collections::BTreeSet::new();
     for _ in 0..3 {
         server.network_sync().unwrap().link_round().unwrap();
-        after_each.push(arrived(&mut server));
+        let (_, asks) = list(&mut server, &garden);
+        let arrived = asks.iter().filter(|ask| ask.delivered == Some(true));
+        assert_eq!(arrived.count(), 1);
+        let mut links = server.network_links_for_test();
+        tried.insert(links.handed.clone().unwrap().1);
+        // As if that founder never answered.
+        for handing in links.handing.values_mut() {
+            handing.delivered = None;
+        }
     }
-    // The one whose founder can't be reached takes one of the three rounds, not all of them.
-    assert_eq!(after_each[2], 2, "{after_each:?}");
-    assert!(after_each[0] <= 1, "{after_each:?}");
+    assert_eq!(tried, [library, meadow, willow].into());
+}
+
+/// The one before it may take minutes, and the ask or a mark may change meanwhile.
+#[test]
+fn an_ask_is_looked_at_again_right_before_it_is_handed_over() {
+    let (_fixture, mut server, garden, library) = both();
+    let path = server.index_file().unwrap();
+    let sync = server.network_sync().unwrap();
+    let index = FleetDb::open_existing(&path).unwrap();
+    let marks = link_ops::Marks {
+        index: &index,
+        index_path: &path,
+    };
+    let open = |server: &Server| {
+        let store = server.network_store(&garden).unwrap();
+        let asks = store.open_link_asks().unwrap().into_iter();
+        asks.map(|(other, ask)| ((garden.clone(), other), ask))
+            .collect::<Vec<_>>()
+    };
+    request(&mut server, &garden, &library).unwrap();
+    let read_before = open(&server);
+    let asked = entry(&server, &library);
+    unlink(&mut server, &garden, &asked).unwrap();
+    sync.hand_asks(&marks, read_before);
+    assert_eq!(list(&mut server, &library).1, [], "taken back");
+
+    request(&mut server, &garden, &library).unwrap();
+    let read_before = open(&server);
+    mark(&mut server, &library, "external");
+    sync.hand_asks(&marks, read_before);
+    assert_eq!(list(&mut server, &library).1, [], "marked apart");
 }
 
 /// A link that stops holds the links until its work ends, and that work may read the index.

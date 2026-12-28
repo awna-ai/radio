@@ -56,7 +56,7 @@ impl WhyNot {
 /// again. `delivered` is what the other founder's computer answered, none until it does.
 pub(super) struct Handing {
     signature: String,
-    delivered: Option<bool>,
+    pub(super) delivered: Option<bool>,
 }
 
 /// The networks of an ask: the one that asks, then the one it asks.
@@ -477,12 +477,12 @@ impl NetworkSync {
         }
         let mut asks = vec![];
         for id in &member {
-            match self.due_asks(&marks, id) {
-                Ok(due) => asks.extend(due),
+            match self.open_asks(id) {
+                Ok(open) => asks.extend(open),
                 Err(error) => self.linking_failed(id, error),
             }
         }
-        self.hand_asks(asks);
+        self.hand_asks(&marks, asks);
         Ok(())
     }
 
@@ -547,27 +547,27 @@ impl NetworkSync {
         Ok(())
     }
 
-    /// The asks of the network `id` that no founder's computer has answered since they were made.
-    fn due_asks(&self, marks: &Marks, id: &str) -> Result<Vec<(Pair, LinkAsk)>, &'static str> {
-        let mut asks = vec![];
-        for (other, ask) in open(&self.index_path, id)?.open_link_asks()? {
-            let pair: Pair = (id.to_owned(), other);
-            let due = links(self).handing.get(&pair).is_some_and(|handing| {
-                handing.signature == ask.signature && handing.delivered.is_none()
-            });
-            if due && marks.why_not(id, &pair.1, &ask.body.to)?.is_none() {
-                asks.push((pair, ask));
-            }
-        }
-        Ok(asks)
+    fn open_asks(&self, id: &str) -> Result<Vec<(Pair, LinkAsk)>, &'static str> {
+        let asks = open(&self.index_path, id)?.open_link_asks()?.into_iter();
+        Ok(asks
+            .map(|(other, ask)| ((id.to_owned(), other), ask))
+            .collect())
     }
 
-    fn hand_asks(&self, mut asks: Vec<(Pair, LinkAsk)>) {
+    /// Hands over each ask that no founder's computer has answered since it was made. One before it
+    /// may have taken minutes, so whether it still waits, and the marks, are read right before.
+    pub(super) fn hand_asks(&self, marks: &Marks, mut asks: Vec<(Pair, LinkAsk)>) {
         asks.sort_by(|(one, _), (other, _)| one.cmp(other));
         let last = links(self).handed.clone();
         let after = asks.partition_point(|(pair, _)| Some(pair) <= last.as_ref());
         asks.rotate_left(after);
         for (pair, ask) in asks {
+            let due = links(self).handing.get(&pair).is_some_and(|handing| {
+                handing.signature == ask.signature && handing.delivered.is_none()
+            });
+            if !due || !matches!(marks.why_not(&pair.0, &pair.1, &ask.body.to), Ok(None)) {
+                continue;
+            }
             links(self).handed = Some(pair.clone());
             // Any other error may pass: the founder's computer is off, or busy.
             let delivered = match self.hand(&pair.1, &ask) {
@@ -576,12 +576,22 @@ impl NetworkSync {
                 Err(_) => None,
             };
             let mut links = links(self);
-            if let Some(handing) = links.handing.get_mut(&pair)
-                && handing.signature == ask.signature
-            {
-                handing.delivered = delivered;
+            let again = links.linking == Some(true);
+            let taken_back = match links.handing.get_mut(&pair) {
+                Some(handing) => {
+                    if handing.signature == ask.signature {
+                        handing.delivered = delivered;
+                    }
+                    false
+                }
+                None => true,
+            };
+            drop(links);
+            // It may have arrived after the word that it was taken back.
+            if taken_back {
+                self.take_back(&pair.0, &pair.1, &ask);
             }
-            if links.linking == Some(true) {
+            if again {
                 return;
             }
         }
