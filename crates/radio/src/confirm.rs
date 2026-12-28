@@ -185,9 +185,9 @@ pub(crate) struct Queue {
 
 /// The most steps that wait for the person's confirmation behind the one on screen.
 pub(crate) const WAITING_MAX: usize = 16;
-/// The most of those places the person's own writes take. An app needs nothing but new text, a new
-/// status key or a new room id to ask for another, so the rest are kept for steps on held posts
-/// and marks, which can still take every place.
+/// The most of those places the person's own writes take. An app needs nothing but a new
+/// text, status key, expiry or room id to ask for another, so the rest are kept for steps on held
+/// posts and marks, which can still take every place.
 pub(crate) const OWN_WRITES_WAITING_MAX: usize = 8;
 
 /// What the queue keeps of the step on screen, which the dialog thread holds.

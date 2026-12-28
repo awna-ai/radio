@@ -250,7 +250,7 @@ or drops it with `outbox_decline`.
   `deliberation_turn` or `deliberation_convene` by a `human` author, and a `create_room` with no
   `author` or a `human` one, in any network but the personal one. Each writes nothing when asked. It is checked
   as the op always is, then answers `confirming: true` without the fields its row gives once it is taken, and
-  waits as a post does: the same alert, places, 2 minutes and Cancel, checked again when it is
+  waits as a post does: the same alert, pause, places, 2 minutes and Cancel, checked again when it is
   confirmed, only into the very room the alert named, and with nothing kept otherwise. In a local or
   personal room each is taken when asked, as before.
   - **What the alert shows** beside the network and the room: for a status line, whether another
