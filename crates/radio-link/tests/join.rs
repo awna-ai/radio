@@ -790,7 +790,10 @@ async fn a_removed_computer_learns_it_and_forgets_its_fleet() {
     stop(&[&a, &b, &c]).await;
 }
 
-async fn connection_to_aborted_driver(b: &Computer, c: &Computer) -> radio_link::link::Peer {
+/// C's connection to a B that learns of no removal or leave: its driver stops, and it is off the
+/// topic. On the topic it may apply one before C does, and then B is the side that closes.
+async fn connection_to_an_unaware(b: &Computer, c: &Computer) -> radio_link::link::Peer {
+    b.link.close_all();
     accept(b, c);
     let peer = bounded(c.link.dial(b.link.id(), &b.link.addrs()))
         .await
@@ -810,7 +813,7 @@ async fn connection_to_aborted_driver(b: &Computer, c: &Computer) -> radio_link:
 #[tokio::test]
 async fn leaving_closes_every_connection_even_where_the_leave_was_not_applied() {
     let (a, b, c) = trio().await;
-    let peer = connection_to_aborted_driver(&b, &c).await;
+    let peer = connection_to_an_unaware(&b, &c).await;
     bounded(join::leave(&c.link, &c.key, &c.db, now()))
         .await
         .unwrap();
@@ -818,16 +821,14 @@ async fn leaving_closes_every_connection_even_where_the_leave_was_not_applied() 
         bounded(peer.connection().closed()).await,
         iroh::endpoint::ConnectionError::LocallyClosed
     );
-    // B's aborted driver never applies the direct leave; the topic may still bring it.
-    let state = row(&b, c.link.id()).unwrap().state;
-    assert!(matches!(state, State::Accepted | State::Left), "{state:?}");
+    assert_eq!(row(&b, c.link.id()).unwrap().state, State::Accepted);
     stop(&[&a, &b, &c]).await;
 }
 
 #[tokio::test]
 async fn being_removed_closes_every_connection() {
     let (a, b, c) = trio().await;
-    let peer = connection_to_aborted_driver(&b, &c).await;
+    let peer = connection_to_an_unaware(&b, &c).await;
     bounded(join::remove(
         &a.link,
         &a.key,
