@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { IconAlertTriangle, IconFingerprint, IconUserCheck, IconUserQuestion } from '@tabler/icons-vue'
 import { inQuotes } from '../quotes'
+import type { Quote, QuotedMessage } from '../quotes'
 import type { Message } from '../rooms'
 import { formatWhen } from '../when'
 defineProps<{ message: Message; now: number }>()
+/** Radio's own word for a person, else the kind the writer's side gave. Only in these scopes is `human` always the person here. */
+function writer(quote: Quote, { author }: QuotedMessage): string {
+  if (author.kind === 'human' && ['internal', 'external'].includes(quote.scope)) return 'person at this computer'
+  return ['human', 'person'].includes(author.kind) ? 'person' : inQuotes(author.kind)
+}
 </script>
 
 <template>
@@ -13,7 +19,7 @@ defineProps<{ message: Message; now: number }>()
     <blockquote v-for="said in message.quote.messages" :key="said.seq" class="blockquote text-break">
       <p>{{ said.body }}</p>
       <footer class="blockquote-footer">
-        <bdi>{{ inQuotes(said.author.name) }}</bdi> · {{ said.author.kind === 'human' ? 'person at this computer' : said.author.kind }}, {{ formatWhen(said.sentAt, now) }},
+        <bdi>{{ inQuotes(said.author.name) }}</bdi> · {{ writer(message.quote, said) }}, {{ formatWhen(said.sentAt, now) }},
         from <template v-if="!said.participant">a computer that calls itself <bdi>{{ inQuotes(said.authorHost) }}</bdi></template>
         <template v-else-if="said.participant.name === undefined">a computer with no name</template>
         <bdi v-else>{{ inQuotes(said.participant.name) }}</bdi>
@@ -29,5 +35,5 @@ defineProps<{ message: Message; now: number }>()
     <div v-if="message.quote.leftOut" class="text-secondary small">{{ message.quote.leftOut === 1 ? '1 message' : `${message.quote.leftOut} messages` }} between them left out</div>
   </template>
   <!-- Without its parts it may be Radio's fenced text, which only reads as fenced line by line. -->
-  <template v-else><div v-for="(line, index) in message.body.split('\n')" :key="index" class="text-break">{{ line }}</div></template>
+  <template v-else><div v-for="(line, index) in message.body.split('\n')" :key="index" class="text-break">{{ line || '\u00a0' }}</div></template>
 </template>

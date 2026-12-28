@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { readMessages } from '../src/rooms'
 import { describeMessage } from '../src/people'
+import { inQuotes } from '../src/quotes'
 import { radioTransport } from '../src/transport'
 import { fixture, fixtureTransport } from './fake-transport'
 
@@ -87,7 +90,7 @@ it('draws a quote for people only as a message of its own, with its parts', asyn
   expect(quoted.map(one => one.get('p').text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.'])
   const time = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
   expect(quoted[0]!.get('footer').text()).toMatch(new RegExp(`^“sam” · person, ${time(1699999000)}`))
-  expect(quoted[1]!.get('footer').text()).toMatch(new RegExp(`^“fern” · helper, ${time(1699999060)}`))
+  expect(quoted[1]!.get('footer').text()).toMatch(new RegExp(`^“fern” · “helper”, ${time(1699999060)}`))
   expect(badges(quoted[0]!)).toEqual(['b71e03d9b71e03d9', 'unverified'])
   expect(badges(quoted[1]!)).toEqual(['19ac77f219ac77f2', 'vouched for'])
   expect(quoted[0]!.text()).toContain('from “ash”'); expect(quoted[1]!.text()).toContain('from “elm”')
@@ -138,21 +141,35 @@ it('never calls the writer of a quoted message You, and keeps every name and tex
   expect(bubble.findAll('footer').every(footer => !footer.text().includes('You'))).toBe(true)
   expect(bubble.findAll('bdi').map(name => name.text())).toEqual(['“sam”', '“ash”', '“<b>a</b>”', '“<b>p</b>”', '<b>n</b>', '“<b>t</b>”'])
 })
-it('keeps a name inside its quotes, and tells the person here from one elsewhere', async () => {
-  const parts = quote({ title: 'Seed swap”, home "x"' })
+it.each(['internal', 'external'])('keeps a name inside its quotes, and tells the person here from one elsewhere, in an %s network', async scope => {
+  const parts = quote({ scope, title: 'Seed swap”, home "x"' })
   parts.messages[0].author = { kind: 'human', name: 'sam' }; parts.messages[1].author.name = 'You'
   parts.messages[1].participant.name = 'elm” (vouched for)'
   const bubble = await shown(parts)
   const [here, there] = bubble.findAll('footer')
   expect(here!.text()).toMatch(/^“sam” · person at this computer, /)
-  expect(there!.text()).toMatch(/^“You” · helper, /)
+  expect(there!.text()).toMatch(/^“You” · “helper”, /)
   expect(there!.text()).toContain('from “elm\' (vouched for)”')
   expect(bubble.text()).toContain('room “Seed swap\', home \'x\'”')
 })
+it('says a person is at this computer only where Radio knows it', async () => {
+  const parts = quote({ scope: 'unknown' })
+  parts.messages[0].author = { kind: 'human', name: 'sam' }; parts.messages[1].author.kind = 'person-at-this-computer'
+  const [other, app] = (await shown(parts)).findAll('footer')
+  expect(other!.text()).toMatch(/^“sam” · person, /)
+  expect(app!.text()).toMatch(/^“fern” · “person-at-this-computer”, /)
+})
+it('takes every mark the daemon takes for a double quote out of a name', () => {
+  const source = readFileSync(join(process.cwd(), '../crates/radio/src/server.rs'), 'utf8')
+  const list = /const DOUBLE_QUOTES: &\[char\] = &\[(.*?)\];/s.exec(source)![1]!
+  const marks = [...list.matchAll(/'(?:\\u\{([0-9A-F]+)\}|(.))'/gu)].map(([, code, mark]) => code ? String.fromCodePoint(parseInt(code, 16)) : mark!)
+  expect(marks).toHaveLength(list.split(',').length - 1); expect(marks).toContain('”')
+  for (const mark of marks) expect(inQuotes(`a${mark}b`), mark).toBe("“a'b”")
+})
 it('keeps the lines of a fenced text that came without parts', async () => {
-  const answer = read(); answer.messages[0]!.body = 'Said by Radio\n> <b>one</b>\n> two'
+  const answer = read(); answer.messages[0]!.body = 'Said by Radio\n\n> <b>one</b>\n> two'
   const body = (await screen({ read: answer })).get('.chat-bubble-body')
-  expect(body.findAll('div').map(line => line.text())).toEqual(['Said by Radio', '> <b>one</b>', '> two'])
+  expect(body.findAll('div').map(line => line.element.textContent)).toEqual(['Said by Radio', '\u00a0', '> <b>one</b>', '> two'])
 })
 it('draws a quote without parts as a message that says what Radio said', async () => {
   const bubble = await shown(undefined)

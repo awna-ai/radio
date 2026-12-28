@@ -1607,9 +1607,9 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   (CONTRACT § *Text from other networks*); the view renders it as text only. It reads as the person
   (`reader`), so it gets a quote's parts (N6), and it draws a quote as a message of its own, never in
   the person's bubble: it never puts *You* in place of a quoted writer's name, shows each
-  writer's and computer's name and the room's title in quotes they can't close, shows the key's
-  fingerprint beside a computer's name when Radio knows its key, and says *unverified*, *vouched
-  for* and a name used twice in badges, which no name can draw. It shows a `human` author
+  writer's name, their kind (unless Radio says a person), their computer's name and the room's title in
+  quotes they can't close, shows the key's fingerprint beside a computer's name when Radio knows its
+  key, and says *unverified*, *vouched for* and a name used twice in badges, which no name can draw. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
   webview's `localStorage` (room ids and numbers only, at most 1,000). Its New room form sends `create_room`
   with only the title the person typed and the room id made from it or typed, with no `author` (the person's room, never held) and no
