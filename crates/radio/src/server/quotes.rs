@@ -316,6 +316,7 @@ impl Server {
         if target.is_others() {
             // A person who gives no name goes by the computer's, also by one it had before.
             let mut own = vec![self.host.clone(), row.home.clone()];
+            own.extend(self.store.own_names()?);
             let nameless = |one: &&QuotedMessage| {
                 one.author.kind == radio_rooms::HUMAN && one.author.name == one.author_host
             };
@@ -413,7 +414,7 @@ impl Server {
             None => (HashMap::new(), HashMap::new()),
         };
         let moderated_copy = self.moderated_copy(room)?;
-        let author_host = self.answered_hosts(room, records)?;
+        let hosts = self.answered_hosts(room, records)?;
         Ok(rows
             .into_iter()
             .filter_map(|mut row| {
@@ -429,7 +430,7 @@ impl Server {
                         .and_then(|key| shown.get(key))
                         .cloned(),
                     seq: row.seq,
-                    author_host: author_host(row.author_host),
+                    author_host: hosts.of(row.author_host, authors.get(&row.seq)),
                     author: member(row.author),
                     sent_at: row.sent_at,
                     body: row.body,

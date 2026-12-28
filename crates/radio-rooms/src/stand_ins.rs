@@ -90,7 +90,8 @@ impl RoomStore {
         let Ok(seq) = i64::try_from(seq) else {
             return Ok(None);
         };
-        self.conn
+        let owed: Option<(Message, Option<String>, String)> = self
+            .conn
             .prepare_cached(&format!(
                 "SELECT m.seq, m.kind, m.author_host, m.author_kind, m.author,
                 m.body, m.sent_at, m.delivered_at, m.author_key,
@@ -101,15 +102,17 @@ impl RoomStore {
             ))
             .and_then(|mut stmt| {
                 stmt.query_map(params![network, home, member, room, seq], |row| {
-                    let mut message = message_row(row)?;
-                    let own: String = row.get(9)?;
-                    participants::push_author(&mut message, row.get(8)?, &own, home);
-                    Ok(message)
+                    Ok((message_row(row)?, row.get(8)?, row.get(9)?))
                 })?
                 .next()
                 .transpose()
             })
-            .map_err(|_| UNREADABLE.into())
+            .map_err(|_| UNREADABLE)?;
+        let Some((mut message, author, own)) = owed else {
+            return Ok(None);
+        };
+        self.push_author(&mut message, author, &own)?;
+        Ok(Some(message))
     }
 
     /// Records that the participant no longer needs this stand-in replaced.

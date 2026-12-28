@@ -75,6 +75,11 @@ fn owed(store: &RoomStore) -> Vec<String> {
         .owed_participants(&network(), "maple", &home_key(), NOW)
         .unwrap()
 }
+/// Starts the computer under `name`, as the daemon does.
+fn named(store: &mut RoomStore, name: &str) {
+    store.ensure_room(name, name, "Room", NOW).unwrap();
+    store.rename_home(name).unwrap();
+}
 fn names(member: &str) -> Option<String> {
     (member == key('b')).then(|| "birch".into())
 }
@@ -574,6 +579,120 @@ fn a_person_stored_under_the_homes_name_leaves_without_it() {
     let push = batch(&store, &key('b')).unwrap();
     assert!(!format!("{push:?}").contains("maple"), "{push:?}");
     assert_eq!(push.batch.status[0].set_by, Author::member(PERSON, PERSON));
+}
+
+#[test]
+fn a_renamed_home_still_sends_and_takes_posts_and_sends_none_of_its_names() {
+    const NAMES: [&str; 3] = ["maple", "heron", "crane"];
+    let fixture = Store::new("participants-renamed");
+    let mut store = home(&fixture);
+    let secret = store.room_secret(&network(), "garden").unwrap().unwrap();
+    let mut last = 0;
+    for name in NAMES {
+        named(&mut store, name);
+        assert_eq!(store.room("garden").unwrap().unwrap().home, name);
+        let unnamed = Author::human(name);
+        store
+            .set_status("garden", name, "Ready", name, &unnamed, None, NOW)
+            .unwrap();
+        // An app may still say the person by the name of the first day, as a seat of a deliberation.
+        for author in [unnamed, Author::human("maple")] {
+            last = store.post("garden", name, &author, "hello", NOW).unwrap();
+        }
+        let owed = store.owed_participants(&network(), name, &home_key(), NOW);
+        assert_eq!(owed.unwrap(), [key('b')], "as {name}");
+    }
+    // A room an app opened under a word is no name of the computer.
+    store
+        .create_room("ash", "crane", "Ash", NOW, "local")
+        .unwrap();
+    let ash = Author::human("ash");
+    store
+        .set_status("garden", "ash", "Soon", "crane", &ash, None, NOW)
+        .unwrap();
+    last += 1;
+    let push = store
+        .participant_batch(&key('b'), &network(), "crane", NOW, 32, "")
+        .unwrap()
+        .expect("the room is owed under its home's new name");
+    assert_eq!(push.batch.messages.len() as u64, last);
+    let authors = push.batch.messages.iter().map(|message| &message.author);
+    let setters = push.batch.status.iter().map(|line| &line.set_by);
+    for author in authors.chain(setters) {
+        assert!(
+            [PERSON, "ash"].contains(&author.name.as_str()),
+            "{author:?} says a name of the computer"
+        );
+    }
+    assert_eq!(push.batch.status[0].set_by, Author::member(PERSON, "ash"));
+
+    store.stand_ins_sending(&key('b'), "garden", &[2]).unwrap();
+    store
+        .participant_pushed(&key('b'), "garden", held(last, 2))
+        .unwrap();
+    assert_eq!(
+        store.stand_ins(&network(), "crane", None, 128),
+        Ok(vec![("garden".to_owned(), 2)])
+    );
+    let lifted = store
+        .lifted_message(&key('b'), &network(), "crane", "garden", 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(lifted.author, Author::member(PERSON, PERSON));
+    let owed = store.secret_owed(&key('b'), &network(), "crane", "");
+    assert_eq!(owed.unwrap().unwrap().secret, secret);
+    let numbered = store.post_from_participant(
+        "garden",
+        &network(),
+        "crane",
+        &key('b'),
+        &"1".repeat(32),
+        "birch",
+        &Author::member("helper", "juniper"),
+        "from afar",
+        NOW,
+        NOW,
+        &home_key(),
+        RATE,
+        false,
+    );
+    assert_eq!(numbered, Ok(last + 1));
+}
+
+#[test]
+fn only_the_rooms_of_a_network_kept_here_follow_a_rename() {
+    let (home_dir, dir) = (Store::new("renamed-home"), Store::new("renamed-copy"));
+    let mut there = home(&home_dir);
+    say(&mut there, "hello", NOW);
+    let mut store = dir.open();
+    assert_eq!(deliver(&mut there, &mut store, &key('b')), 1);
+    for (room, network) in [("porch", network()), ("shed", "local".into())] {
+        store
+            .create_room(room, "maple", "Room", NOW, &network)
+            .unwrap();
+    }
+    named(&mut store, "heron");
+    let homes = ["garden", "porch", "shed"].map(|room| store.room(room).unwrap().unwrap().home);
+    assert_eq!(
+        homes,
+        ["maple", "heron", "maple"],
+        "another computer's copy and a room of no network keep theirs"
+    );
+    // Another computer picks the ids of its rooms, its own name among them.
+    let same = "UPDATE rooms SET home = id WHERE id = 'garden'";
+    assert_eq!(store.conn.execute(same, []), Ok(1));
+    assert_eq!(store.own_names(), Ok(["heron".to_owned()].into()));
+}
+
+#[test]
+fn a_name_that_did_not_change_needs_no_write_lock() {
+    let fixture = Store::new("not-renamed");
+    let mut store = home(&fixture);
+    let other = fixture.open();
+    store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    other.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(store.rename_home("maple"), Ok(()));
+    assert_eq!(store.rename_home("heron"), Err(UNWRITABLE.into()));
 }
 
 #[test]

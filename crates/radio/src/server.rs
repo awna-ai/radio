@@ -316,7 +316,8 @@ impl Server {
         Arc::clone(&self.stopping)
     }
 
-    /// Binds `socket` and opens the store, making the home room `<host>` when it is missing.
+    /// Binds `socket` and opens the store, making the home room `<host>` when it is missing. The
+    /// rooms this computer keeps for its networks go on under `host`, whatever its name was before.
     pub fn bind(socket: &Path, rooms_db: &Path, host: String) -> Result<Self, String> {
         let lock = serve_lock(socket)?;
         match fs::symlink_metadata(socket) {
@@ -340,6 +341,7 @@ impl Server {
         {
             return Err("the computer's room is held by a network room".into());
         }
+        store.rename_home(&host)?;
         Ok(Self::new(Some(listener), lock, store, rooms_db, host))
     }
 
@@ -1442,7 +1444,8 @@ impl Server {
                         if !networks && row.network != "local" {
                             continue;
                         }
-                        if row.home == self.host {
+                        // Another computer may have the name this one has.
+                        if row.home == self.host && !self.store.is_cached(&row.id)? {
                             if !own_names.contains_key(&row.network) {
                                 let name = self.own_name_in(&row.network)?;
                                 own_names.insert(row.network.clone(), name);
@@ -1506,7 +1509,7 @@ impl Server {
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
                 let records = self.moderation_store(&room)?;
-                let author_host = self.answered_hosts(&room, records.as_ref())?;
+                let hosts = self.answered_hosts(&room, records.as_ref())?;
                 let left_out = self.left_out(&room, records.as_ref())?;
                 let (messages, outbox, mut authors) = self
                     .store
@@ -1555,7 +1558,7 @@ impl Server {
                             key: row.status_key,
                             expires_at: row.expires_at,
                             post_id: row.post_id,
-                            author_host: author_host(row.author_host),
+                            author_host: hosts.own(row.author_host),
                             author: member(row.author),
                             body: row.body,
                             sent_at: row.queued_at,
@@ -1573,7 +1576,7 @@ impl Server {
                         Message {
                             seq: row.seq,
                             kind: row.kind.word().into(),
-                            author_host: author_host(row.author_host),
+                            author_host: hosts.of(row.author_host, authors.get(&row.seq)),
                             author: member(row.author),
                             body: row.body,
                             sent_at: row.sent_at,
@@ -3407,15 +3410,27 @@ impl Server {
         &mut self,
         room: &str,
         records: Option<&(String, radio_link::fleet_db::FleetDb)>,
-    ) -> Result<impl Fn(String) -> String + use<>, String> {
-        let own_name = match records {
-            Some((_, members)) => Some(name_ops::own_name(Some(members))),
-            None => self.others_network(room)?.map(|_| name_ops::own_name(None)),
+    ) -> Result<name_ops::Hosts, String> {
+        let (own_name, own_key) = match records {
+            Some((_, members)) => (
+                Some(name_ops::own_name(Some(members))),
+                members.own_network_key()?,
+            ),
+            None => (
+                self.others_network(room)?.map(|_| name_ops::own_name(None)),
+                None,
+            ),
         };
-        let own_host = self.host.clone();
-        Ok(move |host: String| match &own_name {
-            Some(name) if host == own_host => name.clone(),
-            _ => host,
+        // Looked up only where they are answered by another name.
+        let mut own_names = HashSet::new();
+        if own_name.is_some() {
+            own_names = self.store.own_names()?;
+            own_names.insert(self.host.clone());
+        }
+        Ok(name_ops::Hosts {
+            own_name,
+            own_key,
+            own_names,
         })
     }
 

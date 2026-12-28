@@ -43,13 +43,6 @@ fn a_room_of_a_network_says_this_computer_by_its_key() {
         ],
         "a room on this computer alone still says its name"
     );
-    let hosts = |answer: Response| {
-        let messages = answer.messages.unwrap();
-        messages
-            .into_iter()
-            .map(|message| message.author_host)
-            .collect::<Vec<_>>()
-    };
     assert_eq!(hosts(read(&mut server, "garden")), [named]);
     assert_eq!(hosts(read(&mut server, "test-host")), ["test-host"]);
 }
@@ -89,6 +82,124 @@ fn a_network_whose_store_is_gone_never_brings_the_name_back() {
     assert!(homes(&mut server).contains(&("garden".to_owned(), "this-computer".to_owned())));
     let messages = read(&mut server, "garden").messages.unwrap();
     assert_eq!(messages[0].author_host, "this-computer");
+}
+
+fn hosts(answer: Response) -> Vec<String> {
+    let messages = answer.messages.unwrap();
+    messages.into_iter().map(|one| one.author_host).collect()
+}
+
+#[test]
+fn a_computer_started_under_a_new_name_keeps_the_rooms_of_its_networks() {
+    let fixture = Fixture::new();
+    let network = "ab".repeat(32);
+    let mut server = fixture.bind();
+    for (room, network) in [("garden", network.as_str()), ("shed", "local")] {
+        server
+            .store
+            .create_room(room, "test-host", "Room", 1.0, network)
+            .unwrap();
+    }
+    drop(server);
+    let server = Server::bind(&fixture.socket(), &fixture.db(), "heron".into()).unwrap();
+    let homes = ["garden", "shed", "test-host", "heron"]
+        .map(|room| server.store.room(room).unwrap().unwrap().home);
+    assert_eq!(homes, ["heron", "test-host", "test-host", "heron"]);
+}
+
+#[test]
+fn what_was_written_under_an_older_name_is_answered_by_key() {
+    let (_fixture, mut server, network, own, cedar) = invite_fixture();
+    say(&mut server, "garden", "hello");
+    // A copy of another computer's room, from when members went by the names they gave themselves.
+    let ash = Author::member("helper", "ash");
+    let written = |seq, by: &str| radio_rooms::Message {
+        seq,
+        kind: radio_rooms::MessageKind::Post,
+        author_host: by.into(),
+        author: ash.clone(),
+        body: "hello".into(),
+        sent_at: 1.0,
+        delivered_at: None,
+    };
+    let (home, third) = ("a".repeat(64), "b".repeat(64));
+    let push = radio_rooms::ParticipantPush {
+        batch: radio_rooms::CachedPush {
+            room: "orchard".into(),
+            title: "Orchard".into(),
+            created: 1.0,
+            after: 0,
+            from_start: true,
+            messages: vec![written(1, &home), written(2, &own), written(3, &third)],
+            status: vec![],
+            quotes: Default::default(),
+        },
+        after: 0,
+        keys: vec![home.clone(), own.clone(), third.clone()],
+    };
+    let named = |key: &str| Some(if key == third { "heron" } else { "test-host" }.to_owned());
+    server
+        .store
+        .cache_participant_push(&network, &own, "heron", &home, &push, named, RATE, 1.0)
+        .unwrap();
+    let queued = "1".repeat(32);
+    server
+        .store
+        .queue_post(
+            "orchard",
+            "test-host",
+            &ash,
+            "waiting",
+            &queued,
+            now().unwrap(),
+        )
+        .unwrap();
+
+    // A post numbered here before posts kept their author's key.
+    server
+        .store
+        .post("garden", "elm", &ash, "from long ago", now().unwrap())
+        .unwrap();
+
+    // And one that came with its key, from a computer that called itself what this one does.
+    room_invite(&mut server, "garden", &cedar.public().to_string(), true).unwrap();
+    let at = now().unwrap();
+    server
+        .store
+        .post_from_participant(
+            "garden",
+            &network,
+            "test-host",
+            &cedar.public().to_string(),
+            &queued,
+            "test-host",
+            &ash,
+            "from cedar",
+            at,
+            at,
+            &own,
+            RATE,
+            false,
+        )
+        .unwrap();
+
+    server.host = "heron".into();
+    server.store.rename_home("heron").unwrap();
+    let own = short_name(&own);
+    let homes = homes(&mut server);
+    assert!(homes.contains(&("garden".to_owned(), own.clone())));
+    assert!(
+        homes.contains(&("orchard".to_owned(), "heron".to_owned())),
+        "a copy's home that had the name this computer has now is still that home"
+    );
+    assert_eq!(
+        hosts(read(&mut server, "garden")),
+        [own.clone(), "elm".into(), "test-host".into()]
+    );
+    let answer = read(&mut server, "orchard");
+    let waiting = answer.outbox.as_ref().unwrap();
+    assert_eq!(waiting[0].author_host, own);
+    assert_eq!(hosts(answer), ["heron".to_owned(), own, "heron".to_owned()]);
 }
 
 /// Every byte a computer keeps in its folder, its stores and their journals among them.
@@ -180,4 +291,63 @@ fn nothing_a_network_is_served_holds_this_computers_name() {
         !holds(&at_founder, MEMBER),
         "a member's name reached the home"
     );
+}
+
+fn wait_for_messages(fixture: &RecordPushFixture, count: usize) {
+    fixture.wait_for(|| {
+        let held = fixture.member.store.since("garden", 0, 10);
+        held.is_ok_and(|messages| messages.len() == count)
+    });
+}
+
+#[test]
+fn a_renamed_home_goes_on_with_its_participants_and_says_neither_name() {
+    const NAMES: [&str; 2] = ["quarry-lantern", "harbour-thistle"];
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public().to_string();
+    for (at, name) in NAMES.into_iter().enumerate() {
+        let server = &mut fixture.founder;
+        server
+            .network_links
+            .lock()
+            .unwrap()
+            .stop_one(&network, &server.log);
+        server.host = name.into();
+        server
+            .store
+            .ensure_room(name, name, "Room", now().unwrap())
+            .unwrap();
+        server.store.rename_home(name).unwrap();
+        start_test_link(
+            server,
+            &network,
+            fixture.founder_key.clone(),
+            &fixture.transports,
+        );
+        if at == 0 {
+            written(server, room_network_open("create_room", "garden", &network)).unwrap();
+            room_invite(server, "garden", &member, true).unwrap();
+        }
+        // The person gave no name, so the post is kept under the computer's.
+        server
+            .store
+            .post(
+                "garden",
+                name,
+                &Author::human(name),
+                "from the home",
+                now().unwrap(),
+            )
+            .unwrap();
+        server.wake_rooms();
+        wait_for_messages(&fixture, 2 * at + 1);
+        say(&mut fixture.member, "garden", "from a participant");
+        wait_for_messages(&fixture, 2 * at + 2);
+    }
+    let at_member = kept(&fixture._member_dir.0);
+    for name in NAMES {
+        assert!(holds(&kept(&fixture._founder_dir.0), name));
+        assert!(!holds(&at_member, name), "{name} reached a participant");
+    }
 }

@@ -6,7 +6,7 @@ use radio_link::{
     fleet_db::FleetDb,
     participant::{Record, fingerprint},
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) const PERSONAL: &str = "the personal network's computers go by their own names";
 /// The most participants in one answer.
@@ -163,6 +163,37 @@ impl Server {
         };
         self.store
             .require_status_owner(room, key, author, own.as_deref(), now)
+    }
+}
+
+/// What the answers about one room call the computers its messages are from.
+pub(super) struct Hosts {
+    /// This computer's name in the room's network; none where it goes by its own.
+    pub(super) own_name: Option<String>,
+    /// Its key there, where that is known.
+    pub(super) own_key: Option<String>,
+    /// Every name it has had outside that network; none where it goes by its own.
+    pub(super) own_names: HashSet<String>,
+}
+
+impl Hosts {
+    /// The computer a message by `author` is from, kept under the name `host`. Another computer may
+    /// have a name of this one's, and an old post in a room kept here may lack its author's key.
+    pub(super) fn of(&self, host: String, author: Option<&String>) -> String {
+        let others = author.is_some_and(|author| {
+            let own = self.own_key.as_ref();
+            own.is_some_and(|own| own != author)
+        });
+        if !others && self.own_names.contains(&host) {
+            self.own(host)
+        } else {
+            host
+        }
+    }
+
+    /// This computer, kept under the name `host`.
+    pub(super) fn own(&self, host: String) -> String {
+        self.own_name.clone().unwrap_or(host)
     }
 }
 

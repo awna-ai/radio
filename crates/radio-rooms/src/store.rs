@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -524,6 +524,9 @@ pub struct RoomStore {
     path: PathBuf,
 }
 
+/// The room a computer opens for itself at a start, one for each name it has had.
+const OWN_ROOMS: &str = "FROM rooms WHERE home = id AND network = 'local'";
+
 impl RoomStore {
     /// Opens or creates a private store and applies missing schema migrations.
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -666,6 +669,44 @@ impl RoomStore {
             now,
             "local",
         )
+    }
+
+    /// Makes `host`, this computer's name now, the home of every room of a network kept here: what
+    /// is owed of them, and who may write in them, is looked up by that name.
+    pub fn rename_home(&mut self, host: &str) -> Result<(), String> {
+        const RENAMED: &str = "FROM rooms WHERE network <> 'local' AND home <> ?1
+            AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id)";
+        // A plain read first, so a start under the same name never waits for the write lock.
+        let renamed: bool = self
+            .conn
+            .prepare_cached(&format!("SELECT EXISTS(SELECT 1 {RENAMED})"))
+            .and_then(|mut stmt| stmt.query_row([host], |row| row.get(0)))
+            .map_err(|_| UNREADABLE)?;
+        if renamed {
+            self.conn
+                .prepare_cached(&format!(
+                    "UPDATE rooms SET home = ?1 WHERE id IN (SELECT id {RENAMED})"
+                ))
+                .and_then(|mut stmt| stmt.execute([host]))
+                .map_err(|_| UNWRITABLE)?;
+        }
+        Ok(())
+    }
+
+    /// Whether this computer has gone by `name`: it keeps a room of its own under each of its names.
+    fn was_named(&self, name: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(&format!("SELECT EXISTS(SELECT 1 {OWN_ROOMS} AND id = ?1)"))
+            .and_then(|mut stmt| stmt.query_row([name], |row| row.get(0)))
+            .map_err(|_| UNREADABLE.into())
+    }
+
+    /// Every name this computer has gone by.
+    pub fn own_names(&self) -> Result<HashSet<String>, String> {
+        self.conn
+            .prepare_cached(&format!("SELECT id {OWN_ROOMS}"))
+            .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
+            .map_err(|_| UNREADABLE.into())
     }
 
     fn insert_room(

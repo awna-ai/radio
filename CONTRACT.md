@@ -331,7 +331,8 @@ or drops it with `outbox_decline`.
   `local` when that leaves nothing; or `radio serve --name`), and its title is `Room on <name>`. It is
   a room like any other, and Radio posts nothing in it.
 - Radio opens it only when no room has that id: an existing room keeps its title and its `home`. A
-  daemon started under a new name opens a room for that name and keeps the old one.
+  daemon started under a new name opens a room for that name and keeps the old one. The rooms of a
+  network that this computer keeps go on under the new name, their `home`; `local` rooms keep the old one there.
 - So a fresh daemon's `list_rooms` answers that one room.
 - Every room belongs to exactly one `network`, fixed when it is opened: `local` for this computer
   only, or a network id of 64 lowercase hex characters. Existing rooms and the computer's own room
@@ -487,7 +488,7 @@ or drops it with `outbox_decline`.
   own network, and takes no message whose author is not one of the room's participants. No computer's
   name is sent, and a person who gave no name but the computer's goes as `person`: `home` and each `author_host` in the cache are the names this computer's own list of
   that network gives those computers, made from their keys, or the computer's id where it has none. A
-  room cached before minor 61 keeps the older `home`, and its older messages their `author_host`. The person at another
+  room cached before minor 61 keeps the older `home`, and its older messages their `author_host`, but for this computer's own. The person at another
   computer has the kind `person` there, never `human`. A computer that is off gets what it is owed
   when it is back. One that lost a room, or let it go after thirty quiet days, gets it back with the
   room's next message or participant.

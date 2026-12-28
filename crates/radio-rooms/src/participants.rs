@@ -1,5 +1,4 @@
 use super::{cache::CACHE_AGE, *};
-use std::collections::HashSet;
 
 /// The most participants one push carries.
 pub const PARTICIPANTS_BATCH: usize = 128;
@@ -198,12 +197,12 @@ impl RoomStore {
             })
             .map_err(|_| UNREADABLE)?;
         for (message, author) in messages.iter_mut().zip(authors) {
-            push_author(message, author, own, &room.home);
+            self.push_author(message, author, own)?;
         }
         let quotes = self.quotes_of(&room.id, &messages)?;
         let mut status = self.status(&room.id, now)?;
         for line in &mut status {
-            as_person(&mut line.set_by, &room.home);
+            self.person_elsewhere(&mut line.set_by, &room.home)?;
             // Like a message's author, who set a line is named only to a member who holds them, or
             // is sent them here; unlike a message, the line itself does not wait.
             let setter = line.set_by_key.take().unwrap_or_else(|| own.clone());
@@ -287,11 +286,28 @@ impl RoomStore {
         };
         self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
     }
-}
 
-pub(super) fn push_author(message: &mut Message, author: Option<String>, own: &str, home: &str) {
-    message.author_host = author.unwrap_or_else(|| own.to_owned());
-    as_person(&mut message.author, home);
+    /// Says who wrote a message as another computer is told: by key, and never by a computer's name.
+    pub(super) fn push_author(
+        &self,
+        message: &mut Message,
+        author: Option<String>,
+        own: &str,
+    ) -> Result<(), String> {
+        let host = author.unwrap_or_else(|| own.to_owned());
+        let host = std::mem::replace(&mut message.author_host, host);
+        self.person_elsewhere(&mut message.author, &host)
+    }
+
+    /// [`as_person`] for a person who goes by any name this computer has had, `host` among them: an
+    /// app may still say an older one, and what was written before a rename does.
+    pub fn person_elsewhere(&self, author: &mut Author, host: &str) -> Result<(), String> {
+        if author.is_human() && self.was_named(&author.name)? {
+            author.name = PERSON.into();
+        }
+        as_person(author, host);
+        Ok(())
+    }
 }
 
 /// The person at this computer is `human` only here; everywhere else they are a [`PERSON`]. One who

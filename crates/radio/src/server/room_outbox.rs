@@ -84,7 +84,7 @@ impl Outbox {
                     continue;
                 }
                 if strangers {
-                    radio_rooms::as_person(&mut row.author, &row.author_host);
+                    store.person_elsewhere(&mut row.author, &row.author_host)?;
                 }
                 let at = now + clock().saturating_duration_since(started).as_secs_f64();
                 if at - row.queued_at > 86400.0 {
@@ -1227,12 +1227,24 @@ mod tests {
     #[test]
     fn the_person_here_reaches_another_persons_home_as_a_person() {
         for (homes, expected) in [
-            (&STRANGERS, [("person", "wren"), ("person", "person")]),
-            (&OWN, [("human", "wren"), ("human", "member")]),
+            (
+                &STRANGERS,
+                [
+                    ("person", "wren"),
+                    ("person", "person"),
+                    ("person", "person"),
+                ],
+            ),
+            (
+                &OWN,
+                [("human", "wren"), ("human", "member"), ("human", "older")],
+            ),
         ] {
             let files = Fixture::new();
             let mut store = files.store();
-            for (n, name) in ["wren", "member"].into_iter().enumerate() {
+            // This computer was `older` before it was `member`, and an app may still say so.
+            store.ensure_room("older", "older", "Room", NOW).unwrap();
+            for (n, name) in ["wren", "member", "older"].into_iter().enumerate() {
                 let id = format!("{n:032x}");
                 store
                     .queue_post("garden", "member", &Author::human(name), "Hi", &id, NOW)

@@ -528,8 +528,9 @@ fn a_seat_that_never_spoke_goes_out_without_the_name_this_computer_had() {
     turn(&mut server, "wren", "Oak first", &["oak", "elm"]);
     turn(&mut server, "maple", "Fir for me", &["fir", "ash"]);
     step(&mut server, "wren");
-    // Nothing but the room's home still says whose name that was.
+    // It starts under another name, which its rooms take. Its first own room still has the old one.
     server.host = "egret".into();
+    server.store.rename_home("egret").unwrap();
     let mut request = result();
     request["room"] = "birch".into();
     request["network"] = inside.into();
