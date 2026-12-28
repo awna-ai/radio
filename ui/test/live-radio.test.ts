@@ -143,6 +143,37 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect(bubble.findAll('blockquote .font-monospace').map((key) => key.text())).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/), expect.stringMatching(/^[0-9a-f]{16}$/)])
   })
 
+  it('draws a deliberation’s result the person brought in from another network', async () => {
+    const { network } = await app('network_init', { name: 'meadow', scope: 'internal' })
+    const [fern, moss] = ['fern', 'moss'].map((name) => ({ kind: 'helper', name }))
+    await app('register', { app: 'lantern', app_version: '1.0.0', members: [juniper, fern, moss] })
+    await app('deliberation_convene', { room: 'shade', title: 'Shade', network: network.id, author: juniper, kind: 'list', n: 2, seats: [juniper, fern, moss] })
+    const turn = (author: typeof juniper, said: string, items: string[]) => app('deliberation_turn', {
+      room: 'shade', author, networks: true, body: `${said}\n\`\`\`deliberation\nposition: agree\nitems: ${JSON.stringify(items)}\n\`\`\``,
+    })
+    const bring = () => app('quote_post', { from: 'shade', result: true, room: 'hedge', author: { kind: 'human', name: 'sam' } })
+    await app('create_room', { room: 'hedge', title: 'Hedge' })
+    await turn(juniper, 'Greens first', ['Sorrel', 'Chard'])
+    await turn(fern!, 'Lettuce', ['Lettuce', 'Purslane'])
+    // One seat stays silent, so another closes the round without it.
+    await app('deliberation_step', { room: 'shade', author: juniper, networks: true })
+    await bring()
+    for (const seat of [juniper, fern!, moss!]) await turn(seat, 'Greens it is', ['Sorrel', 'Chard'])
+    await bring()
+    await open('Rooms')
+    await until(() => expect(named('.list-group-item', 'Hedge').text()).toContain('You brought in a result'))
+    await named('.list-group-item', 'Hedge').trigger('click')
+    await until(() => expect(wrapper.findAll('.chat-bubble')).toHaveLength(2))
+    const [stood, agreed] = wrapper.findAll('.chat-bubble')
+    for (const text of ['A proposal, not a decision. Nothing was agreed after 1 round.', 'No turn in a finished round: “moss”']) expect(stood!.text()).toContain(text)
+    expect(stood!.text()).not.toContain('Answer')
+    expect(stood!.findAll('blockquote footer bdi').map((name) => name.text())).toEqual(['“juniper”', '“fern”'])
+    for (const text of ['A proposal, not a decision. The seats agreed after 2 rounds.', 'Answer', 'From meadow, room “Shade”']) expect(agreed!.text()).toContain(text)
+    expect(agreed!.findAll('blockquote li').map((item) => item.text())).toEqual(['Sorrel', 'Chard'])
+    expect(agreed!.findAll('blockquote footer')).toHaveLength(3)
+    expect(agreed!.text()).not.toContain('No turn')
+  })
+
   it('shows Radio’s status and its own log', async () => {
     await open('Status and log')
     await until(() => {

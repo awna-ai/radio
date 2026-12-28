@@ -3,6 +3,17 @@ import type { Member } from './rooms'
 /** What Radio knows of the computer a message came from. Its name is its own word, unless somebody vouches for it. */
 export interface Participant { fingerprint: string; name?: string; vouched: boolean; duplicateName: boolean }
 export interface QuotedMessage { seq: number; authorHost: string; author: Member; participant?: Participant; sentAt: number; body: string }
+/** What a deliberation had come to when the person brought in its result. Radio works it out; the answer and the seats' names are other people's words. */
+export interface QuotedResult {
+  outcome: string
+  rounds: number
+  /** There only when the seats agreed. */
+  answer?: string | string[]
+  /** The seats that held out, whom an agreement does not count. */
+  holdouts: string[]
+  /** Every seat by its name, which no two share, one that took no turn too. */
+  seats: string[]
+}
 /** Messages of another network's room, as Radio copied them when the person brought them in. All of it but the note is other people's words. */
 export interface Quote {
   network: string
@@ -10,6 +21,8 @@ export interface Quote {
   scope: string
   room: string
   title: string
+  /** A deliberation's result, whose `messages` are each seat's last turn. */
+  result?: QuotedResult
   messages: QuotedMessage[]
   leftOut: number
   note?: string
@@ -18,6 +31,7 @@ export interface Quote {
 
 function object(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
 function whole(value: unknown): value is number { return typeof value === 'number' && Number.isInteger(value) && value >= 0 }
+function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === 'string') }
 function optional<T>(value: unknown, is: 'string' | 'boolean'): value is T | undefined { return value === undefined || typeof value === is }
 
 function readParticipant(value: unknown): Participant | null {
@@ -37,6 +51,14 @@ function readQuoted(value: unknown): QuotedMessage | null {
     ...(participant === undefined ? {} : { participant }) }
 }
 
+function readQuotedResult(value: unknown): QuotedResult | null {
+  if (!object(value) || typeof value.outcome !== 'string' || !whole(value.rounds) || !Array.isArray(value.authors)) return null
+  const { answer, holdouts = [] } = value
+  const seats = value.authors.map(seat => object(seat) ? seat.name : undefined)
+  if (!strings(seats) || !strings(holdouts) || (answer !== undefined && typeof answer !== 'string' && !strings(answer))) return null
+  return { outcome: value.outcome, rounds: value.rounds, holdouts, seats, ...(answer === undefined ? {} : { answer }) }
+}
+
 /** Somebody else's name or title among this screen's own words: in quotes it can't close. */
 export function inQuotes(text: string): string {
   // Keep the set in sync with DOUBLE_QUOTES in crates/radio/src/server.rs.
@@ -49,8 +71,9 @@ export function readQuote(value: unknown): Quote | null {
     || typeof value.room !== 'string' || typeof value.title !== 'string' || !Array.isArray(value.messages) || !whole(value.left_out)
     || !optional<string>(value.note, 'string') || typeof value.assistants_may_read !== 'boolean') return null
   const messages = value.messages.map(readQuoted)
-  if (!messages.every(message => message !== null)) return null
+  const result = value.result === undefined ? undefined : readQuotedResult(value.result)
+  if (result === null || !messages.every(message => message !== null)) return null
   return { network: value.network, scope: value.scope, room: value.room, title: value.title, messages, leftOut: value.left_out,
     assistantsMayRead: value.assistants_may_read, ...(value.network_name === undefined ? {} : { networkName: value.network_name }),
-    ...(value.note === undefined ? {} : { note: value.note }) }
+    ...(result === undefined ? {} : { result }), ...(value.note === undefined ? {} : { note: value.note }) }
 }

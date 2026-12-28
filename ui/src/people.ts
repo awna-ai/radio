@@ -21,6 +21,6 @@ export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body
   const who = authorLabel(message.author, person)
   if (message.kind === 'status_set') return `${who} set ${message.body}`
   if (message.kind === 'status_clear') return `${who} cleared ${message.body}`
-  if (message.kind === 'quote') return `${who} brought in ${message.quote && message.quote.messages.length > 1 ? `${message.quote.messages.length} messages` : 'a quote'}`
+  if (message.kind === 'quote') return `${who} brought in ${message.quote?.result ? 'a result' : message.quote && message.quote.messages.length > 1 ? `${message.quote.messages.length} messages` : 'a quote'}`
   return `${who}: ${message.body}`
 }

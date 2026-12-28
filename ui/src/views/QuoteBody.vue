@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { IconAlertTriangle, IconFingerprint, IconUserCheck, IconUserQuestion } from '@tabler/icons-vue'
 import { inQuotes } from '../quotes'
-import type { Quote, QuotedMessage } from '../quotes'
+import type { Quote, QuotedMessage, QuotedResult } from '../quotes'
 import type { Message } from '../rooms'
 import { formatWhen } from '../when'
 defineProps<{ message: Message; now: number }>()
@@ -10,12 +10,36 @@ function writer(quote: Quote, { author }: QuotedMessage): string {
   if (author.kind === 'human' && ['internal', 'external'].includes(quote.scope)) return 'person at this computer'
   return ['human', 'person'].includes(author.kind) ? 'person' : inQuotes(author.kind)
 }
+/** How it ended or stood, in this screen's own words. One whose time ran out has no outcome, as one that went on. */
+function cameTo({ outcome, rounds }: QuotedResult): string {
+  const after = rounds === 1 ? 'after 1 round' : `after ${rounds} rounds`
+  if (outcome === 'agreed') return `The seats agreed ${after}.`
+  if (outcome === 'deadlock') return `No agreement: the seats stopped moving closer ${after}.`
+  return `Nothing was agreed ${after}.`
+}
+/** The seats that said nothing in the rounds that had finished, which Radio quotes the last turns of. */
+function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
+  return seats.filter(seat => !messages.some(said => said.author.name === seat))
+}
 </script>
 
 <template>
   <!-- Every name is somebody else's text, so it stands in quotes and apart; only Radio's own word about one is a badge. -->
   <template v-if="message.quote">
     <p v-if="message.quote.note" class="text-break">{{ message.quote.note }}</p>
+    <template v-if="message.quote.result">
+      <p>A proposal, not a decision. {{ cameTo(message.quote.result) }}</p>
+      <template v-if="message.quote.result.answer !== undefined">
+        <div class="subheader mb-1">Answer</div>
+        <blockquote class="blockquote text-break">
+          <ol v-if="Array.isArray(message.quote.result.answer)" class="mb-0"><li v-for="(item, index) in message.quote.result.answer" :key="index">{{ item }}</li></ol>
+          <p v-else>{{ message.quote.result.answer }}</p>
+        </blockquote>
+      </template>
+      <p v-if="message.quote.result.holdouts.length" class="text-break">Held out, so an agreement does not count them: <template v-for="(name, index) in message.quote.result.holdouts" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
+      <p v-if="silent(message.quote, message.quote.result).length" class="text-break">No turn in a finished round: <template v-for="(name, index) in silent(message.quote, message.quote.result)" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
+      <div class="subheader mb-1">Each seat's last turn</div>
+    </template>
     <blockquote v-for="said in message.quote.messages" :key="said.seq" class="blockquote text-break">
       <p>{{ said.body }}</p>
       <footer class="blockquote-footer">
