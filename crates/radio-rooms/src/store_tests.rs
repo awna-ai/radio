@@ -2447,14 +2447,24 @@ fn the_source_deadline_rolls_back_the_import() {
         INSERT INTO messages SELECT 'porch', i, 'node-b', 'human', 'Wren', 'hello', 1.0, NULL, 'post' FROM n;").unwrap();
     let target = Store::new("import-target");
     let mut store = target.open();
-    let began = Instant::now();
+    // The source holds 2,003 messages, and passing the cap answers "too large". So these two
+    // answers place the stop after the first 100 messages and before the last, by no clock.
+    for (cap, refusal) in [
+        (100, "the store to import is too large"),
+        (2_002, "the store to import could not be read"),
+    ] {
+        assert_eq!(
+            store.import_rooms_with_deadline(&source.path(), 10.0, Duration::ZERO, cap),
+            Err(refusal.into())
+        );
+        assert_eq!(import_count(&store), 0);
+        assert!(store.rooms(None, READ_MAX).unwrap().is_empty());
+    }
+    // With time left, the same store comes in whole.
     assert_eq!(
-        store.import_rooms_with_deadline(&source.path(), 10.0, Duration::from_millis(1), 1_000_000),
-        Err("the store to import could not be read".into())
+        store.import_rooms_with_deadline(&source.path(), 10.0, Duration::from_secs(600), 2_003),
+        imported(2, 0, 2_003, 1, 0)
     );
-    assert!(began.elapsed() < Duration::from_secs(2));
-    assert_eq!(import_count(&store), 0);
-    assert!(store.rooms(None, READ_MAX).unwrap().is_empty());
 }
 
 #[test]
