@@ -8406,6 +8406,13 @@ fn what_is_left_of_a_network_goes_only_with_its_rooms_and_never_under_a_row() {
         Err("leave the network first".into())
     );
     db.forget().unwrap();
+    // A shared computer's later personal network has one of another kind.
+    let later = "c".repeat(64);
+    db.add_later_personal(&later, "shed", 7400).unwrap();
+    assert_eq!(
+        db.drop_left(&later, never),
+        Err("leave the network first".into())
+    );
     // Any other has one until it is forgotten.
     db.add_network(&kept, "orchard", Scope::External).unwrap();
     assert_eq!(

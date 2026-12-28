@@ -568,15 +568,33 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// The titles of the first `limit` rooms of a network, oldest first.
-    pub fn titles_in(&self, network: &str, limit: usize) -> Result<Vec<String>, String> {
+    /// How many messages this computer keeps in a network's rooms.
+    pub fn messages_in(&self, network: &str) -> Result<u64, String> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE room IN (SELECT id FROM rooms WHERE network = ?1)",
+                [network],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count as u64)
+            .map_err(|_| UNREADABLE.into())
+    }
+
+    /// The titles of a network's first `limit` rooms: those homed at `home`, then the rest, each oldest
+    /// first. Another home says when its own rooms were made.
+    pub fn titles_in(
+        &self,
+        network: &str,
+        home: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, String> {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT title FROM rooms WHERE network = ?1 ORDER BY created, id LIMIT ?2",
+                "SELECT title FROM rooms WHERE network = ?1 ORDER BY home != ?2, created, id LIMIT ?3",
             )
             .map_err(|_| UNREADABLE)?;
-        stmt.query_map(params![network, limit as i64], |row| row.get(0))
+        stmt.query_map(params![network, home, limit as i64], |row| row.get(0))
             .and_then(Iterator::collect)
             .map_err(|_| UNREADABLE.into())
     }

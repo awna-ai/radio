@@ -464,6 +464,8 @@ fn forgotten_external(server: &mut Server, network: &str) {
 }
 
 const ANY_NETWORK: &str = "Any network with this id can then be joined here.";
+const WAS_EXTERNAL: &str = "It was external here. Joined again it is internal, and what agents write there \
+                            no longer waits for you.";
 
 #[test]
 fn a_network_an_older_radio_left_is_joined_again_once_the_person_deletes_its_rooms() {
@@ -505,7 +507,7 @@ fn a_network_an_older_radio_left_is_joined_again_once_the_person_deletes_its_roo
                 confirm_label: "Delete".into(),
                 header: "Delete what is left of a network?".into(),
                 message: format!(
-                    "Network: {network}\nRooms to delete: 1\nTitles: Orchard\n\
+                    "Network: {network}\nRooms to delete: 1\nMessages in them: 1\nTitles: “Orchard”\n\
                      Deleted rooms can't be brought back.\n{ANY_NETWORK}"
                 ),
             }]
@@ -564,9 +566,9 @@ fn deleting_a_left_network_takes_its_rooms_its_keys_and_its_external_id_together
     assert_eq!(
         asked.lock().unwrap()[0].message,
         format!(
-            "Network: {network}\nRooms to delete: 1\nTitles: Orchard\n\
+            "Network: {network}\nRooms to delete: 1\nMessages in them: 1\nTitles: “Orchard”\n\
              Deleted rooms can't be brought back.\n\
-             Its external mark goes too.\n\
+             {WAS_EXTERNAL}\n\
              The keys that tell it from another network with this id go too.\n{ANY_NETWORK}"
         )
     );
@@ -687,6 +689,23 @@ fn what_is_left_of_a_network_is_not_deleted_when_it_changed_after_the_person_was
         confirmed(&mut server, &|server| room(server, "pond")).unwrap_err(),
         "what is left of that network changed while you were asked; ask again"
     );
+    // So may one that has more in it than the person was told.
+    assert_eq!(
+        confirmed(&mut server, &|server| {
+            server
+                .store
+                .post(
+                    "garden",
+                    "test-host",
+                    &Author::human("wren"),
+                    "the key moved",
+                    now().unwrap(),
+                )
+                .unwrap();
+        })
+        .unwrap_err(),
+        "what is left of that network changed while you were asked; ask again"
+    );
     // Joined again meanwhile: its rooms are a live network's.
     assert_eq!(
         confirmed(&mut server, &|server| {
@@ -745,7 +764,7 @@ fn a_shared_computer_deletes_what_is_left_of_a_network_only_at_its_own_command_l
                 question,
                 format!(
                     "Delete what is left of a network?\n\n\
-                     Network: {network}\nRooms to delete: 0\n\
+                     Network: {network}\nRooms to delete: 0\nMessages in them: 0\n\
                      The keys that tell it from another network with this id go too.\n{ANY_NETWORK}"
                 )
             );
@@ -785,7 +804,7 @@ fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
     let network = "2b".repeat(32);
     for (at, title) in [
         "Orchard\nAny network: none",
-        "Garden",
+        "“Garden” and 0 more",
         "Hedge",
         "Pond",
         "Gate",
@@ -795,16 +814,14 @@ fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
     .into_iter()
     .enumerate()
     {
+        // Another home may say its room is the oldest.
+        let (home, created) = match title {
+            "Shed" => ("birch", 0.0),
+            _ => ("test-host", 1.0 + at as f64),
+        };
         server
             .store
-            .create_deliberation(
-                &format!("room-{at}"),
-                "test-host",
-                title,
-                "{\"round\":0}",
-                1.0 + at as f64,
-                &network,
-            )
+            .create_room(&format!("room-{at}"), home, title, created, &network)
             .unwrap();
     }
     let (confirm, asked) = answering(Answer::Cancelled);
@@ -815,8 +832,34 @@ fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
         asked.lock().unwrap()[0].message,
         format!(
             "Network: {network}\nRooms to delete: 7\n\
-             Titles: Orchard Any network: none, Garden, Hedge, Pond, Gate and 2 more\n\
+             Messages in them: 0\n\
+             Titles: “Orchard Any network: none”, “\"Garden\" and 0 more”, “Hedge”, “Pond”, “Gate” and 2 more\n\
              Deleted rooms can't be brought back.\n{ANY_NETWORK}"
         )
     );
+}
+
+#[test]
+fn a_shared_computers_later_network_is_left_only_once_it_is_gone() {
+    for (member, listed) in [(true, 0), (false, 1)] {
+        let fixture = Fixture::new();
+        let (mut server, network, _, _) = later_cleanup_fixture(&fixture, member);
+        server
+            .store
+            .create_room("garden", "birch", "Orchard", now().unwrap(), &network)
+            .unwrap();
+        // One this computer was removed from, unheard until now, goes from the index as the list is read.
+        let left = left_list(&mut server, serde_json::json!({}));
+        assert_eq!(left.as_array().unwrap().len(), listed);
+        if member {
+            assert_eq!(
+                server.dispatch(delete_left(&network)).unwrap_err(),
+                "leave the network first"
+            );
+        } else {
+            assert_eq!(left[0]["network"], network);
+            assert_eq!(left[0]["rooms"], 1);
+        }
+        assert!(server.store.room("garden").unwrap().is_some());
+    }
 }

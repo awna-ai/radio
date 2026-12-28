@@ -1290,7 +1290,7 @@ fn what_is_left_of_a_network_is_listed_and_deleted_at_the_command_line() {
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(
         said.contains(&format!(
-            "Delete what is left of a network?\n\nNetwork: {network}\nRooms to delete: 0\n"
+            "Delete what is left of a network?\n\nNetwork: {network}\nRooms to delete: 0\nMessages in them: 0\n"
         )),
         "{said}"
     );

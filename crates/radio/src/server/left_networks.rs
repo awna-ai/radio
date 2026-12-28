@@ -79,17 +79,24 @@ impl Server {
             .left_networks()?
             .remove(network)
             .ok_or("no such network")?;
+        // The count of messages also shows that a room changed while the person was asked.
+        let messages = self.store.messages_in(network)?;
         let mut lines = vec![
             format!("Network: {network}"),
             format!("Rooms to delete: {}", left.rooms),
+            format!("Messages in them: {messages}"),
         ];
         if left.rooms > 0 {
-            // A title is somebody else's text: each stays on the one line.
+            // A title may be somebody else's text: each stays on the one line, in its quotes, and the
+            // rooms only this computer keeps come first.
             let mut titles = self
                 .store
-                .titles_in(network, TITLES_MAX)?
+                .titles_in(network, &self.host, TITLES_MAX)?
                 .iter()
-                .map(|title| radio_rooms::clean_status_line(title))
+                .map(|title| {
+                    let title = radio_rooms::clean_status_line(title).replace(['“', '”'], "\"");
+                    format!("“{title}”")
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             if left.rooms > TITLES_MAX as u64 {
@@ -99,7 +106,11 @@ impl Server {
             lines.push("Deleted rooms can't be brought back.".into());
         }
         if left.external {
-            lines.push("Its external mark goes too.".into());
+            lines.push(
+                "It was external here. Joined again it is internal, and what agents write there no longer \
+                 waits for you."
+                    .into(),
+            );
         }
         if left.keys {
             lines.push("The keys that tell it from another network with this id go too.".into());

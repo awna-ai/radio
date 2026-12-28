@@ -61,7 +61,6 @@ impl Server {
     /// Checks what can be checked with no change, then asks the person to confirm the mark.
     pub(super) fn ask_mark(&mut self, request: Request) -> Result<Response, String> {
         let shared = if matches!(request, Request::NetworkLeftDelete { .. }) {
-            self.prune_removed_later()?;
             SHARED_LEFT
         } else {
             SHARED_MARKS

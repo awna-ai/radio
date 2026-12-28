@@ -189,7 +189,7 @@ or drops it with `outbox_decline`.
   `network_relay_known` with no `url`, to see when a change was made.
   - **A forgotten network.** An external network that is left, forgotten and joined again is still external.
     `network_forget` keeps its id for that, with no time limit, and `network_join` answers `scope: "external"`.
-    To have it internal, join it and change the mark. `join` and `network_join` refuse an `rj1.` code that names
+    To have it internal, join it and change the mark, or delete what is left of it (below). `join` and `network_join` refuse an `rj1.` code that names
     a kept id, before anything is dialed: `that network was external here; it can't be a personal network`.
   - **A left personal network.** A personal network's rooms stay on this computer when it leaves or is removed, and
     anyone can sign a record under the network's id. So Radio keeps the id with its founder and recovery keys, with
@@ -209,9 +209,12 @@ or drops it with `outbox_decline`.
     `network_left_list` lists it. `network_left_delete` deletes all of it for one network, its rooms, its keys and its
     external mark, once the person presses Delete in the same alert, under the same rules: it answers
     `confirming: true`, and Cancel, the timeout or a failed alert changes nothing. The alert names the network by its
-    id, how many rooms go with the titles of the first five, that deleted rooms can't be brought back, what else goes,
-    and that any network with that id can then be joined here. Everything goes or nothing does. When Radio would now
-    say something else, it is refused with `what is left of that network changed while you were asked; ask again`.
+    id, how many rooms and messages go, with the titles of the first five rooms (this computer's own first), that
+    deleted rooms can't be brought back, what else goes, that one marked external is internal when joined again, and
+    that any network with that id can then be joined here. A failure before the rooms are deleted changes nothing;
+    should the last write fail after it, the rooms are gone and the rest is still listed, to be asked for again. When
+    Radio would now say something else, it is refused with
+    `what is left of that network changed while you were asked; ask again`.
   - **No screen.** Where Radio cannot show an alert, the ops answer
     `this computer cannot show Radio's confirmation`. A shared computer has no one at it, so it answers
     `a shared computer's marks change only at its own command line`, whatever it can show, and
