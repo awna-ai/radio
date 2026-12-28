@@ -625,6 +625,18 @@ fn a_recovery_ends_a_link_that_only_the_stolen_key_signed() {
 }
 
 #[test]
+fn a_recovery_is_not_shown_under_an_entry_of_a_later_epoch() {
+    let (mut garden, mut library) = garden_and_library();
+    // Whoever took the founder's key made up an epoch no recovery reaches.
+    let made_up = library.next(|body| body.epoch += 1_000);
+    garden.link(&made_up).unwrap();
+    library.recover(&iroh::SecretKey::generate());
+    // No computer would take such a copy, so none is made.
+    let garden = garden.db.other_side().unwrap();
+    assert_eq!(library.db.copy_for(&garden), Ok(None));
+}
+
+#[test]
 fn a_recovery_is_shown_to_a_network_whose_answer_the_founder_never_signed() {
     let (mut garden, mut library) = garden_and_library();
     let asked = library.record();
