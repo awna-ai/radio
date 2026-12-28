@@ -447,6 +447,7 @@ fn lines_are_left_out_by_the_key_that_set_them() {
             assert_eq!(left_of(&store, &told, &theirs), 0);
             assert_eq!(left_of(&store, &told, &home), 1);
             assert_eq!(left_of(&store, &lied, &theirs), 0, "its message is theirs");
+            assert_eq!(left_of(&store, &lied, &"c".repeat(64)), 0, "its key is c's");
         }
         assert_eq!(
             left(&store, &lines, &[]),
@@ -493,6 +494,11 @@ fn lines_are_left_out_by_the_key_that_set_them() {
         .unwrap();
     assert_eq!(left(&store, &lines, &[&theirs]), ["home"]);
     assert_eq!(left(&store, &lines, &[]), ["birch", "cedar", "home"]);
+    assert_eq!(
+        left_of(&store, &read_at_home[1], &theirs),
+        1,
+        "its key says"
+    );
     let stranger = "d".repeat(64);
     assert_eq!(
         left(&store, &lines, &[&stranger]),

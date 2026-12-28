@@ -46,6 +46,19 @@ CREATE TABLE IF NOT EXISTS participant_records (
 const NOT_A_MEMBER: &str = "not a member";
 const NOT_AN_ADMITTER: &str = "only the founder or an admitter does that";
 
+/// The names these members (`?1`, a JSON list) signed for themselves. Asked for key by key, here and
+/// below: a scan would go over every vouch as well, a thousand for each of up to 64 admitters.
+pub(super) const NAMES: &str = "SELECT signer, name FROM json_each(?1) AS member
+    CROSS JOIN participant_records ON signer = member.value AND subject = member.value";
+/// The names `?1` vouched for, of these participants (`?2`, a JSON list).
+pub(super) const VOUCHES: &str = "SELECT subject, name FROM json_each(?2) AS member
+    CROSS JOIN participant_records ON signer = ?1 AND subject = member.value
+    WHERE subject <> signer AND name IS NOT NULL";
+
+fn as_json(keys: &[String]) -> Result<String, &'static str> {
+    serde_json::to_string(keys).map_err(|_| READ)
+}
+
 impl FleetDb {
     /// Signs the name this computer shows in this network, cleaned. False with the record held when
     /// it is that name already.
@@ -241,32 +254,26 @@ impl FleetDb {
     /// [`Self::participants`], with vouches looked up for `keys` alone: the founder and each admitter
     /// may have signed one for every member, and an answer about a few needs only theirs.
     pub fn participants_for(&self, keys: &[String]) -> Result<Vec<Participant>, &'static str> {
-        let among = serde_json::to_string(keys).map_err(|_| READ)?;
-        self.participants_vouched(Some(among))
+        self.participants_vouched(Some(keys))
     }
 
     fn participants_vouched(
         &self,
-        among: Option<String>,
+        among: Option<&[String]>,
     ) -> Result<Vec<Participant>, &'static str> {
         let fleet = network(&self.conn)?;
         let keys = self.network_members()?;
-        let names: HashMap<String, String> = pairs(
-            &self.conn,
-            "SELECT signer, name FROM participant_records WHERE signer = subject",
-            [],
-        )?;
+        let names: HashMap<String, String> = pairs(&self.conn, NAMES, [as_json(&keys)?])?;
+        let among = match among {
+            Some(keys) => as_json(keys)?,
+            None => as_json(&keys)?,
+        };
         // The founder first, then the admitters as the record lists them.
         let mut vouches = Vec::new();
         for signer in std::iter::once(&fleet.body.founder).chain(&fleet.body.admitters) {
             if keys.contains(signer) {
-                let given: HashMap<String, String> = pairs(
-                    &self.conn,
-                    "SELECT subject, name FROM participant_records
-                    WHERE signer = ?1 AND subject <> signer AND name IS NOT NULL
-                        AND (?2 IS NULL OR subject IN (SELECT value FROM json_each(?2)))",
-                    params![signer, among],
-                )?;
+                let given: HashMap<String, String> =
+                    pairs(&self.conn, VOUCHES, params![signer, among])?;
                 vouches.push((signer, given));
             }
         }

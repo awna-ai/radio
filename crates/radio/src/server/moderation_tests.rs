@@ -3551,6 +3551,11 @@ fn a_copy_with_the_original_restores_a_stand_in_line_as_soon_as_the_undo_arrives
     );
     let held = fixture.member.store.since("garden", 0, 10).unwrap();
     assert_eq!(held[1].body, "work: ready");
+    // A home on an older Radio does not say who set the line; the message it covers does.
+    rusqlite::Connection::open(&fixture.member.rooms_db_path)
+        .unwrap()
+        .execute("UPDATE room_status SET set_by_key = NULL", [])
+        .unwrap();
     undo(&mut fixture.founder, &network, hide).unwrap();
     fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
     assert_eq!(status_answer(&mut fixture.member, "garden"), before);

@@ -63,10 +63,11 @@ impl Garden {
 }
 
 fn participant(db: &FleetDb, key: &str) -> Option<Participant> {
-    db.participants()
-        .unwrap()
-        .into_iter()
-        .find(|participant| participant.key == key)
+    let find = |all: Vec<Participant>| all.into_iter().find(|participant| participant.key == key);
+    let found = find(db.participants().unwrap());
+    let asked = find(db.participants_for(&[key.to_owned()]).unwrap());
+    assert_eq!(asked, found, "asked about one or listed with all");
+    found
 }
 
 const NAMES: &str = "signer = subject";
@@ -674,6 +675,27 @@ fn a_computer_hands_on_its_own_records_that_another_would_take() {
         member.own_participant_records().unwrap(),
         [Record::Name(maples)]
     );
+}
+
+/// A scan would go over every vouch in the network each time a room is read.
+#[test]
+fn names_and_vouches_are_looked_up_one_key_at_a_time() {
+    let garden = Garden::new();
+    for (sql, first) in [
+        (participants::NAMES, "[]"),
+        (participants::VOUCHES, "a"),
+    ] {
+        let mut stmt = garden.db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let bound: Vec<&str> = [first, "[]"][..stmt.parameter_count()].to_vec();
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(bound), |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let by_key = |step: &&String| step.contains("(signer=? AND subject=?)");
+        assert_eq!(plan.iter().filter(by_key).count(), 1, "{plan:?}");
+        assert_eq!(plan.len(), 2, "{plan:?}");
+    }
 }
 
 fn store_vouch(db: &FleetDb, record: &VouchRecord) {

@@ -198,6 +198,19 @@ fn an_invitation_and_a_removal_say_who_is_in_the_room() {
     let invited = room_change(&mut server, "room_invite", &cedar);
     assert_eq!(invited.participants, Some(vec![own.clone(), cedar.clone()]));
     assert_eq!(invited.room_participants, Some(vec![ours.clone(), theirs]));
+    // The change is made whether or not the names can be read afterwards.
+    let index = server.fleet_db_path.clone().unwrap();
+    let store = radio_link::fleet_db::network_store_path(&index, &network).unwrap();
+    let conn = rusqlite::Connection::open(store).unwrap();
+    let rename = |from: &str, to: &str| {
+        conn.execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    rename("participant_records", "set_aside");
+    let unnamed = room_change(&mut server, "room_invite", &cedar);
+    assert_eq!(unnamed.participants, invited.participants);
+    assert_eq!(unnamed.room_participants, None);
+    rename("set_aside", "participant_records");
     let removed = room_change(&mut server, "room_remove", &cedar);
     assert_eq!(removed.participants, Some(vec![own.clone()]));
     assert_eq!(removed.room_participants, Some(vec![ours]));
