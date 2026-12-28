@@ -6,6 +6,7 @@ use super::*;
 use network_links::{NetworkLinks, NetworkSync, start_network_push};
 use radio_client::{NetworkLink, NetworkLinkAsk};
 use radio_link::{
+    fleet::FleetBody,
     fleet_db::{FleetDb, Scope, network_store_path},
     link_ask::LinkAsk,
 };
@@ -62,9 +63,9 @@ pub(super) struct Handing {
 pub(super) type Pair = (String, String);
 
 /// This computer's own marks, as the index and each network's store hold them.
-struct Marks<'a> {
-    index: &'a FleetDb,
-    index_path: &'a Path,
+pub(super) struct Marks<'a> {
+    pub(super) index: &'a FleetDb,
+    pub(super) index_path: &'a Path,
 }
 
 impl Marks<'_> {
@@ -107,14 +108,16 @@ impl Marks<'_> {
         })
     }
 
-    /// Whether this computer's own store of the network that `entry` is for says that the link with
-    /// the one under `own` has ended. The copy beside the link may be a round behind it.
-    fn ended(&self, other: &str, entry: &str, own: &str) -> Result<bool, &'static str> {
-        let Some((_, db)) = self.member(other)? else {
+    /// Whether this computer's own store of a linked network says that the link with the one under
+    /// `own` has ended. The copy beside the link, `held`, may be a round behind it, or ahead of it.
+    pub(super) fn ended(&self, held: &FleetBody, own: &str) -> Result<bool, &'static str> {
+        let Some((_, db)) = self.member(&held.id)? else {
             return Ok(false);
         };
         Ok(db.fleet()?.is_some_and(|it| {
-            it.body.link_entry() == entry && !it.body.links.iter().any(|link| link == own)
+            it.body.link_entry() == held.link_entry()
+                && it.body.version > held.version
+                && !it.body.links.iter().any(|link| link == own)
         }))
     }
 }
@@ -278,7 +281,7 @@ impl Server {
         }
     }
 
-    fn index_file(&self) -> Result<PathBuf, String> {
+    pub(super) fn index_file(&self) -> Result<PathBuf, String> {
         Ok(self.fleet_db_path.clone().ok_or("the link is not set up")?)
     }
 
@@ -312,7 +315,7 @@ impl Server {
             let body = link.record.map(|record| record.body);
             let agreed = link.agreed
                 && match (&body, &own) {
-                    (Some(body), Some(own)) => !marks.ended(&body.id, &link.entry, own)?,
+                    (Some(body), Some(own)) => !marks.ended(body, own)?,
                     _ => false,
                 };
             let why = match &body {

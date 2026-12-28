@@ -513,6 +513,36 @@ fn unlinking_ends_the_link_for_both() {
     assert_eq!(list(&mut server, &garden), (vec![], vec![]));
 }
 
+/// The newest record decides, whichever of the two ways it came here.
+#[test]
+fn a_store_that_is_behind_the_copy_does_not_end_a_link() {
+    let (_fixture, mut server, garden, library) = both();
+    let old = server.network_store(&library).unwrap().fleet().unwrap();
+    let old = old.unwrap().body;
+    request(&mut server, &garden, &library).unwrap();
+    round(&mut server);
+    let (asker, asks) = (key(&server, &library), entry(&server, &garden));
+    answer(&mut server, "accept", &library, &asker, &asks).unwrap();
+    round(&mut server);
+    let own = server.network_store(&library).unwrap().fleet().unwrap();
+    let own = own.unwrap().body;
+    assert!(own.version > old.version);
+    let path = server.index_file().unwrap();
+    let index = server.fleet_db().unwrap();
+    let marks = link_ops::Marks {
+        index: &index,
+        index_path: &path,
+    };
+    // Library's store names garden, and no network under another entry.
+    assert_eq!(marks.ended(&old, &asks), Ok(false));
+    assert_eq!(marks.ended(&old, &asker), Ok(true));
+    assert_eq!(
+        marks.ended(&own, &asker),
+        Ok(false),
+        "no newer than the copy"
+    );
+}
+
 /// The other founder's yes stands until that founder takes it back.
 #[test]
 fn linking_again_after_one_side_ended_it_needs_no_new_yes() {
