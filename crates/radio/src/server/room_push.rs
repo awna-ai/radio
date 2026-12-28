@@ -475,6 +475,7 @@ impl Pusher {
                 author_kind: message.author.kind,
                 author: message.author.name,
                 body: message.body,
+                quote: self.store.quotes(room, *seq, *seq)?.remove(seq),
             };
             let sending = Instant::now();
             let answer = self.link.lifted(key, &message);
@@ -862,7 +863,7 @@ fn refuses_room(reason: &str) -> bool {
 }
 
 fn frame(
-    batch: Batch,
+    mut batch: Batch,
     participants: Option<PushedParticipants>,
     at: u64,
 ) -> Result<RoomPush, String> {
@@ -886,6 +887,7 @@ fn frame(
                 body: message.body,
                 sent_at: millis(message.sent_at),
                 delivered_at: message.delivered_at.map(millis),
+                quote: batch.quotes.remove(&message.seq),
             })
             .collect(),
         status: batch
@@ -976,6 +978,7 @@ mod tests {
                 expires_at: None,
                 set_by_key: None,
             }],
+            quotes: Default::default(),
         };
         let result = frame(batch, None, 3_000);
         assert!(
@@ -1201,6 +1204,7 @@ mod tests {
                 from_start: true,
                 messages: Vec::new(),
                 status: Vec::new(),
+                quotes: Default::default(),
             },
             after: 0,
             keys: vec![both[0].to_string(), worker.own.to_string()],
@@ -3099,6 +3103,7 @@ mod tests {
                         })
                         .collect(),
                     status: Vec::new(),
+                    quotes: Default::default(),
                 },
                 after: people.after,
                 keys: people.keys.clone(),
@@ -3180,6 +3185,7 @@ mod tests {
                         set_by_key: None,
                     })
                     .collect(),
+                quotes: Default::default(),
             },
             after: people.after,
             keys: people.keys.clone(),
@@ -3567,6 +3573,7 @@ mod tests {
                     from_start: true,
                     messages: Vec::new(),
                     status: Vec::new(),
+                    quotes: Default::default(),
                 },
                 after: 0,
                 keys: vec![home.to_string(), own.clone()],
@@ -3619,6 +3626,7 @@ mod tests {
                 from_start: true,
                 messages: Vec::new(),
                 status: Vec::new(),
+                quotes: Default::default(),
             },
             after: 0,
             keys: vec![home.to_string(), own.to_string()],

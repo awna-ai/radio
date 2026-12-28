@@ -250,8 +250,10 @@ impl RoomStore {
 
     /// Holds what members not bound to `network`, and to it alone, have queued for its rooms, so
     /// that it waits for the person instead of its room's home, answering how many it held. A held
-    /// write keeps its queued id. Past [`HELD_MAX`] a write is given up as unreachable, and a clear stays queued only for a
-    /// line its room shows, since any other key would carry the member's own text unseen.
+    /// write keeps its queued id. A quote that still waits is given up as unreachable: it goes only
+    /// into a network the person trusts more than where it is from. Past [`HELD_MAX`] a write is given
+    /// up as unreachable, and a clear stays queued only for a line its room shows, since any other key
+    /// would carry the member's own text unseen.
     pub fn hold_queued(&mut self, network: &str, now: f64) -> Result<usize, String> {
         const NOT_BOUND_HERE: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
             AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)
@@ -269,6 +271,11 @@ impl RoomStore {
         let write = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
             tx.execute(sql, values).map_err(|_| UNWRITABLE)
         };
+        write(
+            "UPDATE outbox SET failed_at = ?2 WHERE seq IS NULL AND failed_at IS NULL AND quote IS NOT NULL
+                AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)",
+            &[&network, &now],
+        )?;
         write(
             &format!(
                 "DELETE FROM outbox WHERE {NOT_BOUND_HERE} AND kind = 'status_clear'
@@ -505,7 +512,15 @@ impl RoomStore {
         post_id: &str,
         now: f64,
     ) -> Result<(), String> {
-        self.queue_post_releasing(room, author_host, author, body, post_id, now, Some(id))
+        self.queue_post_releasing(
+            room,
+            author_host,
+            author,
+            body.into(),
+            post_id,
+            now,
+            Some(id),
+        )
     }
 
     /// Queues a held status line for a cached room's home, removing its held row in the same

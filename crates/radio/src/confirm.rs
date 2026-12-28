@@ -89,12 +89,13 @@ pub(crate) enum StepKind {
     Write(HumanWrite),
     /// A room or deliberation the person opens in a network other than personal.
     Open(HumanRoom),
-    /// A quote from another network's room that assistants may read.
+    /// A quote from another network's room that assistants may read, or that others get.
     Quote(HumanQuote),
 }
 
-/// A quote as the person was shown it, and the room of this computer it goes into, as it was then.
+/// A quote as the person was shown it, and the room it goes into, as it was then.
 pub(crate) struct HumanQuote {
+    pub(crate) network: String,
     pub(crate) home: String,
     pub(crate) created: f64,
     pub(crate) room: String,

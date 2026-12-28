@@ -200,6 +200,7 @@ impl RoomStore {
         for (message, author) in messages.iter_mut().zip(authors) {
             push_author(message, author, own, &room.home);
         }
+        let quotes = self.quotes_of(&room.id, &messages)?;
         let mut status = self.status(&room.id, now)?;
         for line in &mut status {
             as_person(&mut line.set_by, &room.home);
@@ -217,6 +218,7 @@ impl RoomStore {
                 after,
                 from_start,
                 messages,
+                quotes,
                 status,
             },
             after: held,

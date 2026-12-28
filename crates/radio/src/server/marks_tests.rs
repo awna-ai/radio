@@ -648,6 +648,7 @@ fn cached_garden(server: &mut Server, network: &str) {
                     expires_at: None,
                     set_by_key: None,
                 }],
+                quotes: Default::default(),
             },
             at,
         )

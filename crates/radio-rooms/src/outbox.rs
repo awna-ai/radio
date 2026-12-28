@@ -36,6 +36,7 @@ struct Edit<'a> {
     kind: QueuedKind,
     key: Option<&'a str>,
     expires_at: Option<f64>,
+    quote: Option<&'a str>,
 }
 
 /// A queued post and its delivery state.
@@ -61,6 +62,8 @@ pub struct Queued {
     pub author_host: String,
     /// The cleaned message body.
     pub body: String,
+    /// The quote a post brings in, whose body is then [`QUOTE_BODY`].
+    pub quote: Option<String>,
     /// When the post was queued, in seconds since the epoch.
     pub queued_at: f64,
     /// The home's sequence number, when delivered.
@@ -127,6 +130,7 @@ impl RoomStore {
                 kind: QueuedKind::StatusSet,
                 key: Some(key),
                 expires_at: status.expires_at,
+                quote: None,
             },
             post_id,
             status.set_at,
@@ -154,6 +158,7 @@ impl RoomStore {
                 kind: QueuedKind::StatusClear,
                 key: Some(key),
                 expires_at: None,
+                quote: None,
             },
             post_id,
             now,
@@ -195,16 +200,16 @@ impl RoomStore {
     }
 
     /// Queues a cleaned post for the home's bound key.
-    pub fn queue_post(
+    pub fn queue_post<'a>(
         &mut self,
         room: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: impl Into<Text<'a>>,
         post_id: &str,
         now: f64,
     ) -> Result<(), String> {
-        self.queue_post_releasing(room, author_host, author, body, post_id, now, None)
+        self.queue_post_releasing(room, author_host, author, text.into(), post_id, now, None)
     }
 
     /// [`Self::queue_post`], also removing the held write `release` names, if any.
@@ -214,12 +219,13 @@ impl RoomStore {
         room: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: Text<'_>,
         post_id: &str,
         now: f64,
         release: Option<&str>,
     ) -> Result<(), String> {
-        let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        let (author_host, author, body, now) =
+            clean_message(author_host, author, text.body(), now)?;
         self.enqueue(
             room,
             &author_host,
@@ -229,6 +235,7 @@ impl RoomStore {
                 kind: QueuedKind::Post,
                 key: None,
                 expires_at: None,
+                quote: text.quote(),
             },
             post_id,
             now,
@@ -266,20 +273,20 @@ impl RoomStore {
         if waiting >= 1000 {
             return Err(ROOM_UNREACHABLE.into());
         }
-        tx.prepare_cached("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at, kind, status_key, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")
-            .and_then(|mut stmt| stmt.execute(params![post_id, room, home, author_host, author.kind, author.name, body, now, edit.kind.word(), edit.key, edit.expires_at])).map_err(|_| UNWRITABLE)?;
+        tx.prepare_cached("INSERT INTO outbox (post_id, room, home, author_host, author_kind, author, body, queued_at, kind, status_key, expires_at, quote) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
+            .and_then(|mut stmt| stmt.execute(params![post_id, room, home, author_host, author.kind, author.name, body, now, edit.kind.word(), edit.key, edit.expires_at, edit.quote])).map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(())
     }
     /// Lists every retained outbox state for a room in queue order.
     pub fn outbox(&self, room: &str) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
+        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
             .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Lists the writes waiting for rooms of `network`, in queue order, at most `per_home` for each
     /// home key.
     pub fn waiting(&self, network: &str, per_home: usize) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
+        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at, quote FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
             .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, network], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Whether the write `post_id` still waits to be sent: one held or given up since does not.
@@ -368,6 +375,7 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<Queued> {
         author: Author::member(row.get::<_, String>(4)?, row.get::<_, String>(5)?),
         author_host: row.get(6)?,
         body: row.get(7)?,
+        quote: row.get(15)?,
         queued_at: row.get(8)?,
         seq,
         delivered_at: row.get(10)?,

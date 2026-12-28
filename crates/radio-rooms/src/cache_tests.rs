@@ -30,6 +30,7 @@ fn push() -> CachedPush {
             expires_at: None,
             set_by_key: None,
         }],
+        quotes: HashMap::new(),
     }
 }
 #[test]

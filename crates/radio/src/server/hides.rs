@@ -88,7 +88,7 @@ pub(super) fn for_read(
     (hidden.then_some(true), note)
 }
 
-/// Replaces hidden messages before a push and returns their numbers.
+/// Replaces hidden messages, and leaves out what they quote, before a push, and returns their numbers.
 pub(super) fn for_push(
     rooms: &RoomStore,
     members: &FleetDb,
@@ -102,6 +102,7 @@ pub(super) fn for_push(
             && let Some(message) = batch.messages.iter_mut().find(|message| message.seq == seq)
         {
             stand_in(message);
+            batch.quotes.remove(&seq);
             replaced.push(seq);
         }
     }

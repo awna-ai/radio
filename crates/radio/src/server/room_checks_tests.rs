@@ -114,6 +114,7 @@ impl Fixture {
                 from_start: true,
                 messages: vec![],
                 status: vec![],
+                quotes: Default::default(),
             },
             after: 0,
             keys: [self.home.public().to_string(), self.checker.own.to_string()]
@@ -724,6 +725,7 @@ fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
                 from_start: true,
                 messages: vec![],
                 status: vec![],
+                quotes: Default::default(),
             },
             after: 0,
             keys: vec![

@@ -48,8 +48,8 @@ fn a_store_from_before_stand_ins_keeps_its_messages_and_owes_only_new_stand_ins(
     store
         .conn
         .execute_batch(&format!(
-            "DROP TABLE room_quotes; DROP TABLE room_checks; DROP TABLE room_stand_ins; UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 4
+            "ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes; DROP TABLE room_checks; DROP TABLE room_stand_ins; UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 5
         ))
         .unwrap();
     drop(store);

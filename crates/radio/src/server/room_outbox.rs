@@ -105,6 +105,7 @@ impl Outbox {
                         body: row.body,
                         sent,
                         at: attempt,
+                        quote: row.quote,
                     };
                     if !valid_room_post(&post) {
                         store.refuse_queued(&post_id, at)?;
@@ -216,6 +217,7 @@ mod tests {
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: Default::default(),
             };
             store
                 .cache_push(&"b".repeat(64), "home", &key().to_string(), &push, NOW)
@@ -519,6 +521,7 @@ mod tests {
                 delivered_at: None,
             }],
             status: vec![],
+            quotes: Default::default(),
         };
         store
             .cache_push(&"b".repeat(64), "other", &other.to_string(), &push, NOW)
@@ -746,6 +749,7 @@ mod tests {
             from_start: true,
             messages: store.tail("garden", 1).unwrap(),
             status: vec![],
+            quotes: Default::default(),
         };
         push.messages[0].author_host = "home".into();
         let home = key().to_string();
@@ -794,6 +798,7 @@ mod tests {
             from_start: true,
             messages: store.tail("garden", 1).unwrap(),
             status: vec![],
+            quotes: Default::default(),
         };
         store
             .cache_push(
@@ -1057,6 +1062,7 @@ mod tests {
             from_start: true,
             messages: store.tail("garden", 1).unwrap(),
             status: vec![],
+            quotes: Default::default(),
         };
         store
             .cache_push(network, "other-home", &home.to_string(), &push, NOW)

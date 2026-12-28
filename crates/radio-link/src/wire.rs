@@ -54,9 +54,17 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 19 adds `chosen` to a join request for a network that is not the personal one: the name its
 /// person chose, signed. An older computer refuses it, and has said no hello yet, so a refused
 /// request is sent once more without it.
-pub const LINK_MINOR: u32 = 19;
+/// Minor 20 adds `quote` to a room post, a pushed message and a lifted one: what the message brings in
+/// from another network, as the sender's Radio wrote it. A computer whose hello says an older minor
+/// would refuse any of the three, so it is sent the message without, whose body says only that there
+/// is a quote.
+pub const LINK_MINOR: u32 = 20;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
+/// The first link minor that takes a message's `quote`.
+pub const QUOTES_SINCE: u32 = 20;
+/// The most bytes of a message's `quote`.
+pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -468,6 +476,10 @@ pub struct RoomPost {
     pub body: String,
     pub sent: u64,
     pub at: u64,
+    /// What the post brings in from another network, in Radio's own form; this crate reads no part
+    /// of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 impl std::fmt::Debug for RoomPost {
@@ -480,6 +492,7 @@ impl std::fmt::Debug for RoomPost {
             .field("sent", &self.sent)
             .field("at", &self.at)
             .field("body_len", &self.body.len())
+            .field("quote_len", &self.quote.as_ref().map(String::len))
             .finish()
     }
 }
@@ -487,6 +500,11 @@ impl std::fmt::Debug for RoomPost {
 pub fn valid_room_post(post: &RoomPost) -> bool {
     valid_room_write(&post.room, &post.id, &post.author_kind, &post.author)
         && (1..=4096).contains(&post.body.len())
+        && valid_quote(post.quote.as_deref())
+}
+
+fn valid_quote(quote: Option<&str>) -> bool {
+    quote.is_none_or(|quote| (1..=QUOTE_MAX).contains(&quote.len()))
 }
 
 /// A member's status set (`line` present) or clear (`line` absent) for a room homed elsewhere.
@@ -595,6 +613,9 @@ pub struct LiftedMessage {
     pub author_kind: String,
     pub author: String,
     pub body: String,
+    /// As in a [`RoomPost`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 pub fn valid_lifted_message(message: &LiftedMessage) -> bool {
@@ -602,6 +623,7 @@ pub fn valid_lifted_message(message: &LiftedMessage) -> bool {
         && message.seq != 0
         && message.author_kind != "human"
         && sound_message(&message.author_kind, &message.author, &message.body)
+        && valid_quote(message.quote.as_deref())
 }
 
 impl std::fmt::Debug for LiftedMessage {
@@ -612,6 +634,7 @@ impl std::fmt::Debug for LiftedMessage {
             .field("author_kind", &self.author_kind)
             .field("author", &self.author)
             .field("body_len", &self.body.len())
+            .field("quote_len", &self.quote.as_ref().map(String::len))
             .finish()
     }
 }
@@ -658,6 +681,9 @@ pub struct PushedMessage {
     pub body: String,
     pub sent_at: u64,
     pub delivered_at: Option<u64>,
+    /// As in a [`RoomPost`]; only a post has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 impl std::fmt::Debug for PushedMessage {
@@ -671,6 +697,7 @@ impl std::fmt::Debug for PushedMessage {
             .field("body_len", &self.body.len())
             .field("sent_at", &self.sent_at)
             .field("delivered_at", &self.delivered_at)
+            .field("quote_len", &self.quote.as_ref().map(String::len))
             .finish()
     }
 }
@@ -764,6 +791,8 @@ fn sound_push(push: &RoomPush) -> bool {
                 )
                 && (1..=64).contains(&message.author_host.len())
                 && sound_message(&message.author_kind, &message.author, &message.body)
+                && (message.quote.is_none() || message.kind == "post")
+                && valid_quote(message.quote.as_deref())
         })
         && push.status.len() <= 20
         && push.status.iter().all(|line| {

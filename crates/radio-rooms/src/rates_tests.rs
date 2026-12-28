@@ -305,6 +305,7 @@ pub(in crate::store) fn push(
             from_start: after == 0,
             messages,
             status: vec![],
+            quotes: HashMap::new(),
         },
         after: if after == 0 { 0 } else { 3 },
         keys: if after == 0 {
@@ -530,7 +531,7 @@ fn a_store_from_before_the_rates_counts_what_it_holds() {
             "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 8
+            MIGRATIONS.len() - 9
         ))
         .unwrap();
     drop(store);

@@ -381,11 +381,11 @@ fn only_the_person_brings_a_quote_in_and_only_up() {
         (json!({"room":"nowhere"}), "no such room"),
         (
             json!({"room":"birch"}),
-            "a quote goes only into a room of this computer",
+            "name the network of the room the quote goes into",
         ),
         (
             json!({"room":"garden"}),
-            "a quote goes only into a room of this computer",
+            "name the network of the room the quote goes into",
         ),
         (json!({"from":"nowhere"}), "no such room"),
         (

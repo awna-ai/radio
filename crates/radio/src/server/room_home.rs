@@ -4,11 +4,11 @@ use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
     room::{Incoming, IncomingStatus, RoomHome},
-    wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
+    wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomPost, RoomStatusEdit},
 };
 use radio_rooms::{
     Author, HIDDEN, HOMED_ELSEWHERE, HUMAN, MESSAGE_INVALID, OWNED, POST_REUSED, RoomStore,
-    StatusEdit,
+    StatusEdit, Text,
 };
 use std::{
     path::{Path, PathBuf},
@@ -86,6 +86,7 @@ impl RoomHome for Home {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let network = self.network(incoming.network)?;
         let post = incoming.post;
+        let text = text(post, false)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let result = self
@@ -100,7 +101,7 @@ impl RoomHome for Home {
                 &post.id,
                 incoming.from_name,
                 &author,
-                &post.body,
+                text,
                 post.sent as f64 / 1000.0,
                 now,
             )
@@ -131,6 +132,17 @@ impl RoomHome for Home {
             .map_err(|error| refusal(&error));
         self.woken(result)
     }
+}
+
+/// What a post says. One whose quote this computer would not serve is refused, so its sender sees
+/// that it did not arrive.
+fn text(post: &RoomPost, others: bool) -> Result<Text<'_>, &'static str> {
+    let Some(quote) = post.quote.as_deref() else {
+        return Ok(Text::Said(&post.body));
+    };
+    super::quotes::from_wire(Some(quote), &post.author_kind, others)
+        .map(Text::Quote)
+        .ok_or(BAD_POST)
 }
 
 /// What a status edit asks of the store.
@@ -261,6 +273,7 @@ impl RoomHome for NetworkHome {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let post = incoming.post;
         self.admit(incoming.network, &incoming.from, &post.author_kind)?;
+        let text = text(post, true)?;
         let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
@@ -276,7 +289,7 @@ impl RoomHome for NetworkHome {
                 &post.id,
                 incoming.from_name,
                 &author,
-                &post.body,
+                text,
                 post.sent as f64 / 1000.0,
                 now,
                 &self.opener,

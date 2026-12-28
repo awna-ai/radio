@@ -20,6 +20,8 @@ pub struct CachedPush {
     pub from_start: bool,
     /// Messages with the home's sequence numbers.
     pub messages: Vec<Message>,
+    /// The quotes some of these messages bring in, by number.
+    pub quotes: HashMap<u64, String>,
     /// The complete live status snapshot.
     pub status: Vec<StatusLine>,
 }
@@ -143,8 +145,9 @@ impl RoomStore {
                     .unwrap_or_else(|| message.author_host.clone()),
                 None => message.author_host.clone(),
             };
+            let said = text(push, message);
             let (author_host, author, body, sent_at) =
-                clean_message(&shown, &message.author, &message.body, message.sent_at)?;
+                clean_message(&shown, &message.author, said.body(), message.sent_at)?;
             not_ahead(sent_at, now)?;
             let delivered_at = message.delivered_at.map(finite).transpose()?;
             if let Some(delivered_at) = delivered_at {
@@ -196,15 +199,25 @@ impl RoomStore {
                 continue;
             }
             let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
+            let quote = text(push, pushed).quote();
             // One past the rate is left out and the room goes on, so its home can't stop it.
             if let Some(author) = author_key
                 && let Some(people) = &people
-                && !rates::within_rate(&tx, &push.room, home_key, author, message, people.rate)?
+                && !rates::within_rate(
+                    &tx,
+                    &push.room,
+                    home_key,
+                    author,
+                    message,
+                    quote,
+                    people.rate,
+                )?
             {
                 continue;
             }
             tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at, author_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")
                 .and_then(|mut stmt| stmt.execute(params![push.room, message.seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at, author_key])).map_err(|_| UNWRITABLE)?;
+            quotes::keep(&tx, &push.room, message.seq, quote)?;
         }
         tx.prepare_cached("DELETE FROM room_status WHERE room = ?1")
             .and_then(|mut stmt| stmt.execute([&push.room]))
@@ -231,6 +244,14 @@ impl RoomStore {
 #[cfg(test)]
 #[path = "cache_tests.rs"]
 mod tests;
+
+/// What a pushed message says. Beside a quote its own words are not read.
+fn text<'a>(push: &'a CachedPush, message: &'a Message) -> Text<'a> {
+    match push.quotes.get(&message.seq) {
+        Some(quote) if message.kind == MessageKind::Post => Text::Quote(quote),
+        _ => Text::Said(&message.body),
+    }
+}
 
 /// Where a push stands against what is held of its room.
 enum Standing {

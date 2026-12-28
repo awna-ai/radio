@@ -18,18 +18,20 @@ fn stand_ins_query() -> String {
 impl RoomStore {
     /// Restores a cached stand-in without changing the home's number, provenance or times.
     #[allow(clippy::too_many_arguments)]
-    pub fn replace_stand_in(
+    pub fn replace_stand_in<'a>(
         &mut self,
         network: &str,
         home_key: &str,
         room: &str,
         seq: u64,
         author: &Author,
-        body: &str,
+        text: impl Into<Text<'a>>,
         stand_in: impl Fn(&Message) -> bool,
         rate: Rate,
         now: f64,
     ) -> Result<(), String> {
+        let text = text.into();
+        let body = text.body();
         if replacement(
             &self.conn, network, home_key, room, seq, author, body, &stand_in,
         )?
@@ -65,12 +67,14 @@ impl RoomStore {
             home_key,
             author_key.as_deref().unwrap_or(home_key),
             &message,
+            text.quote(),
             rate,
         )? {
             return Ok(());
         }
         tx.prepare_cached("INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, delivered_at, author_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)")
             .and_then(|mut stmt| stmt.execute(params![room, seq as i64, message.kind.word(), message.author_host, message.author.kind, message.author.name, message.body, message.sent_at, message.delivered_at, author_key])).map_err(|_| UNWRITABLE)?;
+        quotes::keep(&tx, room, seq, text.quote())?;
         tx.commit().map_err(|_| UNWRITABLE.into())
     }
 

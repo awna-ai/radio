@@ -1,0 +1,19 @@
+{
+  "request": {
+    "v": 1,
+    "op": "quote_post",
+    "from": "orchard",
+    "room": "garden",
+    "network": "meadow",
+    "author": {
+      "kind": "human",
+      "name": "ash"
+    },
+    "note": "Worth a try"
+  },
+  "response": {
+    "ok": false,
+    "error": "not a network"
+  },
+  "exact": true
+}

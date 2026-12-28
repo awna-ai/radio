@@ -331,6 +331,7 @@ mod tests {
             body: "hello".into(),
             sent: 1,
             at: 1,
+            quote: Some("{}".into()),
         }
     }
     fn framed(json: Vec<u8>) -> Vec<u8> {
@@ -475,6 +476,7 @@ mod tests {
                     author_kind: "helper".into(),
                     author: "wren".into(),
                     body: "hello".into(),
+                    quote: Some("{}".into()),
                 },
             })
             .unwrap(),

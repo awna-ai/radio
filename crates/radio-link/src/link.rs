@@ -2033,9 +2033,14 @@ impl Peer {
         }
     }
 
-    /// Whether the other computer's link is at this minor or a later one. Asking tells it nothing
-    /// about this computer but the link's version: the name, build and processor are made up.
+    /// Whether the other computer's link is at this minor or a later one.
     pub(crate) async fn speaks(&self, minor: u32) -> Result<bool, &'static str> {
+        Ok(self.minor().await? >= minor)
+    }
+
+    /// The other computer's link minor. Asking tells it nothing about this computer but the link's
+    /// version: the name, build and processor are made up.
+    async fn minor(&self) -> Result<u32, &'static str> {
         let (sha, arch) = made_up_build();
         let hello = Hello {
             protocol: Protocol {
@@ -2047,7 +2052,7 @@ impl Peer {
             arch,
             name: "member".into(),
         };
-        Ok(self.hello(&hello).await?.protocol.minor >= minor)
+        Ok(self.hello(&hello).await?.protocol.minor)
     }
 
     pub async fn send_file(
@@ -2104,29 +2109,38 @@ impl Peer {
     }
 
     /// Sends one push. A computer whose link is older than [`wire::STATUS_KEYS_SINCE`] would refuse
-    /// one that says which computer set a status line, so it is sent the lines without.
+    /// one that says which computer set a status line, so it is sent the lines without, and one older
+    /// than [`wire::QUOTES_SINCE`] is sent its messages without what they quote.
     pub async fn send_room_push(
         &self,
         push: &wire::RoomPush,
     ) -> Result<crate::room::Cached, &'static str> {
         let mut push = push.clone();
         if push.status.iter().any(|line| line.set_by_key.is_some())
-            && !self.speaks(wire::STATUS_KEYS_SINCE).await?
+            || push.messages.iter().any(|message| message.quote.is_some())
         {
-            for line in &mut push.status {
-                line.set_by_key = None;
+            let minor = self.minor().await?;
+            if minor < wire::STATUS_KEYS_SINCE {
+                for line in &mut push.status {
+                    line.set_by_key = None;
+                }
+            }
+            if minor < wire::QUOTES_SINCE {
+                for message in &mut push.messages {
+                    message.quote = None;
+                }
             }
         }
         room_push_answer(self.request(&Request::RoomPush { push }).await?)
     }
 
+    /// Sends a message a hide stood in for, without its quote to a computer that would refuse one.
     pub async fn send_lifted(&self, message: &wire::LiftedMessage) -> Result<(), &'static str> {
-        match self
-            .request(&Request::Lifted {
-                message: message.clone(),
-            })
-            .await?
-        {
+        let mut message = message.clone();
+        if message.quote.is_some() && !self.speaks(wire::QUOTES_SINCE).await? {
+            message.quote = None;
+        }
+        match self.request(&Request::Lifted { message }).await? {
             Answer::Ok => Ok(()),
             other => room_refusal(other),
         }
@@ -2156,8 +2170,14 @@ impl Peer {
         }
     }
 
+    /// Sends a post to its room's home, without its quote to one that would refuse it: the room then
+    /// keeps only the message that says there was one.
     pub async fn send_room_post(&self, post: &wire::RoomPost) -> Result<u64, &'static str> {
-        room_post_answer(self.request(&Request::Room { post: post.clone() }).await?)
+        let mut post = post.clone();
+        if post.quote.is_some() && !self.speaks(wire::QUOTES_SINCE).await? {
+            post.quote = None;
+        }
+        room_post_answer(self.request(&Request::Room { post }).await?)
     }
 
     pub async fn send_room_status(
@@ -3405,6 +3425,7 @@ mod room_tests {
                     body: "hello".into(),
                     sent_at: 0,
                     delivered_at: None,
+                    quote: None,
                 }],
                 status: vec![],
                 at: 0,
@@ -3435,6 +3456,7 @@ mod room_tests {
                 author_kind: "helper".into(),
                 author: "wren".into(),
                 body: "hello".into(),
+                quote: None,
             },
         };
         assert_eq!(request_wait(&lifted, &limits), limits.frame * 3);

@@ -40,6 +40,7 @@ impl RoomStore {
             through
         };
         let messages = self.since(&room.id, after, max_messages.min(32))?;
+        let quotes = self.quotes_of(&room.id, &messages)?;
         let status = self.status(&room.id, now)?;
         Ok(Some(Batch {
             room: room.id,
@@ -48,6 +49,7 @@ impl RoomStore {
             after,
             from_start: through == 0,
             messages,
+            quotes,
             status,
         }))
     }

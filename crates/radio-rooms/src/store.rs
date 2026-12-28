@@ -317,6 +317,7 @@ const MIGRATIONS: &[&str] = &[
         FOREIGN KEY (room, seq) REFERENCES messages(room, seq) ON DELETE CASCADE
     ) STRICT, WITHOUT ROWID;
 ",
+    quotes::SHARED,
 ];
 
 /// The most participants one room keeps.
@@ -507,7 +508,8 @@ pub use cache::{Batch, CachedPush, HOMED_ELSEWHERE, ROOM_HELD};
 
 #[path = "quotes.rs"]
 mod quotes;
-pub use quotes::QUOTE_BODY;
+pub use quotes::{QUOTE_BODY, Text};
+
 #[path = "import.rs"]
 mod import;
 pub use import::{Import, ImportReport};
@@ -704,16 +706,18 @@ impl RoomStore {
 
     /// Uses the caller's network visibility at the room-existence check.
     #[allow(clippy::too_many_arguments)]
-    pub fn post_visible(
+    pub fn post_visible<'a>(
         &mut self,
         room: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: impl Into<Text<'a>>,
         now: f64,
         networks: bool,
     ) -> Result<u64, String> {
-        let (author_host, author, body, now) = clean_message(author_host, author, body, now)?;
+        let text = text.into();
+        let (author_host, author, body, now) =
+            clean_message(author_host, author, text.body(), now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -729,13 +733,14 @@ impl RoomStore {
             now,
             None,
         )?;
+        quotes::keep(&tx, room, seq, text.quote())?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
 
     /// Numbers a member's post at its home, remembering retries by sender and post identifier.
     #[allow(clippy::too_many_arguments)]
-    pub fn post_from_member(
+    pub fn post_from_member<'a>(
         &mut self,
         room: &str,
         network: &str,
@@ -744,7 +749,7 @@ impl RoomStore {
         id: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: impl Into<Text<'a>>,
         sent_at: f64,
         now: f64,
     ) -> Result<u64, String> {
@@ -756,7 +761,7 @@ impl RoomStore {
             id,
             author_host,
             author,
-            body,
+            text.into(),
             sent_at,
             now,
             None,
@@ -767,7 +772,7 @@ impl RoomStore {
     /// or, while none is stored, the room's opener. Anything else answers `no such room`, and a post
     /// past `rate` answers [`RATE_REACHED`].
     #[allow(clippy::too_many_arguments)]
-    pub fn post_from_participant(
+    pub fn post_from_participant<'a>(
         &mut self,
         room: &str,
         network: &str,
@@ -776,7 +781,7 @@ impl RoomStore {
         id: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: impl Into<Text<'a>>,
         sent_at: f64,
         now: f64,
         opener: &str,
@@ -791,7 +796,7 @@ impl RoomStore {
             id,
             author_host,
             author,
-            body,
+            text.into(),
             sent_at,
             now,
             Some((opener, rate, muted)),
@@ -891,7 +896,7 @@ impl RoomStore {
         id: &str,
         author_host: &str,
         author: &Author,
-        body: &str,
+        text: Text<'_>,
         sent_at: f64,
         now: f64,
         people: Option<(&str, Rate, bool)>,
@@ -915,7 +920,7 @@ impl RoomStore {
                     network,
                     Some(sender),
                     Counted::Post,
-                    body.len(),
+                    text.size(),
                     rate,
                     at,
                 )?;
@@ -937,7 +942,7 @@ impl RoomStore {
             return Ok(seq);
         }
         let (author_host, author, body, sent_at) =
-            clean_message(author_host, author, body, sent_at)?;
+            clean_message(author_host, author, text.body(), sent_at)?;
         let now = finite(now)?;
         let seq = append(
             &tx,
@@ -950,6 +955,7 @@ impl RoomStore {
             Some(now),
         )?;
         keep_author_key(&tx, room, seq, people.map(|_| sender))?;
+        quotes::keep(&tx, room, seq, text.quote())?;
         tx.prepare_cached("INSERT INTO remote_posts (sender, id, room, seq, received_at) VALUES (?1, ?2, ?3, ?4, ?5)")
             .and_then(|mut stmt| stmt.execute(params![sender, id, room, seq as i64, now]))
             .map_err(|_| UNWRITABLE)?;
@@ -1428,7 +1434,7 @@ fn clean_room(
     title: &str,
     now: f64,
 ) -> Result<(String, String, f64), String> {
-    if !is_key(id, 64) {
+    if !is_room_id(id) {
         return Err("not a room id".into());
     }
     let home = name(home)?;
@@ -1568,6 +1574,11 @@ pub fn clean_body(body: &str) -> String {
 /// Whether `id` is a network id: 64 lowercase hex characters.
 pub fn is_network_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `id` can be a room's.
+pub fn is_room_id(id: &str) -> bool {
+    is_key(id, 64)
 }
 
 /// Checks a member's kind and cleans its name as the store keeps it.

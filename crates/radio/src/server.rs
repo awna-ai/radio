@@ -869,6 +869,7 @@ impl Server {
             || matches!(
                 &request,
                 Request::CreateRoom { .. }
+                    | Request::QuotePost { .. }
                     | Request::DeliberationConvene { .. }
                     | Request::RoomInvite { .. }
                     | Request::RoomRemove { .. }
@@ -914,6 +915,17 @@ impl Server {
                     None
                 }
             }
+            Request::QuotePost {
+                room,
+                network: Some(_),
+                ..
+            } => match self.store.room(room)? {
+                Some(row) if row.network != "local" => {
+                    let scope = self.room_scope(&row.network)?;
+                    Some((row.network, scope))
+                }
+                _ => None,
+            },
             _ => None,
         };
         let mut response = success();
@@ -1536,7 +1548,10 @@ impl Server {
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
-                            kind: row.kind.word().into(),
+                            kind: match row.quote {
+                                Some(_) => "quote".into(),
+                                None => row.kind.word().into(),
+                            },
                             key: row.status_key,
                             expires_at: row.expires_at,
                             post_id: row.post_id,
@@ -1678,6 +1693,7 @@ impl Server {
                 messages,
                 result,
                 room,
+                network,
                 author,
                 note,
                 assistants_may_read,
@@ -1688,6 +1704,7 @@ impl Server {
                     messages,
                     result,
                     room,
+                    network,
                     author,
                     note,
                     assistants_may_read,
@@ -4000,26 +4017,27 @@ impl Server {
 
     /// Writes a post that [`Self::require_postable`] took, or queues it for a cached room's home.
     #[allow(clippy::too_many_arguments)]
-    fn write_post(
+    fn write_post<'a>(
         &mut self,
         room: &str,
         author: &Author,
-        body: &str,
+        text: impl Into<radio_rooms::Text<'a>>,
         post_id: Option<String>,
         now: f64,
         networks: bool,
         response: &mut Response,
     ) -> Result<(), String> {
+        let text = text.into();
         if let Some(post_id) = post_id {
             self.store
-                .queue_post(room, &self.host, author, body, &post_id, now)?;
+                .queue_post(room, &self.host, author, text, &post_id, now)?;
             response.post_id = Some(post_id);
             response.queued = Some(true);
         } else {
-            self.require_own_rate(room, Counted::Post, body.len(), now)?;
+            self.require_own_rate(room, Counted::Post, text.size(), now)?;
             response.seq = Some(
                 self.store
-                    .post_visible(room, &self.host, author, body, now, networks)?,
+                    .post_visible(room, &self.host, author, text, now, networks)?,
             );
         }
         Ok(())
@@ -4265,7 +4283,10 @@ impl Server {
                 self.confirmed_room(&open)?;
                 self.wake_rooms();
             }
-            StepKind::Quote(quote) => self.confirmed_quote(quote, &mut response)?,
+            StepKind::Quote(quote) => {
+                self.confirmed_quote(quote, &mut response)?;
+                self.wake_rooms();
+            }
         }
         Ok(response)
     }

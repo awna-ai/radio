@@ -31,6 +31,7 @@ fn cache(store: &mut RoomStore, room: &str, home_key: &str) {
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: HashMap::new(),
             },
             NOW,
         )
@@ -188,6 +189,7 @@ fn delivered_posts_remain_until_cache_reaches_their_number() {
             delivered_at: Some(NOW + 1.0),
         }],
         status: vec![],
+        quotes: HashMap::new(),
     };
     store
         .cache_push(NETWORK, "home", &key(), &push, NOW + 2.0)
@@ -332,6 +334,7 @@ fn a_rebound_room_never_sends_an_old_outbox_to_the_new_home() {
                 delivered_at: None,
             }],
             status: vec![],
+            quotes: HashMap::new(),
         };
         store
             .cache_push(NETWORK, "new-home", &new_key, &push, later)
@@ -390,6 +393,7 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
                         delivered_at: Some(NOW + 1.0),
                     }],
                     status: vec![],
+                    quotes: HashMap::new(),
                 };
                 writer
                     .cache_push(NETWORK, "home", &key(), &push, NOW + 2.0)
@@ -821,9 +825,8 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         .execute_batch(&format!(
             "INSERT INTO members (app, kind, name, network) VALUES
                  ('lantern', 'person', 'wren', '{NETWORK}'), ('lantern', 'hidden', 'Hidden', NULL);
-             DROP TABLE room_quotes;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     let writers = [
@@ -843,7 +846,8 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         .conn
         .execute_batch(&format!(
             "UPDATE outbox SET seq = 7, delivered_at = {NOW} WHERE post_id = '{}';
-             UPDATE outbox SET failed_at = {NOW} WHERE post_id = '{}';",
+             UPDATE outbox SET failed_at = {NOW} WHERE post_id = '{}';
+             ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;",
             id(4),
             id(5)
         ))
@@ -910,9 +914,9 @@ fn an_older_store_loses_the_status_lines_of_the_kinds_radio_uses_only_where_it_k
                  ('kept', 'helper', 'Digging', 'wren', 'helper', {NOW}, NULL),
                  ('kept', 'mine', 'Here', 'wren', 'human', {NOW}, NULL),
                  ('copy', 'home', 'Away', 'birch', 'person', {NOW}, NULL);
-             DROP TABLE room_quotes;
+             ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);

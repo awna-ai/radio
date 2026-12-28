@@ -204,6 +204,7 @@ fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
                 author_kind: "helper".into(),
                 author: "wren".into(),
                 body: "hello".into(),
+                quote: None,
             },
         }),
         Err(NO_ROOM)
@@ -250,6 +251,7 @@ fn a_lifted_message_from_the_home_cannot_replace_a_real_cached_message() {
                 author_kind: "helper".into(),
                 author: "finch".into(),
                 body: "a different message".into(),
+                quote: None,
             },
         }),
         Err(BAD_POST)
@@ -716,6 +718,7 @@ fn a_copy_without_its_secret_refuses_room_acts_and_signs_nothing() {
             delivered_at: None,
         }],
         status: vec![],
+        quotes: Default::default(),
     };
     server
         .store
@@ -2001,6 +2004,7 @@ fn another_network_member_cannot_replace_the_homes_stand_in() {
         author_kind: "helper".into(),
         author: "wren".into(),
         body: "another text".into(),
+        quote: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3367,6 +3371,8 @@ fn a_hidden_status_line_disappears_without_a_push_and_undo_restores_it() {
 
 #[path = "blocks_tests.rs"]
 mod blocks_tests;
+#[path = "network_quote_tests.rs"]
+mod network_quote_tests;
 #[path = "quote_result_tests.rs"]
 mod quote_result_tests;
 #[path = "quote_tests.rs"]

@@ -1,4 +1,4 @@
-//! Bringing the result of another network's deliberation into a room of this computer, as one quote.
+//! Bringing the result of another network's deliberation into a room the person trusts more, as one quote.
 use super::human_post_tests::{refusals, waits};
 use super::quote_tests::{fenced, garden_party, numbers, person, read_as};
 use super::*;
@@ -476,6 +476,68 @@ fn an_answer_says_which_seats_held_out_against_it() {
         "Held out, so an agreement does not count them: “finch”"
     );
     assert_eq!(inside[5], "Answer, 1 of 2:");
+}
+
+#[test]
+fn a_result_goes_into_an_internal_network_without_what_this_computer_calls_itself() {
+    let (fixture, mut server, outside, inside) = garden_party();
+    // Who takes a seat without a name of their own goes by the computer's.
+    let own = server.host.clone();
+    convene(&mut server, &outside, &["wren", "maple", &own]);
+    for maple in [["fir", "ash"], ["oak", "ash"], ["oak", "elm"]] {
+        count(&mut server, "wren", "Oak", &["oak", "elm"]);
+        count(&mut server, "maple", "Closer", &maple);
+        count(&mut server, &own, "Never", &["yew", "box"]);
+    }
+    let mut request = ticked();
+    request["room"] = "birch".into();
+    request["network"] = inside.into();
+    let seat = |name| json!({"kind":"person","name":name,"network":outside});
+    // The name it had before is one too, whichever name the room has kept as its home's.
+    for (host, home) in [
+        (own.as_str(), &own),
+        ("egret", &own),
+        ("egret", &"ibis".into()),
+    ] {
+        server.host = host.into();
+        rusqlite::Connection::open(fixture.db())
+            .unwrap()
+            .execute("UPDATE rooms SET home = ?1 WHERE id = 'council'", [home])
+            .unwrap();
+        confirmed(&mut server, request.clone()).unwrap();
+        let read = json!({"v":1,"op":"read","room":"birch","networks":true,"reader":person()});
+        let read = server.dispatch(read).unwrap().messages.unwrap();
+        let quote = serde_json::to_value(read.last().unwrap().quote.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            quote["result"],
+            json!({
+                "outcome":"agreed","rounds":3,"answer":["oak","elm"],"holdouts":["person"],
+                "authors":[seat("wren"),seat("maple"),seat("person")]
+            })
+        );
+        assert_eq!(quote["messages"][2]["author"]["name"], "person");
+        assert!(!quote.to_string().contains(&own), "{quote}");
+    }
+}
+
+#[test]
+fn a_seat_that_never_spoke_goes_out_without_the_name_this_computer_had() {
+    let (_fixture, mut server, outside, inside) = garden_party();
+    let own = server.host.clone();
+    convene(&mut server, &outside, &["wren", "maple", &own]);
+    turn(&mut server, "wren", "Oak first", &["oak", "elm"]);
+    turn(&mut server, "maple", "Fir for me", &["fir", "ash"]);
+    step(&mut server, "wren");
+    // Nothing but the room's home still says whose name that was.
+    server.host = "egret".into();
+    let mut request = result();
+    request["room"] = "birch".into();
+    request["network"] = inside.into();
+    confirmed(&mut server, request).unwrap();
+    let kept = server.store.quotes("birch", 0, 9).unwrap();
+    let quote: Value = serde_json::from_str(kept.values().next().unwrap()).unwrap();
+    assert_eq!(quote["result"]["authors"][2]["name"], "person");
+    assert!(!quote.to_string().contains(&own), "{quote}");
 }
 
 #[test]

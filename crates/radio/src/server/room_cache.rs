@@ -7,7 +7,7 @@ use radio_link::{
 };
 use radio_rooms::{
     Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
-    SECRET_DIFFERS, StatusLine,
+    SECRET_DIFFERS, StatusLine, Text,
 };
 use std::{
     collections::HashMap,
@@ -42,7 +42,7 @@ impl RoomCache for Cache {
             }
             row.id
         };
-        let push = batch(incoming.push)?;
+        let push = batch(incoming.push, false)?;
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
@@ -150,6 +150,11 @@ impl RoomCache for NetworkCache {
         self.require_member(incoming.network, &incoming.from)?;
         let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
         let message = incoming.message;
+        let text =
+            match super::quotes::from_wire(message.quote.as_deref(), &message.author_kind, true) {
+                Some(quote) => Text::Quote(quote),
+                None => Text::Said(&message.body),
+            };
         self.store
             .lock()
             .map_err(|_| ROOM_STORE)?
@@ -160,7 +165,7 @@ impl RoomCache for NetworkCache {
                 &message.room,
                 message.seq,
                 &Author::member(&message.author_kind, &message.author),
-                &message.body,
+                text,
                 super::hides::is_stand_in,
                 rate,
                 super::now().map_err(|_| ROOM_STORE)?,
@@ -203,7 +208,7 @@ impl RoomCache for NetworkCache {
         self.require_member(incoming.network, &incoming.from)?;
         let people = incoming.push.participants.as_ref().ok_or(BAD_POST)?;
         let push = ParticipantPush {
-            batch: batch(incoming.push)?,
+            batch: batch(incoming.push, true)?,
             after: people.after,
             keys: people.keys.clone(),
         };
@@ -235,8 +240,15 @@ impl RoomCache for NetworkCache {
     }
 }
 
-/// A push's room, messages and status as the store takes them.
-fn batch(push: &RoomPush) -> Result<CachedPush, &'static str> {
+/// A push's room, messages and status as the store takes them. A message whose quote this computer
+/// would not serve is kept without it: refusing the push would hold back the room's other messages.
+fn batch(push: &RoomPush, others: bool) -> Result<CachedPush, &'static str> {
+    let quotes = (push.messages.iter())
+        .filter_map(|message| {
+            super::quotes::from_wire(message.quote.as_deref(), &message.author_kind, others)
+                .map(|quote| (message.seq, quote.to_owned()))
+        })
+        .collect();
     let messages = push
         .messages
         .iter()
@@ -265,6 +277,7 @@ fn batch(push: &RoomPush) -> Result<CachedPush, &'static str> {
         after: push.after,
         from_start: push.from_start,
         messages,
+        quotes,
         status: push
             .status
             .iter()

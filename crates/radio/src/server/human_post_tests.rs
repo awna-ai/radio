@@ -49,6 +49,7 @@ pub(super) fn cached_room(server: &mut Server, network: &str, room: &str, at: f6
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: Default::default(),
             },
             at,
         )

@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D70. A quote travels beside its message, and each computer decides who reads it
+
+Minor 66 brings quotes into the rooms of the personal network and of internal ones (SECURITY N6 and N15, on D66).
+
+- **The message stays the fixed sentence, on the link too.** The quote is a field of its own, so an older Radio that is sent the message without it has something true to show, and nothing that reads messages alone gives the text away.
+- **An older Radio is sent the sentence, never the text.** It would show the text as a plain post, to assistants as well. It is asked for its version only when a message carries a quote. A home that is older keeps the sentence for the whole room; holding the post back until it updates would leave the poster waiting for days for something they can do again by hand.
+- **The app names the network.** Apps written for minor 62 expect a room of this computer, and a room somebody else sent may have the id they use. Without `network` nothing but a room of this computer takes a quote.
+- **Only up, and into an internal network only from an external one.** An internal network's text belongs to its members, and the person is the only one of them who knows the other network. What this computer has no record of counts as private there and as public here.
+- **Every quote into an internal network waits for the person.** Others get it, as they get their other posts there. In the personal network nobody else does, so only the tick waits.
+- **What another computer sent is checked where it arrives and cleaned again when it is read.** A home refuses a quote it would not serve, so its poster sees that it did not arrive. A copy drops it and keeps the message: refusing the push would hold back the rest of the room. The text is kept as it was sent, so it counts the same size everywhere and a later Radio's additions reach later Radios.
+- **No quote is shown in a room that takes none.** By this computer's own mark a stranger may be in an external network's room, and a quote there would be one they made up, with a label and a tick of their choice. It is decided when it is read, so a network marked internal again shows its quotes again.
+- **In an internal network the note goes inside the fence.** It may be another person's, and an assistant should not take it for a word of its own person or of Radio.
+- **The computer's own name stays here.** A post of the person's in the source, or their seat in its deliberation, is a `person`'s for the others, by the name they gave; where they gave none, the computer's stood for it and the name is `person` too. A computer that Radio knows by its key goes by that key.
+- **A quote of a quote is the sentence.** Copying the first quote along would carry a text into a room its person never saw in the alert, under a label of the wrong network.
+
 ## 2026-12-28: D69. A quoted result is the answer and each seat's last turn
 
 `quote_post` with `result` brings what a deliberation came to into a room of this computer (SECURITY N6, on D66).

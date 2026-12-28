@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -535,6 +535,7 @@ fn room_post_shape_accepts_byte_boundaries() {
         body: "x".repeat(4096),
         sent: 0,
         at: 0,
+        quote: None,
     };
     assert!(
         valid_room_post(&post),
@@ -584,6 +585,81 @@ fn room_post_shape_rejects_invalid_fields() {
 }
 
 #[test]
+fn a_quote_is_bounded_and_only_a_post_has_one() {
+    for (length, fits) in [
+        (0, false),
+        (1, true),
+        (QUOTE_MAX, true),
+        (QUOTE_MAX + 1, false),
+    ] {
+        let quote = Some("x".repeat(length));
+        let post: RoomPost = serde_json::from_value(serde_json::json!({
+            "room": "garden", "id": "a".repeat(32), "author_kind": "person", "author": "Sam",
+            "body": "a quote", "sent": 0, "at": 0, "quote": quote}))
+        .unwrap();
+        assert_eq!(valid_room_post(&post), fits, "a post of {length}");
+        let lifted = LiftedMessage {
+            quote: quote.clone(),
+            ..lifted_message()
+        };
+        assert_eq!(valid_lifted_message(&lifted), fits, "lifted, {length}");
+        for kind in ["post", "status", "member_joined"] {
+            let push: RoomPush = serde_json::from_value(serde_json::json!({
+                "room": "garden", "title": "Garden", "created": 1, "after": 0, "from_start": true,
+                "at": 1, "status": [],
+                "participants": {"after": 0, "keys": ["a".repeat(64)]},
+                "messages": [{"seq": 1, "kind": kind, "author_host": "a".repeat(64),
+                    "author_kind": "person", "author": "Sam", "body": "a quote", "sent_at": 1,
+                    "delivered_at": null, "quote": quote}]}))
+            .unwrap();
+            assert_eq!(
+                valid_network_push(&push),
+                fits && kind == "post",
+                "{kind}, {length}"
+            );
+        }
+    }
+}
+
+#[test]
+fn debug_hides_what_a_message_quotes() {
+    let quote = Some("distinctive quoted text".to_owned());
+    let post = RoomPost {
+        room: "garden".into(),
+        id: "a".repeat(32),
+        author_kind: "person".into(),
+        author: "Sam".into(),
+        body: "a quote".into(),
+        sent: 0,
+        at: 0,
+        quote: quote.clone(),
+    };
+    let message = PushedMessage {
+        seq: 1,
+        kind: "post".into(),
+        author_host: "birch".into(),
+        author_kind: "person".into(),
+        author: "Sam".into(),
+        body: "a quote".into(),
+        sent_at: 1,
+        delivered_at: None,
+        quote: quote.clone(),
+    };
+    let lifted = LiftedMessage {
+        quote,
+        ..lifted_message()
+    };
+    for shown in [
+        format!("{:?}", Request::Room { post }),
+        format!("{message:?}"),
+        format!("{:?}", Request::Lifted { message: lifted }),
+    ] {
+        assert!(shown.contains("quote_len: Some(23)"), "{shown}");
+        assert!(!shown.contains("distinctive"));
+    }
+}
+
+#[test]
 fn room_request_debug_hides_body() {
     let post = RoomPost {
         room: "garden".into(),
@@ -593,6 +669,7 @@ fn room_request_debug_hides_body() {
         body: "distinctive private room text".into(),
         sent: 0,
         at: 0,
+        quote: None,
     };
     let debug = format!("{:?}", Request::Room { post });
     assert!(!debug.contains("distinctive private room text"));
@@ -883,7 +960,7 @@ fn a_room_secret_round_trips_within_the_link_minor() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]
@@ -1005,7 +1082,7 @@ fn a_lifted_message_round_trips_within_the_link_minor() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -1015,6 +1092,7 @@ fn lifted_message() -> LiftedMessage {
         author_kind: "helper".into(),
         author: "wren".into(),
         body: "private message text".into(),
+        quote: None,
     }
 }
 
@@ -1055,6 +1133,7 @@ fn a_lifted_message_has_the_network_push_message_bounds() {
         author_kind: "x".repeat(40),
         author: "🌲".repeat(64),
         body: "x".repeat(4096),
+        quote: None,
     }));
 }
 
@@ -1136,7 +1215,7 @@ fn a_room_check_round_trips_within_the_link_minor() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 19);
+    assert_eq!(LINK_MINOR, 20);
 }
 
 #[test]

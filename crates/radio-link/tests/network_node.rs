@@ -968,6 +968,7 @@ fn network_app_traffic(internal: bool) {
             body: "hello".into(),
             sent: at,
             at,
+            quote: None,
         };
         assert_eq!(bounded(peer.send_room_post(&post)).await, Ok(17));
         assert_eq!(
@@ -2884,6 +2885,7 @@ fn an_off_removed_computer_is_told_on_its_next_catch_up() {
                             body: "hello".into(),
                             sent: 1,
                             at: 1,
+                            quote: None,
                         };
                         peer.send_room_post(&post).await.map(|_| ())
                     }
@@ -4639,6 +4641,104 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
         let named = pushes[0].get("set_by_key").and_then(|key| key.as_str());
         assert_eq!(named, told.then_some(own.as_str()), "minor {minor}");
         assert!(pushes[1].get("set_by_key").is_none());
+    }
+}
+
+/// It would refuse any of the three, and with a push the whole room.
+#[test]
+fn an_older_radio_is_sent_every_message_without_what_it_quotes() {
+    use radio_link::wire;
+    for (minor, taken) in [(17, false), (19, false), (20, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let asked = answers_at(&network, cedar, minor, Duration::ZERO);
+        let own = founder.key.public().to_string();
+        let quote = |given: bool| given.then(|| "{\"v\":1}".to_owned());
+        let message = |seq, given| wire::PushedMessage {
+            seq,
+            kind: "post".into(),
+            author_host: "garden".into(),
+            author_kind: "person".into(),
+            author: "Sam".into(),
+            body: "the sentence".into(),
+            sent_at: 1,
+            delivered_at: None,
+            quote: quote(given),
+        };
+        let push = |given| wire::RoomPush {
+            room: "garden".into(),
+            title: "Garden".into(),
+            created: 1,
+            after: 0,
+            from_start: true,
+            at: 1,
+            participants: Some(wire::PushedParticipants {
+                after: 0,
+                keys: vec![own.clone()],
+            }),
+            messages: vec![message(1, false), message(2, given)],
+            status: vec![wire::PushedStatus {
+                key: "work".into(),
+                line: "ready".into(),
+                set_by_kind: "helper".into(),
+                set_by: "wren".into(),
+                set_at: 1,
+                expires_at: None,
+                set_by_key: Some(own.clone()),
+            }],
+        };
+        let post = |given| wire::RoomPost {
+            room: "garden".into(),
+            id: "a".repeat(32),
+            author_kind: "person".into(),
+            author: "Sam".into(),
+            body: "the sentence".into(),
+            sent: 1,
+            at: 1,
+            quote: quote(given),
+        };
+        let lifted = |given| wire::LiftedMessage {
+            room: "garden".into(),
+            seq: 2,
+            author_kind: "person".into(),
+            author: "Sam".into(),
+            body: "the sentence".into(),
+            quote: quote(given),
+        };
+        let link = network.dials(founder);
+        // What it answers is no answer to a push or a post; what it was sent is the matter here.
+        network.runtime.block_on(async {
+            let peer = link.peer(cedar.key.public(), &[]).await.unwrap();
+            for given in [true, false] {
+                let _ = peer.send_room_push(&push(given)).await;
+                let _ = peer.send_room_post(&post(given)).await;
+                let _ = peer.send_lifted(&lifted(given)).await;
+            }
+        });
+        let asked = asked.lock().unwrap();
+        for (kind, at) in [
+            ("room_push", "/push/messages/1"),
+            ("room", "/post"),
+            ("lifted", "/message"),
+        ] {
+            let sent: Vec<_> = (asked.iter())
+                .filter(|request| request["type"] == kind)
+                .map(|request| request.pointer(at).unwrap())
+                .collect();
+            assert_eq!(sent.len(), 2, "{kind} at minor {minor}");
+            assert_eq!(sent[0]["body"], "the sentence");
+            let quoted = sent[0].get("quote").and_then(|quote| quote.as_str());
+            assert_eq!(quoted, taken.then_some("{\"v\":1}"), "{kind} at {minor}");
+            assert!(sent[1].get("quote").is_none(), "{kind} at {minor}");
+        }
+        let lines: Vec<_> = (asked.iter())
+            .filter(|request| request["type"] == "room_push")
+            .map(|request| request["push"]["status"][0].get("set_by_key").is_some())
+            .collect();
+        assert_eq!(lines, [minor >= 18; 2], "minor {minor}");
+        // One question each for what an older link may refuse, and none for a message without.
+        let hellos = (asked.iter()).filter(|request| request["type"] == "hello");
+        assert_eq!(hellos.count(), 4, "minor {minor}");
     }
 }
 

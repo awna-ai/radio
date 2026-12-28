@@ -27,7 +27,8 @@ impl Rate {
     }
 }
 
-/// The most text, in bytes, one participant's posts may hold in a day, and its status messages.
+/// The most text, in bytes, one participant's posts may hold in a day, their quotes among it, and its
+/// status messages.
 const TEXT: i64 = 1024 * 1024;
 
 /// What a rate counts: posts and status edits each have their own.
@@ -42,7 +43,9 @@ pub enum Counted {
 macro_rules! sent {
     ($rooms:literal) => {
         concat!(
-            "SELECT COUNT(*), COALESCE(SUM(octet_length(m.body)), 0) FROM messages m WHERE m.author_key IS ?1
+            "SELECT COUNT(*), COALESCE(SUM(octet_length(m.body) + COALESCE((SELECT octet_length(q.quote)
+                    FROM room_quotes q WHERE q.room = m.room AND q.seq = m.seq), 0)), 0)
+                FROM messages m WHERE m.author_key IS ?1
                 AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) >= ?2
                 AND MAX(m.sent_at, COALESCE(m.delivered_at, m.sent_at)) < ?3
                 AND (m.kind = 'post') = ?4 AND ",
@@ -122,17 +125,19 @@ pub(super) fn require_edit_rate(
     })
 }
 
-/// Whether a pushed message is within what its author may write at the home that sends it. Nobody
-/// signs a post yet, so a home can put words under a key; counted by home, those use up nothing the
-/// key's owner may write at another.
+/// Whether a pushed message, with the quote it brings in, is within what its author may write at the
+/// home that sends it. Nobody signs a post yet, so a home can put words under a key; counted by home,
+/// those use up nothing the key's owner may write at another.
 pub(super) fn within_rate(
     conn: &Connection,
     room: &str,
     home_key: &str,
     author: &str,
     message: &Message,
+    quote: Option<&str>,
     rate: Rate,
 ) -> Result<bool, String> {
+    let text = message.body.len() + quote.map_or(0, str::len);
     let at = message
         .delivered_at
         .map_or(message.sent_at, |numbered| numbered.max(message.sent_at));
@@ -154,7 +159,7 @@ pub(super) fn within_rate(
                 )
             })
             .map_err(|_| UNREADABLE)?;
-        if count >= most || bytes + message.body.len() as i64 > TEXT {
+        if count >= most || bytes + text as i64 > TEXT {
             return Ok(false);
         }
     }

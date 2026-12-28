@@ -5,40 +5,94 @@ use super::*;
 /// ever gets of one.
 pub const QUOTE_BODY: &str = "The person brought in a quote from another network.";
 
-impl RoomStore {
-    /// Appends the message a quote is kept beside, in a room of no network, and answers its number.
-    /// `quote` is the caller's own text, kept as given.
-    pub fn post_quote(
-        &mut self,
-        room: &str,
-        author_host: &str,
-        author: &Author,
-        quote: &str,
-        now: f64,
-    ) -> Result<u64, String> {
-        let (author_host, author, body, now) = clean_message(author_host, author, QUOTE_BODY, now)?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| UNWRITABLE)?;
-        require_room(&tx, room, false)?;
-        let seq = append(
-            &tx,
-            room,
-            &author_host,
-            &author,
-            MessageKind::Post,
-            &body,
-            now,
-            None,
-        )?;
-        tx.prepare_cached("INSERT INTO room_quotes (room, seq, quote) VALUES (?1, ?2, ?3)")
-            .and_then(|mut stmt| stmt.execute(params![room, seq as i64, quote]))
-            .map_err(|_| UNWRITABLE)?;
-        tx.commit().map_err(|_| UNWRITABLE)?;
-        Ok(seq)
+macro_rules! quote_size {
+    ($row:literal) => {
+        concat!("((octet_length(", $row, ".quote) + 5119) / 4096 * 4096)")
+    };
+}
+
+/// The migration that lets a quote wait in the outbox, and counts each one in its room's size: what
+/// it holds, in the pages of four kilobytes it may fill.
+pub(super) const SHARED: &str = concat!(
+    "
+    ALTER TABLE outbox ADD COLUMN quote TEXT;
+    UPDATE rooms SET size = size + (SELECT SUM(",
+    quote_size!("room_quotes"),
+    ") FROM room_quotes WHERE room = rooms.id)
+        WHERE EXISTS(SELECT 1 FROM room_quotes WHERE room = rooms.id);
+    CREATE TRIGGER quote_added AFTER INSERT ON room_quotes BEGIN
+        UPDATE rooms SET size = size + ",
+    quote_size!("NEW"),
+    " WHERE id = NEW.room;
+    END;
+    CREATE TRIGGER quote_removed AFTER DELETE ON room_quotes BEGIN
+        UPDATE rooms SET size = size - ",
+    quote_size!("OLD"),
+    " WHERE id = OLD.room;
+    END;
+"
+);
+
+/// What a post says: the person's or a member's own words, or a quote, which the message itself never
+/// repeats.
+#[derive(Clone, Copy)]
+pub enum Text<'a> {
+    Said(&'a str),
+    /// The caller's own text, kept as given beside a message that says [`QUOTE_BODY`].
+    Quote(&'a str),
+}
+
+impl<'a> Text<'a> {
+    /// The message's body.
+    pub fn body(self) -> &'a str {
+        match self {
+            Self::Said(body) => body,
+            Self::Quote(_) => QUOTE_BODY,
+        }
     }
 
+    /// What is kept beside the message.
+    pub fn quote(self) -> Option<&'a str> {
+        match self {
+            Self::Said(_) => None,
+            Self::Quote(quote) => Some(quote),
+        }
+    }
+
+    /// The bytes it counts as for a rate, the quote's among them.
+    pub fn size(self) -> usize {
+        self.body().len() + self.quote().map_or(0, str::len)
+    }
+}
+
+impl<'a> From<&'a str> for Text<'a> {
+    fn from(body: &'a str) -> Self {
+        Self::Said(body)
+    }
+}
+
+impl<'a> From<&'a String> for Text<'a> {
+    fn from(body: &'a String) -> Self {
+        Self::Said(body)
+    }
+}
+
+/// Keeps a quote beside the message that brings it in.
+pub(super) fn keep(
+    conn: &Connection,
+    room: &str,
+    seq: u64,
+    quote: Option<&str>,
+) -> Result<(), String> {
+    if let Some(quote) = quote {
+        conn.prepare_cached("INSERT INTO room_quotes (room, seq, quote) VALUES (?1, ?2, ?3)")
+            .and_then(|mut stmt| stmt.execute(params![room, seq as i64, quote]))
+            .map_err(|_| UNWRITABLE)?;
+    }
+    Ok(())
+}
+
+impl RoomStore {
     /// The quotes kept beside `room`'s messages from `first` to `last`, by number.
     pub fn quotes(
         &self,
@@ -57,6 +111,18 @@ impl RoomStore {
                 .collect()
             })
             .map_err(|_| UNREADABLE.into())
+    }
+
+    /// The quotes kept beside these messages of `room`, a run of them, by number.
+    pub(super) fn quotes_of(
+        &self,
+        room: &str,
+        messages: &[Message],
+    ) -> Result<HashMap<u64, String>, String> {
+        match (messages.first(), messages.last()) {
+            (Some(first), Some(last)) => self.quotes(room, first.seq, last.seq),
+            _ => Ok(HashMap::new()),
+        }
     }
 
     /// The messages of `room` with these numbers, in their order there, and the key of whose computer

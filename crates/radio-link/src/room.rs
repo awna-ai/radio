@@ -196,6 +196,7 @@ mod tests {
             body: "a post".into(),
             sent: 1,
             at: 1,
+            quote: None,
         };
         let request = |cache: bool| {
             let home = home.clone();
@@ -221,6 +222,7 @@ mod tests {
                                 body: post.body.clone(),
                                 sent_at: 1,
                                 delivered_at: None,
+                                quote: None,
                             }],
                             status: vec![],
                             at: 1,

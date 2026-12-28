@@ -723,6 +723,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 .map(|list| list.split(',').map(digits).collect::<Result<_, _>>())
                 .transpose()?,
             room: positionals[1].into(),
+            network: None,
             author: author()?,
             note: seen.get("--note").map(|note| (*note).into()),
             result: on("--result")?,

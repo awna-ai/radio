@@ -586,7 +586,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":65},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":66},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -11832,6 +11832,7 @@ fn member_room_post() -> radio_link::wire::RoomPost {
         body: "A message from another computer".into(),
         sent: (now().unwrap() * 1000.0) as u64,
         at: (now().unwrap() * 1000.0) as u64,
+        quote: None,
     }
 }
 
@@ -12604,6 +12605,7 @@ pub(super) fn pushed_room() -> radio_link::wire::RoomPush {
             body: "A message".into(),
             sent_at: at,
             delivered_at: None,
+            quote: None,
         }],
         status: vec![],
         participants: None,
@@ -14204,6 +14206,7 @@ fn a_held_post_into_a_cached_room_is_queued_at_approval() {
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: Default::default(),
             },
             at,
         )
@@ -14298,6 +14301,7 @@ fn an_approval_into_a_cached_room_refuses_a_name_its_home_would_refuse() {
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: Default::default(),
             },
             at,
         )
@@ -15453,6 +15457,7 @@ fn cache_hearth(fixture: &Fixture, network: &str, status: Vec<radio_rooms::Statu
             from_start: true,
             messages: Vec::new(),
             status,
+            quotes: Default::default(),
         },
         after: 0,
         keys: vec![home.clone(), own.clone()],
@@ -15869,6 +15874,7 @@ fn a_computer_with_no_personal_link_still_drops_what_its_caches_keep_no_longer()
             from_start: true,
             messages: Vec::new(),
             status: Vec::new(),
+            quotes: Default::default(),
         },
         after: 0,
         keys: vec![cedar_id.clone(), own.clone()],
@@ -16420,6 +16426,7 @@ fn the_serve_loop_prunes_old_caches_without_a_request() {
                     delivered_at: None,
                 }],
                 status: vec![],
+                quotes: Default::default(),
             },
             long_ago,
         )
