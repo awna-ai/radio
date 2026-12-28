@@ -472,20 +472,30 @@ impl Node {
         if !self.running() {
             return Err("the link stopped");
         }
-        let Some(copy) = crate::linked_link::bring(from, &self.db)? else {
-            return Ok(None);
-        };
+        crate::linked_link::bring(from, &self.db)?
+            .map(|copy| self.pass_linked(copy))
+            .transpose()
+    }
+
+    /// Hands every other member a copy that `linked_link::bring` found new in this network's store.
+    pub fn pass_linked(
+        &self,
+        copy: crate::link_ask::LinkedCopy,
+    ) -> Result<PendingLinked, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
         let to = self
             .db
             .lock()
             .map_err(|_| "fleet.db could not be read")?
             .network_peers(&self.link.id())?;
-        Ok(Some(PendingLinked {
+        Ok(PendingLinked {
             copy: Arc::new(copy),
             runtime: self.runtime.handle().clone(),
             link: self.link.clone(),
             to,
-        }))
+        })
     }
 
     /// Signs, stores and sends this computer's choice. With `asked`, only while those are

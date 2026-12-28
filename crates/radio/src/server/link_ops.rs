@@ -106,6 +106,17 @@ impl Marks<'_> {
             None
         })
     }
+
+    /// Whether this computer's own store of the network that `entry` is for says that the link with
+    /// the one under `own` has ended. The copy beside the link may be a round behind it.
+    fn ended(&self, other: &str, entry: &str, own: &str) -> Result<bool, &'static str> {
+        let Some((_, db)) = self.member(other)? else {
+            return Ok(false);
+        };
+        Ok(db.fleet()?.is_some_and(|it| {
+            it.body.link_entry() == entry && !it.body.links.iter().any(|link| link == own)
+        }))
+    }
 }
 
 fn open(index_path: &Path, id: &str) -> Result<FleetDb, &'static str> {
@@ -128,13 +139,13 @@ impl Server {
         let theirs = theirs.ok_or("no such network")?;
         let entry = theirs.body.link_entry();
         self.require_same_mark(id, other, &entry)?;
+        let _guard = self.relay_guard(id, false)?;
         let linked = db.linked_networks()?;
         if linked.iter().any(|link| link.agreed && link.entry == entry) {
             return Err(LINKED.into());
         }
         let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
         let member = radio_link::key::load_network_key(dir, other)?.public();
-        let _guard = self.relay_guard(id, false)?;
         let before = db.fleet()?.map(|record| record.body.version);
         let ask = db.ask_to_link(&key, &member, &theirs)?;
         drop(db);
@@ -190,6 +201,8 @@ impl Server {
         entry: &str,
     ) -> Result<Response, String> {
         let (mut db, key) = self.linking_founder(id)?;
+        // Before anything is read: the background round may be signing this very link.
+        let _guard = self.relay_guard(id, false)?;
         let linked = db.linked_networks()?;
         let linked = linked.into_iter().find(|link| link.entry == entry);
         let signed = linked.is_some();
@@ -201,7 +214,6 @@ impl Server {
         if !signed && asked.is_none() {
             return Err(NOT_LINKED.into());
         }
-        let _guard = self.relay_guard(id, false)?;
         // The ask is closed here first: from then on an answer to it links nothing.
         if let Some((other, _)) = &asked {
             db.close_link_ask(&key, other)?;
@@ -279,18 +291,37 @@ impl Server {
     fn links_answer(&mut self, id: &str) -> Result<Response, String> {
         let db = self.network_store(id)?;
         let path = self.index_file()?;
-        let handed = self.network_links.clone();
+        // Read before the index is: a link that stops waits for work that may be reading the index,
+        // with the links locked.
+        let handed: HashMap<_, _> = {
+            let links = self.network_links.lock();
+            let links = links.unwrap_or_else(std::sync::PoisonError::into_inner);
+            let own = links.handing.iter().filter(|((asks, _), _)| asks == id);
+            own.map(|((_, other), handing)| {
+                (
+                    other.clone(),
+                    (handing.signature.clone(), handing.delivered),
+                )
+            })
+            .collect()
+        };
         let index = self.fleet_db()?;
         let marks = Marks {
             index: &index,
             index_path: &path,
         };
+        let own = db.fleet()?.map(|record| record.body.link_entry());
         let mut network_links = vec![];
         for link in db.linked_networks()? {
             let body = link.record.map(|record| record.body);
+            let agreed = link.agreed
+                && match (&body, &own) {
+                    (Some(body), Some(own)) => !marks.ended(&body.id, &link.entry, own)?,
+                    _ => false,
+                };
             let why = match &body {
                 _ if marks.index.shared_computer()? => Some(WhyNot::Shared),
-                Some(body) if link.agreed => marks.why_not(id, &body.id, &link.entry)?,
+                Some(body) if agreed => marks.why_not(id, &body.id, &link.entry)?,
                 _ => Some(WhyNot::NotAgreed),
             };
             let (network, name, founder) = body
@@ -303,7 +334,7 @@ impl Server {
                 network,
                 name,
                 founder,
-                agreed: link.agreed,
+                agreed,
                 counts: why.is_none(),
                 why_not: why.map(WhyNot::word),
             });
@@ -324,13 +355,12 @@ impl Server {
                 delivered: None,
             });
         }
-        let handed = handed.lock().unwrap_or_else(|poison| poison.into_inner());
         for (other, ask) in db.open_link_asks()? {
             let theirs = match marks.member(&other)? {
                 Some((_, db)) => db.fleet()?.map(|record| record.body),
                 None => None,
             };
-            let handing = handed.handing.get(&(id.to_owned(), other.clone()));
+            let handing = handed.get(&other);
             asks.push(NetworkLinkAsk {
                 own: true,
                 why_not: marks.why_not(id, &other, &ask.body.to)?.map(WhyNot::word),
@@ -341,8 +371,8 @@ impl Server {
                 computer: ask.body.from,
                 to: ask.body.to,
                 delivered: handing
-                    .filter(|handing| handing.signature == ask.signature)
-                    .and_then(|handing| handing.delivered),
+                    .filter(|(signature, _)| *signature == ask.signature)
+                    .and_then(|(_, delivered)| *delivered),
             });
         }
         Ok(Response {
@@ -419,7 +449,8 @@ impl NetworkSync {
 
     /// Signs this founder's side of what the other founder agreed to, shows each network the record
     /// of the ones it links with, and hands over the asks that have not arrived. The last can wait
-    /// for a computer that is off, so it holds up neither of the others.
+    /// for a computer that is off, so it holds up neither of the others, and stops when another
+    /// round is asked for.
     pub(super) fn link_round(&self) -> Result<(), &'static str> {
         let index = open_index(&self.index_path)?;
         if index.shared_computer()? {
@@ -463,15 +494,15 @@ impl NetworkSync {
     fn settle(&self, marks: &Marks, id: &str) -> Result<(), &'static str> {
         let mut db = open(&self.index_path, id)?;
         for (other, ask) in db.open_link_asks()? {
+            // A relay change under way signs the next record too; this waits for the next round.
+            let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), id, false) else {
+                return Ok(());
+            };
             if marks.why_not(id, &other, &ask.body.to)?.is_some() {
                 continue;
             }
             let theirs = open(&self.index_path, &other)?.fleet()?;
             let theirs = theirs.ok_or("no such network")?;
-            // A relay change under way signs the next record too; this waits for the next round.
-            let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), id, false) else {
-                return Ok(());
-            };
             let key = radio_link::key::load_network_key(&self.link_dir, id)?;
             if let Some(record) = db.settle_link_ask(&key, &theirs)? {
                 links(self).handing.remove(&(id.to_owned(), other));
@@ -484,12 +515,14 @@ impl NetworkSync {
     /// Shows the network `to` the newest record of each one it links with. This computer's marks
     /// don't matter for it: they say what counts here, and a record may say that a link has ended.
     fn show_linked(&self, to: &str, member: &[String]) -> Result<(), &'static str> {
-        let record = open(&self.index_path, to)?.fleet()?;
-        if record.is_none_or(|record| record.body.links.is_empty()) {
-            return Ok(());
-        }
+        let linked = open(&self.index_path, to)?.linked_networks()?;
+        // An entry with no record here may be any network's.
+        let may_be = |from: &String| {
+            let mut records = linked.iter().map(|link| link.record.as_ref());
+            records.any(|record| record.is_none_or(|record| record.body.id == *from))
+        };
         let mut shown = Ok(());
-        for from in member.iter().filter(|from| *from != to) {
+        for from in member.iter().filter(|from| *from != to && may_be(from)) {
             shown = shown.and(self.show_one(from, to));
         }
         shown
@@ -497,17 +530,15 @@ impl NetworkSync {
 
     fn show_one(&self, from: &str, to: &str) -> Result<(), &'static str> {
         let from = Mutex::new(open(&self.index_path, from)?);
-        let pending = match links(self).node(to) {
-            Some(node) => node.bring_linked(&from)?,
-            None => {
-                let to = Mutex::new(open(&self.index_path, to)?);
-                radio_link::linked_link::bring(&from, &to)?;
-                None
-            }
+        let store = Mutex::new(open(&self.index_path, to)?);
+        // A long chain of records is read here, so not with the links locked.
+        let Some(copy) = radio_link::linked_link::bring(&from, &store)? else {
+            return Ok(());
         };
+        let pending = links(self).node(to).map(|node| node.pass_linked(copy));
         // Whom it can't reach reads it later, in a catch-up round of the network's own.
         if let Some(pending) = pending {
-            pending.wait()?;
+            pending?.wait()?;
         }
         Ok(())
     }
@@ -520,6 +551,10 @@ impl NetworkSync {
             });
             if !due || marks.why_not(id, &pair.1, &ask.body.to)?.is_some() {
                 continue;
+            }
+            // The next round has a yes or an ending to pass on, and hands this over after them.
+            if links(self).linking == Some(true) {
+                return Ok(());
             }
             // Any other error may pass: the founder's computer is off, or busy.
             let delivered = match self.hand(&pair.1, &ask) {

@@ -514,9 +514,12 @@ when applying it.
   same; the marks are read each time a link is listed, asked for, agreed to, and once more before the asker's side is
   signed in the background, so a changed mark takes effect at once. The other network's id is anyone's to write into a
   record, so it borrows this computer's mark only when the entry is for the founder this computer knows that network by.
+  A link that this computer's own store of the other network says has ended counts no more, though the copy beside it
+  may be a round behind.
   A network this computer isn't in has no mark, so its link never counts and its ask can't be agreed to here. The
-  entries and the asker's side are signed under the same guard as a relay change, so no two records are signed under
-  one version. A computer in both networks shows each the other's record in the background whatever its marks are, as
+  entries and the asker's side are signed under the same guard as a relay change, which adding a relay now holds from
+  before it reads the record, so no two records are signed under one version. The marks are checked under it, right before
+  the asker's side is signed; a mark that changes in that instant leaves a signed link that doesn't count here. A computer in both networks shows each the other's record in the background whatever its marks are, as
   a record may say that a link has ended. A shared computer asks, agrees, signs and passes on nothing (N8); it can still
   decline and unlink, and then tells the other network nothing. An ask is handed over until the founder's computer
   answers, and not again after Radio restarts, so one that was declined doesn't come back by itself. The five are socket ops, so any process of this

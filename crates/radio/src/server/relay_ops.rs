@@ -95,7 +95,8 @@ impl Server {
             return Err("not a relay token".into());
         }
         let network = self.relay_network(id)?;
-        self.check_relay_change(id)?;
+        // Held from before the record is read: a link may be signed in the background meanwhile.
+        let guard = self.relay_guard(id, true)?;
         let (db, key) = self.network_store_and_key(id)?;
         let current = db.fleet()?.ok_or("no such network")?;
         if key.public().to_string() != current.body.founder {
@@ -139,7 +140,7 @@ impl Server {
             record,
             network,
             transport: self.relay_transport.clone(),
-            _guard: self.relay_guard(id, true)?,
+            _guard: guard,
             sync: self.network_sync()?,
             change: RelayChange::Add {
                 token,

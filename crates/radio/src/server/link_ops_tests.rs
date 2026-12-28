@@ -67,6 +67,12 @@ fn one(server: &mut Server, network: &str) -> (bool, bool, Option<String>) {
     (link.agreed, link.counts, link.why_not)
 }
 
+/// Whether the copy that a network's own store keeps of the other's record names it.
+fn told(server: &Server, network: &str) -> bool {
+    let links = server.network_store(network).unwrap().linked_networks();
+    links.unwrap()[0].agreed
+}
+
 fn founded(server: &mut Server, name: &str, scope: &str) -> String {
     server
         .dispatch(serde_json::json!({"v":1,"op":"network_init","name":name,"scope":scope}))
@@ -344,7 +350,9 @@ fn a_shared_computer_links_nothing_and_carries_nothing() {
     unlink(&mut server, &library, &asks).unwrap();
     assert_eq!(list(&mut server, &library).0, []);
     round(&mut server);
-    assert_eq!(one(&mut server, &garden), shared, "not told of the ending");
+    let shared = (false, false, Some("shared".into()));
+    assert_eq!(one(&mut server, &garden), shared);
+    assert!(told(&server, &garden), "nothing was passed on");
 }
 
 /// The ask is closed here all the same; the other founder's network hears nothing from this one.
@@ -485,10 +493,12 @@ fn unlinking_ends_the_link_for_both() {
     let (_fixture, mut server, garden, library) = linked();
     let (asking, asked) = (entry(&server, &garden), entry(&server, &library));
     assert_eq!(unlink(&mut server, &garden, &asked), Ok((vec![], vec![])));
-    let untold = one(&mut server, &library);
-    assert_eq!(untold, (true, true, None), "not told yet");
-    round(&mut server);
+    // This computer holds the record that ended it, though library's store was not told yet.
+    assert!(told(&server, &library));
     let ended = (false, false, Some("not_agreed".into()));
+    assert_eq!(one(&mut server, &library), ended);
+    round(&mut server);
+    assert!(!told(&server, &library));
     assert_eq!(one(&mut server, &library), ended);
     let other = unlink(&mut server, &library, &asking);
     assert_eq!(other, Ok((vec![], vec![])));
@@ -503,10 +513,9 @@ fn an_ending_is_passed_on_between_networks_marked_apart() {
     let asked = entry(&server, &library);
     mark(&mut server, &garden, "external");
     unlink(&mut server, &garden, &asked).unwrap();
+    assert!(told(&server, &library));
     round(&mut server);
-    mark(&mut server, &garden, "internal");
-    let ended = (false, false, Some("not_agreed".into()));
-    assert_eq!(one(&mut server, &library), ended);
+    assert!(!told(&server, &library));
 }
 
 #[test]
@@ -530,6 +539,9 @@ fn a_link_is_not_signed_while_a_relay_change_signs_the_next_record() {
     assert_eq!(refused, Err(busy.into()));
     let (_, asks) = list(&mut server, &garden);
     assert_eq!(asks.len(), 1, "the ask is still open");
+    // Nothing is read first: what is signed meanwhile may be the very link to end.
+    let nothing = unlink(&mut server, &garden, "ab");
+    assert_eq!(nothing, Err(busy.into()));
     drop(held);
     round(&mut server);
     assert_eq!(one(&mut server, &garden), (true, true, None));
@@ -550,6 +562,38 @@ fn a_round_asked_for_while_one_runs_starts_over_and_then_ends() {
     answer(&mut server, "accept", &library, &asker, &asks).unwrap();
     wait_for_record_push(|| server.network_links_for_test().linking.is_none());
     assert_eq!(one(&mut server, &garden), (true, true, None));
+}
+
+/// Handing over may wait for a computer that is off; what another round has to pass on may not.
+#[test]
+fn an_ask_waits_while_another_round_is_asked_for() {
+    let (_fixture, mut server, garden, library) = both();
+    request(&mut server, &garden, &library).unwrap();
+    server.network_links_for_test().linking = Some(true);
+    round(&mut server);
+    assert_eq!(list(&mut server, &garden).1[0].delivered, None);
+    quiet(&server);
+    round(&mut server);
+    assert_eq!(list(&mut server, &garden).1[0].delivered, Some(true));
+}
+
+/// A link that stops holds the links until its work ends, and that work may read the index.
+#[test]
+fn a_list_that_waits_for_the_links_does_not_hold_the_index() {
+    let (_fixture, mut server, garden, _) = both();
+    list(&mut server, &garden);
+    let index = server.fleet_db.clone().unwrap();
+    let links = server.network_links.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let stopping = std::thread::spawn(move || {
+        let _links = links.lock().unwrap();
+        sender.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        index.try_lock().is_ok()
+    });
+    receiver.recv().unwrap();
+    list(&mut server, &garden);
+    assert!(stopping.join().unwrap());
 }
 
 #[test]
