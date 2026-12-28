@@ -298,9 +298,11 @@ impl Server {
         let asks = store.link_asks()?.into_iter();
         let mut asks = asks.map(|ask| ask.body.record.body);
         let asked = asks.any(|body| body.link_entry() == entry);
+        // By the newest founder known of it, as the store refuses a second link: a link whose founder
+        // was replaced gives way to the new one's.
         let links_otherwise = store.linked_networks()?.iter().any(|link| {
             let record = link.record.as_ref();
-            link.entry != entry && record.is_some_and(|it| it.body.id == other.id)
+            record.is_some_and(|it| it.body.id == other.id && it.body.link_entry() != entry)
         });
         let index = self.fleet_db()?;
         let now = index.check_link_mark(&other.id, entry, scope)?;

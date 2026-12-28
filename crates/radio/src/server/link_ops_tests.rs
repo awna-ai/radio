@@ -969,19 +969,29 @@ impl Orchard {
         assert_eq!(store.apply_linked_record(&record.unwrap()), Ok(true));
     }
 
-    /// Its recovery key names another founder, and garden's members are shown that.
-    fn recovers(&self, server: &Server, garden: &str) {
+    /// Its recovery key names another founder, and garden's members are shown that. Answers the ask
+    /// to link that the new founder makes through cedar.
+    fn recovers(&self, server: &Server, garden: &str) -> LinkAsk {
+        use radio_link::fleet::{Signer, sign};
         let text = fs::read_to_string(self.home.0.join("recovery.key")).unwrap();
         let text = text.trim();
         let bytes: [u8; 32] =
             std::array::from_fn(|n| u8::from_str_radix(&text[2 * n..2 * n + 2], 16).unwrap());
         let mut body = self.db.fleet().unwrap().unwrap().body;
         body.epoch += 1;
-        body.founder = radio_link::SecretKey::generate().public().to_string();
+        let founder = radio_link::SecretKey::generate();
+        body.founder = founder.public().to_string();
         let recovery = radio_link::SecretKey::from_bytes(&bytes);
-        let record = radio_link::fleet::sign(body, radio_link::fleet::Signer::Recovery, &recovery);
         let mut store = server.network_store(garden).unwrap();
+        let record = sign(body.clone(), Signer::Recovery, &recovery);
         assert_eq!(store.apply_linked_record(&record), Ok(true));
+        body.version += 1;
+        let body = radio_link::link_ask::LinkAskBody {
+            from: self.cedar.clone(),
+            to: store.fleet().unwrap().unwrap().body.link_entry(),
+            record: sign(body, Signer::Founder, &founder),
+        };
+        radio_link::link_ask::sign_ask(body, &founder)
     }
 }
 
@@ -1337,11 +1347,26 @@ fn a_link_whose_network_has_another_founder_since_can_not_be_marked() {
     orchard.sign(&server, &garden);
     let lines = question(&mut server, link_mark(&garden, &orchard.entry, "external"));
     assert!(!lines.iter().any(|line| line.starts_with("It asked")));
-    orchard.recovers(&server, &garden);
+    let ask = orchard.recovers(&server, &garden);
     let ended = (false, false, Some("not_agreed".into()));
     assert_eq!(one(&mut server, &garden), ended);
     let refused = server.dispatch(link_mark(&garden, &orchard.entry, "external"));
     assert_eq!(refused.unwrap_err(), NO_RECORD);
+
+    // The new founder asks: that link would take the ended one's place, so nothing speaks against it.
+    let mut store = server.network_store(&garden).unwrap();
+    let cedar = orchard.cedar.parse().unwrap();
+    assert_eq!(store.take_link_ask(&ask, &cedar), Ok(true));
+    let new = ask.body.record.body.link_entry();
+    let lines = question(&mut server, link_mark(&garden, &new, "internal"));
+    let against = lines
+        .iter()
+        .any(|line| line.contains("can't link with both"));
+    assert!(!against, "{lines:?}");
+    marked(&mut server, link_mark(&garden, &new, "internal")).unwrap();
+    let (links, asks) = answer(&mut server, "accept", &garden, &orchard.cedar, &new).unwrap();
+    assert_eq!((links.len(), asks.len()), (1, 0));
+    assert_eq!(links[0].entry, new);
 }
 
 #[test]

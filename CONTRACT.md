@@ -553,7 +553,7 @@ So a founder who isn't in the asking network marks it first (minor 67), and then
 or of a waiting ask of `network`, and `scope`: `internal` or `external`. It answers `confirming: true` and waits for the person as a
 changed mark does (§ *Posts held for review*, *Changing a mark*). Radio's alert names both networks, this computer's mark of
 its own one, the other founder's fingerprint, the `entry`, the mark now and the new one. It also says when the network was marked external
-while this computer was in it, when `network` links with that id under another founder already, and when it asked to link. A network has one mark, which counts for every link here with that `entry` and for no
+while this computer was in it, when `network` links with that id under another founder or recovery key already, and when it asked to link. A network has one mark, which counts for every link here with that `entry` and for no
 other: under a new founder or recovery key it has none until the person makes another, and that one ends the first, as the alert says. Joining the network drops the mark. Radio keeps the newest 100. There is no op that
 takes one off: marked the other way, the link doesn't count. Read `network_link_list` to see that it was made. Refused
 when asked: `the network isn't linked with that one, and hasn't asked it` for an `entry` that is neither,
