@@ -330,14 +330,16 @@ impl Server {
         let mut network_links = vec![];
         for link in db.linked_networks()? {
             let body = link.record.map(|record| record.body);
-            let agreed = link.agreed
-                && match (&body, &own) {
-                    (Some(body), Some(own)) => !marks.ended(body, own).unwrap_or(false),
-                    _ => false,
-                };
-            let why = match &body {
+            let ended = match (&body, &own) {
+                (Some(body), Some(own)) if link.agreed => marks.ended(body, own),
+                _ => Ok(true),
+            };
+            let agreed = !matches!(ended, Ok(true));
+            let why = match (&body, ended) {
                 _ if marks.index.shared_computer()? => Some(WhyNot::Shared),
-                Some(body) if agreed => marks.shown_why(id, &body.id, &link.entry),
+                (Some(body), Ok(false)) => marks.shown_why(id, &body.id, &link.entry),
+                // It may have ended, so it counts for nothing, whatever a second look would find.
+                (Some(_), Err(_)) => Some(WhyNot::NoMark),
                 _ => Some(WhyNot::NotAgreed),
             };
             let (network, name, founder) = body

@@ -1465,7 +1465,7 @@ pub struct NetworkLinkAsk {
     /// The other network's id: the asking one, or for this computer's own ask the asked one.
     pub network: String,
     /// The other network's name, in its founder's words; absent for this computer's own ask to a
-    /// network it is no longer in.
+    /// network it is no longer in, or can't read what it keeps of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The key of the other network's founder; its first 16 digits are the fingerprint.
