@@ -6616,7 +6616,7 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
             )
         };
         assert_eq!(ask(inviter_db), Ok(NetworkJoinAnswer::Waiting));
-        let (_, introduction) = inviter_db.admit_accept(inviter, &waiter(&inviter_db, name), 10.0).unwrap();
+        let (_, introduction) = inviter_db.admit_accept(inviter, &waiter(inviter_db, name), 10.0).unwrap();
         let NetworkJoinAnswer::Admitted { view } = ask(inviter_db).unwrap() else {
             panic!("still waiting")
         };
