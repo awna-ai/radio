@@ -410,6 +410,18 @@ fn a_link_that_was_ended_is_not_made_again_by_an_ask_left_open() {
     orchard.db.unlink_network(&founder, &entry).unwrap();
     assert!(open(&orchard).is_empty());
     assert_eq!(orchard.db.settle_link_ask(&founder, &agreed), Ok(None));
+
+    // Nor by one it made to a newer founder than the entry it ends is for.
+    let old = orchard.link(&agreed).unwrap().body.links[0].clone();
+    let recovered = garden.recovers();
+    assert_eq!(orchard.db.apply_linked_record(&recovered), Ok(true));
+    let mut body = recovered.body;
+    body.version += 1;
+    let newer = fleet::sign(body, fleet::Signer::Founder, &garden.cedar);
+    orchard.db.ask_to_link(&founder, &cedar, &newer).unwrap();
+    assert_eq!(open(&orchard).len(), 1);
+    orchard.db.unlink_network(&founder, &old).unwrap();
+    assert!(open(&orchard).is_empty());
 }
 
 #[test]

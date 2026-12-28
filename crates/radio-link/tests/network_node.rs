@@ -3725,7 +3725,7 @@ fn the_founder_reads_what_was_brought_while_it_was_off_and_a_member_hands_it_wha
     let (garden, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
     network.changes(Role::Moderator, maple, true, &[cedar, maple]);
     maple.db().apply_linked(&copy).unwrap();
-    // Both moderators' rounds found no founder, and cedar, which is asked first, has nothing.
+    // Cedar has nothing until one of the two rounds that found no founder passes it on.
     let nodes = [cedar, maple].map(|computer| network.starts(computer, ONCE));
     let founder_node = network.starts(garden, ONCE);
     until_shown(garden, &copy);

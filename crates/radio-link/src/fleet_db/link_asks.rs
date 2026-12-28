@@ -7,9 +7,10 @@ use super::*;
 use crate::link_ask::{LinkAsk, LinkAskBody, sign_ask};
 
 /// `ended` is the record that named the linked network a new founder, beside the one its entry is
-/// for; an earlier version kept it alone, which says too little now, so such a row goes and the founder
-/// unlinks that network before it links again. An ask is kept with the entry of the network whose store it is in, and goes when a new
-/// founder changes that: the ask was made by, or to, the one before.
+/// for. An earlier version, in no release, kept it alone, which can't be read now: such a row goes, and with
+/// it what this computer knew of the recovery, until a member shows it again. An ask is kept with the
+/// entry of the network whose store it is in, and goes when a new founder changes that: the ask was
+/// made by, or to, the one before.
 pub(super) const SCHEMA_35: &str = "
 ALTER TABLE linked_networks ADD COLUMN ended TEXT;
 DELETE FROM linked_networks WHERE json_extract(record, '$.signer') = 'recovery';
@@ -196,7 +197,7 @@ impl FleetDb {
     /// Agrees to a waiting ask: signs the asking network into this one's record, which then goes to
     /// the asker with every other member. The ask is over. `entry` is the `FleetBody::link_entry` of
     /// the record the founder was shown: the asker may have put another in its place meanwhile. The
-    /// two founders can compare it, which is all that tells a stolen founder key's ask apart.
+    /// two founders can compare it: a stolen founder key can ask, and nothing here tells.
     pub fn agree_to_link(
         &mut self,
         key: &iroh::SecretKey,

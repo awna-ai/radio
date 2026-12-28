@@ -82,6 +82,15 @@ fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart
 }
 
 #[test]
+fn the_founder_is_enough_and_two_others_in_its_place() {
+    assert!(enough(false, true, 1));
+    assert!(!enough(false, true, 0));
+    let others = |own| [0, 1, 2].map(|answered| enough(own, false, answered));
+    assert_eq!(others(false), [false, false, true]);
+    assert_eq!(others(true), [false; 3], "the founder asks them all");
+}
+
+#[test]
 fn only_a_newer_copy_of_the_link_it_asked_about_is_a_sound_answer() {
     let dir = std::env::temp_dir().join(format!("radio-linked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

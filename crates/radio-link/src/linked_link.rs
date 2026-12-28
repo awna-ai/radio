@@ -1,8 +1,8 @@
 //! Links between networks, over one network's link: an ask to link goes to this network's founder,
 //! and each network linked with this one shows its record here. A computer that is a member of both
 //! brings the other network's record and hands it to every member it can reach. One that was off
-//! reads what it lacks from the founder, or from an admitter or a moderator when the founder can't
-//! be asked, and hands over what that one lacks. What is kept is the store's to decide: see
+//! reads what it lacks from the founder, or from two admitters or moderators when the founder can't
+//! be asked, and hands over what they lack. What is kept is the store's to decide: see
 //! `FleetDb::take_link_ask` and `FleetDb::apply_linked`.
 use crate::{
     EndpointId,
@@ -27,6 +27,8 @@ pub(crate) const COPY_WINDOW: Duration = Duration::from_secs(60);
 pub const READS: usize = 16;
 /// The longest one member is asked in a round, so a slow one can't hold up the others for long.
 const ROUND_MAX: Duration = Duration::from_secs(60);
+/// How many others a member asks while the founder is off.
+const IN_THE_FOUNDERS_PLACE: usize = 2;
 const BUSY: &str = "the fleet store is busy";
 const NOT_NEWER: &str = "not a newer copy";
 
@@ -131,12 +133,12 @@ pub(crate) fn bring(
     Ok(new.then_some(copy))
 }
 
-/// Compares the copies of every linked network's record with the founder, or with the first admitter
-/// or moderator that answers in its place. The founder compares with all of them: what a member
+/// Compares the copies of every linked network's record with the founder, or with the first two
+/// admitters or moderators that answer in its place: one may keep back that a link ended. The founder compares with all of them: what a member
 /// brought while the founder was off may be held by them alone.
 pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>) {
     let own = link.id();
-    let Some((founder, order)) = db.lock().ok().and_then(|db| {
+    let Some((asked, order)) = db.lock().ok().and_then(|db| {
         let body = db.fleet().ok().flatten()?.body;
         if body.links.is_empty() {
             return None;
@@ -146,16 +148,24 @@ pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>) {
             .chain(&body.admitters)
             .chain(&body.moderators);
         let order = crate::node::ask_order(keys, &own, &peers);
-        Some((body.founder == own.to_string(), order))
+        Some((crate::fleet::public_key(&body.founder)?, order))
     }) else {
         return;
     };
+    let mut answered = 0;
     for (key, addrs) in order {
         let compared = tokio::time::timeout(ROUND_MAX, compare(link, db, key, &addrs)).await;
-        if matches!(compared, Ok(Ok(()))) && !founder {
+        answered += usize::from(matches!(compared, Ok(Ok(()))));
+        if enough(own == asked, key == asked, answered) {
             return;
         }
     }
+}
+
+/// Whether a round may stop: never the founder's own. `founder` is whether it answered last; it is
+/// asked first.
+fn enough(own: bool, founder: bool, answered: usize) -> bool {
+    !own && answered == if founder { 1 } else { IN_THE_FOUNDERS_PLACE }
 }
 
 async fn compare(

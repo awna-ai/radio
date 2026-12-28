@@ -595,6 +595,67 @@ fn a_network_shows_only_what_its_founder_agreed_to_show() {
 }
 
 #[test]
+fn a_recovery_ends_a_link_that_only_the_stolen_key_signed() {
+    let (mut garden, mut library) = garden_and_library();
+    let first = library.record();
+    garden.link(&first).unwrap();
+    // It names the garden to the garden alone: no member of the library ever sees that record.
+    let named = library.next(|body| {
+        body.version += 100;
+        body.links = vec![garden.record().body.link_entry()];
+    });
+    let shown = |library: &Side, garden: &Side| {
+        let other = garden.db.other_side().unwrap();
+        library.db.copy_for(&other).unwrap()
+    };
+    let signed_later = library.next(|_| ());
+    library.db.store_record(&signed_later).unwrap();
+    for held in [first, named] {
+        garden.db.apply_linked_record(&held).unwrap();
+        assert_eq!(shown(&library, &garden), None);
+    }
+    assert!(garden.only().agreed);
+
+    let recovered = library.recover(&iroh::SecretKey::generate());
+    let copy = shown(&library, &garden).unwrap();
+    assert_eq!(copy.ended, Some(recovered.clone()));
+    assert_eq!(garden.db.apply_linked(&copy), Ok(true));
+    assert!(!garden.only().agreed);
+    assert_eq!(garden.only().record, Some(recovered));
+}
+
+#[test]
+fn a_recovery_is_shown_to_a_network_whose_answer_the_founder_never_signed() {
+    let (mut garden, mut library) = garden_and_library();
+    let asked = library.record();
+    garden.link(&asked).unwrap();
+    let recovered = library.recover(&iroh::SecretKey::generate());
+    let other = garden.db.other_side().unwrap();
+    let copy = library.db.copy_for(&other).unwrap().unwrap();
+    assert_eq!((copy.record, copy.ended), (asked, Some(recovered)));
+    // Without a record from the founder before, there is nobody it was shown to.
+    let held = OtherSide {
+        held: vec![],
+        ..other
+    };
+    assert_eq!(library.db.copy_for(&held), Ok(None));
+}
+
+#[test]
+fn a_member_that_joined_after_the_link_ended_shows_that_it_did() {
+    let (garden, mut library) = linked();
+    let entry = garden.record().body.link_entry();
+    let founder = library.founder.clone();
+    let ended = library.db.unlink_network(&founder, &entry).unwrap();
+    library.db.store_record(&library.next(|_| ())).unwrap();
+    let forgotten = "DELETE FROM fleet_records WHERE json_extract(record, '$.body.links[0]') = ?1";
+    library.db.conn.execute(forgotten, [&entry]).unwrap();
+    let other = garden.db.other_side().unwrap();
+    let copy = library.db.copy_for(&other).unwrap().unwrap();
+    assert_eq!((copy.record, copy.ended), (ended, None));
+}
+
+#[test]
 fn a_new_founder_takes_over_none_of_the_links_the_one_before_signed() {
     let (mut garden, library) = linked();
     let inherited = garden.recover(&iroh::SecretKey::generate());
@@ -607,6 +668,14 @@ fn a_new_founder_takes_over_none_of_the_links_the_one_before_signed() {
     assert_eq!(garden.db.apply_linked_record(&signed), Ok(true));
     assert!(!garden.only().agreed);
     // Another choice of the founder's isn't a yes to them.
+    // Nor may it follow the linked id to a stranger, whatever else it needs to unlink first.
+    let stranger = Side::new('b', "library");
+    assert_eq!(garden.link(&stranger.record()), Err(OTHER_FOUNDER));
+    garden
+        .db
+        .conn
+        .execute("DELETE FROM linked_networks", [])
+        .unwrap();
     let mut orchard = Side::new('c', "orchard");
     let record = garden.link(&orchard.record()).unwrap();
     assert_eq!(record.body.links, [orchard.record().body.link_entry()]);

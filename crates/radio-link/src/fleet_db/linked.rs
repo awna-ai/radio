@@ -34,6 +34,8 @@ pub struct OtherSide {
     /// Its own `FleetBody::link_entry`, under each founder it had: one who was replaced may be the
     /// one the other network named.
     pub own: Vec<String>,
+    /// The newest record it holds from each founder it links with.
+    pub held: Vec<FleetRecord>,
 }
 
 impl FleetDb {
@@ -69,12 +71,19 @@ impl FleetDb {
         {
             return Err(NOT_LINKED);
         }
+        // The ask may be to a newer founder than the entry is for. A row that can't be read is no
+        // reason to keep the link.
+        let held = load(&tx, entry).ok().flatten();
+        let network = held.map(|held| held.record.body.id);
         let record = next_founder_record(&tx, key, 1, |body| {
             body.links.retain(|held| held != entry);
             Ok(())
         })?;
         write_fleet_record(&tx, &record)?;
         link_asks::close_for(&tx, entry)?;
+        if let Some(network) = network {
+            link_asks::close(&tx, &network)?;
+        }
         tx.commit().map_err(|_| WRITE)?;
         Ok(record)
     }
@@ -138,17 +147,25 @@ impl FleetDb {
     /// What this network's members show the network `other`, whose store that is: this network's
     /// newest record under the entry `other` has for it and, once the recovery key named a new
     /// founder, that record too. Only what this network's founder agreed to show: a record that names
-    /// `other`, or the first one after it that no longer does, which ends the link. None when `other`
-    /// has no such entry or was never named, or when this computer joined after that.
+    /// `other`, or the first one after it that no longer does, which ends the link. What `other` holds
+    /// may name it where nothing here does: this computer joined later, or whoever took the founder's
+    /// key signed it for `other` alone. A recovery is shown beside any record `other` holds from the
+    /// founder it replaced, so that no such record outlives it there. None when there is neither.
     pub fn copy_for(&self, other: &OtherSide) -> Result<Option<LinkedCopy>, &'static str> {
-        network(&self.conn)?;
+        let id = network(&self.conn)?.body.id;
         let mut chain = self
             .conn
             .prepare("SELECT record FROM fleet_records ORDER BY seq DESC")
             .map_err(|_| READ)?;
         let mut rows = chain.query([]).map_err(|_| READ)?;
-        let mut ended = None;
-        let mut unlinked = None;
+        let held = other
+            .held
+            .iter()
+            .find(|held| held.body.id == id && other.links.contains(&held.body.link_entry()));
+        let names =
+            |record: &FleetRecord| record.body.links.iter().any(|to| other.own.contains(to));
+        let mut ended: Option<FleetRecord> = None;
+        let mut unlinked: Option<FleetRecord> = None;
         while let Some(row) = rows.next().map_err(|_| READ)? {
             let text: String = row.get(0).map_err(|_| READ)?;
             let record: FleetRecord = serde_json::from_str(&text).map_err(|_| READ)?;
@@ -159,14 +176,28 @@ impl FleetDb {
                 }
                 ended = ended.or(Some(record));
             } else if other.links.contains(&record.body.link_entry()) {
-                if record.body.links.iter().any(|to| other.own.contains(to)) {
+                if names(&record) {
                     let record = unlinked.unwrap_or(record);
                     return Ok(Some(LinkedCopy { record, ended }));
+                }
+                if held.is_some_and(|held| record.body.version <= held.body.version) {
+                    break;
                 }
                 unlinked = Some(record);
             }
         }
-        Ok(None)
+        let Some(held) = held else {
+            return Ok(None);
+        };
+        let ended = ended.filter(|ended| {
+            ended.body.epoch > held.body.epoch && ended.body.recovery == held.body.recovery
+        });
+        let record = unlinked.filter(|_| names(held));
+        if record.is_none() && ended.is_none() {
+            return Ok(None);
+        }
+        let record = record.unwrap_or_else(|| held.clone());
+        Ok(Some(LinkedCopy { record, ended }))
     }
 
     /// This network, as `copy_for` in the store of one it links with needs to know it.
@@ -186,10 +217,12 @@ impl FleetDb {
             }
         }
         let links = self.fleet()?.map(|fleet| fleet.body.links);
-        Ok(OtherSide {
-            links: links.unwrap_or_default(),
-            own,
-        })
+        let links = links.unwrap_or_default();
+        let mut held = vec![];
+        for entry in &links {
+            held.extend(load(&self.conn, entry)?.map(|copy| copy.record));
+        }
+        Ok(OtherSide { links, own, held })
     }
 
     /// The networks this one links with, in the order its founder signed them.
@@ -266,10 +299,8 @@ pub(super) fn replaced(
         return Err("a network can't be linked with itself");
     }
     not_overtaken(conn, current, other)?;
-    // What a replaced founder signed goes with the new one's first record.
-    if current.signer == fleet::Signer::Recovery {
-        return Ok(None);
-    }
+    // What a replaced founder signed goes with the new one's first record, so it takes no place.
+    let inherited = current.signer == fleet::Signer::Recovery;
     let entry = other.body.link_entry();
     let mut stale = None;
     let mut unknown = false;
@@ -284,7 +315,7 @@ pub(super) fn replaced(
                 stale = Some(signed.clone());
             }
             Some(_) => {}
-            None => unknown = true,
+            None => unknown = !inherited,
         }
     }
     if current.body.links.contains(&entry) {
@@ -294,7 +325,7 @@ pub(super) fn replaced(
     if unknown {
         return Err("a network linked before isn't known on this computer; unlink it first");
     }
-    if stale.is_none() && current.body.links.len() >= LINKS_MAX {
+    if stale.is_none() && !inherited && current.body.links.len() >= LINKS_MAX {
         return Err("too many linked networks; at most 8");
     }
     Ok(stale)
