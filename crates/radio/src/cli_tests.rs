@@ -777,7 +777,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 63);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 64);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1850,6 +1850,30 @@ fn network_code_uses_and_role_commands_parse() {
         (
             vec!["network", "left", "delete", "garden"],
             serde_json::json!({"op":"network_left_delete","network":"garden"}),
+        ),
+        (
+            vec!["network", "link", "list", "garden"],
+            serde_json::json!({"op":"network_link_list","network":"garden"}),
+        ),
+        (
+            vec!["network", "link", "request", "garden", "orchard"],
+            serde_json::json!({"op":"network_link_request","network":"garden","other":"orchard"}),
+        ),
+        (
+            vec!["network", "link", "accept", "garden", "cedar", "ab"],
+            serde_json::json!({
+                "op":"network_link_accept","network":"garden","computer":"cedar","entry":"ab"
+            }),
+        ),
+        (
+            vec!["network", "link", "decline", "garden", "cedar", "ab"],
+            serde_json::json!({
+                "op":"network_link_decline","network":"garden","computer":"cedar","entry":"ab"
+            }),
+        ),
+        (
+            vec!["network", "link", "unlink", "garden", "ab"],
+            serde_json::json!({"op":"network_link_unlink","network":"garden","entry":"ab"}),
         ),
         (
             vec!["read", "porch", "--as", "human:ash", "--limit", "7"],

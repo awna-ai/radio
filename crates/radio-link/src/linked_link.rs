@@ -122,7 +122,7 @@ pub(crate) fn held(db: &FleetDb, entry: &str, place: Option<Place>) -> Result<He
 /// Shows `to`, the store of one network, the record of another whose store is `from`, when each has
 /// named the other. Gives the copy when it is new there, for the other members. The two locks
 /// are never held together.
-pub(crate) fn bring(
+pub fn bring(
     from: &Mutex<FleetDb>,
     to: &Mutex<FleetDb>,
 ) -> Result<Option<LinkedCopy>, &'static str> {

@@ -417,16 +417,19 @@ impl Node {
         })
     }
 
-    /// Hands an ask to link, from `FleetDb::ask_to_link`, to this network's founder. An error leaves
-    /// it open: it may be handed over again, and may have arrived.
-    pub fn ask_to_link(&self, ask: &crate::link_ask::LinkAsk) -> Result<(), &'static str> {
+    /// Hands an ask to link, from `FleetDb::ask_to_link`, to this network's founder. An error, here or
+    /// while waiting, leaves it open: it may be handed over again, and may have arrived.
+    pub fn ask_to_link(
+        &self,
+        ask: &crate::link_ask::LinkAsk,
+    ) -> Result<PendingFounder, &'static str> {
         let ask = ask.clone();
         self.tell_founder(move |peer| async move { peer.send_link_ask(&ask).await })
     }
 
     /// Tells this network's founder that what this computer asked for `network` is taken back. Close
     /// the ask first, with `FleetDb::close_link_ask`: then nothing links, even if this isn't heard.
-    pub fn take_back_link_ask(&self, network: &str) -> Result<(), &'static str> {
+    pub fn take_back_link_ask(&self, network: &str) -> Result<PendingFounder, &'static str> {
         let network = network.to_owned();
         self.tell_founder(move |peer| async move { peer.send_link_ask_back(&network).await })
     }
@@ -434,7 +437,7 @@ impl Node {
     fn tell_founder<F>(
         &self,
         tell: impl FnOnce(crate::link::Peer) -> F + Send + 'static,
-    ) -> Result<(), &'static str>
+    ) -> Result<PendingFounder, &'static str>
     where
         F: Future<Output = Result<(), &'static str>> + Send,
     {
@@ -456,7 +459,7 @@ impl Node {
             let told = async { tell(link.peer(key, &addrs).await?).await }.await;
             let _ = sender.send(told);
         });
-        wait(receiver, WAIT, "the computer did not answer")?
+        Ok(PendingFounder { receiver })
     }
 
     /// Shows this network, when it links with the network whose store is `from`, that network's
@@ -1013,6 +1016,17 @@ impl PendingParticipants {
             let _ = sender.send(delivered);
         });
         wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
+/// What a network's founder is being told; it goes on whether or not anyone waits.
+pub struct PendingFounder {
+    receiver: Receiver<Result<(), &'static str>>,
+}
+
+impl PendingFounder {
+    pub fn wait(self) -> Result<(), &'static str> {
+        wait(self.receiver, WAIT, "the computer did not answer")?
     }
 }
 

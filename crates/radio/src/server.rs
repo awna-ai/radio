@@ -1,6 +1,7 @@
 mod blocks;
 mod hides;
 mod left_networks;
+mod link_ops;
 mod marks;
 mod moderation_ops;
 mod mutes;
@@ -178,6 +179,7 @@ pub struct Server {
     room_push: Option<room_push::Worker>,
     room_push_wake: Option<std::sync::mpsc::SyncSender<()>>,
     rooms_tidied: Option<Instant>,
+    networks_linked: Option<Instant>,
     network_links: Arc<Mutex<network_links::NetworkLinks>>,
     shared: Arc<radio_link::admit::Shared>,
     link_port: u16,
@@ -380,6 +382,7 @@ impl Server {
             room_push: None,
             room_push_wake: None,
             rooms_tidied: None,
+            networks_linked: None,
             network_links: Arc::new(Mutex::new(network_links::NetworkLinks::default())),
             shared: Arc::default(),
             link_port: radio_link::endpoint::PORT,
@@ -1002,6 +1005,11 @@ impl Server {
             | Request::NetworkVouchRemove { .. }
             | Request::NetworkParticipantList { .. }
             | Request::NetworkLeftList { .. }
+            | Request::NetworkLinkRequest { .. }
+            | Request::NetworkLinkAccept { .. }
+            | Request::NetworkLinkDecline { .. }
+            | Request::NetworkLinkUnlink { .. }
+            | Request::NetworkLinkList { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -2443,6 +2451,29 @@ impl Server {
             }
             Request::NetworkVouchRemove { network, computer } => {
                 return self.network_vouch(&network, &computer, None, now);
+            }
+            Request::NetworkLinkRequest { network, other } => {
+                return self.network_link_request(&network, &other);
+            }
+            Request::NetworkLinkAccept {
+                network,
+                computer,
+                entry,
+            } => {
+                return self.network_link_accept(&network, &computer, &entry);
+            }
+            Request::NetworkLinkDecline {
+                network,
+                computer,
+                entry,
+            } => {
+                return self.network_link_decline(&network, &computer, &entry);
+            }
+            Request::NetworkLinkUnlink { network, entry } => {
+                return self.network_link_unlink(&network, &entry);
+            }
+            Request::NetworkLinkList { network } => {
+                return self.network_link_list(&network);
             }
             Request::NetworkLeftList { after, limit } => {
                 return self.network_left_list(after.as_deref(), limit);
@@ -4449,6 +4480,7 @@ impl Server {
             let guard = busy.lock().unwrap_or_else(|poison| poison.into_inner());
             self.apply_confirmed();
             self.tidy_rooms();
+            self.link_networks();
             match incoming {
                 Some(Ok(stream)) => {
                     if self.stopping.load(Ordering::SeqCst) {

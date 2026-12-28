@@ -49,6 +49,10 @@ pub(super) struct NetworkLinks {
     // Networks a push of signed records runs for, each with those that came in meanwhile.
     moderating: HashMap<String, Vec<ModerationRecord>>,
     naming: HashMap<String, Vec<participant::Record>>,
+    /// The asks to link that this computer made since it started, and whether each arrived.
+    pub(super) handing: HashMap<(String, String), super::link_ops::Handing>,
+    /// While the round between networks runs: whether it is to go round once more.
+    pub(super) linking: Option<bool>,
 }
 
 /// Waits for a push to end, and says how much of it was delivered.
@@ -216,6 +220,8 @@ pub(super) struct NetworkSync {
     pub(super) shared: Arc<radio_link::admit::Shared>,
     /// The room store a network link's rooms are kept in; none on a shared computer.
     pub(super) rooms: Option<PathBuf>,
+    /// The networks whose record a relay change is about to replace.
+    pub(super) changes: Arc<Mutex<super::relay_ops::RelayChanges>>,
 }
 
 impl NetworkSync {
@@ -232,6 +238,7 @@ impl NetworkSync {
             clients,
             shared,
             rooms,
+            changes,
         } = self.clone();
         let links = Arc::downgrade(&links);
         let scheduled = Arc::new(AtomicBool::new(false));
@@ -251,6 +258,7 @@ impl NetworkSync {
             let clients = clients.clone();
             let shared = shared.clone();
             let rooms = rooms.clone();
+            let changes = changes.clone();
             if std::thread::Builder::new()
                 .name("radio-network-rebind".into())
                 .spawn(move || {
@@ -271,11 +279,14 @@ impl NetworkSync {
                         clients,
                         shared,
                         rooms,
+                        changes,
                     };
                     if let Err(error) = sync.run() {
                         sync.log
                             .event("network", "sync_off", &[("error", Field::Text(error))]);
                     }
+                    // The record may be the other founder's yes, or end a link.
+                    sync.start_link_round();
                 })
                 .is_err()
             {
@@ -694,6 +705,7 @@ impl Server {
             clients: self.clients_dir.clone(),
             shared: self.shared.clone(),
             rooms: (!self.shared_computer()?).then(|| self.rooms_db_path.clone()),
+            changes: self.relay_changes.clone(),
         })
     }
 
@@ -1008,6 +1020,7 @@ mod tests {
             clients: None,
             shared: Arc::default(),
             rooms: None,
+            changes: Arc::default(),
         };
         let row = radio_link::fleet_db::LaterPersonal {
             id: "b".repeat(64),

@@ -144,6 +144,11 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "left", "list", rest @ ..] => {
             ("network_left_list", 0, rest, &["--after", "--limit"])
         }
+        ["network", "link", "request", rest @ ..] => ("network_link_request", 2, rest, &[]),
+        ["network", "link", "accept", rest @ ..] => ("network_link_accept", 3, rest, &[]),
+        ["network", "link", "decline", rest @ ..] => ("network_link_decline", 3, rest, &[]),
+        ["network", "link", "unlink", rest @ ..] => ("network_link_unlink", 2, rest, &[]),
+        ["network", "link", "list", rest @ ..] => ("network_link_list", 1, rest, &[]),
         ["network", "left", "delete", rest @ ..] => ("network_left_delete", 1, rest, &[]),
         ["network", "code", "create", rest @ ..] => (
             "network_code_create",
@@ -544,6 +549,27 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         "network_left_list" => Request::NetworkLeftList {
             after: seen.get("--after").map(|value| (*value).into()),
             limit: limit()?,
+        },
+        "network_link_request" => Request::NetworkLinkRequest {
+            network: positionals[0].into(),
+            other: positionals[1].into(),
+        },
+        "network_link_accept" => Request::NetworkLinkAccept {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+            entry: positionals[2].into(),
+        },
+        "network_link_decline" => Request::NetworkLinkDecline {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+            entry: positionals[2].into(),
+        },
+        "network_link_unlink" => Request::NetworkLinkUnlink {
+            network: positionals[0].into(),
+            entry: positionals[1].into(),
+        },
+        "network_link_list" => Request::NetworkLinkList {
+            network: positionals[0].into(),
         },
         "network_left_delete" => Request::NetworkLeftDelete {
             network: positionals[0].into(),

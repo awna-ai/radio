@@ -474,6 +474,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
 | **`network_left_list`**, **`network_left_delete`** | What this computer still keeps of networks that are gone from `network_list`: a left personal network's rooms and keys, and the id of one forgotten while it was `external` (protocol minor 59). Either can get a code refused for a network that is really yours. `network_left_delete` deletes all of it for one network once you press Delete in Radio's own alert; the rooms can't be brought back. |
+| **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. A shared computer never links networks. Nothing is shared over a link yet. |
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks
@@ -1030,6 +1031,11 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network forget <network>` | `network_forget` |
 | `radio network left list [--after <network>] [--limit <n>]` | `network_left_list` (protocol minor 59) |
 | `radio network left delete <network>` | `network_left_delete` (protocol minor 59) |
+| `radio network link list <network>` | `network_link_list` (protocol minor 64) |
+| `radio network link request <network> <other>` | `network_link_request` (protocol minor 64); `<other>` is asked |
+| `radio network link accept <network> <computer> <entry>` | `network_link_accept` (protocol minor 64) |
+| `radio network link decline <network> <computer> <entry>` | `network_link_decline` (protocol minor 64) |
+| `radio network link unlink <network> <entry>` | `network_link_unlink` (protocol minor 64) |
 | `radio resign --app <app> [--section <text>]` (`--section ""` removes it), or `--section-file <path>` (`-` reads stdin; an empty file is refused); `--roles <role>,...` (`--roles ""` clears them) | `resign` |
 | `radio computer records --app <app> [--after <id>] [--limit <n>]` | `computer_records` |
 | `radio link address add <address>` (an IP address, no port) | `link_address_add` |
@@ -1167,6 +1173,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
 | Bringing messages of another network's room into a room of this computer as a quote (`quote_post`) | built; not yet into a network's room, or of a deliberation's result |
+| Linking two networks (`network_link_*`) | built: asking, agreeing and ending a link; not yet the rooms they share, nor agreeing from a computer that is in only one of them |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

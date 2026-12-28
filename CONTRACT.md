@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 63
+Protocol minor: 64
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -492,6 +492,47 @@ or drops it with `outbox_decline`.
   Radio is updated or 24 hours pass. On a computer with no personal link, the thirty days
   are checked once an hour, as requests come in.
 
+## Links between networks
+
+The founders of two networks can link them (minor 64): private with private, or public with public. Nothing
+is shared over a link yet; shared rooms come later. The ops are asked of a network that is not the personal one
+(`the personal network can't be linked yet`).
+
+1. **Ask.** The founder of A, on a computer that is also a member of B, asks with `network_link_request`. Radio
+   hands the ask to B's founder in the background, at once and then about every ten minutes while it runs, until
+   that computer answers. `delivered` in the ask is `true` when it was taken, `false` when it was refused, which is
+   not repeated, and absent while neither is known. After Radio starts again it is absent, and the ask is not handed
+   over again until the founder asks again, because the other one may have declined it.
+2. **Agree.** B's founder sees the ask in `network_link_list` and answers with `network_link_accept` or
+   `network_link_decline`, naming the asking `computer` and the `entry` shown. `entry` is a hash of A's id, epoch,
+   founder and recovery key, and `to` the same of B. Both founders see the same two, so they can compare them outside
+   Radio. An ask that changed meanwhile has another `entry`, and is not the one agreed to.
+3. **Both have signed.** A's computer signs its side when it hears of the yes. Until then `agreed` is false.
+4. **Unlink.** Either founder ends the link with `network_link_unlink`, for everyone. The other network's entry stays
+   in its list, not `agreed`, until its founder unlinks too.
+
+**Whether a link counts is each computer's own.** `counts` is true only when both founders signed and this computer
+marks both networks the same. Radio reads the marks each time it answers, so marking a network anew changes `counts` at
+once. `why_not` says why a link doesn't count, or why this computer would not agree to an ask:
+
+| `why_not` | Meaning |
+| --- | --- |
+| `shared` | This is a shared computer, which never links networks |
+| `not_agreed` | The other network's record held here does not name this one |
+| `no_mark` | This computer isn't in the other network, or knows that id under another founder, so it has no mark for it |
+| `other_scope` | One is internal here and the other external |
+
+A later minor may add a word; an app treats one it doesn't know as *doesn't count*. `network_link_request` and
+`network_link_accept` refuse for the same reasons, with `a shared computer never links networks`,
+`this computer isn't in that network, so it has no mark for it` and `an internal and an external network never link`.
+So for now the founder who agrees must be a member of the asking network too. `network_link_decline` and
+`network_link_unlink` work whatever the marks say, on a shared computer too, which then tells the other network nothing.
+
+Every op but `network_link_list` answers `only the network's founder links it with another` to anyone else, and all but
+`network_link_list` and `network_link_decline` answer `a relay change for this network is still running` while one is.
+`name` is the other network's own word for itself and may be anyone's; its `founder` is a key, whose first 16 digits are
+the fingerprint to compare.
+
 ## Ops in major 1
 
 `fleet_init`, `join`, `leave`, `code_create`, `code_list`, `code_revoke`, `computer_list`, `computer_accept`,
@@ -529,8 +570,8 @@ The code ops also serve non-personal networks through their own stores and keys,
 starting an endpoint or making network traffic. The ops `network_code_create`,
 `network_code_list`, `network_code_revoke`, `network_admitter_add`, `network_admitter_remove`,
 `network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`,
-`network_relay_add`, `network_relay_remove`, `network_relay_weight`, `network_rate` with numbers and `network_work_together_set`
-load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
+`network_relay_add`, `network_relay_remove`, `network_relay_weight`, `network_rate` with numbers, `network_work_together_set`
+and every `network_link_` op but `network_link_list` load the network key and may answer `the link folder is not usable`, `the link key could not be read`,
 `the link key is not a regular file`, `the link key belongs to another user`,
 `the link key is open to others` or `the link key is damaged`.
 `network_relay_list`, and `network_rate` with no numbers, read the stored record without loading the network key.
@@ -538,7 +579,7 @@ A network whose store is missing or is not a regular file answers `no such netwo
 except that leaving still succeeds when its store or key cannot be opened or its leave cannot be signed.
 `network_scope_set`, `network_code_create`, `network_code_revoke`, `network_admitter_add`,
 `network_admitter_remove`, `network_moderator_add`, `network_moderator_remove`, `network_moderate`, `network_moderate_undo`, `network_relay_add`, `network_relay_remove`, `network_relay_list`, `network_relay_weight`, `network_rate`,
-`network_work_together_set`, `network_direct_set` and a second `network_leave` refuse a left row with `that network was left`,
+`network_work_together_set`, `network_direct_set`, the `network_link_` ops and a second `network_leave` refuse a left row with `that network was left`,
 checked immediately after finding the row. `network_list` and `network_code_list` keep answering.
 A network this computer was removed from answers `state: "removed"` from minor 52, once its Radio has heard. A member that refuses its link tells it of a removal signed with `network_moderate`, the founder's included, and so does a relay that refuses it, with the founder's signed word; a membership removal reaches it as a record. It has the same limits as a
 left row, except that `network_leave` and `network_code_revoke` still work on it, and they answer `this computer was removed from that network`, as `network_join` with a code of that network does. Its rooms stay readable. A write queued before stays queued for
@@ -675,6 +716,11 @@ Other phrases and refusal markings stay the same.
 | `network_left_list` | optional `after`, optional `limit` (1 to 1,000) | `left_networks`: `[{network, rooms, keys?, external?}]`, in id order | Minor 59. Lists what this computer keeps of networks that have no row in `network_list` any more: `rooms`, how many of its rooms are here; `keys: true` when it was a personal network whose keys are kept, so only that network is joined under the id; `external: true` when it was forgotten while marked external. A flag that is false is absent. A network has neither name nor scope here: they went with its row. Pages work as in `network_participant_list`, with the last `network` of a page as the next `after`. `not a limit` otherwise |
 | `network_left_delete` | `network` | `confirming: true` | Minor 59. Asks the person to delete everything `network_left_list` shows for that network (*Changing a mark*); nothing changes before they confirm. Read `network_left_list` to see when it was done. Records of files that arrived, members' bindings to the network and quotes brought in from its rooms stay, as after `network_forget`, and the rooms' bytes may stay in SQLite's free pages until they are reused. Leaving retired this computer's link key in a personal network, so joining it again may still need a new one. Refusals when asked: `not a network`, `no such network` (nothing is kept of it), `leave the network first` (it has a row, a personal network's included), `forget the network instead` (its row says `left`), `that change already waits for confirmation`, `too many steps wait for confirmation`, and those of a computer that can't show the alert or is shared |
 | `quote_post` | `from`, optional `from_network`, optional `messages: [seq]`, `room`, `author: member`, optional `note`, optional `assistants_may_read` | `seq`, or `confirming: true` | Minor 62. Brings messages of the room `from`, in an internal or external network or one this computer has left, into `room`, a room of this computer (network `local`), as one message of kind `quote` (§ *Text from other networks*). `messages` names 1 to 50 posts of `from`, in any order; without it, every post there, in a room of at most 50 posts and 1,000 messages, status changes counted. They are kept in their order in the room. `from_network` is the network the app expects `from` in, as `network` is for `post`. `author` is a `human`. `note` is the person's own words, at most 200 characters, kept on one line. With `assistants_may_read: true` it waits for the person's confirmation (§ *Posts held for review*). What `read` leaves out here, by a block or a mute, is not quoted: named, it answers `no such message`. Refusals: `only the person brings in a quote`, `no such room`, `a quote goes only into a room of this computer`, `a quote comes only from a less trusted network's room`, `not a network`, `the room is in another network`, `no message to quote`, `no such message`, `only a post can be quoted` (a status change is not one), `a moderator hid that message` (also one `read` shows with a `note`, as a hide may mean it), `a quote holds at most 50 messages` (for a whole room, also one past 1,000 messages), `those messages are too far apart for one quote` (more than 1,000 numbers from the first to the last, both counted), `the note is too long`, `the quote is too long; pick fewer messages` (past 12 KiB as it is answered, about two of the longest messages), and those of a confirmation |
+| `network_link_list` | `network` | `network_links: [{entry, network?, name?, founder?, agreed, counts, why_not?}]`, `network_link_asks: [{own, network, name?, founder?, computer, entry, to, delivered?, why_not?}]` | Minor 64. The networks that `network` links with, and the asks that wait, for any member (§ *Links between networks*) |
+| `network_link_request` | `network`, `other` | `network_links`, `network_link_asks` | Minor 64. On the founder's computer of `network`, also a member of `other`: asks the founder of `other` to link the two. Refused with `an internal and an external network never link`, `those networks are linked already`, `a network can't be linked with itself`, `too many asks to link are open; at most 8` or `too many linked networks; at most 8`. Asking again starts the hand-over again |
+| `network_link_accept` | `network`, `computer`, `entry` | `network_links`, `network_link_asks` | Minor 64. On the founder's computer of `network`: agrees to the ask that `computer` made with exactly this `entry`, and signs it into the network's record. `that network didn't ask to link` when no such ask waits |
+| `network_link_decline` | `network`, `computer`, `entry` | `network_links`, `network_link_asks` | Minor 64. Drops that ask. The one who asked is not told |
+| `network_link_unlink` | `network`, `entry` | `network_links`, `network_link_asks` | Minor 64. On the founder's computer of `network`: ends the link with this `entry`, for everyone, and takes back an open ask to the same network. For an ask, `entry` is its `to`. `the network isn't linked with that one, and hasn't asked it` when there is neither |
 | `network_computer_list` | `network` | `network`, `computers` | Personal networks follow `computer_list`. On a non-personal member or left network, lists that network's own store's computers, with the same shape and order; one that waits to be let in from an `rn1.` code carries `participant` (minor 63) as `network_participant_list` answers it: its `fingerprint`, the `name` it asked with, if any, `duplicate_name` when that reads as a member's or another waiting computer's, and never `vouched_by`. That name is the words of someone nobody has let in yet: treat it as untrusted text, as in § *Text from other networks* |
 | `network_computer_accept` | `network`, `computer` | `network`, `computer`, also `delivered` for a non-personal network | Personal networks follow `computer_accept`, letting a pending or blocked computer connect. On a non-personal member network, `computer` is the id or the name `network_computer_list` answers, made from its key (§ *Rooms*). The display name it asked with is kept and goes to the other members with it. There the founder or an admitter lets in a computer waiting to join from an `rn1.` code, signs its introduction with the network key and sends it over the network's link to the other accepted computers. `delivered` counts how many it reached: 0 with no running link, and the newcomer still gets in when it asks again. Refusals include `only the founder or an admitter lets a computer into a network`, `that computer is not waiting to join here`, `too many admissions this hour`, `the join request is not signed`, `that network was left` and `the link stopped`. A background answer says `still telling the other computers; check network_computer_list later` |
 | `network_computer_block` | `network`, `computer` | `network`, `computer` | Refuses a computer here only, as `computer_block` does |
@@ -905,6 +951,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 61 names a computer in an internal or external network by its key there, `m-` and 30 hexadecimal digits: in the `name` of `network_computer_list` and the ops that take one, in `home` and `author_host`, this computer's own included, and in `RADIO_FROM_NAME`. Until then those were the names the computers called themselves. An app that compared `home` or `author_host` with `about.name` to find this computer's own rooms or messages in such a network uses the `own` participant of `network_participant_list` instead; `local` and personal rooms are as before. Two computers may now ask to join under one name, so `the name is taken` no longer refuses a join there. No shape changes in `radio-client`.
 - Minor 62 adds `quote_post`, with which the person brings messages of another network's room into a room of this computer, optional `reader` in `read`, and optional `quote` in its messages, whose `kind` is then `quote` (§ *Text from other networks*). An app that knows none of it shows a quote as one fixed sentence by the person, or, when assistants may read it, as the fenced text. A quote into a network's room, and one of a deliberation's result, are not built. In `radio-client`, `Request::QuotePost`, `Quote` and `QuotedMessage` are new, `Request::Read` gains `reader` and `Message` gains `quote`, each an `Option`, so a Rust app that builds one by hand adds `None`.
 - Minor 63 adds optional `name` to `network_join`, the name the person shows in the network they ask to join, and optional `participant` to a computer in `network_computer_list`: who waits to be let in, by its fingerprint and that name. Show it to the person who lets the computer in, a name always beside the fingerprint and as unverified. In `radio-client`, `Request::NetworkJoin` gains `name` and `Computer` gains `participant`, each an `Option`, so a Rust app that builds one by hand adds `None`.
+- Minor 64 adds `network_link_request`, `network_link_accept`, `network_link_decline`, `network_link_unlink` and `network_link_list`: the founders of two internal or two external networks link them, and each computer says whether the link counts by its own marks (§ *Links between networks*). Nothing is shared over a link yet, and none of the five asks the person in Radio's own alert. In `radio-client`, `NetworkLink` and `NetworkLinkAsk` are new and `Response` gains `network_links` and `network_link_asks`, each an `Option`, so a Rust app that builds one by hand adds `None`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

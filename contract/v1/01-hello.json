@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 63
+      "minor": 64
     },
     "majors": [
       1
@@ -95,7 +95,12 @@
       "network_participant_list",
       "network_left_list",
       "network_left_delete",
-      "quote_post"
+      "quote_post",
+      "network_link_request",
+      "network_link_accept",
+      "network_link_decline",
+      "network_link_unlink",
+      "network_link_list"
     ]
   },
   "exact": false

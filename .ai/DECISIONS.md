@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D68. A link counts by this computer's own marks, read each time
+
+Five ops ask for, agree to, decline, end and list links between networks (SECURITY N7, on D55 and D59).
+
+- **Marks are read when asked, never stored with the link.** A stored answer would have to be put right at every re-mark, leave, removal and new founder; one missed would leave a private network linked with a public one.
+- **A network this computer is not in has no mark, so its ask can't be agreed to here yet.** The ask names its network and founder in the asker's words. Letting the person mark it takes Radio's own alert and the exact entry they were shown, a step of its own.
+- **A mark goes by the entry, not the id.** Anyone can found a network under an id they know. The entry also holds the founder and the recovery key, so a copy borrows no mark.
+- **The answer is always the whole list.** What an ask or a yes led to is there at once, and an app has one shape to read.
+- **The ask is handed over in the background, until it is answered or Radio stops.** The other founder may be off for days, and the socket answers one request at a time. After a restart Radio can't tell an ask that never arrived from one that was declined, so it leaves both, and asking again is the person's step.
+- **The other network's record is passed on whatever the marks.** It may say that a link has ended, and only marks of this computer would hold that back. A shared computer passes on nothing at all (N8).
+- **Ending a link and declining an ask are never refused for a mark.** They only take away.
+- **Agreeing and the asker's side wait for a relay change.** Both sign the network's next record, and two records of one version would split the network.
+
 ## 2026-12-28: D67. An ask to join carries the display name, signed
 
 Since D65 a computer asks to join under a name made from its key, so the person who lets it in had only a fingerprint to go by. `network_join` now takes the name the person chose.

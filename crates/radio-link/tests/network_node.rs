@@ -3670,13 +3670,13 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     let own = cedar.key.public();
     let ask = orchard.db().ask_to_link(&orchard.founder, &own, &theirs);
     let ask = ask.unwrap();
-    assert_eq!(cedar_node.ask_to_link(&ask), Ok(()));
+    assert_eq!(cedar_node.ask_to_link(&ask).unwrap().wait(), Ok(()));
     assert_eq!(asks(garden), std::slice::from_ref(&ask));
     // Taken back and asked again: what waits is the last word.
     let id = ask.body.record.body.id.clone();
-    assert_eq!(cedar_node.take_back_link_ask(&id), Ok(()));
+    assert_eq!(cedar_node.take_back_link_ask(&id).unwrap().wait(), Ok(()));
     assert_eq!(asks(garden), []);
-    assert_eq!(cedar_node.ask_to_link(&ask), Ok(()));
+    assert_eq!(cedar_node.ask_to_link(&ask).unwrap().wait(), Ok(()));
 
     let theirs = ask.body.record.body.link_entry();
     let agreed = garden

@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_link_unlink",
+    "network": "abababababababababababababababababababababababababababababababab",
+    "entry": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}
