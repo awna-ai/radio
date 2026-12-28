@@ -474,6 +474,26 @@ fn an_agreements_question_names_twenty_members_and_counts_the_rest() {
     assert!(lines(21).ends_with(&format!("{last}\nand 2 more")));
 }
 
+#[test]
+fn a_member_whose_name_breaks_a_line_still_takes_one_line() {
+    let member = radio_client::NetworkParticipant {
+        computer: "key".into(),
+        own: false,
+        participant: radio_client::Participant {
+            fingerprint: "0000000000000001".into(),
+            same_fingerprint: false,
+            name: Some("cedar\n0000000000000002 maple".into()),
+            vouched_by: None,
+            duplicate_name: false,
+        },
+    };
+    assert_eq!(
+        super::marks::member_lines(&[member]),
+        "\nMembers, by fingerprint and the name each gives itself:\nthis computer\n\
+         0000000000000001 cedar 0000000000000002 maple"
+    );
+}
+
 /// The fixture's computer with its Radio stopped.
 fn stopped(fixture: &Fixture, server: Server) -> Stopped {
     let stopped = Stopped {
