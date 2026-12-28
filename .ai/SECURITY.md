@@ -727,7 +727,7 @@ when applying it.
   make a second key for a name. `Link::bind_network` gives its link that name and takes no other, so the ask to join, the hello, a join
   answer and a computer record all say it, and `Node::start_network` and `ask_network` are not given the computer's name at all. The store
   names members the same way whatever they sent, and keeps no computer record that says another name. The name a computer asked under is
-  kept in two places, where its own signature covers it: with the ask, until its inviter or the founder removes the computer, and inside the signed introduction. `home`, `author_host` and the alert on working together
+  kept in two places, where its own signature covers it: with the ask, until the computer leaves or its inviter or the founder removes it, and inside the signed introduction. `home`, `author_host` and the alert on working together
   say this computer and the others the same way, and that alert shows each member's fingerprint and signed name on a line of its own.
   A person who gave no name of their own is still shown on this computer under its name, and goes out as `person`.
   Proven by `crates/radio-link/src/fleet_db_short_name_tests.rs` and `crates/radio/src/server/own_name_tests.rs`, which looks for each

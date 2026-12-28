@@ -8100,13 +8100,13 @@ fn sized_answer(mut answer: JoinAnswer, inviter: &iroh::SecretKey, rows: usize) 
         .computers
         .retain(|computer| computer.key == inviter.public().to_string());
     answer.records.clear();
-    for n in 0..rows {
+    for _ in 0..rows {
         let key = iroh::SecretKey::generate();
         let body = ComputerBody {
             fleet: answer.fleet.body.id.clone(),
             key: key.public().to_string(),
             version: 1,
-            name: format!("computer-{n}"),
+            name: crate::wire::short_name(&key.public().to_string()),
             roles: vec![],
             addrs: vec![],
             apps: Default::default(),

@@ -608,9 +608,12 @@ fn network_recipients_lists_accepted_members_but_self_and_newcomer() {
     }
     // Include self explicitly so the exclusion does not depend on how founders are stored.
     db.conn.execute("INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added) VALUES (?1, 'ash', 'accepted', NULL, 0, '[]', 10.0)", [founder.public().to_string()]).unwrap();
+    // By name, which is by key here.
+    let mut members = vec![(keys[0], vec![]), (keys[1], vec![])];
+    members.sort_by_key(|(key, _)| key.to_string());
     assert_eq!(
         db.network_recipients(&founder.public(), &keys[3]).unwrap(),
-        vec![(keys[1], vec![]), (keys[0], vec![])]
+        members
     );
     let personal = Temp::new();
     let (db, _) = personal.found();
