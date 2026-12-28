@@ -13,7 +13,7 @@ function writer(quote: Quote, { author }: QuotedMessage): string {
 /** How it ended or stood, in this screen's own words. One whose time ran out has no outcome, as one that went on. */
 function cameTo({ outcome, rounds }: QuotedResult): string {
   const after = rounds === 1 ? 'after 1 round' : `after ${rounds} rounds`
-  if (outcome === 'agreed') return `The seats agreed ${after}.`
+  if (outcome === 'agreed') return `Agreed ${after}.`
   if (outcome === 'deadlock') return `No agreement: the seats stopped moving closer ${after}.`
   return `Nothing was agreed ${after}.`
 }
@@ -29,6 +29,8 @@ function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
     <p v-if="message.quote.note" class="text-break">{{ message.quote.note }}</p>
     <template v-if="message.quote.result">
       <p>A proposal, not a decision. {{ cameTo(message.quote.result) }}</p>
+      <p v-if="message.quote.result.holdouts.length" class="text-break">Held out, so an agreement does not count them: <template v-for="(name, index) in message.quote.result.holdouts" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
+      <p v-if="silent(message.quote, message.quote.result).length" class="text-break">No turn in a finished round: <template v-for="(name, index) in silent(message.quote, message.quote.result)" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
       <template v-if="message.quote.result.answer !== undefined">
         <div class="subheader mb-1">Answer</div>
         <blockquote class="blockquote text-break">
@@ -36,9 +38,7 @@ function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
           <p v-else>{{ message.quote.result.answer }}</p>
         </blockquote>
       </template>
-      <p v-if="message.quote.result.holdouts.length" class="text-break">Held out, so an agreement does not count them: <template v-for="(name, index) in message.quote.result.holdouts" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
-      <p v-if="silent(message.quote, message.quote.result).length" class="text-break">No turn in a finished round: <template v-for="(name, index) in silent(message.quote, message.quote.result)" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
-      <div class="subheader mb-1">Each seat's last turn</div>
+      <div class="subheader mb-1">Each seat's last turn in a finished round</div>
     </template>
     <blockquote v-for="said in message.quote.messages" :key="said.seq" class="blockquote text-break">
       <p>{{ said.body }}</p>

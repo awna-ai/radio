@@ -55,7 +55,7 @@ function readQuotedResult(value: unknown): QuotedResult | null {
   if (!object(value) || typeof value.outcome !== 'string' || !whole(value.rounds) || !Array.isArray(value.authors)) return null
   const { answer, holdouts = [] } = value
   const seats = value.authors.map(seat => object(seat) ? seat.name : undefined)
-  if (!strings(seats) || !strings(holdouts) || (answer !== undefined && typeof answer !== 'string' && !strings(answer))) return null
+  if (!strings(seats) || !strings(holdouts) || (answer !== undefined && (value.outcome !== 'agreed' || (typeof answer !== 'string' && !strings(answer))))) return null
   return { outcome: value.outcome, rounds: value.rounds, holdouts, seats, ...(answer === undefined ? {} : { answer }) }
 }
 

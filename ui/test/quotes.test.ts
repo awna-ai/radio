@@ -96,7 +96,7 @@ it('draws a quote for people only as a message of its own, with its parts', asyn
   expect(quoted[0]!.text()).toContain('from “ash”'); expect(quoted[1]!.text()).toContain('from “elm”')
   expect(bubble.text()).toContain('From Open orchard, room “Seed swap”')
   expect(bubble.get('.chat-bubble-body').element.lastElementChild!.textContent).toBe('1 message between them left out')
-  expect(bubble.text()).not.toContain(sentence)
+  expect(bubble.text()).not.toContain(sentence); expect(bubble.text()).not.toContain('A proposal'); expect(bubble.text()).not.toContain('last turn')
   expect(w.find('.chat .text-center').exists()).toBe(false)
   expect(w.findAll('.list-group-item').find(item => item.text().includes('Garden'))!.text()).toContain('You brought in 2 messages')
 })
@@ -189,9 +189,13 @@ it('reads what a quoted deliberation came to', async () => {
 })
 it.each([
   ['outcome', undefined], ['rounds', -1], ['rounds', '2'], ['answer', 1], ['answer', null], ['answer', ['Sorrel', 1]], ['holdouts', 'fern'], ['holdouts', [1]],
-  ['authors', undefined], ['authors', [{ kind: 'helper' }]], ['authors', ['fern']],
+  ['outcome', 'open'], ['outcome', 'deadlock'], ['authors', undefined], ['authors', [{ kind: 'helper' }]], ['authors', ['fern']],
 ])('reads a quote without its parts when its result’s %s is %o, so nobody misses a part unseen', async (field, value) => {
   const [message] = await readMessages(fixtureTransport({ read: read(quote({ result: result({ [field]: value }) })) }), 'garden', 'sam')
+  expect(message).toMatchObject({ kind: 'quote', body: sentence }); expect(message).not.toHaveProperty('quote')
+})
+it('reads a quote without its parts when its result has neither an outcome nor an answer', async () => {
+  const [message] = await readMessages(fixtureTransport({ read: read(quote({ result: result({ outcome: undefined, answer: undefined }) })) }), 'garden', 'sam')
   expect(message).toMatchObject({ kind: 'quote', body: sentence }); expect(message).not.toHaveProperty('quote')
 })
 it('draws a quoted result as a proposal, with its answer, who held out and who took no turn', async () => {
@@ -202,11 +206,11 @@ it('draws a quoted result as a proposal, with its answer, who held out and who t
   const said = bubble.get('.chat-bubble-body')
   expect(said.findAll(':scope > *').map(part => part.text().replace(/\s+/g, ' ')).slice(0, 7)).toEqual([
     'For the north bed',
-    'A proposal, not a decision. The seats agreed after 2 rounds.',
-    'Answer', 'SorrelChard',
+    'A proposal, not a decision. Agreed after 2 rounds.',
     'Held out, so an agreement does not count them: “fern”',
     'No turn in a finished round: “oak”',
-    'Each seat\'s last turn',
+    'Answer', 'SorrelChard',
+    'Each seat\'s last turn in a finished round',
   ])
   expect(said.findAll('blockquote li').map(item => item.text())).toEqual(['Sorrel', 'Chard'])
   expect(said.findAll('blockquote > p').map(turn => turn.text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.'])
@@ -216,7 +220,7 @@ it('draws a quoted result as a proposal, with its answer, who held out and who t
 it('draws an answer that is a text, and only what a result has', async () => {
   const parts = quote({ result: result({ rounds: 1, answer: 'Sorrel, under the oak', authors: [{ kind: 'person', name: 'sam', network: 'net-1' }, { kind: 'helper', name: 'fern', network: 'net-1' }] }) })
   const bubble = await shown(parts)
-  expect(cameTo(bubble)).toBe('A proposal, not a decision. The seats agreed after 1 round.')
+  expect(cameTo(bubble)).toBe('A proposal, not a decision. Agreed after 1 round.')
   expect(bubble.findAll('blockquote')[0]!.text()).toBe('Sorrel, under the oak')
   expect(bubble.text()).not.toContain('Held out'); expect(bubble.text()).not.toContain('No turn')
 })
@@ -245,7 +249,7 @@ it('draws a quoted result in a panel’s conversation too', async () => {
   await w.get('.list-group-item').trigger('click'); await flushPromises()
   const card = w.get('.card.card-sm')
   expect(card.text()).toContain('You brought in a result')
-  expect(card.text()).toContain('A proposal, not a decision. The seats agreed after 2 rounds.')
+  expect(card.text()).toContain('A proposal, not a decision. Agreed after 2 rounds.')
   expect(card.findAll('blockquote li').map(item => item.text())).toEqual(['Sorrel', 'Chard'])
 })
 it('draws a quote without parts as a message that says what Radio said', async () => {

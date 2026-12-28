@@ -168,7 +168,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     for (const text of ['A proposal, not a decision. Nothing was agreed after 1 round.', 'No turn in a finished round: “moss”']) expect(stood!.text()).toContain(text)
     expect(stood!.text()).not.toContain('Answer')
     expect(stood!.findAll('blockquote footer bdi').map((name) => name.text())).toEqual(['“juniper”', '“fern”'])
-    for (const text of ['A proposal, not a decision. The seats agreed after 2 rounds.', 'Answer', 'From meadow, room “Shade”']) expect(agreed!.text()).toContain(text)
+    for (const text of ['A proposal, not a decision. Agreed after 2 rounds.', 'Answer', 'From meadow, room “Shade”']) expect(agreed!.text()).toContain(text)
     expect(agreed!.findAll('blockquote li').map((item) => item.text())).toEqual(['Sorrel', 'Chard'])
     expect(agreed!.findAll('blockquote footer')).toHaveLength(3)
     expect(agreed!.text()).not.toContain('No turn')
