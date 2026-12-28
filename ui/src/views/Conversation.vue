@@ -27,7 +27,7 @@ const authors = computed(() => {
     </div>
     <div v-if="status.length" class="card-body border-bottom py-2">
       <div class="subheader mb-1">Status lines</div>
-      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorLabel(line.setBy, words.person) }}</span></div>
+      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge text-wrap text-break text-start" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorLabel(line.setBy, words.person) }}</span></div>
     </div>
     <div class="card-body"><div class="chat"><div class="chat-bubbles">
       <template v-for="message in messages" :key="message.seq">

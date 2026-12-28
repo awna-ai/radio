@@ -685,3 +685,11 @@ it('tells a helper under the person name from the person in status lines and the
   ])
   expect(room(w, 'Garden').text()).toContain('sam · helper cleared plan')
 })
+it('wraps a long status line so who set it is never cut off', async () => {
+  const w = screen(fakeRooms({ status: { ok: true, status: [{ key: 'plan', line: 'Approved · You '.repeat(13), set_by: { kind: 'helper', name: 'sam' }, set_at: 1700000000 }] } }))
+  await flushPromises()
+  const badge = w.get('.col-lg-8 .badge')
+  expect(badge.text().endsWith(' · sam · helper')).toBe(true)
+  // The badge clips what does not fit on its one line unless its text may wrap, and a long word may break.
+  expect(badge.classes()).toEqual(expect.arrayContaining(['text-wrap', 'text-break', 'text-start']))
+})

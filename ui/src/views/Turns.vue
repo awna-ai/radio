@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { IconInfoCircle } from '@tabler/icons-vue'
 import type { RoundGroup } from '../panels'
-import { authorInitial, authorName, authorTone, describeMessage } from '../people'
+import { authorInitial, authorKind, authorName, authorTone, describeMessage } from '../people'
 import { useRadioWords } from '../words'
 defineProps<{ groups: RoundGroup[] }>()
 const words = useRadioWords()
@@ -16,7 +16,7 @@ const words = useRadioWords()
         <div class="card-body">
           <div class="d-flex align-items-center gap-2 mb-2">
             <span class="avatar avatar-sm" :class="authorTone(entry.message.author, words.person)">{{ authorInitial(entry.message.author, words.person) }}</span>
-            <span class="fw-bold">{{ authorName(entry.message.author, words.person) }}<span v-if="entry.kind === 'turn'" class="text-secondary"> · {{ entry.message.author.kind }}</span></span>
+            <span class="fw-bold">{{ authorName(entry.message.author, words.person) }}<span v-if="authorKind(entry.message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(entry.message.author, words.person) }}</span></span>
             <span v-if="entry.kind === 'interjection'" class="badge bg-yellow-lt">interjected</span>
           </div>
           <template v-if="entry.kind === 'interjection'">

@@ -337,3 +337,9 @@ it('tells a helper under the person name from the person in a panel note', async
     'sam · helper: I agree', 'sam · helper set plan: Rest', 'You set plan: Rest',
   ])
 })
+it('names the kind of another person who interjects', async () => {
+  const read = messages()
+  read.messages.push({ ...read.messages[1], seq: 3, author: { kind: 'human', name: 'You' }, body: 'Plant more' })
+  const w = await open(fakePanels({ read }))
+  expect(w.findAll('.border-warning .fw-bold').map(name => name.text())).toEqual(['You', 'You · person'])
+})
