@@ -227,7 +227,7 @@ fn letting_a_computer_in_keeps_the_name_it_asked_with_and_passes_it_on() {
     let record = Record::Name(door.signed(&lee, "Lee Park", 1));
     assert_eq!(
         door.db.participant_page(0).unwrap().records,
-        [record.clone()]
+        std::slice::from_ref(&record)
     );
     assert_eq!(
         door.db
