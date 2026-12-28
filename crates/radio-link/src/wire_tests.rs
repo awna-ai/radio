@@ -736,6 +736,122 @@ fn moderation_frames_round_trip_and_refuse_unknown_fields() {
     }
 }
 
+#[test]
+fn network_link_frames_round_trip_and_refuse_unknown_fields() {
+    use crate::link_ask::{LinkAskBody, LinkedCopy, Place, sign_ask};
+    let key = crate::SecretKey::from_bytes(&[7; 32]);
+    let (record, _) = crate::fleet::found_network(&key, &"a".repeat(64), "garden").unwrap();
+    let body = LinkAskBody {
+        from: key.public().to_string(),
+        to: "b".repeat(64),
+        record: record.clone(),
+    };
+    let ask = sign_ask(body, &key);
+    let copy = LinkedCopy {
+        record,
+        ended: None,
+    };
+    let place = Some(Place {
+        epoch: 1,
+        version: 7,
+    });
+    let entry = "b".repeat(64);
+    let round_trip = |request: Request, shape: serde_json::Value| {
+        let mut value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value, shape);
+        assert_eq!(
+            serde_json::from_value::<Request>(value.clone()).unwrap(),
+            request
+        );
+        value["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(value).is_err());
+    };
+    round_trip(
+        Request::LinkAsk {
+            ask: Box::new(ask.clone()),
+        },
+        json!({"type":"link_ask","ask":ask}),
+    );
+    round_trip(
+        Request::LinkAskBack {
+            network: entry.clone(),
+        },
+        json!({"type":"link_ask_back","network":entry}),
+    );
+    round_trip(
+        Request::Linked {
+            entry: entry.clone(),
+            place,
+        },
+        json!({"type":"linked","entry":entry,"place":{"epoch":1,"version":7}}),
+    );
+    round_trip(
+        Request::Linked {
+            entry: entry.clone(),
+            place: None,
+        },
+        json!({"type":"linked","entry":entry}),
+    );
+    let boxed = Box::new(copy.clone());
+    round_trip(
+        Request::LinkedCopy {
+            copy: boxed.clone(),
+        },
+        json!({"type":"linked_copy","copy":{"record":copy.record}}),
+    );
+    for (answer, shape) in [
+        (
+            Answer::LinkedCopy { copy: boxed },
+            json!({"type":"linked_copy","copy":{"record":copy.record}}),
+        ),
+        (Answer::LinkedOlder {}, json!({"type":"linked_older"})),
+    ] {
+        let mut value = serde_json::to_value(&answer).unwrap();
+        assert_eq!(value, shape);
+        assert_eq!(
+            serde_json::from_value::<Answer>(value.clone()).unwrap(),
+            answer
+        );
+        value["extra"] = json!(true);
+        assert!(serde_json::from_value::<Answer>(value).is_err());
+    }
+}
+
+#[test]
+fn the_longest_ask_and_copy_fit_one_control_frame() {
+    use crate::fleet::{Signer, found_network, sign};
+    use crate::link_ask::{LinkAskBody, LinkedCopy, sign_ask};
+    let founder = crate::SecretKey::generate();
+    let (record, recovery) = found_network(&founder, &"a".repeat(64), &"a".repeat(32)).unwrap();
+    let keys = || -> Vec<String> {
+        let key = |_| crate::SecretKey::generate().public().to_string();
+        (0..64).map(key).collect()
+    };
+    let mut body = record.body;
+    (body.version, body.admitters, body.moderators) = (u64::MAX, keys(), keys());
+    body.release_key = Some(founder.public().to_string());
+    body.links = keys()[..8].to_vec();
+    body.relays = (0..8)
+        .map(|n| format!("https://{}{n}.example.com/", "a".repeat(200)))
+        .collect();
+    let record = sign(body.clone(), Signer::Founder, &founder);
+    body.epoch = u64::MAX;
+    body.founder = crate::SecretKey::generate().public().to_string();
+    let ended = Some(sign(body, Signer::Recovery, &recovery));
+    // The relays above are longer than a record may name.
+    let ask = LinkAskBody {
+        from: founder.public().to_string(),
+        to: "b".repeat(64),
+        record: record.clone(),
+    };
+    let ask = Box::new(sign_ask(ask, &founder));
+    let copy = Box::new(LinkedCopy { record, ended });
+    for request in [Request::LinkAsk { ask }, Request::LinkedCopy { copy }] {
+        let length = serde_json::to_vec(&request).unwrap().len();
+        assert!(length < crate::frame::CONTROL_CAP, "{length}");
+    }
+}
+
 fn room_secret() -> RoomSecret {
     RoomSecret {
         room: "garden-1".into(),

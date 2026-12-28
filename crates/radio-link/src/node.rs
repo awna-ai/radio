@@ -418,6 +418,74 @@ impl Node {
         })
     }
 
+    /// Hands an ask to link, from `FleetDb::ask_to_link`, to this network's founder. An error leaves
+    /// it open: it may be handed over again, and may have arrived.
+    pub fn ask_to_link(&self, ask: &crate::link_ask::LinkAsk) -> Result<(), &'static str> {
+        let ask = ask.clone();
+        self.tell_founder(move |peer| async move { peer.send_link_ask(&ask).await })
+    }
+
+    /// Tells this network's founder that what this computer asked for `network` is taken back. Close
+    /// the ask first, with `FleetDb::close_link_ask`: then nothing links, even if this isn't heard.
+    pub fn take_back_link_ask(&self, network: &str) -> Result<(), &'static str> {
+        let network = network.to_owned();
+        self.tell_founder(move |peer| async move { peer.send_link_ask_back(&network).await })
+    }
+
+    fn tell_founder<F>(
+        &self,
+        tell: impl FnOnce(crate::link::Peer) -> F + Send + 'static,
+    ) -> Result<(), &'static str>
+    where
+        F: Future<Output = Result<(), &'static str>> + Send,
+    {
+        const NO_FOUNDER: &str = "the network's founder isn't a computer this one can ask";
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let (key, addrs) = {
+            let db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
+            let body = db.fleet()?.ok_or("not in a fleet")?.body;
+            let peers = db.network_peers(&self.link.id())?;
+            ask_order([&body.founder], &self.link.id(), &peers)
+                .pop()
+                .ok_or(NO_FOUNDER)?
+        };
+        let (sender, receiver) = sync_channel(1);
+        let link = self.link.clone();
+        self.runtime.handle().spawn(async move {
+            let told = async { tell(link.peer(key, &addrs).await?).await }.await;
+            let _ = sender.send(told);
+        });
+        wait(receiver, WAIT, "the computer did not answer")?
+    }
+
+    /// Shows this network, when it links with the network whose store is `from`, that network's
+    /// newest record. None when nothing in it is new here; waiting on the rest hands it to every other
+    /// member and counts those that hold it. One that is off reads it later, in a catch-up round.
+    pub fn bring_linked(
+        &self,
+        from: &Mutex<FleetDb>,
+    ) -> Result<Option<PendingLinked>, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let Some(copy) = crate::linked_link::bring(from, &self.db)? else {
+            return Ok(None);
+        };
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_peers(&self.link.id())?;
+        Ok(Some(PendingLinked {
+            copy: Arc::new(copy),
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            to,
+        }))
+    }
+
     /// Signs, stores and sends this computer's choice. With `asked`, only while those are
     /// exactly the network's members.
     pub fn set_work_together(
@@ -949,6 +1017,29 @@ impl PendingParticipants {
     }
 }
 
+pub struct PendingLinked {
+    copy: Arc<crate::link_ask::LinkedCopy>,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingLinked {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let sent = self.copy;
+            let delivered = tell_each(&self.link, self.to, move |peer| {
+                let copy = sent.clone();
+                async move { peer.send_linked(&copy).await.is_ok() }
+            })
+            .await;
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
 /// Runs `tell` with each member it can reach, eight at once, and counts those it was true for.
 async fn tell_each<F>(
     link: &Arc<Link>,
@@ -1131,7 +1222,15 @@ async fn drive(
             )
             .await;
         });
-        // Apart from the one above: a member that is slow to hand over its records never delays a
+        let (linked_link, linked_db) = (link.clone(), db.clone());
+        joins.spawn(async move {
+            catch_up_loop(
+                || crate::linked_link::round(&linked_link, &linked_db),
+                catch_up_pause(catch_up),
+            )
+            .await;
+        });
+        // Apart from the two above: a member that is slow to hand over its records never delays a
         // newer network record.
         let (reader_link, reader_db) = (link.clone(), db.clone());
         joins.spawn(async move {

@@ -104,6 +104,26 @@ pub trait Admission: Send + Sync + 'static {
     fn participant_page(&self, _after: u64) -> Option<crate::participant::Page> {
         None
     }
+    /// Whether an ask to link with this network now waits for its founder here.
+    fn link_ask(&self, _from: &EndpointId, _ask: &crate::link_ask::LinkAsk) -> bool {
+        false
+    }
+    /// Whether no ask of `from`'s for `network` waits here any more.
+    fn link_ask_back(&self, _from: &EndpointId, _network: &str) -> bool {
+        false
+    }
+    /// How this computer's copy of a linked network's record compares with a member's.
+    fn linked(
+        &self,
+        _entry: &str,
+        _place: Option<crate::link_ask::Place>,
+    ) -> Option<crate::linked_link::Held> {
+        None
+    }
+    /// Whether this computer now holds a copy at least as new.
+    fn linked_copy(&self, _copy: &crate::link_ask::LinkedCopy) -> bool {
+        false
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -182,6 +202,29 @@ impl Admission for Mutex<FleetDb> {
 
     fn participant_page(&self, after: u64) -> Option<crate::participant::Page> {
         self.lock().ok()?.participant_page(after).ok()
+    }
+
+    fn link_ask(&self, from: &EndpointId, ask: &crate::link_ask::LinkAsk) -> bool {
+        self.lock()
+            .is_ok_and(|mut db| db.take_link_ask(ask, from).is_ok())
+    }
+
+    fn link_ask_back(&self, from: &EndpointId, network: &str) -> bool {
+        self.lock()
+            .is_ok_and(|mut db| db.take_back_link_ask(from, network).is_ok())
+    }
+
+    fn linked(
+        &self,
+        entry: &str,
+        place: Option<crate::link_ask::Place>,
+    ) -> Option<crate::linked_link::Held> {
+        crate::linked_link::held(&*self.lock().ok()?, entry, place).ok()
+    }
+
+    fn linked_copy(&self, copy: &crate::link_ask::LinkedCopy) -> bool {
+        self.lock()
+            .is_ok_and(|mut db| db.apply_linked(copy).is_ok())
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

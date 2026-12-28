@@ -3534,6 +3534,303 @@ fn personal_links_reset_both_moderation_requests() {
     });
 }
 
+/// A network that cedar founded and birch is a member of, each with a store and a node of its own.
+/// It meets the garden's network only on cedar's computer.
+struct Orchard {
+    founder: SecretKey,
+    store: Store,
+    member: Store,
+    /// The founder's, then birch's.
+    nodes: [Node; 2],
+}
+
+impl Orchard {
+    fn new(network: &Moderated) -> Self {
+        let (founder, birch) = (SecretKey::generate(), SecretKey::generate());
+        let (store, member) = (Store::new(), Store::new());
+        let (id, _) = found_with_member(&store, &member, &founder, &birch);
+        let starts = |key: &SecretKey, store: &Store| {
+            let node = Node::start_network(
+                key.clone(),
+                network.relays(),
+                None,
+                store.db.clone(),
+                "orchard".into(),
+                SHA.into(),
+                Limits {
+                    catch_up: ONCE,
+                    ..Limits::default()
+                },
+                Arc::new(radio_link::link::Together::new(id.clone(), true)),
+                Arc::new(radio_link::handler::NoHandlers),
+                None,
+                None,
+                Arc::default(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            network.waits(node.link().endpoint().online());
+            node
+        };
+        let nodes = [starts(&founder, &store), starts(&birch, &member)];
+        Self {
+            founder,
+            store,
+            member,
+            nodes,
+        }
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, FleetDb> {
+        self.store.db.lock().unwrap()
+    }
+}
+
+fn record(db: &FleetDb) -> radio_link::fleet::FleetRecord {
+    db.fleet().unwrap().unwrap()
+}
+
+/// Whether the one link in this store stands, as its computer knows it.
+fn stands(db: &FleetDb) -> bool {
+    let linked = db.linked_networks().unwrap();
+    assert_eq!(linked.len(), 1);
+    linked[0].agreed
+}
+
+/// Waits until this store holds `copy`'s newest record.
+fn until_shown(computer: &Computer, copy: &radio_link::link_ask::LinkedCopy) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while computer.db().linked_copy(&copy.entry()).unwrap().as_ref() != Some(copy) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} was never shown it",
+            computer.name
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it() {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let (garden, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let [garden_node, cedar_node, _maple_node] =
+        [garden, cedar, maple].map(|computer| network.starts(computer, ONCE));
+    let orchard = Orchard::new(&network);
+    let [orchard_node, _birch_node] = &orchard.nodes;
+
+    let asks = |garden: &Computer| garden.db().link_asks().unwrap();
+    let theirs = record(&cedar.db());
+    let own = cedar.key.public();
+    let ask = orchard.db().ask_to_link(&orchard.founder, &own, &theirs);
+    let ask = ask.unwrap();
+    assert_eq!(cedar_node.ask_to_link(&ask), Ok(()));
+    assert_eq!(asks(garden), std::slice::from_ref(&ask));
+    // Taken back and asked again: what waits is the last word.
+    let id = ask.body.record.body.id.clone();
+    assert_eq!(cedar_node.take_back_link_ask(&id), Ok(()));
+    assert_eq!(asks(garden), []);
+    assert_eq!(cedar_node.ask_to_link(&ask), Ok(()));
+
+    let agreed = garden
+        .db()
+        .agree_to_link(&garden.key, &own.to_string(), &id)
+        .unwrap();
+    let told = garden_node.push_network_record(agreed.clone()).unwrap();
+    assert_eq!(told.wait(), Ok(2));
+    // Cedar's computer is in both: what the garden agreed to is in its store of the garden.
+    let brought = record(&cedar.db());
+    assert_eq!(brought, agreed);
+    let signed = orchard.db().settle_link_ask(&orchard.founder, &brought);
+    let signed = signed.unwrap().unwrap();
+    let told = orchard_node.push_network_record(signed).unwrap();
+    assert_eq!(told.wait(), Ok(1));
+
+    let shown = cedar_node.bring_linked(&orchard.store.db).unwrap().unwrap();
+    assert_eq!(shown.wait(), Ok(2));
+    let shown = orchard_node.bring_linked(&cedar.store.db).unwrap();
+    assert!(shown.is_none(), "it signed for that record, so it has it");
+    for computer in [garden, cedar, maple] {
+        assert!(stands(&computer.db()), "{}", computer.name);
+    }
+    assert!(stands(&orchard.db()));
+    assert!(
+        cedar_node
+            .bring_linked(&orchard.store.db)
+            .unwrap()
+            .is_none()
+    );
+
+    // The garden ends it, and birch, who is in the orchard alone, hears that too.
+    let entry = &agreed.body.links[0];
+    let ended = garden.db().unlink_network(&garden.key, entry).unwrap();
+    let told = garden_node.push_network_record(ended).unwrap();
+    assert_eq!(told.wait(), Ok(2));
+    let shown = orchard_node.bring_linked(&cedar.store.db).unwrap().unwrap();
+    assert_eq!(shown.wait(), Ok(1));
+    assert!(!stands(&orchard.db()));
+    assert!(!stands(&orchard.member.db.lock().unwrap()));
+}
+
+/// The garden's network, linked with one it has no record of yet anywhere, and that one's copy.
+fn linked_garden() -> (Moderated, radio_link::link_ask::LinkedCopy) {
+    let network = Moderated::new();
+    let (founder, other) = (SecretKey::generate(), Store::new());
+    let mut db = other.db.lock().unwrap();
+    let id = radio_link::fleet::new_network_id().unwrap();
+    db.found_network(&founder, &id, "orchard", &other.dir.join("recovery.key"))
+        .unwrap();
+    let first = record(&db);
+    let garden = &network.garden;
+    let linked = garden.db().link_network(&garden.key, &first).unwrap();
+    for member in [&network.cedar, &network.maple] {
+        member.db().store_record(&linked).unwrap();
+    }
+    db.link_network(&founder, &linked).unwrap();
+    let copy = db.copy_for(&linked.body.links).unwrap().unwrap();
+    drop(db);
+    (network, copy)
+}
+
+#[test]
+fn a_member_that_was_off_reads_a_linked_networks_record_from_the_founder() {
+    let (network, copy) = linked_garden();
+    let (garden, maple) = (&network.garden, &network.maple);
+    garden.db().apply_linked(&copy).unwrap();
+    let _founder = network.starts(garden, ONCE);
+    let _member = network.starts(maple, ONCE);
+    until_shown(maple, &copy);
+    assert!(stands(&maple.db()));
+}
+
+#[test]
+fn the_founder_reads_what_was_brought_while_it_was_off_and_a_member_hands_it_what_it_lacks() {
+    let (network, copy) = linked_garden();
+    let (garden, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.changes(Role::Moderator, maple, true, &[cedar, maple]);
+    maple.db().apply_linked(&copy).unwrap();
+    // Both moderators' rounds found no founder, and cedar, which is asked first, has nothing.
+    let nodes = [cedar, maple].map(|computer| network.starts(computer, ONCE));
+    let founder_node = network.starts(garden, ONCE);
+    until_shown(garden, &copy);
+    drop((nodes, founder_node));
+
+    // Maple has no role, so the founder never asks it: maple hands over what the founder lacks.
+    let (network, copy) = linked_garden();
+    let (garden, maple) = (&network.garden, &network.maple);
+    maple.db().apply_linked(&copy).unwrap();
+    let _founder = network.starts(garden, ONCE);
+    let _member = network.starts(maple, ONCE);
+    until_shown(garden, &copy);
+}
+
+#[test]
+fn an_ask_reaches_only_the_founder_and_a_copy_only_a_network_that_links_with_it() {
+    use radio_link::{linked_link::Held, wire::NOT_KEPT};
+    let (network, copy) = linked_garden();
+    let (garden, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    let orchard = Store::new();
+    let founder = SecretKey::generate();
+    let ask = {
+        let mut db = orchard.db.lock().unwrap();
+        let id = radio_link::fleet::new_network_id().unwrap();
+        db.found_network(&founder, &id, "library", &orchard.dir.join("recovery.key"))
+            .unwrap();
+        db.ask_to_link(&founder, &maple.key.public(), &record(&garden.db()))
+            .unwrap()
+    };
+    let _nodes = [garden, cedar].map(|computer| network.starts(computer, ONCE));
+    let link = network.dials(maple);
+    network.waits(async {
+        let peer = link.peer(cedar.key.public(), &[]).await.unwrap();
+        assert_eq!(peer.send_link_ask(&ask).await, Err(NOT_KEPT));
+        let peer = link.peer(garden.key.public(), &[]).await.unwrap();
+        assert_eq!(peer.send_link_ask(&ask).await, Ok(()));
+        let unlinked = radio_link::link_ask::LinkedCopy {
+            record: ask.body.record.clone(),
+            ended: None,
+        };
+        assert_eq!(peer.send_linked(&unlinked).await, Err(NOT_KEPT));
+        let held = peer
+            .ask_linked(&unlinked.entry(), Some(unlinked.place()))
+            .await;
+        assert_eq!(held, Ok(Held::Same), "and it says nothing of it");
+
+        let entry = copy.entry();
+        let before = garden.db().linked_copy(&entry).unwrap().unwrap();
+        assert!(before.place() < copy.place());
+        let newer = peer.ask_linked(&entry, Some(copy.place())).await;
+        assert_eq!(newer, Ok(Held::Older));
+        assert_eq!(peer.send_linked(&copy).await, Ok(()));
+        assert_eq!(
+            peer.send_linked(&before).await,
+            Ok(()),
+            "it has that or newer"
+        );
+        let newer = Ok(Held::Newer(Box::new(copy.clone())));
+        assert_eq!(peer.ask_linked(&entry, None).await, newer);
+        assert_eq!(peer.ask_linked(&entry, Some(before.place())).await, newer);
+        let same = peer.ask_linked(&entry, Some(copy.place())).await;
+        assert_eq!(same, Ok(Held::Same));
+        link.close().await;
+    });
+    assert_eq!(garden.db().link_asks().unwrap(), [ask]);
+}
+
+#[test]
+fn personal_links_reset_every_request_about_linked_networks() {
+    use radio_link::admit::Standing;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Store::new();
+    let founder = SecretKey::generate();
+    let mut db = store.db.lock().unwrap();
+    let network = radio_link::fleet::new_network_id().unwrap();
+    db.found_network(
+        &founder,
+        &network,
+        "garden",
+        &store.dir.join("recovery.key"),
+    )
+    .unwrap();
+    let own = record(&db);
+    let other = radio_link::fleet::found(&SecretKey::generate(), "orchard").unwrap();
+    let ask = db
+        .ask_to_link(&founder, &founder.public(), &other.0)
+        .unwrap();
+    let copy = radio_link::link_ask::LinkedCopy {
+        record: own,
+        ended: None,
+    };
+    runtime.block_on(async {
+        let left_book = common::Book::new();
+        let right_book = common::Book::new();
+        let (left, _left_events) = common::bind(left_book.clone(), Limits::default()).await;
+        let (right, _right_events) = common::bind(right_book.clone(), Limits::default()).await;
+        left_book.set(right.id(), Standing::Accepted);
+        right_book.set(left.id(), Standing::Accepted);
+        let peer = bounded(left.peer(right.id(), &right.addrs()))
+            .await
+            .unwrap();
+        let reset = "the computer did not answer";
+        assert_eq!(bounded(peer.send_link_ask(&ask)).await, Err(reset));
+        assert_eq!(bounded(peer.send_link_ask_back(&network)).await, Err(reset));
+        assert_eq!(bounded(peer.send_linked(&copy)).await, Err(reset));
+        assert_eq!(
+            bounded(peer.ask_linked(&copy.entry(), None)).await,
+            Err(reset)
+        );
+        left.close().await;
+        right.close().await;
+    });
+}
+
 #[test]
 fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
     let network = Moderated::new();

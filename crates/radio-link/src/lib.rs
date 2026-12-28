@@ -15,6 +15,8 @@ mod home_watch;
 pub mod join;
 pub mod key;
 pub mod link;
+pub mod link_ask;
+pub mod linked_link;
 pub mod membership;
 pub mod moderation;
 pub mod moderation_link;

@@ -80,6 +80,7 @@ pub(crate) struct CatchUpWindow {
     participants: crate::moderation_link::Allowance,
     participant_pages: crate::moderation_link::Allowance,
     room_checks: crate::moderation_link::Allowance,
+    linked: crate::linked_link::Allowances,
     pub(crate) rounds: std::sync::atomic::AtomicU64,
     pub(crate) moderation_rounds: std::sync::atomic::AtomicU64,
 }
@@ -1572,6 +1573,27 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, RECORD_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            request @ (Request::LinkAsk { .. }
+            | Request::LinkAskBack { .. }
+            | Request::Linked { .. }
+            | Request::LinkedCopy { .. }) => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                let answer = crate::linked_link::answer(
+                    gate.admission.as_ref(),
+                    &catch_up.linked,
+                    &from,
+                    gate.limits.catch_up,
+                    request,
+                )
+                .ok_or(UNANSWERED)?;
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::Computer { record } => {
                 if record.verify().is_err()
                     || !sections_allowed(local.rooms_only, together.as_deref(), &record)
@@ -2303,16 +2325,8 @@ impl Peer {
         &self,
         record: &crate::moderation::ModerationRecord,
     ) -> Result<(), &'static str> {
-        match self
-            .request(&Request::Moderation {
-                record: record.clone(),
-            })
-            .await?
-        {
-            Answer::Ok => Ok(()),
-            Answer::Refused { reason } if reason == wire::NOT_KEPT => Err(wire::NOT_KEPT),
-            other => Err(catch_up_refusal(other)),
-        }
+        let record = record.clone();
+        self.kept(&Request::Moderation { record }).await
     }
 
     /// The moderation records the other computer kept after place `after`. They are not checked yet.
@@ -2357,6 +2371,52 @@ impl Peer {
             .await?
         {
             Answer::Participants { page } if page.valid() => Ok(page),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// Hands this network's founder an ask to link with another: `NOT_KEPT` when it doesn't wait
+    /// there now.
+    pub async fn send_link_ask(&self, ask: &crate::link_ask::LinkAsk) -> Result<(), &'static str> {
+        let ask = Box::new(ask.clone());
+        self.kept(&Request::LinkAsk { ask }).await
+    }
+
+    /// Takes back what this computer asked for the network with the id `network`.
+    pub async fn send_link_ask_back(&self, network: &str) -> Result<(), &'static str> {
+        let network = network.to_owned();
+        self.kept(&Request::LinkAskBack { network }).await
+    }
+
+    /// Hands over a copy of a linked network's record: `NOT_KEPT` when the other computer refused it.
+    pub async fn send_linked(
+        &self,
+        copy: &crate::link_ask::LinkedCopy,
+    ) -> Result<(), &'static str> {
+        let copy = Box::new(copy.clone());
+        self.kept(&Request::LinkedCopy { copy }).await
+    }
+
+    /// Asks how the other computer's copy for `entry` compares with this one's.
+    pub async fn ask_linked(
+        &self,
+        entry: &str,
+        place: Option<crate::link_ask::Place>,
+    ) -> Result<crate::linked_link::Held, &'static str> {
+        use crate::linked_link::Held;
+        let entry = entry.to_owned();
+        match self.request(&Request::Linked { entry, place }).await? {
+            Answer::LinkedCopy { copy } => Ok(Held::Newer(copy)),
+            Answer::LinkedOlder {} => Ok(Held::Older),
+            Answer::Ok => Ok(Held::Same),
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    async fn kept(&self, request: &Request) -> Result<(), &'static str> {
+        match self.request(request).await? {
+            Answer::Ok => Ok(()),
+            Answer::Refused { reason } if reason == wire::NOT_KEPT => Err(wire::NOT_KEPT),
             other => Err(catch_up_refusal(other)),
         }
     }

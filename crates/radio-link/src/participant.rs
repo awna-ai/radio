@@ -148,12 +148,12 @@ fn signed_bytes(domain: &[u8], body: &impl Serialize) -> Vec<u8> {
     bytes
 }
 
-fn signature(domain: &[u8], body: &impl Serialize, key: &iroh::SecretKey) -> String {
+pub(crate) fn signature(domain: &[u8], body: &impl Serialize, key: &iroh::SecretKey) -> String {
     data_encoding::HEXLOWER.encode(&key.sign(&signed_bytes(domain, body)).to_bytes())
 }
 
 /// Whether `signature` is `signer`'s over `body`; `signer` in its one lowercase spelling.
-fn signed(domain: &[u8], body: &impl Serialize, signer: &str, signature: &str) -> bool {
+pub(crate) fn signed(domain: &[u8], body: &impl Serialize, signer: &str, signature: &str) -> bool {
     let decoded = data_encoding::HEXLOWER.decode(signature.as_bytes()).ok();
     crate::fleet::public_key(signer)
         .zip(decoded.and_then(|bytes| <[u8; 64]>::try_from(bytes).ok()))

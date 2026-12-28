@@ -43,6 +43,20 @@ Room ids are shared across networks and the first room to arrive under one keeps
 - **It stays optional.** A required field would break every app of this major. An app that leaves it out is as exposed as before, and one that sends it is still exposed to a member of the same network who takes the id first (SECURITY, *Gaps the design accepts*).
 - **The deliberation ops do not take it.** They write only into rooms this computer opened, so a room somebody else sent takes none of them.
 
+## 2026-12-27: D59. The founder who asks is the only one a link waits for, and a new founder's record travels with the one it replaced
+
+One network's founder asks another's to link. The one who asks is a member of the other network too, so the ask goes over that network's own link, to its founder, and needs no new way in.
+
+- **The ask is signed with the asking network's founder key** and names the asker's key in the other network. Every member of a network holds its record, so a record alone doesn't show who asks; and an ask one member made is of no use to another.
+- **Agreeing is signing.** The founder who is asked signs the entry (D55), and its record goes to its members as any change does, the asker among them. No separate yes is sent or kept.
+- **The asker signs its own entry only while its ask is open.** Closing the ask is therefore enough to stay apart, also when the other founder is off and doesn't hear of it. That founder may then have an entry that links nothing, until it unlinks.
+- **A decline isn't told to the asker.** The ask is gone there and stays open here until the asker takes it back. An answer to a refused ask gives no reason either, as for every other record.
+- **A new founder ends every ask** made by or to the one before it. It signs a record of its own before it asks or agrees, because the other side takes no link from one the recovery key signed.
+- **A copy of a network's record holds two when its founder was replaced:** the newest one the replaced founder signed, which the link's entry is for, and the one the recovery key signed. A computer that has neither can check both against its own network's entry, so it knows at once that the link has ended. With the first alone it would count a stolen key's records.
+- **Whoever is in both networks brings the copy;** the computers of one network then pass it on among themselves, from the founder outward, as moderation records are. Nobody has to be trusted for it: the entry and the signatures vouch for the copy. Somebody who is in both and holds a newer one back only delays it until another member brings it.
+
+An ask is at most one signed record, so 64 wait for one founder, 4 of them from one member, who may ask 10 times a day.
+
 ## 2026-12-27: D58. What waits while the person confirms a turn or a deliberation
 
 A write by the person into another network waits for Radio's own alert (N15). A post or a status line can simply be late. A turn can end a round, and a deliberation has seats and a time box, so these are settled here.

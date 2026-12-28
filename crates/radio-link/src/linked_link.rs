@@ -1,0 +1,197 @@
+//! Links between networks, over one network's link: an ask to link goes to this network's founder,
+//! and each network linked with this one shows its record here. A computer that is a member of both
+//! brings the other network's record and hands it to every member it can reach. One that was off
+//! reads what it lacks from the founder, or from an admitter or a moderator when the founder can't
+//! be asked, and hands over what that one lacks. What is kept is the store's to decide: see
+//! `FleetDb::take_link_ask` and `FleetDb::apply_linked`.
+use crate::{
+    EndpointId,
+    admit::Admission,
+    fleet_db::FleetDb,
+    link::{IDLE, Link, Peer},
+    link_ask::{LinkedCopy, Place},
+    moderation_link::Allowance,
+    wire::{self, Answer, Request},
+};
+use std::{net::SocketAddr, sync::Mutex, time::Duration};
+use tokio::time::Instant;
+
+/// The most asks to link one member may make in a day, and as many it may take back. Refused ones
+/// count.
+pub const ASKS: usize = 10;
+pub(crate) const ASK_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most copies one member may hand over in `COPY_WINDOW`. Refused and known ones count.
+pub const COPIES: usize = 60;
+pub(crate) const COPY_WINDOW: Duration = Duration::from_secs(60);
+/// The most copies one member may ask about in one `Limits::catch_up`: a round's, twice.
+pub const READS: usize = 16;
+/// The longest one member is asked in a round, so a slow one can't hold up the others for long.
+const ROUND_MAX: Duration = Duration::from_secs(60);
+const BUSY: &str = "the fleet store is busy";
+
+/// What each member may still ask of this computer.
+#[derive(Default)]
+pub(crate) struct Allowances {
+    pub(crate) asks: Allowance,
+    pub(crate) taken_back: Allowance,
+    pub(crate) copies: Allowance,
+    pub(crate) reads: Allowance,
+}
+
+/// What a member answers about its copy of one linked network's record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// It has a newer one, not checked yet.
+    Newer(Box<LinkedCopy>),
+    /// It has the same one, or its network has no such link.
+    Same,
+    /// It has an older one, or none, and takes the asker's.
+    Older,
+}
+
+/// The answer to an accepted member of this network; none when the request is malformed. A malformed
+/// one spends nothing, and a refusal says no more than that nothing was kept.
+pub(crate) fn answer(
+    admission: &dyn Admission,
+    allowances: &Allowances,
+    from: &EndpointId,
+    catch_up: Duration,
+    request: Request,
+) -> Option<Answer> {
+    let refused = |reason: &str| Answer::Refused {
+        reason: reason.into(),
+    };
+    let kept = |kept| {
+        if kept {
+            Answer::Ok
+        } else {
+            refused(wire::NOT_KEPT)
+        }
+    };
+    let now = Instant::now();
+    let (allowance, window, most) = match &request {
+        Request::LinkAsk { .. } => (&allowances.asks, ASK_WINDOW, ASKS),
+        Request::LinkAskBack { network } if wire::hex64(network) => {
+            (&allowances.taken_back, ASK_WINDOW, ASKS)
+        }
+        Request::LinkedCopy { .. } => (&allowances.copies, COPY_WINDOW, COPIES),
+        Request::Linked { entry, .. } if wire::hex64(entry) => (&allowances.reads, catch_up, READS),
+        _ => return None,
+    };
+    // Counted before the store looks: a refused or a known one costs work too.
+    if !allowance.take(*from, now, window, most) {
+        return Some(refused(wire::BUSY));
+    }
+    Some(match request {
+        Request::LinkAsk { ask } => kept(admission.link_ask(from, &ask)),
+        Request::LinkAskBack { network } => kept(admission.link_ask_back(from, &network)),
+        Request::LinkedCopy { copy } => kept(admission.linked_copy(&copy)),
+        Request::Linked { entry, place } => match admission.linked(&entry, place)? {
+            Held::Newer(copy) => Answer::LinkedCopy { copy },
+            Held::Older => Answer::LinkedOlder {},
+            Held::Same => Answer::Ok,
+        },
+        _ => return None,
+    })
+}
+
+/// How `db`'s copy for `entry` compares with one at `place`, for a member that asked.
+pub(crate) fn held(db: &FleetDb, entry: &str, place: Option<Place>) -> Result<Held, &'static str> {
+    let linked = db
+        .fleet()?
+        .is_some_and(|fleet| fleet.body.links.iter().any(|link| link == entry));
+    if !linked {
+        return Ok(Held::Same);
+    }
+    let copy = db.linked_copy(entry)?;
+    let own = copy.as_ref().map(LinkedCopy::place);
+    Ok(match copy {
+        Some(copy) if own > place => Held::Newer(Box::new(copy)),
+        _ if own < place => Held::Older,
+        _ => Held::Same,
+    })
+}
+
+/// Shows `to`, the store of one network, the record of another whose store is `from`, when `to`'s
+/// network links with it. Gives the copy when it is new there, for the other members. The two locks
+/// are never held together.
+pub(crate) fn bring(
+    from: &Mutex<FleetDb>,
+    to: &Mutex<FleetDb>,
+) -> Result<Option<LinkedCopy>, &'static str> {
+    let fleet = to.lock().map_err(|_| BUSY)?.fleet()?;
+    let links = fleet.map(|fleet| fleet.body.links).unwrap_or_default();
+    if links.is_empty() {
+        return Ok(None);
+    }
+    let Some(copy) = from.lock().map_err(|_| BUSY)?.copy_for(&links)? else {
+        return Ok(None);
+    };
+    let new = to.lock().map_err(|_| BUSY)?.apply_linked(&copy)?;
+    Ok(new.then_some(copy))
+}
+
+/// Compares the copies of every linked network's record with the founder, or with the first admitter
+/// or moderator that answers in its place. The founder compares with all of them: what a member
+/// brought while the founder was off may be held by them alone.
+pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>) {
+    let own = link.id();
+    let Some((founder, order)) = db.lock().ok().and_then(|db| {
+        let body = db.fleet().ok().flatten()?.body;
+        if body.links.is_empty() {
+            return None;
+        }
+        let peers = db.network_peers(&own).ok()?;
+        let keys = std::iter::once(&body.founder)
+            .chain(&body.admitters)
+            .chain(&body.moderators);
+        let order = crate::node::ask_order(keys, &own, &peers);
+        Some((body.founder == own.to_string(), order))
+    }) else {
+        return;
+    };
+    for (key, addrs) in order {
+        let compared = tokio::time::timeout(ROUND_MAX, compare(link, db, key, &addrs)).await;
+        if matches!(compared, Ok(Ok(()))) && !founder {
+            return;
+        }
+    }
+}
+
+async fn compare(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    key: EndpointId,
+    addrs: &[SocketAddr],
+) -> Result<(), &'static str> {
+    // A pooled connection would hold one of the member's inbound places between rounds.
+    let peer = link.dial(key, addrs).await?;
+    let result = compare_each(db, &peer).await;
+    peer.connection().close(IDLE.into(), &[]);
+    result
+}
+
+async fn compare_each(db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
+    let read = |entry: &str| db.lock().map_err(|_| BUSY)?.linked_copy(entry);
+    let fleet = db.lock().map_err(|_| BUSY)?.fleet()?;
+    for entry in fleet.map(|fleet| fleet.body.links).unwrap_or_default() {
+        let place = read(&entry)?.map(|copy| copy.place());
+        match peer.ask_linked(&entry, place).await? {
+            // One that is refused is left: the next member may have a sound one.
+            Held::Newer(copy) => {
+                let _ = db.lock().map_err(|_| BUSY)?.apply_linked(&copy);
+            }
+            Held::Older => {
+                if let Some(copy) = read(&entry)? {
+                    let _ = peer.send_linked(&copy).await;
+                }
+            }
+            Held::Same => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "linked_link_tests.rs"]
+mod tests;

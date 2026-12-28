@@ -44,6 +44,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 17 adds `Request::Participant` and `Request::ParticipantsAfter` on network links: a member
 /// hands over a signed name or vouch, and one that was off reads the ones it lacks. Neither is sent
 /// to a computer whose hello says an older minor.
+/// `Request::LinkAsk` and `Request::LinkAskBack` ask a network's founder to link it with another and
+/// take that back; `Request::Linked` and `Request::LinkedCopy` pass on the records of the networks a
+/// network links with. An older computer resets all four: it is asked nothing, and holds no such
+/// record until it upgrades.
 pub const LINK_MINOR: u32 = 17;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
@@ -179,6 +183,24 @@ pub enum Request {
         /// The `through` of the page before; 0 for the first.
         after: u64,
     },
+    LinkAsk {
+        ask: Box<crate::link_ask::LinkAsk>,
+    },
+    LinkAskBack {
+        /// The id of the network that asked.
+        network: String,
+    },
+    /// Asks how the answerer's copy of a linked network's record compares with the asker's.
+    Linked {
+        /// The entry this network signed for the other one.
+        entry: String,
+        /// How new the asker's copy is; none when it has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<crate::link_ask::Place>,
+    },
+    LinkedCopy {
+        copy: Box<crate::link_ask::LinkedCopy>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +254,12 @@ pub enum Answer {
     Participants {
         page: crate::participant::Page,
     },
+    /// A copy newer than the asker's.
+    LinkedCopy {
+        copy: Box<crate::link_ask::LinkedCopy>,
+    },
+    /// The answerer has an older copy than the asker's, or none.
+    LinkedOlder {},
     Ok,
 }
 
@@ -280,6 +308,10 @@ enum AnswerFields {
     Participants {
         page: crate::participant::Page,
     },
+    LinkedCopy {
+        copy: Box<crate::link_ask::LinkedCopy>,
+    },
+    LinkedOlder {},
     Ok {},
 }
 
@@ -305,6 +337,8 @@ impl From<AnswerFields> for Answer {
             AnswerFields::CatchUpRecords { reply } => Self::CatchUpRecords { reply },
             AnswerFields::Moderation { page } => Self::Moderation { page },
             AnswerFields::Participants { page } => Self::Participants { page },
+            AnswerFields::LinkedCopy { copy } => Self::LinkedCopy { copy },
+            AnswerFields::LinkedOlder {} => Self::LinkedOlder {},
             AnswerFields::Ok {} => Self::Ok,
         }
     }

@@ -234,7 +234,7 @@ fn a_later_network_left_before_its_older_store_was_opened_again_keeps_its_keys()
     let (mut server, network, path, _) = later_cleanup_fixture(&fixture, true);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE left_personal; PRAGMA user_version = 33;")
+        .execute_batch("DROP TABLE left_personal; ALTER TABLE linked_networks DROP COLUMN ended; PRAGMA user_version = 33;")
         .unwrap();
     server
         .apply(Request::NetworkLeave {

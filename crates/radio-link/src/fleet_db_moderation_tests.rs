@@ -96,7 +96,7 @@ impl Garden {
         )
     }
 
-    fn recovered(&self, founder: &iroh::SecretKey) -> FleetRecord {
+    pub(super) fn recovered(&self, founder: &iroh::SecretKey) -> FleetRecord {
         let recovery = fs::read_to_string(self._temp.link().join("network-recovery.key")).unwrap();
         let bytes: [u8; 32] = data_encoding::HEXLOWER
             .decode(recovery.trim().as_bytes())

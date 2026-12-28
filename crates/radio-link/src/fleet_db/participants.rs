@@ -288,11 +288,6 @@ impl FleetDb {
     }
 }
 
-fn write(conn: &mut Connection) -> Result<Transaction<'_>, &'static str> {
-    conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| WRITE)
-}
-
 /// The network's record and this computer's key in it, when `key` is that key and still a member's.
 fn signer(conn: &Connection, key: &iroh::SecretKey) -> Result<(FleetRecord, String), &'static str> {
     let fleet = network(conn)?;

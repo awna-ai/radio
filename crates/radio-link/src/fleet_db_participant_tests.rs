@@ -458,7 +458,7 @@ fn an_older_store_gains_the_table() {
         let temp = Temp::new();
         let (db, founder) = network_store(&temp);
         db.conn
-            .execute_batch(&format!("DROP TABLE participant_records; {older}"))
+            .execute_batch(&format!("DROP TABLE participant_records; ALTER TABLE linked_networks DROP COLUMN ended; {older}"))
             .unwrap();
         drop(db);
         let mut db = temp.open();

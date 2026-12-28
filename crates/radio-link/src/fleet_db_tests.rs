@@ -7039,7 +7039,7 @@ fn an_older_index_starts_to_keep_the_mark_of_a_forgotten_network() {
     let id = "b".repeat(64);
     db.add_network(&id, "orchard", Scope::External).unwrap();
     db.conn
-        .execute_batch("DROP TABLE forgotten_external; PRAGMA user_version = 32;")
+        .execute_batch("DROP TABLE forgotten_external; ALTER TABLE linked_networks DROP COLUMN ended; PRAGMA user_version = 32;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
@@ -7277,7 +7277,7 @@ fn an_older_index_starts_to_keep_the_keys_of_a_left_personal_network() {
     let (db, _) = temp.found();
     let id = db.fleet().unwrap().unwrap().body.id;
     db.conn
-        .execute_batch("DROP TABLE left_personal; PRAGMA user_version = 33;")
+        .execute_batch("DROP TABLE left_personal; ALTER TABLE linked_networks DROP COLUMN ended; PRAGMA user_version = 33;")
         .unwrap();
     drop(db);
     let mut db = temp.open();
