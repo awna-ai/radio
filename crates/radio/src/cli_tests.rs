@@ -777,7 +777,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 64);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 65);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1902,6 +1902,35 @@ fn network_code_uses_and_role_commands_parse() {
                 "author":{"kind":"human","name":"ash"},"note":"Worth a try","assistants_may_read":true
             }),
         ),
+        (
+            vec![
+                "quote",
+                "garden",
+                "porch",
+                "--as",
+                "human:ash",
+                "--result",
+                "on",
+            ],
+            serde_json::json!({
+                "op":"quote_post","from":"garden","room":"porch","result":true,
+                "author":{"kind":"human","name":"ash"}
+            }),
+        ),
+        (
+            vec![
+                "quote",
+                "garden",
+                "porch",
+                "--as",
+                "human:ash",
+                "--result",
+                "off",
+            ],
+            serde_json::json!({
+                "op":"quote_post","from":"garden","room":"porch","author":{"kind":"human","name":"ash"}
+            }),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
@@ -1911,6 +1940,16 @@ fn network_code_uses_and_role_commands_parse() {
     for words in [
         vec!["quote", "garden", "--as", "human:ash"],
         vec!["quote", "garden", "porch"],
+        vec!["quote", "garden", "porch", "--as", "human:ash", "--result"],
+        vec![
+            "quote",
+            "garden",
+            "porch",
+            "--as",
+            "human:ash",
+            "--result",
+            "yes",
+        ],
         vec![
             "quote",
             "garden",

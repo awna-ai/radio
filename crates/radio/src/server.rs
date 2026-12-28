@@ -1676,6 +1676,7 @@ impl Server {
                 from,
                 from_network,
                 messages,
+                result,
                 room,
                 author,
                 note,
@@ -1685,6 +1686,7 @@ impl Server {
                     from,
                     from_network,
                     messages,
+                    result,
                     room,
                     author,
                     note,
@@ -1826,21 +1828,7 @@ impl Server {
             }
             Request::DeliberationResult { room, networks } => {
                 let record = self.deliberation(&room, now, networks)?;
-                let (mut result, markdown) = record.result()?;
-                if let Some((network, members)) = self.moderation_store(&room)? {
-                    hides::require_visible_turns(&self.store, &members, &network, &room, &record)?;
-                }
-                let network = self.store.room(&room)?.ok_or("no such room")?.network;
-                result.authors = record
-                    .view()
-                    .seats
-                    .into_iter()
-                    .map(|seat| radio_client::ResultAuthor {
-                        kind: seat.kind,
-                        name: seat.name,
-                        network: network.clone(),
-                    })
-                    .collect();
+                let (result, markdown) = self.deliberation_result(&room, &record)?;
                 response.result = Some(result);
                 response.markdown = Some(markdown);
             }
@@ -4462,6 +4450,31 @@ impl Server {
             self.wake_rooms();
         }
         Ok(record)
+    }
+
+    /// The result of `room`'s deliberation and its markdown, each seat labelled with the room's
+    /// network. Refused before the first round and while a moderator's hide may stand on a turn.
+    fn deliberation_result(
+        &mut self,
+        room: &str,
+        record: &Record,
+    ) -> Result<(radio_client::DeliberationResult, String), String> {
+        let (mut result, markdown) = record.result()?;
+        if let Some((network, members)) = self.moderation_store(room)? {
+            hides::require_visible_turns(&self.store, &members, &network, room, record)?;
+        }
+        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        result.authors = record
+            .view()
+            .seats
+            .into_iter()
+            .map(|seat| radio_client::ResultAuthor {
+                kind: seat.kind,
+                name: seat.name,
+                network: network.clone(),
+            })
+            .collect();
+        Ok((result, markdown))
     }
 
     /// Accepts and answers connections one at a time until the process stops.

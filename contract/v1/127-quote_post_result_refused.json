@@ -1,0 +1,19 @@
+{
+  "request": {
+    "v": 1,
+    "op": "quote_post",
+    "from": "orchard",
+    "result": true,
+    "room": "garden",
+    "author": {
+      "kind": "helper",
+      "name": "wren"
+    }
+  },
+  "response": {
+    "ok": false,
+    "error": "not a member",
+    "refused": true
+  },
+  "exact": true
+}

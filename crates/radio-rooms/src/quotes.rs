@@ -98,6 +98,23 @@ impl RoomStore {
         Ok((messages, authors))
     }
 
+    /// Who wrote each of the messages of `room` with these numbers, in their order there.
+    pub fn authors_numbered(&self, room: &str, seqs: &[u64]) -> Result<Vec<(u64, Author)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT seq, author_kind, author FROM messages
+                WHERE room = ?1 AND seq IN (SELECT value FROM json_each(?2)) ORDER BY seq",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, remote_status::json_numbers(seqs)], |row| {
+                    let author = Author::member(row.get::<_, String>(1)?, row.get::<_, String>(2)?);
+                    Ok((row.get::<_, i64>(0)? as u64, author))
+                })?
+                .collect()
+            })
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// The numbers of `room`'s posts, or none when it holds more than `posts` of them or more than
     /// `messages` messages of any kind. It reads no more of the room than that.
     pub fn post_numbers(

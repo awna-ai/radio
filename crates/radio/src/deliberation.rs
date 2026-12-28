@@ -257,6 +257,24 @@ impl Record {
         self.turns.push(Counted { round, seq });
     }
 
+    /// The room seqs of the turns taken in a finished round, which are those the result counts.
+    pub(crate) fn finished_turns(&self) -> Vec<u64> {
+        self.turns
+            .iter()
+            .filter(|turn| turn.round <= self.state.round_no)
+            .map(|turn| turn.seq)
+            .collect()
+    }
+
+    /// The names of the seats that took a turn in a finished round, with its number kept or not.
+    pub(crate) fn heard(&self) -> impl Iterator<Item = &str> {
+        self.state
+            .last_block
+            .iter()
+            .filter(|(_, block)| block.is_some())
+            .map(|(name, _)| name.as_str())
+    }
+
     // Records look alike, so even an ordinary seat post before the first kept turn counts, to refuse safely.
     pub(crate) fn may_be_turn(&self, seq: u64, author: &Author) -> bool {
         self.may_be_turn_number(seq)

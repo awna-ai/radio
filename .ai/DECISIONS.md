@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D69. A quoted result is the answer and each seat's last turn
+
+`quote_post` with `result` brings what a deliberation came to into a room of this computer (SECURITY N6, on D66).
+
+- **The app says "the result", never which messages.** Radio picks each seat's last turn itself. An app that named them could leave out the seat that objected.
+- **The last turn as the seat wrote it.** The groups, distances and objections of `deliberation_result` are worked out from the turns. The quote holds the turns, so what a seat meant is there in its own words, and the size goes to text.
+- **Only turns of finished rounds.** The result counts no others, and a turn of the open round beside it would read as part of what was agreed.
+- **An answer only when the outcome is agreed, with who held out.** Otherwise the quote says how it stands, so nobody takes the largest group's answer for the outcome. An agreement needs only the seats that did not hold out, if they are more than half, so the quote names the others.
+- **Refused when a seat's turn has no number.** Turns taken before Radio numbered them can't be found among the posts. Leaving one out would show a seat that objected as one that said nothing.
+- **Refused as the result is.** A hide on a turn of any round refuses the whole quote, though the hidden turn may not be in it: an agreed answer can take its words from any of them (D52).
+- **Every seat is named with its network, one that took no turn too.** Today they all are of the room's network. A room that two linked networks share will have seats of both, and a quote kept then needs no new shape.
+- **The same 12 KiB.** Twelve seats fit when their last turns are some 600 characters each. A longer result is refused, never cut; the person can still pick messages of it.
+
 ## 2026-12-28: D68. A link counts by this computer's own marks, read each time
 
 Five ops ask for, agree to, decline, end and list links between networks (SECURITY N7, on D55 and D59).

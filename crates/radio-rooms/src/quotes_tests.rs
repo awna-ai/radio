@@ -83,3 +83,29 @@ fn a_rooms_posts_are_numbered_only_when_there_are_few() {
     assert_eq!(picked(&store, &[5, 1, 0, 9, 4, u64::MAX]), [1, 4, 5]);
     assert!(picked(&store, &[]).is_empty());
 }
+
+#[test]
+fn authors_are_answered_by_number_in_order() {
+    let fixture = Store::new("quote-authors");
+    let mut store = fixture.open();
+    for room in ["hearth", "porch"] {
+        store
+            .create_room(room, "maple", "Hearth", 1.0, "local")
+            .unwrap();
+    }
+    let wren = Author::member("helper", "wren");
+    for author in [&person(), &wren, &person()] {
+        store.post("hearth", "maple", author, "Hello", 2.0).unwrap();
+    }
+    store.post("porch", "maple", &wren, "Hello", 2.0).unwrap();
+    // A number nothing is held under has no author.
+    assert_eq!(
+        store.authors_numbered("hearth", &[3, 2, 9]),
+        Ok(vec![(2, wren.clone()), (3, person())])
+    );
+    assert_eq!(
+        store.authors_numbered("porch", &[1, 2]),
+        Ok(vec![(1, wren)])
+    );
+    assert_eq!(store.authors_numbered("hearth", &[]), Ok(Vec::new()));
+}

@@ -452,15 +452,19 @@ when applying it.
   and the app fences them by `CONTRACT.md`. Test: a quote whose source an app altered carries Radio's
   copy; a quote with the tick off is never served to a reader other than `human`; quoted text holding
   a copy of a closing marker stays inside the fence.
-  *Partly built* (minor 62, D66): `quote_post` brings picked messages, or every post of a room, into a room of this
-  computer. What is kept beside the message is Radio's own copy, and the message itself holds one fixed sentence,
+  *Partly built* (minors 62 and 65, D66, D69): `quote_post` brings picked messages, every post of a room, or a
+  deliberation's result into a room of this computer. What is kept beside the message is Radio's own copy, and the message itself holds one fixed sentence,
   so what reads messages alone gives nothing of a quote away. `read` gives the parts to a `human` reader, the fenced text
   to anyone else when the person ticked it, and otherwise the fixed sentence, as it does when no reader is named. A message
   a moderator hid, or that a block or a mute leaves out of this computer's reads, is not quoted. In Radio's own lines
   every name, member's kind and title stands in quotes it can't close, after what Radio itself knows of its computer; a
-  network's name and a room's id stand bare, after their label, as neither can hold a space. **Not built:** a
-  quote into the personal network's or an internal network's rooms, and one of a deliberation's result. Proven by
-  `quote_tests.rs` and, in `radio-rooms`, `a_quote_is_kept_beside_a_message_that_does_not_carry_its_text`.
+  network's name and a room's id stand bare, after their label, as neither can hold a space. A result is worked out by
+  Radio and refused as `deliberation_result` is (no round finished, a hide on a turn of any round); an app names none of its
+  messages. It carries the agreed answer, if there is one, the seats that held out, whom an agreement does not count, every seat with its network,
+  and each seat's last turn in a finished round. When Radio kept no number for a seat's turn, from before it numbered
+  them, the result is refused, so no seat that spoke is shown as silent. In the fence and the alert the outcome is a fixed word of Radio's, and each item of an answer has a line
+  of Radio's before it and is marked line by line like any quoted text. **Not built:** a quote into the personal
+  network's or an internal network's rooms. Proven by `quote_tests.rs`, `quote_result_tests.rs` and, in `radio-rooms`, `a_quote_is_kept_beside_a_message_that_does_not_carry_its_text`.
 - **N7. Links join two networks of one kind, by each computer's own marks.** Private with private,
   public with public, never a private network with a public one (N4 and N6 are the only way across).
   Each network's founder signs the link, and either side may unlink. A link joins exactly two
@@ -1207,8 +1211,10 @@ when applying it.
   **A quote that assistants may read waits too** (minor 62, D66): `quote_post` with the tick writes nothing when asked;
   the alert shows where the quote goes, where it comes from and its exact text, and what is confirmed is copied again and written
   only when it is the same. A quote for the person alone is written when asked: `read` gives an assistant nothing of it.
-  Proven by `a_ticked_quote_over_the_socket_alone_writes_nothing` and
-  `a_quote_that_changed_while_the_person_was_asked_is_not_posted`.
+  A quoted result waits the same way, and one whose deliberation took another round meanwhile is not posted (minor 65).
+  Proven by `a_ticked_quote_over_the_socket_alone_writes_nothing`,
+  `a_quote_that_changed_while_the_person_was_asked_is_not_posted` and
+  `a_result_that_moved_on_while_the_person_was_asked_is_not_posted`.
 
 ### Boundaries
 
@@ -1370,7 +1376,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | Whoever agrees to link must be in both networks, and the one who asks is told nothing when an ask is declined, or that one a founder never saw waits | a computer has a mark only for a network it is in, and a link with a network it holds no mark for counts as none; a decline that was told would say when the founder was at their computer | links between networks, minor 64, 2026-12-28 | when the person can mark a network they are not in, in Radio's own alert, for the exact entry they were shown |
 | Any same-user process on a founder's computer can link its network with another one marked the same, agree to such an ask, or end a link, without the person | the five ops are socket ops, as for joining and naming admitters; nothing is shared over a link yet, and linking shows each network's record to the other's members | links between networks, minor 64, 2026-12-28 | when N15 covers linking, before a room is shared over a link |
 | `read` names the member reading, so serving a quote only with the tick (N6), and serving N4's chosen poster only the approved text and that room, trust the reader's own claim | the same-user boundary: a process that can read as `human` can already read every room | several-networks design, 2026-11-20 | when apps are told apart on the socket |
-| The alert for a quote agents may read shows the whole text, up to 12 KiB in up to 50 messages; whether all of it can be read on a small screen before Post is within reach was not tried | the alert starts with where the quote goes and comes from, how much text there is and the note (at most 200 characters), and long runs of blank lines or of blank characters are shown as a count | minor 62, 2026-12-28 | when the alert was tried with the longest quote |
+| The alert for a quote agents may read shows the whole text, up to 12 KiB in up to 50 messages, or a result's seats and answer ahead of up to 24; whether all of it can be read on a small screen before Post is within reach was not tried | the alert starts with where the quote goes and comes from, how much text there is and the note (at most 200 characters), and long runs of blank lines or of blank characters are shown as a count | minor 62, 2026-12-28 | when the alert was tried with the longest quote |
 | A quote is a copy: a hide, a block or a mute made after it was brought in does not reach it, and it stays when its network is left, forgotten or deleted here. No op deletes a quote | only the person brings one in, into a room of this computer that is sent nowhere; what was hidden or blocked by then is not copied | minor 62, 2026-12-28 | when an op deletes a message |
 | A relay sees each member's IP address and which keys of the networks it serves talk, when and how much; one relay serving two of this computer's networks can link those memberships by address and timing; a relay's operator, who may be the founder or a member, sees every member's address and online times; and a household relay named in a network's record shows its host name or address to every member | the transport encrypts content; hiding the traffic's shape is out of scope, as between two computers; the person sees a network's relays at the gate (N10) before joining | several-networks design, 2026-11-20 | never, by design |
 | Relay only rests on an endpoint with no IP transport and no network gossip | The library test checks relay paths only, from start to end in both directions and for joining, on one host with a plain-HTTP loopback relay, no IP socket and no IP address learned. A run with a relay on a routable address over HTTPS is still owed. If the relay-only test fails, the person sees the evidence before any relay-only endpoint is used, and external networks stay closed until they decide, never a silent switch to direct | several-networks design, 2026-11-20 | on every transport upgrade, and before network endpoints are used |
@@ -1969,3 +1975,4 @@ missing objects, and reads ref names.
 - 2026-12-28: the person can bring messages of another network's room into a room of this computer (N6, N15, D66, protocol minor 62): `quote_post` keeps Radio's own copy beside a message that holds one fixed sentence (`rooms.db` only), `read` takes a `reader` and gives a quote's parts to the person alone, and one that agents may read waits for Radio's own alert and is fenced under a fresh marker in each answer. That closes the gap on a quote brought in over the socket and opens one on a long quote's alert. No link minor.
 - 2026-12-28: a computer that asks to join an internal or external network can send the display name the person chose, signed (N12, D67, protocol minor 63, link minor 19): `network_join` takes a `name`, `network_computer_list` shows it with the fingerprint while the computer waits, and letting it in keeps it and hands it on. `fleet.db` version 37 adds `join_names`. That closes the gap on an ask that told the person who approves it nothing but a key.
 - 2026-12-28: a network's founder can link it with another over the socket (N7, N8, D68, protocol minor 64): `network_link_request`, `network_link_accept`, `network_link_decline`, `network_link_unlink` and `network_link_list`. Whether a link counts is worked out from this computer's own marks each time, a shared computer links and passes on nothing, and a computer in both networks shows each the other's record. None of the five asks the person (a gap), and nothing is shared over a link yet. No link minor and no schema change.
+- 2026-12-28: the person can bring a deliberation's result into a room of this computer (N6, N15, D69, protocol minor 65): `quote_post` takes `result`, and Radio copies the agreed answer, the seats that held out, every seat with its network and each seat's last turn itself. The refusals are those of `deliberation_result`, and one more when a seat's turn has no number; it has the same tick, alert, fence and size bound as any quote. No link minor and no schema change.

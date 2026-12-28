@@ -4,7 +4,7 @@ use super::human_post_tests::{cached_garden, refusals, waits};
 use super::*;
 use serde_json::{Value, json};
 
-fn person() -> Value {
+pub(super) fn person() -> Value {
     json!({"kind":"human","name":"ash"})
 }
 
@@ -23,7 +23,7 @@ fn ticked(messages: &[u64]) -> Value {
 
 /// `cedar`, a room of an external network, with four posts and a status line set after the second,
 /// and `hearth`, a room of this computer.
-fn garden_party() -> (Fixture, Server, String, String) {
+pub(super) fn garden_party() -> (Fixture, Server, String, String) {
     let (fixture, mut server, outside, inside) = held_fixture();
     let host = server.host.clone();
     let wren = Author::member("helper", "wren");
@@ -47,7 +47,7 @@ fn garden_party() -> (Fixture, Server, String, String) {
 }
 
 /// What `read` answers `reader` of `hearth`.
-fn read_as(server: &mut Server, reader: Option<Value>) -> Vec<Value> {
+pub(super) fn read_as(server: &mut Server, reader: Option<Value>) -> Vec<Value> {
     let mut read = json!({"v":1,"op":"read","room":"hearth"});
     if let Some(reader) = reader {
         read["reader"] = reader;
@@ -56,7 +56,7 @@ fn read_as(server: &mut Server, reader: Option<Value>) -> Vec<Value> {
     answer["messages"].as_array().unwrap().clone()
 }
 
-fn numbers(quote: &Value) -> Vec<u64> {
+pub(super) fn numbers(quote: &Value) -> Vec<u64> {
     let messages = quote["messages"].as_array().unwrap();
     messages
         .iter()
@@ -191,7 +191,7 @@ fn a_quote_that_is_not_ticked_is_served_to_the_person_alone() {
 }
 
 /// The fence of `body`: its marker, and the lines inside it.
-fn fenced(body: &str) -> (String, Vec<String>) {
+pub(super) fn fenced(body: &str) -> (String, Vec<String>) {
     let lines: Vec<_> = body.lines().collect();
     let marker = |line: &str, open: &str| {
         let marker = line.strip_prefix(open)?.strip_suffix(" -----")?;

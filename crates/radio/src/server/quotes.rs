@@ -1,7 +1,7 @@
 //! Messages the person brings from another network's room into a room of this computer: Radio's own
 //! copy of them, and what each reader gets of it (SECURITY N15).
 use super::*;
-use radio_client::{Participant, Quote, QuotedMessage};
+use radio_client::{DeliberationAnswer, Participant, Quote, QuotedMessage, QuotedResult};
 use radio_rooms::{MessageKind, QUOTE_BODY};
 
 /// The most messages one quote holds.
@@ -21,6 +21,9 @@ const PERSON_ONLY: &str = "only the person brings in a quote";
 const INTO_LOCAL: &str = "a quote goes only into a room of this computer";
 const FROM_BELOW: &str = "a quote comes only from a less trusted network's room";
 const NOTHING_PICKED: &str = "no message to quote";
+const RESULT_WHOLE: &str = "a result is quoted whole; name no messages";
+const UNNUMBERED: &str =
+    "Radio did not number all of that deliberation's turns yet; pick its messages";
 const NO_SUCH_MESSAGE: &str = "no such message";
 const POSTS_ONLY: &str = "only a post can be quoted";
 const HIDDEN_THERE: &str = "a moderator hid that message";
@@ -37,10 +40,21 @@ pub(super) struct Ask {
     pub(super) from: String,
     pub(super) from_network: Option<String>,
     pub(super) messages: Option<Vec<u64>>,
+    pub(super) result: bool,
     pub(super) room: String,
     pub(super) author: Member,
     pub(super) note: Option<String>,
     pub(super) assistants_may_read: bool,
+}
+
+/// What of a room is quoted.
+enum Picked<'a> {
+    /// Every post.
+    Room,
+    /// The posts with these numbers.
+    Messages(&'a [u64]),
+    /// What its deliberation came to, with each seat's last turn.
+    Result,
 }
 
 impl Server {
@@ -75,10 +89,16 @@ impl Server {
         {
             return Err(NOTE_TOO_LONG.into());
         }
+        let picked = match (ask.result, ask.messages.as_deref()) {
+            (true, None) => Picked::Result,
+            (true, Some(_)) => return Err(RESULT_WHOLE.into()),
+            (false, Some(numbers)) => Picked::Messages(numbers),
+            (false, None) => Picked::Room,
+        };
         let quote = Quote {
             note,
             assistants_may_read: ask.assistants_may_read,
-            ..self.quoted(&ask.from, ask.messages.as_deref())?
+            ..self.quoted(&ask.from, picked, now)?
         };
         let kept = kept(&quote)?;
         if !quote.assistants_may_read {
@@ -127,36 +147,47 @@ impl Server {
             })
             .ok_or("no such room")?;
         self.require_postable(&asked.room, &author, false)?;
+        let now = now()?;
         let numbers: Vec<_> = asked.quote.messages.iter().map(|one| one.seq).collect();
+        let picked = match asked.quote.result {
+            Some(_) => Picked::Result,
+            None => Picked::Messages(&numbers),
+        };
         let quote = Quote {
             note: asked.quote.note.clone(),
             assistants_may_read: asked.quote.assistants_may_read,
-            ..self.quoted(&asked.quote.room, Some(&numbers))?
+            ..self.quoted(&asked.quote.room, picked, now)?
         };
         if quote != asked.quote {
             return Err(CHANGED.into());
         }
-        response.seq = Some(self.store.post_quote(
-            &asked.room,
-            &self.host,
-            &author,
-            &kept(&quote)?,
-            now()?,
-        )?);
+        response.seq =
+            Some(
+                self.store
+                    .post_quote(&asked.room, &self.host, &author, &kept(&quote)?, now)?,
+            );
         Ok(())
     }
 
-    /// Radio's own copy of the picked messages of `room`, or of every post in it, with its label.
-    /// What this computer's reads leave out or hide is not copied.
-    fn quoted(&mut self, room: &str, picked: Option<&[u64]>) -> Result<Quote, String> {
+    /// Radio's own copy of what is picked of `room`, with its label. What this computer's reads leave
+    /// out or hide is not copied.
+    fn quoted(&mut self, room: &str, picked: Picked, now: f64) -> Result<Quote, String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
         let scope = self.room_scope(&row.network)?;
         if scope_rank(&scope) >= scope_rank("local") {
             return Err(FROM_BELOW.into());
         }
+        let (result, picked) = match picked {
+            Picked::Room => (None, None),
+            Picked::Messages(numbers) => (None, Some(numbers.to_vec())),
+            Picked::Result => {
+                let (result, last_turns) = self.quoted_result(room, now)?;
+                (Some(result), Some(last_turns))
+            }
+        };
         let records = self.moderation_store(room)?;
         let left_out = self.left_out(room, records.as_ref())?;
-        let numbers: Vec<_> = match picked {
+        let numbers: Vec<_> = match &picked {
             Some(picked) => {
                 let picked: std::collections::BTreeSet<_> = picked.iter().copied().collect();
                 if picked.len() > MESSAGES_MAX {
@@ -202,11 +233,45 @@ impl Server {
             scope,
             room: row.id,
             title: row.title,
+            result,
             left_out,
             messages,
             note: None,
             assistants_may_read: false,
         })
+    }
+
+    /// What `room`'s deliberation has come to, refused as `deliberation_result` refuses it, and the
+    /// number of each seat's last turn in the rounds that have finished.
+    fn quoted_result(&mut self, room: &str, now: f64) -> Result<(QuotedResult, Vec<u64>), String> {
+        let record = self.deliberation(room, now, true)?;
+        let (result, _) = self.deliberation_result(room, &record)?;
+        // In their order in the room, so the last of each seat stays. No two seats share a name.
+        let last_turns: HashMap<_, _> = self
+            .store
+            .authors_numbered(room, &record.finished_turns())?
+            .into_iter()
+            .map(|(seq, seat)| (seat.name, seq))
+            .collect();
+        // Never a result that leaves out what a seat said and shows it as one that said nothing.
+        if record.heard().any(|seat| !last_turns.contains_key(seat)) {
+            return Err(UNNUMBERED.into());
+        }
+        Ok((
+            QuotedResult {
+                outcome: result.outcome,
+                rounds: result.trajectory.rounds,
+                answer: result.answer,
+                holdouts: result
+                    .dissent
+                    .into_iter()
+                    .filter(|one| one.holdout)
+                    .map(|one| one.member)
+                    .collect(),
+                authors: result.authors,
+            },
+            last_turns.into_values().collect(),
+        ))
     }
 
     /// These messages but those a moderator's hide names, with who wrote each as it reads now.
@@ -325,11 +390,18 @@ fn alert(quote: &Quote, room: &str, sent_as: &str) -> String {
     lines.extend(source_lines(quote));
     lines.push(format!("Sent as: {sent_as}"));
     lines.push(format!("Assistants in {room} may read it"));
-    let bytes = quote.messages.iter().map(|one| one.body.len()).sum();
+    let messages: usize = quote.messages.iter().map(|one| one.body.len()).sum();
+    let (answer, bytes) = match quote.result.as_ref().and_then(|one| one.answer.as_ref()) {
+        None => ("", 0),
+        Some(DeliberationAnswer::Text(text)) => (" and an answer", text.len()),
+        Some(DeliberationAnswer::List(items)) => {
+            (" and an answer", items.iter().map(String::len).sum())
+        }
+    };
     lines.push(format!(
-        "Text: {}, {}",
+        "Text: {}{answer}, {}",
         counted(quote.messages.len(), "message"),
-        counted(bytes, "byte")
+        counted(messages + bytes, "byte")
     ));
     lines.extend(note_line(quote));
     lines.push(String::new());
@@ -358,9 +430,18 @@ fn source_lines(quote: &Quote) -> [String; 2] {
     ]
 }
 
-/// Each message's own line, then its text through `shown` with every line marked, then how many
-/// were left out.
+/// What a deliberation came to, when its result is quoted; each message's own line, then its text;
+/// then how many were left out. Every line of another's text goes through `shown` and is marked.
 fn push_messages(lines: &mut Vec<String>, quote: &Quote, shown: impl Fn(&str) -> String) {
+    let text = |text: &str| -> Vec<String> {
+        shown(text)
+            .split('\n')
+            .map(|line| format!("> {line}"))
+            .collect()
+    };
+    if let Some(result) = &quote.result {
+        push_result(lines, result, text);
+    }
     for message in &quote.messages {
         lines.push(format!(
             "Message {}, {}, {}, by {}, kind {}:",
@@ -370,17 +451,60 @@ fn push_messages(lines: &mut Vec<String>, quote: &Quote, shown: impl Fn(&str) ->
             in_quotes(&message.author.name),
             in_quotes(&message.author.kind)
         ));
-        lines.extend(
-            shown(&message.body)
-                .split('\n')
-                .map(|line| format!("> {line}")),
-        );
+        lines.extend(text(&message.body));
     }
     match quote.left_out {
         0 => {}
         1 => lines.push("1 message in between was left out.".into()),
         n => lines.push(format!("{n} messages in between were left out.")),
     }
+}
+
+/// How a deliberation ended or stands, its seats by network, and its answer through `text`. Each item
+/// has a line of Radio's own before it, so that a line break in one can't pass for another item.
+fn push_result(lines: &mut Vec<String>, result: &QuotedResult, text: impl Fn(&str) -> Vec<String>) {
+    let came_to = match result.outcome.as_str() {
+        "agreed" => "agreed",
+        "deadlock" => "deadlock",
+        // One whose time ran out ends without an outcome, as one that goes on has none yet.
+        _ => "nothing agreed",
+    };
+    lines.push(format!(
+        "Result of a deliberation, a proposal and no decision: {came_to} after {}",
+        counted(result.rounds as usize, "round")
+    ));
+    for seats in result.authors.chunk_by(|a, b| a.network == b.network) {
+        let names: Vec<_> = seats
+            .iter()
+            .map(|seat| format!("{}, kind {}", in_quotes(&seat.name), in_quotes(&seat.kind)))
+            .collect();
+        lines.push(format!(
+            "Seats of network {}: {}",
+            seats[0].network,
+            names.join("; ")
+        ));
+    }
+    if !result.holdouts.is_empty() {
+        let names: Vec<_> = result.holdouts.iter().map(|name| in_quotes(name)).collect();
+        lines.push(format!(
+            "Held out, so an agreement does not count them: {}",
+            names.join("; ")
+        ));
+    }
+    match &result.answer {
+        None => {}
+        Some(DeliberationAnswer::Text(answer)) => {
+            lines.push("Answer:".into());
+            lines.extend(text(answer));
+        }
+        Some(DeliberationAnswer::List(items)) => {
+            for (at, item) in items.iter().enumerate() {
+                lines.push(format!("Answer, {} of {}:", at + 1, items.len()));
+                lines.extend(text(item));
+            }
+        }
+    }
+    lines.push("The last turn of each seat:".into());
 }
 
 /// Whose computer a message came from. What Radio knows comes first, and every name stays in its

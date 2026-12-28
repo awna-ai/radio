@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 64;
+pub const PROTOCOL_MINOR: u32 = 65;
 
-/// The ops major 1, minor 64 serves, in this order.
+/// The ops major 1, minor 65 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -605,6 +605,10 @@ pub enum Request {
         /// posts and 1,000 messages.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         messages: Option<Vec<u64>>,
+        /// Brings in the result of the deliberation in `from` in place of messages the app names: its
+        /// agreed answer and each seat's last turn (protocol minor 65).
+        #[serde(default, skip_serializing_if = "is_false")]
+        result: bool,
         /// The room quoted into, one of this computer's own.
         room: String,
         /// The person, whose quote it is.
@@ -1208,6 +1212,10 @@ pub struct Quote {
     pub room: String,
     /// That room's title, in its opener's words.
     pub title: String,
+    /// What the deliberation in that room had come to, when its result was brought in (minor 65). The
+    /// messages are then the last turn of each seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<QuotedResult>,
     /// The messages, in their order in the room.
     pub messages: Vec<QuotedMessage>,
     /// How many numbers between the first and the last of them are neither among them nor a status
@@ -1218,6 +1226,25 @@ pub struct Quote {
     pub note: Option<String>,
     /// Whether the person lets assistants read it.
     pub assistants_may_read: bool,
+}
+
+/// What a deliberation had come to when its result was quoted (minor 65).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotedResult {
+    /// `open`, `agreed` or `deadlock`.
+    pub outcome: String,
+    /// How many rounds had finished.
+    pub rounds: u32,
+    /// The answer the seats agreed on, absent when they did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<DeliberationAnswer>,
+    /// The seats, by name, that stopped moving while the others moved closer. An agreement is the other
+    /// seats', so an answer may not be theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holdouts: Vec<String>,
+    /// Every seat, in seat order, labelled with its network. A seat that took no turn is here and has no
+    /// message.
+    pub authors: Vec<ResultAuthor>,
 }
 
 /// One quoted message, with who wrote it as it read when it was quoted.
@@ -1678,12 +1705,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1716,7 +1743,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1725,13 +1752,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1747,13 +1774,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1783,7 +1810,7 @@ mod tests {
 
     #[test]
     fn the_name_and_vouch_ops_are_the_last_ops_in_minor_fifty_eight() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[75..79],
             &[
@@ -1815,7 +1842,7 @@ mod tests {
 
     #[test]
     fn the_network_link_ops_are_the_last_ops_in_minor_sixty_four() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[82..],
             &[
@@ -1866,7 +1893,7 @@ mod tests {
 
     #[test]
     fn the_quote_op_is_in_minor_sixty_two() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[81..82], &["quote_post"]);
         let person = serde_json::json!({"kind":"human","name":"ash"});
         for value in [
@@ -1874,6 +1901,9 @@ mod tests {
             serde_json::json!({
                 "op":"quote_post","from":"garden","from_network":"ab","messages":[2,7],"room":"porch",
                 "author":person,"note":"Worth a try","assistants_may_read":true
+            }),
+            serde_json::json!({
+                "op":"quote_post","from":"garden","result":true,"room":"porch","author":person
             }),
             serde_json::json!({"op":"read","room":"porch","reader":person}),
         ] {
@@ -1886,8 +1916,30 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_says_what_a_deliberation_came_to_from_minor_sixty_five() {
+        assert_eq!(PROTOCOL_MINOR, 65);
+        let mut quote = serde_json::json!({
+            "network":"ab","scope":"external","room":"garden","title":"Garden",
+            "result":{"outcome":"agreed","rounds":2,"answer":["oak","elm"],"holdouts":["wren"],
+                "authors":[{"kind":"helper","name":"wren","network":"ab"}]},
+            "messages":[],"left_out":0,"assistants_may_read":false
+        });
+        let read: Quote = serde_json::from_value(quote.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), quote);
+        // One without an answer, and one of messages alone, as every quote kept before it.
+        for absent in ["answer", "holdouts"] {
+            quote["result"].as_object_mut().unwrap().remove(absent);
+        }
+        let read: Quote = serde_json::from_value(quote.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), quote);
+        quote.as_object_mut().unwrap().remove("result");
+        let read: Quote = serde_json::from_value(quote.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), quote);
+    }
+
+    #[test]
     fn the_left_network_ops_are_in_minor_fifty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[79..81], &["network_left_list", "network_left_delete"]);
         for value in [
             serde_json::json!({"op":"network_left_list"}),
@@ -1965,7 +2017,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..74] {
             for act in [
@@ -2078,7 +2130,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -2115,7 +2167,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -2143,7 +2195,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 64);
+        assert_eq!(PROTOCOL_MINOR, 65);
         assert_eq!(
             &OPS[20..23],
             &[

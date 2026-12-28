@@ -244,7 +244,13 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             "quote",
             2,
             rest,
-            &["--as", "--messages", "--note", "--assistants-may-read"],
+            &[
+                "--as",
+                "--messages",
+                "--result",
+                "--note",
+                "--assistants-may-read",
+            ],
         ),
         ["line", "list", rest @ ..] => ("list", 1, rest, &[]),
         ["line", "set", rest @ ..] => ("set", 3, rest, &["--as", "--expires-at"]),
@@ -277,6 +283,11 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
     let required = |flag| seen.get(flag).copied().ok_or(());
     let author = || member(required("--as")?);
     let limit = || seen.get("--limit").map(|value| digits(value)).transpose();
+    let on = |flag| match seen.get(flag) {
+        None | Some(&"off") => Ok(false),
+        Some(&"on") => Ok(true),
+        Some(_) => Err(()),
+    };
     let mut body = None;
     let request = match op {
         "deliberation_convene" => Request::DeliberationConvene {
@@ -714,11 +725,8 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             room: positionals[1].into(),
             author: author()?,
             note: seen.get("--note").map(|note| (*note).into()),
-            assistants_may_read: match seen.get("--assistants-may-read") {
-                None | Some(&"off") => false,
-                Some(&"on") => true,
-                Some(_) => return Err(()),
-            },
+            result: on("--result")?,
+            assistants_may_read: on("--assistants-may-read")?,
         },
         "list" => Request::Status {
             networks: false,
