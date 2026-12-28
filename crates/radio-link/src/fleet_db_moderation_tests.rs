@@ -1452,7 +1452,7 @@ fn a_removed_member_is_left_out_of_member_reads_and_admission_views() {
         garden.maple.clone(),
         garden.cedar.clone(),
     );
-    let record = computer_record(&garden.db, &maple, "maple", 1);
+    let record = computer_record(&garden.db, &maple, &wire::short_name(&public(&maple)), 1);
     garden
         .db
         .apply_computer(&founder.public(), &record)
@@ -1527,7 +1527,7 @@ fn a_removed_member_is_left_out_of_member_reads_and_admission_views() {
         ),
         (
             "by name",
-            db.computer(&waiter(&db, "maple")).unwrap().state == State::Removed,
+            db.computer(&wire::short_name(&public(&maple))).unwrap().state == State::Removed,
         ),
         (
             "list",
@@ -1552,7 +1552,7 @@ fn a_removed_member_is_left_out_of_member_reads_and_admission_views() {
 fn a_removed_members_records_choices_and_handovers_are_refused() {
     let mut garden = Garden::new();
     let (founder, maple) = (garden.founder.clone(), garden.maple.clone());
-    let record = computer_record(&garden.db, &maple, "maple", 1);
+    let record = computer_record(&garden.db, &maple, &wire::short_name(&public(&maple)), 1);
     let announcement = topic::announce(&record, &maple);
     garden
         .db
@@ -1569,7 +1569,7 @@ fn a_removed_members_records_choices_and_handovers_are_refused() {
         },
         &maple,
     );
-    let next = computer_record(&garden.db, &maple, "maple", 2);
+    let next = computer_record(&garden.db, &maple, &record.body.name, 2);
     let refused = [
         (
             "fetched",

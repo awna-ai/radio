@@ -6185,10 +6185,11 @@ fn joined_network_skips_sectioned_records() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let peer = iroh::SecretKey::generate();
+    let peer_name = crate::wire::short_name(&peer.public().to_string());
     computer(
         &db,
         &peer.public(),
-        "maple",
+        &peer_name,
         State::Accepted,
         Some(&founder.public()),
         &[],
@@ -6207,7 +6208,7 @@ fn joined_network_skips_sectioned_records() {
     else {
         panic!("still waiting")
     };
-    let mut body = computer_record(&db, &peer, "maple", 1).body;
+    let mut body = computer_record(&db, &peer, &peer_name, 1).body;
     body.apps.insert("garden".into(), "section".into());
     let sectioned = computer_record::sign(body, &peer);
     assert_eq!(sectioned.verify(), Ok(()));
