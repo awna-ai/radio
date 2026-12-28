@@ -40,6 +40,8 @@ mod marks_tests;
 mod moderation_tests;
 #[path = "server/name_ops_tests.rs"]
 mod name_ops_tests;
+#[path = "server/own_name_tests.rs"]
+mod own_name_tests;
 #[path = "server/person_kind_tests.rs"]
 mod person_kind_tests;
 #[path = "server/rate_tests.rs"]
@@ -582,7 +584,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":60},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":61},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -6857,7 +6859,6 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
     );
     db.admit_network(
         &founder,
-        "birch",
         &code,
         &member.public(),
         "cedar",
@@ -6866,7 +6867,8 @@ fn relay_add_stores_only_after_success_and_sends_signed_history() {
         10.0,
     )
     .unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiting_computer(&db), 10.0)
+        .unwrap();
     assert!(!db.relay_history().unwrap().history.is_empty());
     let fake = Arc::new(RelayFake::default());
     fake.answers.lock().unwrap().extend([
@@ -7060,29 +7062,11 @@ fn relay_list_is_available_to_non_founder_members() {
         .unwrap();
     let consent =
         radio_link::membership::consent(&member, &network, &key.public().to_string(), "cedar", &[]);
-    db.admit_network(
-        &key,
-        "birch",
-        &code,
-        &member.public(),
-        "cedar",
-        &[],
-        &consent,
-        10.0,
-    )
-    .unwrap();
-    db.admit_accept(&key, "cedar", 10.0).unwrap();
+    db.admit_network(&key, &code, &member.public(), "cedar", &[], &consent, 10.0)
+        .unwrap();
+    db.admit_accept(&key, &waiting_computer(&db), 10.0).unwrap();
     let radio_link::membership::NetworkJoinAnswer::Admitted { view } = db
-        .admit_network(
-            &key,
-            "birch",
-            &code,
-            &member.public(),
-            "cedar",
-            &[],
-            &consent,
-            10.0,
-        )
+        .admit_network(&key, &code, &member.public(), "cedar", &[], &consent, 10.0)
         .unwrap()
     else {
         panic!("member is still waiting")
@@ -7628,7 +7612,6 @@ fn check_network_relay_push(served: bool) {
         founder_db
             .admit_network(
                 &founder,
-                "birch",
                 &code,
                 &member.public(),
                 "cedar",
@@ -7637,7 +7620,9 @@ fn check_network_relay_push(served: bool) {
                 10.0,
             )
             .unwrap();
-        founder_db.admit_accept(&founder, "cedar", 10.0).unwrap();
+        founder_db
+            .admit_accept(&founder, &waiting_computer(&founder_db), 10.0)
+            .unwrap();
         let record = founder_db
             .relay_record(&founder, vec!["https://relay.example".into()], vec![])
             .unwrap();
@@ -7645,7 +7630,6 @@ fn check_network_relay_push(served: bool) {
         let NetworkJoinAnswer::Admitted { view } = founder_db
             .admit_network(
                 &founder,
-                "birch",
                 &code,
                 &member.public(),
                 "cedar",
@@ -7734,7 +7718,9 @@ fn check_network_relay_push(served: bool) {
                     .iter()
                     .any(|record| matches!(record.body, RecordBody::Introduction { .. }))
             );
-            founder_db.remove(&founder, "cedar", 11.0).unwrap();
+            founder_db
+                .remove(&founder, &member.public().to_string(), 11.0)
+                .unwrap();
         } else {
             joined.leave(&member, 11.0).unwrap();
         }
@@ -8251,7 +8237,7 @@ fn network_join_gate_refuses_unmarked_hints_without_writes_then_waits() {
     let called = asks.clone();
     let mut joiner = joiner
         .with_relay_transport(fake.clone())
-        .with_network_ask(Arc::new(move |_, _, _, _, _, _| {
+        .with_network_ask(Arc::new(move |_, _, _, _, _| {
             called.fetch_add(1, Ordering::SeqCst);
             Ok(radio_link::join::NetworkAsk::Waiting)
         }));
@@ -8684,7 +8670,6 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
         );
         db.admit_network(
             &founder,
-            "test-host",
             &code,
             &member.public(),
             "cedar",
@@ -8693,7 +8678,8 @@ fn check_personal_op_leaves_network_untouched(op: &str) {
             now().unwrap(),
         )
         .unwrap();
-        db.admit_accept(&founder, "cedar", now().unwrap()).unwrap();
+        db.admit_accept(&founder, &waiting_computer(&db), now().unwrap())
+            .unwrap();
     }
     let fake = Arc::new(RelayFake::default());
     fake.answers.lock().unwrap().push_back(Ok((201, vec![])));
@@ -8754,6 +8740,17 @@ fn resign_never_touches_a_running_network_link() {
     check_personal_op_leaves_network_untouched("resign");
 }
 
+/// The key of the one computer that waits to join, which has no other name here.
+pub(super) fn waiting_computer(db: &radio_link::fleet_db::FleetDb) -> String {
+    let computers = db.computers().unwrap();
+    let mut waiting = computers
+        .into_iter()
+        .filter(|computer| computer.state == radio_link::fleet_db::State::Pending);
+    let key = waiting.next().expect("nobody waits").key;
+    assert!(waiting.next().is_none(), "more than one waits");
+    key
+}
+
 struct NetworkJoinFixture {
     _founder: Fixture,
     db: Arc<Mutex<radio_link::fleet_db::FleetDb>>,
@@ -8793,7 +8790,8 @@ impl NetworkJoinFixture {
         .unwrap();
         let db = self.db.clone();
         let founder = self.key.clone();
-        server.with_network_ask(Arc::new(move |key, relays, code, name, _sha, _limits| {
+        server.with_network_ask(Arc::new(move |key, relays, code, _sha, _limits| {
+            let name = radio_link::wire::short_name(&key.public().to_string());
             assert_eq!(
                 relays.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 code.hints.relays
@@ -8807,7 +8805,6 @@ impl NetworkJoinFixture {
             );
             match db.lock().unwrap().admit_network(
                 &founder,
-                "garden",
                 code,
                 &key.public(),
                 &name,
@@ -8830,11 +8827,9 @@ impl NetworkJoinFixture {
     }
 
     fn accept(&self) {
-        self.db
-            .lock()
-            .unwrap()
-            .admit_accept(&self.key, "test-host", now().unwrap())
-            .unwrap();
+        let mut db = self.db.lock().unwrap();
+        let target = waiting_computer(&db);
+        db.admit_accept(&self.key, &target, now().unwrap()).unwrap();
     }
 }
 
@@ -8997,9 +8992,9 @@ fn network_join_rejects_an_invalid_record_before_touching_member_files() {
         let during_ask = store.clone();
         let ask = joiner.network_ask.clone();
         let other_record = other.db.lock().unwrap().fleet().unwrap().unwrap();
-        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
+        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
             let radio_link::join::NetworkAsk::Admitted(mut view) =
-                ask(key, relays, code, name, sha, limits)?
+                ask(key, relays, code, sha, limits)?
             else {
                 panic!("not admitted")
             };
@@ -9038,7 +9033,7 @@ fn network_join_checks_index_hints_and_name_before_asking() {
         let fixture = Fixture::new();
         let mut joiner = source
             .joiner(&fixture)
-            .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
+            .with_network_ask(Arc::new(|_, _, _, _, _| panic!("the ask must not run")));
         let mut code = source.code.clone();
         let expected = match case {
             "member" | "left" => {
@@ -9145,7 +9140,7 @@ fn network_join_store_directory_collision_refuses_before_asking() {
     let fixture = Fixture::new();
     let mut joiner = source
         .joiner(&fixture)
-        .with_network_ask(Arc::new(|_, _, _, _, _, _| panic!("the ask must not run")));
+        .with_network_ask(Arc::new(|_, _, _, _, _| panic!("the ask must not run")));
     let id = &source.code.network;
     let store = radio_link::fleet_db::network_store_path(&fixture.0.join("fleet.db"), id).unwrap();
     fs::create_dir_all(&store).unwrap();
@@ -9173,8 +9168,8 @@ fn network_join_store_collisions_keep_the_joining_key_and_existing_files() {
         let collision = store.with_file_name(format!("{id}.db{suffix}"));
         let ask = joiner.network_ask.clone();
         let during_ask = collision.clone();
-        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
-            let answer = ask(key, relays, code, name, sha, limits)?;
+        joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
+            let answer = ask(key, relays, code, sha, limits)?;
             fs::write(&during_ask, b"keep").unwrap();
             Ok(answer)
         }));
@@ -9211,9 +9206,8 @@ fn network_join_failed_membership_write_removes_files_and_demotes_the_key() {
     let id = &source.code.network;
     let key = radio_link::key::load_or_create_joining_key(&fixture.0.join("link"), id).unwrap();
     let ask = joiner.network_ask.clone();
-    joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, name, sha, limits| {
-        let radio_link::join::NetworkAsk::Admitted(mut view) =
-            ask(key, relays, code, name, sha, limits)?
+    joiner = joiner.with_network_ask(Arc::new(move |key, relays, code, sha, limits| {
+        let radio_link::join::NetworkAsk::Admitted(mut view) = ask(key, relays, code, sha, limits)?
         else {
             panic!("not admitted")
         };
@@ -9349,7 +9343,6 @@ fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
         assert!(matches!(
             db.admit_network(
                 &founder,
-                "test-host",
                 &code,
                 &newcomer.public(),
                 "cedar",
@@ -9373,7 +9366,7 @@ fn network_computer_accept_lets_a_waiter_in_on_a_scoped_network() {
     assert_eq!(pending[0].id, newcomer_id);
     assert_eq!(pending[0].state, "pending");
     let accepted = server.dispatch(
-        serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":"cedar"}),
+        serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":newcomer_id}),
     );
     assert!(
         accepted.is_ok(),
@@ -11183,7 +11176,6 @@ impl RecordPushFixture {
         );
         db.admit_network(
             &founder_key,
-            "garden",
             &code,
             &member_key.public(),
             "orchard",
@@ -11192,11 +11184,11 @@ impl RecordPushFixture {
             time,
         )
         .unwrap();
-        db.admit_accept(&founder_key, "orchard", time).unwrap();
+        db.admit_accept(&founder_key, &waiting_computer(&db), time)
+            .unwrap();
         let NetworkJoinAnswer::Admitted { view } = db
             .admit_network(
                 &founder_key,
-                "garden",
                 &code,
                 &member_key.public(),
                 "orchard",
@@ -14875,7 +14867,6 @@ fn network_waiter(server: &mut Server, network: &str, name: &str) -> radio_link:
     );
     db.admit_network(
         &founder,
-        "test-host",
         &code,
         &newcomer.public(),
         name,
@@ -14899,7 +14890,7 @@ fn invite_fixture() -> (Fixture, Server, String, String, radio_link::SecretKey) 
     let cedar = network_waiter(&mut server, &network, "cedar");
     server
         .dispatch(serde_json::json!({
-            "v":1,"op":"network_computer_accept","network":network,"computer":"cedar"
+            "v":1,"op":"network_computer_accept","network":network,"computer":cedar.public().to_string()
         }))
         .unwrap();
     let opener = server
@@ -15068,7 +15059,7 @@ fn room_remove_takes_a_participant_out_and_an_invitation_lets_it_back() {
     );
     // A computer that is no longer accepted in the network can still be taken out of the room.
     let (mut db, _) = server.network_store_and_key(&network).unwrap();
-    db.block("cedar").unwrap();
+    db.block(&cedar).unwrap();
     assert_eq!(
         room_invite(&mut server, "garden", &cedar, true),
         Err(NOT_NETWORK_MEMBER.into())
@@ -15149,7 +15140,7 @@ fn nobody_joins_a_room_between_an_ask_and_its_approval() {
             let birch = network_waiter(&mut server, &network, "birch");
             server
                 .dispatch(serde_json::json!({
-                    "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+                    "v":1,"op":"network_computer_accept","network":network,"computer":birch.public().to_string()
                 }))
                 .unwrap();
             birch.public().to_string()
@@ -15527,7 +15518,7 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
     let birch = network_waiter(&mut server, &network, "birch");
     server
         .dispatch(serde_json::json!({
-            "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+            "v":1,"op":"network_computer_accept","network":network,"computer":birch.public().to_string()
         }))
         .unwrap();
     let cedar_id = cedar.public().to_string();
@@ -15591,7 +15582,8 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         .into_iter()
         .map(|message| message.author_host)
         .collect();
-    assert_eq!(shown, ["cedar", "test-host", "birch"]);
+    let from_key = radio_link::wire::short_name(&birch.public().to_string());
+    assert_eq!(shown, ["cedar", "test-host", &from_key]);
     rusqlite::Connection::open(server.fleet_db_path.as_ref().unwrap())
         .unwrap()
         .execute(
@@ -15658,7 +15650,8 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
     cached(&fixture, 3);
 
     let room = fixture.member.store.room("garden").unwrap().unwrap();
-    assert_eq!((room.home.as_str(), &room.network), ("garden", &network));
+    let home_name = radio_link::wire::short_name(&home.to_string());
+    assert_eq!((&room.home, &room.network), (&home_name, &network));
     let shown: Vec<_> = fixture
         .member
         .store
@@ -15670,8 +15663,8 @@ fn an_invited_member_gets_the_room_and_its_new_messages_and_no_other_room() {
     assert_eq!(
         shown,
         [
-            ("garden".to_owned(), "person".to_owned()),
-            ("garden".to_owned(), "person".to_owned()),
+            (home_name.clone(), "person".to_owned()),
+            (home_name, "person".to_owned()),
             ("test-host".to_owned(), "helper".to_owned()),
         ],
         "the home by the name this network knows it by, its person as a person"
@@ -15795,6 +15788,7 @@ fn a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order() {
             && fixture.member.store.outbox("garden").unwrap().is_empty()
     });
     let at_home = fixture.founder.store.since("garden", 0, 10).unwrap();
+    let member = radio_link::wire::short_name(&member_id);
     let shown: Vec<_> = at_home
         .iter()
         .map(|message| {
@@ -15809,8 +15803,8 @@ fn a_participants_writes_wait_for_the_home_and_are_numbered_there_in_order() {
     assert_eq!(
         shown,
         [
-            ("orchard", "person", "wren", "while you were away"),
-            ("orchard", "person", "wren", "work: Digging"),
+            (member.as_str(), "person", "wren", "while you were away"),
+            (member.as_str(), "person", "wren", "work: Digging"),
         ],
         "the person at a participant's computer is a person here, never this computer's human"
     );

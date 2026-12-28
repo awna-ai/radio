@@ -44,7 +44,7 @@ pub use linked::{LinkedNetwork, OtherSide};
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 36;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -420,6 +420,15 @@ CREATE TABLE IF NOT EXISTS left_personal (
     founder TEXT NOT NULL CHECK (length(founder) = 64),
     recovery TEXT NOT NULL CHECK (length(recovery) = 64)
 ) STRICT, WITHOUT ROWID;
+";
+
+/// A network's store before 36 named its computers by what they called themselves. Every name moves
+/// aside first, as one may be the name another computer's key makes. A removal known only from a join
+/// answer keeps having none, which is how it is told apart.
+const NAMES_FROM_KEYS_36: &str = "
+UPDATE computers SET name = 'x-' || key;
+UPDATE computers SET name = 'm-' || substr(key, 1, 30);
+UPDATE tombstones SET name = 'm-' || substr(key, 1, 30) WHERE name IS NOT NULL;
 ";
 
 /// Refused for a join whose record is under a left personal network's id and not that network's.
@@ -2411,7 +2420,11 @@ impl FleetDb {
                 addrs: vec![],
                 apps: BTreeMap::new(),
             });
-        body.name = own_name.into();
+        body.name = if network_store(&tx)? {
+            wire::short_name(&body.key)
+        } else {
+            own_name.into()
+        };
         if !own_addrs.is_empty() {
             body.addrs = own_addrs.to_vec();
         }
@@ -2461,8 +2474,12 @@ impl FleetDb {
         if gone(&self.conn, &text)? {
             return Ok(None);
         }
+        let network = network_store(&self.conn)?;
         if key == own {
-            return self.computer_record(key);
+            // One signed before a network's computers went by their keys says what this one is called.
+            return Ok(self
+                .computer_record(key)?
+                .filter(|record| !network || record.body.name == wire::short_name(&text)));
         }
         let Some(computer) = find_computer(&self.conn, &text)? else {
             return Ok(None);
@@ -2470,9 +2487,9 @@ impl FleetDb {
         if computer.state != State::Accepted {
             return Ok(None);
         }
-        Ok(self
-            .computer_record(key)?
-            .filter(|record| computer.name.as_deref() == Some(record.body.name.as_str())))
+        Ok(self.computer_record(key)?.filter(|record| {
+            network || computer.name.as_deref() == Some(record.body.name.as_str())
+        }))
     }
 
     /// The records an app may read, by key: `own` and those of accepted computers, those after
@@ -2625,11 +2642,12 @@ impl FleetDb {
         Ok(Some(announcement))
     }
 
+    /// Takes in a computer's ask to join. The `name` it sends is kept with the ask, as its consent
+    /// covers it, and nowhere else: here it goes by the name its key makes.
     #[allow(clippy::too_many_arguments)]
     pub fn admit_network(
         &mut self,
         node: &iroh::SecretKey,
-        own_name: &str,
         code: &NetworkCode,
         newcomer: &iroh::EndpointId,
         name: &str,
@@ -2666,34 +2684,27 @@ impl FleetDb {
         {
             return Err("not let in");
         }
-        let asked: Option<String> = tx
-            .query_row(
-                "SELECT name FROM join_requests WHERE key = ?1",
-                [&key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| READ)?;
-        if let Some(asked) = asked {
-            if asked != name {
-                return Err("the name is taken");
-            }
+        let asked = asked_to_join(&tx, &key)?;
+        if asked {
             return match current.map(|c| c.state) {
-                Some(State::Pending) => Ok(NetworkJoinAnswer::Waiting),
+                // It may have been updated while it waits, and send another name than before.
+                Some(State::Pending) => {
+                    tx.execute(
+                        "UPDATE join_requests SET name = ?2, consent = ?3
+                         WHERE key = ?1 AND consent <> ?3",
+                        params![key, name, consent],
+                    )
+                    .map_err(|_| WRITE)?;
+                    tx.commit().map_err(|_| WRITE)?;
+                    Ok(NetworkJoinAnswer::Waiting)
+                }
                 Some(State::Accepted) => {
-                    let view = join_view(&tx, record, &own, own_name, &[], &key)?;
+                    let view = join_view(&tx, record, &own, &wire::short_name(&own), &[], &key)?;
                     network_view_fits(&view)?;
                     Ok(NetworkJoinAnswer::Admitted { view })
                 }
                 _ => Err("not let in"),
             };
-        }
-        if reserved_removed_name(name) {
-            return Err("the name is taken");
-        }
-        release_removed_name(&tx, name, &key)?;
-        if name == own_name || name_taken(&tx, name, &key)? {
-            return Err("the name is taken");
         }
         if current.is_some() {
             return Err("the computer is already known");
@@ -2710,7 +2721,7 @@ impl FleetDb {
             &tx,
             &Known {
                 key: key.clone(),
-                name: name.into(),
+                name: wire::short_name(&key),
                 invited_by: Some(own),
                 addrs: vec![],
             },
@@ -2746,30 +2757,23 @@ impl FleetDb {
             return Err("only the founder or an admitter lets a computer into a network");
         }
         let mut computer = resolve(&tx, target)?;
-        let consent: Option<String> = tx
+        let request: Option<(String, String)> = tx
             .query_row(
-                "SELECT consent FROM join_requests WHERE key = ?1",
+                "SELECT name, consent FROM join_requests WHERE key = ?1",
                 [&computer.key],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| READ)?;
-        if computer.state != State::Pending || consent.is_none() {
+        let (State::Pending, Some((name, consent))) = (computer.state, request) else {
             return Err("that computer is not waiting to join here");
-        }
+        };
         if u64::try_from(introductions_since(&tx, &own, now - 3600.0)?).map_err(|_| READ)?
             >= ADMISSIONS_PER_HOUR
         {
             return Err("too many admissions this hour");
         }
-        if !membership::consent_holds(
-            consent.as_deref().ok_or(READ)?,
-            &record.body.id,
-            &own,
-            &computer.key,
-            computer.name.as_deref().ok_or(READ)?,
-            &[],
-        ) {
+        if !membership::consent_holds(&consent, &record.body.id, &own, &computer.key, &name, &[]) {
             return Err("the join request is not signed");
         }
         tx.execute(
@@ -2785,9 +2789,9 @@ impl FleetDb {
                 inviter: own,
                 counter,
                 newcomer: computer.key.clone(),
-                name: computer.name.clone().ok_or(READ)?,
+                name,
                 addrs: vec![],
-                consent: consent.ok_or(READ)?,
+                consent,
             },
             node,
         );
@@ -3120,7 +3124,7 @@ impl FleetDb {
                 subject,
             };
             let verdict = network_rule::check(&fleet, record, &view)?;
-            let applied = apply_network_verdict(&tx, node, own_name, record, verdict, now)?;
+            let applied = apply_network_verdict(&tx, node, record, verdict, now)?;
             let kind = match &record.body {
                 RecordBody::Introduction { .. } => "introduction",
                 RecordBody::Removal { .. } => "removal",
@@ -3665,7 +3669,7 @@ fn apply_computer_record(
         return Err("the computer was removed");
     }
     let computer = find_computer(tx, &body.key)?.ok_or("no such computer")?;
-    if computer.name.as_deref() != Some(&body.name) {
+    if computer.name.as_deref() != Some(&body.name) && !network_store(tx)? {
         return Err("the record's name is not the computer's");
     }
     if load_computer_record(tx, &body.key)?
@@ -4213,7 +4217,6 @@ impl NetworkView for StoreNetworkView<'_, '_> {
 fn apply_network_verdict(
     tx: &Transaction<'_>,
     node: &iroh::EndpointId,
-    own_name: &str,
     record: &SignedRecord,
     verdict: Verdict,
     now: f64,
@@ -4223,32 +4226,24 @@ fn apply_network_verdict(
             let RecordBody::Introduction {
                 inviter,
                 newcomer,
-                name,
                 addrs,
                 ..
             } = &record.body
             else {
                 return Err(READ);
             };
-            let current: Option<(String, Option<String>)> = tx
+            let current: Option<String> = tx
                 .query_row(
-                    "SELECT state, name FROM computers WHERE key = ?1",
+                    "SELECT state FROM computers WHERE key = ?1",
                     [newcomer],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| row.get(0),
                 )
                 .optional()
                 .map_err(|_| READ)?;
-            if let Some((state, held_name)) = &current {
-                let asked: bool = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
-                        [newcomer],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| READ)?;
-                if state != "pending" || !asked || held_name.as_deref() != Some(name) {
-                    return Err("the computer is already known");
-                }
+            if let Some(state) = &current
+                && (state != "pending" || !asked_to_join(tx, newcomer)?)
+            {
+                return Err("the computer is already known");
             }
             if let Verdict::HeldRemoval { signer, .. } = verdict {
                 if is_founder_store(tx)? {
@@ -4269,19 +4264,11 @@ fn apply_network_verdict(
                 }
                 keep_winning_hold(tx, newcomer, &signer)?;
                 delete_computer(tx, newcomer)?;
-                store_tombstone(tx, newcomer, Some(name), &signer, now)?;
+                let name = wire::short_name(newcomer);
+                store_tombstone(tx, newcomer, Some(&name), &signer, now)?;
                 return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
             }
-            apply_network_add(
-                tx,
-                own_name,
-                inviter,
-                newcomer,
-                name,
-                addrs,
-                current.is_some(),
-                now,
-            )
+            apply_network_add(tx, inviter, newcomer, addrs, current.is_some(), now)
         }
         Verdict::Remove { subject, signer } | Verdict::Tombstone { subject, signer } => {
             if subject == node.to_string() {
@@ -4304,33 +4291,15 @@ fn apply_network_verdict(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The introduction's name is what the newcomer called itself, kept only inside the signed record.
 fn apply_network_add(
     tx: &Transaction<'_>,
-    own_name: &str,
     inviter: &str,
     newcomer: &str,
-    name: &str,
     addrs: &[SocketAddr],
     current: bool,
     now: f64,
 ) -> Result<Applied, &'static str> {
-    if name == own_name || reserved_removed_name(name) {
-        return Err("the name is taken here");
-    }
-    release_removed_name(tx, name, newcomer)?;
-    let holder: Option<(String, bool)> = tx.query_row(
-        "SELECT key, state = 'pending' AND EXISTS(SELECT 1 FROM join_requests WHERE join_requests.key = computers.key) FROM computers WHERE name = ?1 AND key != ?2",
-        params![name, newcomer], |r| Ok((r.get(0)?, r.get(1)?)),
-    ).optional().map_err(|_| READ)?;
-    if let Some((key, waiting)) = holder {
-        if !waiting {
-            return Err("the name is taken here");
-        }
-        delete_computer(tx, &key)?;
-        tx.execute("DELETE FROM join_requests WHERE key = ?1", [&key])
-            .map_err(|_| WRITE)?;
-    }
     if current {
         tx.execute(
             "UPDATE computers SET state = 'accepted', invited_by = ?2 WHERE key = ?1",
@@ -4343,7 +4312,7 @@ fn apply_network_add(
         tx,
         &Known {
             key: newcomer.into(),
-            name: name.into(),
+            name: wire::short_name(newcomer),
             invited_by: Some(inviter.into()),
             addrs: addrs.to_vec(),
         },
@@ -4693,42 +4662,14 @@ fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
     .ok_or("no such computer")
 }
 
-/// The reserved name for a removed key, built only from lowercase hexadecimal.
-fn removed_name(key: &str) -> Option<String> {
-    let prefix = key.get(..24)?;
-    prefix
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        .then(|| format!("removed-{prefix}"))
-}
-
-fn reserved_removed_name(name: &str) -> bool {
-    name.strip_prefix("removed-")
-        .and_then(removed_name)
-        .as_deref()
-        == Some(name)
-}
-
-/// Frees a removed computer's name but keeps its row because relay history counts it.
-fn release_removed_name(conn: &Connection, name: &str, newcomer: &str) -> Result<(), &'static str> {
-    let holder: Option<String> = conn
-        .query_row(
-            "SELECT key FROM computers WHERE name = ?1 AND key != ?2",
-            params![name, newcomer],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| READ)?;
-    if let Some(key) = holder
-        && gone(conn, &key)?
-    {
-        conn.execute(
-            "UPDATE computers SET name = ?2 WHERE key = ?1",
-            params![key, removed_name(&key).ok_or(READ)?],
-        )
-        .map_err(|_| WRITE)?;
-    }
-    Ok(())
+/// Whether this computer asked to join the network here and that ask is still kept.
+fn asked_to_join(conn: &Connection, key: &str) -> Result<bool, &'static str> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM join_requests WHERE key = ?1)",
+        [key],
+        |r| r.get(0),
+    )
+    .map_err(|_| READ)
 }
 
 fn name_taken(conn: &Connection, name: &str, key: &str) -> Result<bool, &'static str> {
@@ -4763,8 +4704,13 @@ fn store_members(
     inviter: &str,
     now: f64,
 ) -> Result<(), &'static str> {
+    let network = network_store(tx)?;
     for known in &answer.computers {
-        insert_computer_row(tx, known, State::Accepted, now)?;
+        let mut known = known.clone();
+        if network {
+            known.name = wire::short_name(&known.key);
+        }
+        insert_computer_row(tx, &known, State::Accepted, now)?;
     }
     for key in &answer.removed {
         store_tombstone_row(tx, key, None, inviter, now)?;
@@ -5030,7 +4976,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=34 => {}
+        3..=35 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5147,6 +5093,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 35 {
         tx.execute_batch(link_asks::SCHEMA_35).map_err(|_| WRITE)?;
     }
+    if version < 36 && network_store(&tx)? {
+        tx.execute_batch(NAMES_FROM_KEYS_36).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -5186,6 +5135,10 @@ mod tests {
 
     mod participant_tests {
         include!("fleet_db_participant_tests.rs");
+    }
+
+    mod short_name_tests {
+        include!("fleet_db_short_name_tests.rs");
     }
 }
 

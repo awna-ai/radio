@@ -383,6 +383,12 @@ pub fn member_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The name a computer goes by in a network: made from its key there, so that no network learns what
+/// a computer calls itself. As long as a name may be, so that no two keys can be made to share one.
+pub fn short_name(key: &str) -> String {
+    format!("m-{}", key.get(..30).unwrap_or(key))
+}
+
 pub(crate) fn hex64(value: &str) -> bool {
     value.len() == 64
         && value

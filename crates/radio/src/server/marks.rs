@@ -155,8 +155,7 @@ impl Server {
                 };
                 let mut new = if *on { "on" } else { "off" }.to_owned();
                 if *on {
-                    new.push_str("\nMembers: ");
-                    new.push_str(&members_line(&db.computers()?, keys.len()));
+                    new.push_str(&member_lines(&name_ops::named(&db, &keys)?));
                     members = Some(keys);
                 }
                 (
@@ -319,23 +318,23 @@ fn connection(port: Option<u16>) -> String {
     )
 }
 
-/// The members an agreement covers: this computer, then the others by name.
-pub(super) fn members_line(computers: &[radio_link::fleet_db::Computer], count: usize) -> String {
-    let mut names = vec!["this computer".to_owned()];
-    names.extend(
-        computers
-            .iter()
-            .filter(|computer| computer.state == radio_link::fleet_db::State::Accepted)
-            .map(|computer| {
-                radio_rooms::clean_status_line(computer.name.as_deref().unwrap_or(&computer.key))
-            }),
-    );
-    names.truncate(NAMED_MAX);
-    let mut line = names.join(", ");
-    if count > names.len() {
-        line.push_str(&format!(" and {} more", count - names.len()));
+/// The members an agreement covers, one on each line: this computer, then the others by fingerprint
+/// and the name each signed for itself. A name holds no line break, so none can pass for two members.
+pub(super) fn member_lines(members: &[radio_client::NetworkParticipant]) -> String {
+    let mut lines = vec![
+        "\nMembers, by fingerprint and the name each gives itself:".to_owned(),
+        "this computer".to_owned(),
+    ];
+    let others = members.iter().filter(|member| !member.own);
+    lines.extend(others.take(NAMED_MAX - 1).map(|member| {
+        let name = member.participant.name.as_deref().unwrap_or("(no name)");
+        radio_rooms::clean_status_line(&format!("{} {name}", member.participant.fingerprint))
+    }));
+    let named = lines.len() - 1;
+    if members.len() > named {
+        lines.push(format!("and {} more", members.len() - named));
     }
-    line
+    lines.join("\n")
 }
 
 /// Where a stopped Radio's stores and lock are.

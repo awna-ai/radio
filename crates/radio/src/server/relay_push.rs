@@ -327,7 +327,6 @@ mod tests {
         source
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "cedar",
@@ -336,11 +335,12 @@ mod tests {
                 now,
             )
             .unwrap();
-        source.admit_accept(&founder, "cedar", now).unwrap();
+        source
+            .admit_accept(&founder, &member.public().to_string(), now)
+            .unwrap();
         let membership::NetworkJoinAnswer::Admitted { view } = source
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "cedar",

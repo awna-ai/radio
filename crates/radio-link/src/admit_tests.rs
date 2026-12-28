@@ -497,7 +497,6 @@ async fn waiting_requests_pass_the_join_gate_but_unknown_and_blocked_keys_do_not
     );
     db.admit_network(
         &founder,
-        "birch",
         &code,
         &newcomer.public(),
         "cedar",
@@ -512,11 +511,14 @@ async fn waiting_requests_pass_the_join_gate_but_unknown_and_blocked_keys_do_not
         if case == 1 {
             db.lock()
                 .unwrap()
-                .admit_accept(&founder, "cedar", 10.0)
+                .admit_accept(&founder, &newcomer.public().to_string(), 10.0)
                 .unwrap();
         }
         if case == 3 {
-            db.lock().unwrap().block("cedar").unwrap();
+            db.lock()
+                .unwrap()
+                .block(&newcomer.public().to_string())
+                .unwrap();
         }
         let key = if case == 2 {
             crate::SecretKey::generate()
@@ -583,7 +585,6 @@ fn waiting_requests_pass_the_join_rule_without_open_codes() {
     );
     db.admit_network(
         &founder,
-        "birch",
         &code,
         &newcomer.public(),
         "cedar",
@@ -599,10 +600,13 @@ fn waiting_requests_pass_the_join_rule_without_open_codes() {
     assert!(!gate.join_allowed(&crate::SecretKey::generate().public(), Side::Server));
     db.lock()
         .unwrap()
-        .admit_accept(&founder, "cedar", 10.0)
+        .admit_accept(&founder, &newcomer.public().to_string(), 10.0)
         .unwrap();
     assert!(gate.join_allowed(&newcomer.public(), Side::Server));
-    db.lock().unwrap().block("cedar").unwrap();
+    db.lock()
+        .unwrap()
+        .block(&newcomer.public().to_string())
+        .unwrap();
     assert!(!gate.join_allowed(&newcomer.public(), Side::Server));
     drop(gate);
     drop(db);

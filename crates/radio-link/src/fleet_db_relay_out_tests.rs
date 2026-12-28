@@ -10,7 +10,7 @@ fn attached() -> (Temp, FleetDb, iroh::SecretKey, iroh::SecretKey) {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let member = pending_network(&mut db, &founder);
-    db.admit_accept(&founder, "cedar", 11.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 11.0).unwrap();
     let record = db
         .relay_record(&founder, vec![RELAY.into()], vec![])
         .unwrap();
@@ -66,7 +66,7 @@ fn moderator_removal_sends_the_current_accepted_list_once_and_reopens() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &moderator, "maple").unwrap();
-    db.admit_accept(&founder, "maple", 11.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "maple"), 11.0).unwrap();
     db.change_role(
         &founder,
         &moderator.public().to_string(),
@@ -375,7 +375,7 @@ fn a_founder_recovered_back_clears_its_old_list_once() {
     db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
         .unwrap();
     records_taken(&mut db);
-    db.remove(&founder, "cedar", 20.0).unwrap();
+    db.remove(&founder, &waiter(&db, "cedar"), 20.0).unwrap();
     let sent = due(&db, 20.0);
     assert_eq!(sent.version, 2);
     assert!(sent.out.is_empty());
@@ -445,7 +445,7 @@ fn an_exhausted_relay_does_not_stop_another_relays_changed_list() {
         out: vec![member.public().to_string()],
     };
     done(&mut db, &sent, Ok(OutAnswer::Taken(1)), 20.0);
-    db.remove(&founder, "cedar", 20.0).unwrap();
+    db.remove(&founder, &waiter(&db, "cedar"), 20.0).unwrap();
     let pending = db.relay_out_due(20.0).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].relay, other);
@@ -671,7 +671,7 @@ fn changed_record_does_not_resend_an_empty_list() {
     records_taken(&mut db);
     let sent = due(&db, 20.0);
     done(&mut db, &sent, Ok(OutAnswer::Taken(sent.version)), 20.0);
-    db.remove(&founder, "cedar", 20.0).unwrap();
+    db.remove(&founder, &waiter(&db, "cedar"), 20.0).unwrap();
     records_taken(&mut db);
     let sent = due(&db, 20.0);
     assert!(sent.out.is_empty());

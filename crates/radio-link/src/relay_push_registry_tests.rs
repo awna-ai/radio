@@ -81,18 +81,10 @@ fn admit(db: &mut FleetDb, founder: &SecretKey, key: &SecretKey, name: &str) {
         .create_network_code(founder, None, None, None, 10.0)
         .unwrap();
     let consent = membership::consent(key, &id, &founder.public().to_string(), name, &[]);
-    db.admit_network(
-        founder,
-        "orchard",
-        &code,
-        &key.public(),
-        name,
-        &[],
-        &consent,
-        10.0,
-    )
-    .unwrap();
-    db.admit_accept(founder, name, 11.0).unwrap();
+    db.admit_network(founder, &code, &key.public(), name, &[], &consent, 10.0)
+        .unwrap();
+    db.admit_accept(founder, &key.public().to_string(), 11.0)
+        .unwrap();
 }
 
 fn store(temp: &Temp) -> (FleetDb, SecretKey) {
@@ -266,7 +258,8 @@ fn refused_introduction_precedes_its_dependent_records_on_retry() {
     );
     db.apply(&founder.public(), "orchard", &intro, 102.0)
         .unwrap();
-    db.remove(&founder, "maple", 102.0).unwrap();
+    db.remove(&founder, &maple.public().to_string(), 102.0)
+        .unwrap();
     for (counter, key) in [(100, &birch), (101, &cedar)] {
         let removal = membership::sign(
             RecordBody::Removal {

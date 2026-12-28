@@ -128,6 +128,7 @@ pub struct Local {
     /// own store (a network link's is the personal store).
     // Never hold the network store's lock and the personal store's lock at the same time.
     pub deliveries: Option<Arc<std::sync::Mutex<crate::fleet_db::FleetDb>>>,
+    /// What this computer calls itself. A network link never says it, and puts its key's name here.
     pub name: String,
     pub sha: String,
     pub clients: Option<std::path::PathBuf>,
@@ -218,6 +219,8 @@ impl Link {
         .await
     }
 
+    /// A link in a network that is not the personal one. This computer goes by the name its key there
+    /// makes, whatever `local` calls it (SECURITY N12).
     #[allow(clippy::too_many_arguments)]
     pub async fn bind_network(
         key: SecretKey,
@@ -225,10 +228,11 @@ impl Link {
         direct: Option<Vec<SocketAddr>>,
         admission: Arc<dyn Admission>,
         limits: Limits,
-        local: Local,
+        mut local: Local,
         handlers: Arc<dyn Handlers>,
         together: Arc<Together>,
     ) -> Result<Self, &'static str> {
+        local.name = wire::short_name(&key.public().to_string());
         Self::bind_reach(
             key,
             Reach::Network { relays, direct },

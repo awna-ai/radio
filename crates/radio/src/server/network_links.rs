@@ -325,7 +325,6 @@ impl NetworkSync {
             relays,
             direct,
             db.clone(),
-            self.host.clone(),
             self.sha.clone(),
             radio_link::admit::Limits::default(),
             together,

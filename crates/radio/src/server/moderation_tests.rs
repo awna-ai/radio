@@ -1937,7 +1937,6 @@ fn another_network_member_cannot_replace_the_homes_stand_in() {
     founder
         .admit_network(
             &fixture.founder_key,
-            "garden",
             &code,
             &third.public(),
             "birch",
@@ -1947,12 +1946,11 @@ fn another_network_member_cannot_replace_the_homes_stand_in() {
         )
         .unwrap();
     let (_, introduction) = founder
-        .admit_accept(&fixture.founder_key, "birch", time)
+        .admit_accept(&fixture.founder_key, &third.public().to_string(), time)
         .unwrap();
     let NetworkJoinAnswer::Admitted { view } = founder
         .admit_network(
             &fixture.founder_key,
-            "garden",
             &code,
             &third.public(),
             "birch",
@@ -2638,7 +2636,7 @@ impl CheckFixture {
         let member = network_waiter(&mut server, &network, "birch");
         server
             .dispatch(serde_json::json!({
-                "v":1,"op":"network_computer_accept","network":network,"computer":"birch"
+                "v":1,"op":"network_computer_accept","network":network,"computer":member.public().to_string()
             }))
             .unwrap();
         let cache = room_cache::NetworkCache::open(
@@ -3241,7 +3239,7 @@ fn a_difference_note_ignores_blocked_and_removed_members_but_keeps_other_differe
             room_checks::NOTE
         );
         let other = network_waiter(&mut f.server, &f.network, "oak");
-        f.server.dispatch(serde_json::json!({"v":1, "op":"network_computer_accept", "network":f.network, "computer":"oak"})).unwrap();
+        f.server.dispatch(serde_json::json!({"v":1, "op":"network_computer_accept", "network":f.network, "computer":other.public().to_string()})).unwrap();
         let key = other.public().to_string();
         rusqlite::Connection::open(f.fixture.db()).unwrap().execute(
             "INSERT INTO room_participants (room, key, position, removed) SELECT 'maple', ?1, MAX(position) + 1, 0 FROM room_participants WHERE room = 'maple'", [&key]).unwrap();

@@ -138,7 +138,6 @@ type NetworkAsk = dyn Fn(
         &[radio_link::RelayUrl],
         &radio_link::code::NetworkCode,
         String,
-        String,
         radio_link::admit::Limits,
     ) -> Result<radio_link::join::NetworkAsk, &'static str>
     + Send
@@ -1409,16 +1408,26 @@ impl Server {
                 }
                 let limit = limit.unwrap_or(500) as usize;
                 let mut index = None;
+                let mut own_names = std::collections::HashMap::new();
                 let mut cursor = after;
                 let mut rooms = Vec::new();
                 // Filter before applying the page limit, so hidden rooms cannot shorten a page.
                 while rooms.len() < limit {
                     let page = self.store.rooms(cursor.as_deref(), READ_MAX)?;
                     let finished = page.len() < READ_MAX;
-                    for row in page {
+                    for mut row in page {
                         cursor = Some(row.id.clone());
                         if !networks && row.network != "local" {
                             continue;
+                        }
+                        if row.home == self.host {
+                            if !own_names.contains_key(&row.network) {
+                                let name = self.own_name_in(&row.network)?;
+                                own_names.insert(row.network.clone(), name);
+                            }
+                            if let Some(name) = &own_names[&row.network] {
+                                row.home = name.clone();
+                            }
                         }
                         let scope = if networks {
                             Some(if row.network == "local" {
@@ -1473,6 +1482,17 @@ impl Server {
                 }
                 let limit = limit.unwrap_or(if since.is_some() { 500 } else { 50 }) as usize;
                 let records = self.moderation_store(&room)?;
+                let own_name = match &records {
+                    Some((_, members)) => Some(name_ops::own_name(Some(members))),
+                    None => self
+                        .others_network(&room)?
+                        .map(|_| name_ops::own_name(None)),
+                };
+                let own_host = self.host.clone();
+                let author_host = |host: String| match &own_name {
+                    Some(name) if host == own_host => name.clone(),
+                    _ => host,
+                };
                 let left_out = match &records {
                     Some((network, members)) => {
                         let mut keys = mutes::room_mutes(&self.store, members, network, &room)?;
@@ -1537,7 +1557,7 @@ impl Server {
                             key: row.status_key,
                             expires_at: row.expires_at,
                             post_id: row.post_id,
-                            author_host: row.author_host,
+                            author_host: author_host(row.author_host),
                             author: member(row.author),
                             body: row.body,
                             sent_at: row.queued_at,
@@ -1556,7 +1576,7 @@ impl Server {
                             Message {
                                 seq: row.seq,
                                 kind: row.kind.word().into(),
-                                author_host: row.author_host,
+                                author_host: author_host(row.author_host),
                                 author: member(row.author),
                                 body: row.body,
                                 sent_at: row.sent_at,
@@ -3155,7 +3175,6 @@ impl Server {
             key.clone(),
             &relays,
             &code,
-            self.host.clone(),
             build_hash()?.into(),
             radio_link::admit::Limits::default(),
         )?;

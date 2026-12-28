@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::tests::{Fixture, room_network_server};
+use crate::server::tests::{Fixture, room_network_server, waiting_computer};
 use radio_link::{
     SecretKey, fleet,
     fleet_db::Role,
@@ -78,18 +78,10 @@ fn pusher_sends_a_moderators_removal_and_its_lapse_to_the_relay() {
             .create_network_code(&founder, None, None, None, 10.0)
             .unwrap();
         let consent = membership::consent(key, &id, &founder.public().to_string(), name, &[]);
-        db.admit_network(
-            &founder,
-            "orchard",
-            &code,
-            &key.public(),
-            name,
-            &[],
-            &consent,
-            10.0,
-        )
-        .unwrap();
-        db.admit_accept(&founder, name, 11.0).unwrap();
+        db.admit_network(&founder, &code, &key.public(), name, &[], &consent, 10.0)
+            .unwrap();
+        db.admit_accept(&founder, &waiting_computer(&db), 11.0)
+            .unwrap();
     }
     db.change_role(
         &founder,

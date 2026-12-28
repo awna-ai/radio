@@ -352,7 +352,6 @@ mod live {
             store
                 .admit_network(
                     &founder,
-                    "garden",
                     &code,
                     &member.public(),
                     "maple",

@@ -44,7 +44,7 @@ impl Garden {
                 .create_network_code(&founder, None, None, None, 10.0)
                 .unwrap();
             network_ask(&mut db, &founder, &code, key, name).unwrap();
-            db.admit_accept(&founder, name, 10.0).unwrap();
+            db.admit_accept(&founder, &waiter(&db, name), 10.0).unwrap();
         }
         Self {
             _temp: temp,
@@ -541,7 +541,7 @@ fn a_moderator_that_is_not_an_accepted_member_is_refused() {
     }
     garden.set_state(&cedar, "accepted");
     assert_eq!(garden.hand(hide(1), &cedar, &maple), Ok(true));
-    garden.db.remove(&founder, "cedar", 20.0).unwrap();
+    garden.db.remove(&founder, &waiter(&garden.db, "cedar"), 20.0).unwrap();
     garden.refuses(hide(2), &cedar, &maple, NOT_A_MODERATOR);
 }
 
@@ -1464,7 +1464,7 @@ fn a_removed_member_is_left_out_of_member_reads_and_admission_views() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut garden.db, &founder, &code, &wren, "wren").unwrap();
-    garden.db.admit_accept(&founder, "wren", 10.0).unwrap();
+    garden.db.admit_accept(&founder, &waiter(&garden.db, "wren"), 10.0).unwrap();
     let NetworkJoinAnswer::Admitted { view } =
         network_ask(&mut garden.db, &founder, &code, &wren, "wren").unwrap()
     else {
@@ -1527,7 +1527,7 @@ fn a_removed_member_is_left_out_of_member_reads_and_admission_views() {
         ),
         (
             "by name",
-            db.computer("maple").unwrap().state == State::Removed,
+            db.computer(&waiter(&db, "maple")).unwrap().state == State::Removed,
         ),
         (
             "list",
@@ -1677,7 +1677,7 @@ fn a_waiting_member_removed_before_accept_cannot_be_accepted() {
     network_ask(&mut garden.db, &founder, &code, &wren, "wren").unwrap();
     garden.db.moderate(&founder, remove(&wren)).unwrap();
     assert_eq!(
-        garden.db.admit_accept(&founder, "wren", 20.0).err(),
+        garden.db.admit_accept(&founder, &waiter(&garden.db, "wren"), 20.0).err(),
         Some("that computer is not waiting to join here")
     );
     assert_eq!(garden.db.standing(&wren.public()), Ok(Standing::Refused));
@@ -1701,7 +1701,6 @@ fn an_introduction_still_accepts_a_waiting_row_when_a_removal_counts() {
         .db
         .admit_network(
             &cedar,
-            "cedar",
             &code,
             &wren.public(),
             "wren",
@@ -1888,7 +1887,7 @@ fn a_removed_computer_keeps_hides_and_can_join_again_before_forgetting() {
     network_ask(&mut garden.db, &garden.founder, &code, &rejoining, "wren").unwrap();
     garden
         .db
-        .admit_accept(&garden.founder, "wren", 12.0)
+        .admit_accept(&garden.founder, &public(&rejoining), 12.0)
         .unwrap();
     let membership::NetworkJoinAnswer::Admitted { view: answer } =
         network_ask(&mut garden.db, &garden.founder, &code, &rejoining, "wren").unwrap()
@@ -1926,7 +1925,7 @@ fn a_removed_admitter_introduces_nobody() {
     assert_eq!(garden.db.standing(&wren.public()), Ok(Standing::Unknown));
 }
 
-fn returning_member_gets_the_removed_name(by_code: bool) {
+fn new_computer_may_ask_under_a_removed_ones_name(by_code: bool) {
     let mut garden = Garden::new();
     let (founder, cedar, maple) = (
         garden.founder.clone(),
@@ -1948,7 +1947,7 @@ fn returning_member_gets_the_removed_name(by_code: bool) {
             network_ask(&mut garden.db, &founder, &code, &wren, "maple"),
             Ok(NetworkJoinAnswer::Waiting)
         );
-        garden.db.admit_accept(&founder, "maple", 20.0).unwrap();
+        garden.db.admit_accept(&founder, &public(&wren), 20.0).unwrap();
     } else {
         let introduced = garden.introduction(&cedar, &wren, "maple");
         assert_eq!(
@@ -1958,22 +1957,23 @@ fn returning_member_gets_the_removed_name(by_code: bool) {
             Ok(Applied::Added { pending: false })
         );
     }
-    assert_eq!(garden.db.computer("maple").unwrap().key, public(&wren));
-    let old = garden.db.computer(&public(&maple)).unwrap();
-    assert_eq!(old.state, State::Removed);
-    assert_eq!(old.name, Some(format!("removed-{}", &public(&maple)[..24])));
+    for (key, state) in [(&wren, State::Accepted), (&maple, State::Removed)] {
+        let row = garden.db.computer(&public(key)).unwrap();
+        assert_eq!(row.state, state);
+        assert_eq!(row.name, Some(wire::short_name(&public(key))));
+    }
     let history = garden.db.relay_history().unwrap();
     assert!(history.history.iter().any(|entry| matches!(&entry.record.body, RecordBody::Introduction { newcomer, .. } if newcomer == &public(&maple))));
 }
 
 #[test]
-fn a_returning_member_gets_the_removed_name_by_code() {
-    returning_member_gets_the_removed_name(true);
+fn a_new_computer_may_ask_under_a_removed_ones_name_by_code() {
+    new_computer_may_ask_under_a_removed_ones_name(true);
 }
 
 #[test]
-fn a_returning_member_gets_the_removed_name_by_introduction() {
-    returning_member_gets_the_removed_name(false);
+fn a_new_computer_may_ask_under_a_removed_ones_name_by_introduction() {
+    new_computer_may_ask_under_a_removed_ones_name(false);
 }
 
 #[test]
@@ -2115,7 +2115,6 @@ fn moderation_removed_admitter_cannot_accept_a_waiting_computer() {
         .db
         .admit_network(
             &admitter,
-            "cedar",
             &code,
             &newcomer.public(),
             "newcomer",
@@ -2126,42 +2125,8 @@ fn moderation_removed_admitter_cannot_accept_a_waiting_computer() {
         .unwrap();
     garden.db.moderate(&founder, remove(&admitter)).unwrap();
     assert_eq!(
-        garden.db.admit_accept(&admitter, "newcomer", 20.0).err(),
+        garden.db.admit_accept(&admitter, &waiter(&garden.db, "newcomer"), 20.0).err(),
         Some("only the founder or an admitter lets a computer into a network")
-    );
-}
-
-#[test]
-fn moderation_reserved_removed_names_are_refused_by_code() {
-    let mut garden = Garden::new();
-    let founder = garden.founder.clone();
-    let newcomer = iroh::SecretKey::generate();
-    let name = format!("removed-{}", &public(&garden.maple)[..24]);
-    let (code, _) = garden
-        .db
-        .create_network_code(&founder, None, None, None, 10.0)
-        .unwrap();
-    assert_eq!(
-        network_ask(&mut garden.db, &founder, &code, &newcomer, &name),
-        Err("the name is taken")
-    );
-}
-
-#[test]
-fn moderation_reserved_removed_names_are_refused_by_introduction() {
-    let mut garden = Garden::new();
-    let founder = garden.founder.clone();
-    let signer = garden.cedar.clone();
-    garden
-        .db
-        .change_role(&founder, &public(&signer), Role::Admitter, true)
-        .unwrap();
-    let newcomer = iroh::SecretKey::generate();
-    let name = format!("removed-{}", &public(&garden.maple)[..24]);
-    let record = garden.introduction(&signer, &newcomer, &name);
-    assert_eq!(
-        garden.db.apply(&founder.public(), "birch", &record, 20.0),
-        Err("the name is taken here")
     );
 }
 

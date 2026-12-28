@@ -1338,7 +1338,7 @@ async fn network_enter(inviter: &Computer, newcomer: &Computer) -> SignedRecord 
         &inviter.link,
         &inviter.key,
         &inviter.db,
-        newcomer.link.name(),
+        &newcomer.link.id().to_string(),
         now(),
     )
     .unwrap();
@@ -1394,7 +1394,7 @@ async fn an_ordinary_computers_accept_is_refused() {
         Ok(join::NetworkJoin::Waiting)
     );
     assert_eq!(
-        join::admit_accept(&b.link, &b.key, &b.db, "cedar", now()).err(),
+        join::admit_accept(&b.link, &b.key, &b.db, &c.link.id().to_string(), now()).err(),
         Some("only the founder or an admitter lets a computer into a network")
     );
     assert_eq!(
@@ -1440,7 +1440,8 @@ async fn an_admitters_introduction_reaches_the_others_as_accepted() {
         .await,
         Ok(join::NetworkJoin::Waiting)
     );
-    let (_, record) = join::admit_accept(&b.link, &b.key, &b.db, "garden", now()).unwrap();
+    let (_, record) =
+        join::admit_accept(&b.link, &b.key, &b.db, &d.link.id().to_string(), now()).unwrap();
     assert_eq!(record.verify(), Ok(()));
     assert_eq!(
         bounded(join::deliver(

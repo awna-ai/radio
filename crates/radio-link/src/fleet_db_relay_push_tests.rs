@@ -435,7 +435,7 @@ fn held_removals_queue_only_when_released_and_discarded_holds_never_queue() {
         .unwrap()
         .0;
     network_ask(&mut db, &founder, &code, &unknown, "maple").unwrap();
-    db.admit_accept(&founder, "maple", 14.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "maple"), 14.0).unwrap();
     let due = db.relay_push_due(20.0).unwrap();
     assert!(!due[0].records.iter().any(|r| r.1 == leave));
     assert_eq!(count(&db, "relay_outbox"), 4);
@@ -602,7 +602,7 @@ fn network_recipients_lists_accepted_members_but_self_and_newcomer() {
         let key = iroh::SecretKey::generate();
         network_ask(&mut db, &founder, &code, &key, name).unwrap();
         if name != "willow" {
-            db.admit_accept(&founder, name, 11.0).unwrap();
+            db.admit_accept(&founder, &waiter(&db, name), 11.0).unwrap();
         }
         keys.push(key.public());
     }

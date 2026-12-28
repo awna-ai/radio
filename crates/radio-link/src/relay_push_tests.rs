@@ -36,7 +36,6 @@ mod network {
         store
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "maple",
@@ -335,7 +334,6 @@ mod network {
         store
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &moderator.public(),
                 "cedar",
@@ -344,7 +342,9 @@ mod network {
                 12.0,
             )
             .unwrap();
-        store.admit_accept(&founder, "cedar", 12.0).unwrap();
+        store
+            .admit_accept(&founder, &moderator.public().to_string(), 12.0)
+            .unwrap();
         store
             .change_role(
                 &founder,
@@ -617,7 +617,6 @@ mod network {
         store
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &moderator.public(),
                 "cedar",
@@ -626,7 +625,9 @@ mod network {
                 12.0,
             )
             .unwrap();
-        store.admit_accept(&founder, "cedar", 12.0).unwrap();
+        store
+            .admit_accept(&founder, &moderator.public().to_string(), 12.0)
+            .unwrap();
         store
             .change_role(
                 &founder,

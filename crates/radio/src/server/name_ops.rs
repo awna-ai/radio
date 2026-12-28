@@ -112,6 +112,16 @@ impl Server {
         })
     }
 
+    /// What an answer calls this computer in a room of `network` (SECURITY N12): none in the person's
+    /// own networks, where it goes by its own name.
+    pub(super) fn own_name_in(&mut self, network: &str) -> Result<Option<String>, String> {
+        if !self.others(network)? {
+            return Ok(None);
+        }
+        let members = self.moderation_members(network).ok().flatten();
+        Ok(Some(own_name(members.as_ref())))
+    }
+
     /// Who the computers in a room are, in the order given. Nothing when that can't be read: the
     /// change it is answered with is already made.
     pub(super) fn room_participants(
@@ -143,6 +153,16 @@ impl Server {
         self.store
             .require_status_owner(room, key, author, own.as_deref(), now)
     }
+}
+
+/// This computer's name in the network of `db`, made from its key there. A store that can't say the
+/// key, as after a removal took it, leaves a word that is never this computer's name.
+pub(super) fn own_name(db: Option<&FleetDb>) -> String {
+    db.and_then(|db| db.own_network_key().ok().flatten())
+        .map_or_else(
+            || "this-computer".to_owned(),
+            |key| radio_link::wire::short_name(&key),
+        )
 }
 
 /// What an answer says of each of these computers, by its key.

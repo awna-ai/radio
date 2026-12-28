@@ -678,7 +678,7 @@ when applying it.
   whole push (`bad_post`) when an author is not a participant it holds or is `human`; the home sends
   its own person's posts with the kind `person`, and under the name `person` where they were stored
   under the computer's name, as an approval without `as` stores them. A name the person typed still
-  goes with their posts. The link's hello still answers this computer's name to an accepted member, with a made-up build and processor.
+  goes with their posts.
   **Built so far, writing back:** a post or status edit into a cached network room waits in the outbox and goes only
   to the key the cache is bound to, over the room's own network's link; the person here is sent as `person`, and
   under the name `person` when the name given is this computer's. The home takes a status edit under the checks a post gets,
@@ -722,6 +722,16 @@ when applying it.
   and a member here can't queue an edit of a line another computer set. An app must still show an unvouched name as unverified, and set a name apart from the
   text around it, since a name may start with a combining mark or run right to left. The home names the key, as it does a message's author, until posts are signed.
   Proven by `crates/radio/src/server/shown_tests.rs`.
+  **Built so far: this computer's own name stays here** (D65, protocol minor 61; `short_name` in `crates/radio-link/src/wire.rs`).
+  In every network but a personal one a computer goes by `m-` and the first 30 hexadecimal digits of its key there, 120 bits, so nobody can
+  make a second key for a name. `Link::bind_network` gives its link that name and takes no other, so the ask to join, the hello, a join
+  answer and a computer record all say it, and the code that starts such a link is not given the computer's name at all. The store
+  names members the same way whatever they sent. The name a computer asked under is kept in two places, where its own signature covers it:
+  with the ask until it is let in or removed, and inside the signed introduction. `home`, `author_host` and the alert on working together
+  say this computer and the others the same way, and that alert shows each member's fingerprint and signed name on a line of its own.
+  A person who gave no name of their own is still shown on this computer under its name, and goes out as `person`.
+  Proven by `crates/radio-link/src/fleet_db_short_name_tests.rs` and `crates/radio/src/server/own_name_tests.rs`, which looks for each
+  computer's name in every file the other one keeps.
   **Not built:** signed posts (so a room's home can still put words under a participant's key), holding `room_invite` for the person's review, though an invitation now
   sends the room's last thirty days to a computer already accepted in that network; it is refused
   while a write into the room waits for approval, so nobody joins between the ask and the approval,
@@ -1325,6 +1335,7 @@ declines each. Neither leaving nor forgetting recalls what other members already
 | A direct membership's address and port are not yet carried in its join code or computer record (D31), so its peers reach it directly only by the transport's own path discovery over the relay | Off by default; internal networks only. | Connection switch, 2026-12-03. | When network computer records are published. |
 | A direct membership listens on the personal endpoint's addresses, and the transport presents its key to anyone who dials its port, so a peer that reaches those addresses can link the keys that share them | direct is allowed only for private memberships the person chose, and an external membership is never direct | several-networks design, 2026-11-20 | when the transport can refuse before presenting its key, or each direct endpoint has an address of its own |
 | An app's member names, a display name reused across networks, apps' sections and roles in the computer records of two networks that both work together, and when the computer is online can still link its memberships | names are the person's choice, and the computer's own name and key never leave (N2, N12) | several-networks design, 2026-11-20 | if linking is seen in practice |
+| A network joined before protocol minor 61 keeps the computer's name it was given then, in the signed introduction every member holds and hands to a newcomer, and in the stores of members on an older Radio, which refuse this computer's newer record because its name differs | the name can't be taken back out of a record somebody else signed and passed on; leaving, forgetting and joining again makes a new key, and an introduction without it | names from keys, 2026-12-28 | if introductions are ever signed again under a new form |
 | Every member of a network holds every message posted there, and a hidden message stays on a dishonest member's disk | a post can't be recalled from someone else's computer; honest Radios never serve a hidden message | several-networks design, 2026-11-20 | never, by design |
 | A display name is the participant's own choice; an unvouched name can copy someone's | names are shown with their fingerprint, unvouched ones are marked, and a claimed name is flagged | several-networks design, 2026-11-20 | if vouches prove too rare to help |
 | A name that copies another with look-alike letters, of one script (a small l for a capital I) or two (a Cyrillic а for a Latin a), is not flagged | such a name shows as unverified until somebody vouches for it, its fingerprint differs, and the comparison catches case, spacing, common punctuation and compatibility spellings; the Unicode table of look-alikes would be a second data set to keep | names and vouches, 2026-12-26 | if a copied name of this kind is seen, or names are shown without the vouch beside them |
@@ -1907,3 +1918,4 @@ missing objects, and reads ref names.
 - 2026-12-27: Radio leaves the screen clear for a second after each of its alerts (N15), and the person's own writes, a room or deliberation they open included, take at most 8 of the 16 places that wait for one, so those alone no longer keep an approval or a changed mark out, though 8 of an app's waiting now keep the person's own writes out. An alert whose backend panics now counts as a failed alert and the next step is shown, so a panic can no longer shut the queue until a restart, and that gap row is gone. No protocol minor changes.
 - 2026-12-27: a network's founder can ask another network's to link, and agree, decline or take it back (N7, D59), and the computers of a network pass on the records of the networks it links with (`Request::LinkAsk`, `LinkAskBack`, `Linked` and `LinkedCopy`, still link minor 17, which no release has; `fleet.db` version 35). Library only: no op asks or answers, and nothing reads a link yet. No protocol minor.
 - 2026-12-28: a message, a status line and a room's participants say whose computer they are (N12, D64, protocol minor 60, link minor 18): `read` and `status` carry `participant`, `room_invite` and `room_remove` answer `room_participants`, all from this computer's own records of the network. A pushed status line carries the key that set it, checked against the room's participants, so a block and the ownership check on a copy go by key. That closes the gap on a participant's own check but for a home with an older Radio. No schema change.
+- 2026-12-28: this computer's own name no longer goes to an internal or external network (N12, D65, protocol minor 61): there it goes by a name made from its key, in the ask to join, the hello, the join answer and its record, and a network's store names every computer so (`fleet.db` version 36 renames the ones it holds). `home` and `author_host` answer it the same way. What a network was already sent stays there (a gap). No link minor: no frame changes.

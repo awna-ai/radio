@@ -1156,7 +1156,6 @@ fn store_history_registers_and_replays_to_the_same_members() {
         );
         db.admit_network(
             &f.founder,
-            "birch",
             &code,
             &newcomer.public(),
             name,

@@ -429,8 +429,8 @@ fn a_computer_that_is_no_longer_a_member_has_no_ask_waiting() {
     let (mut garden, mut orchard) = (Garden::new(), Side::new('b', "orchard"));
     let (birch, cedar) = (garden.founder.clone(), garden.cedar.clone());
     let ask = garden.asked(&mut orchard);
-    let hidden = "UPDATE computers SET state = 'blocked' WHERE name = 'cedar'";
-    garden.db.conn.execute(hidden, []).unwrap();
+    let hidden = "UPDATE computers SET state = 'blocked' WHERE key = ?1";
+    assert_eq!(garden.db.conn.execute(hidden, [public(&cedar)]), Ok(1));
     assert_eq!(garden.db.link_asks(), Ok(vec![]));
     assert_eq!(garden.agrees(&ask), Err(NOT_ASKED));
     garden.db.remove(&birch, &public(&cedar), 20.0).unwrap();

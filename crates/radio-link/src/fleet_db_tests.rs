@@ -2122,7 +2122,7 @@ fn admitting_a_network_newcomer_past_the_bounds_is_still_refused() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     let tx = db.conn.transaction().unwrap();
     insert_removed(&tx, &founder);
     tx.commit().unwrap();
@@ -5350,7 +5350,6 @@ fn network_ask(
     );
     db.admit_network(
         inviter,
-        "birch",
         code,
         &newcomer.public(),
         name,
@@ -5358,6 +5357,13 @@ fn network_ask(
         &consent,
         10.0,
     )
+}
+
+/// The key of the computer that asked to join as `name`, which the store calls it by nowhere else.
+fn waiter(db: &FleetDb, name: &str) -> String {
+    db.conn
+        .query_row("SELECT key FROM join_requests WHERE name = ?1", [name], |row| row.get(0))
+        .unwrap_or_else(|_| name.to_owned())
 }
 
 #[test]
@@ -5422,7 +5428,7 @@ fn network_join_waits_and_takes_one_use() {
 
 #[test]
 fn network_join_refusals_leave_the_code_whole() {
-    for case in 0..13 {
+    for case in 0..10 {
         let temp = Temp::new();
         let (mut db, founder) = network_store(&temp);
         let mut newcomer = iroh::SecretKey::generate();
@@ -5466,7 +5472,7 @@ fn network_join_refusals_leave_the_code_whole() {
                 tx.commit().unwrap();
                 "not let in"
             }
-            7 | 9 => {
+            7 | 8 => {
                 super::insert_computer(
                     &db.conn,
                     &Known {
@@ -5488,19 +5494,6 @@ fn network_join_refusals_leave_the_code_whole() {
                 } else {
                     "the computer is already known"
                 }
-            }
-            8 => {
-                name = "birch";
-                "the name is taken"
-            }
-            10 => {
-                network_ask(&mut db, &founder, &code, &newcomer, "maple").unwrap();
-                "the name is taken"
-            }
-            11 => {
-                let other = iroh::SecretKey::generate();
-                network_ask(&mut db, &founder, &code, &other, "cedar").unwrap();
-                "the name is taken"
             }
             _ => {
                 code.secret[0] ^= 1;
@@ -5527,7 +5520,6 @@ fn network_join_refusals_leave_the_code_whole() {
         assert_eq!(
             db.admit_network(
                 &founder,
-                "birch",
                 &code,
                 &newcomer.public(),
                 name,
@@ -5585,7 +5577,7 @@ fn only_the_founder_or_an_admitter_accepts() {
     let ordinary = iroh::SecretKey::generate();
     let newcomer = pending_network(&mut db, &ordinary);
     assert_eq!(
-        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        db.admit_accept(&ordinary, &waiter(&db, "cedar"), 10.0).err(),
         Some("only the founder or an admitter lets a computer into a network")
     );
     assert_eq!(
@@ -5596,11 +5588,11 @@ fn only_the_founder_or_an_admitter_accepts() {
         .add_admitter(&founder, &ordinary.public().to_string())
         .unwrap();
     assert_eq!(
-        db.admit_accept(&ordinary, "cedar", 10.0).unwrap().0.state,
+        db.admit_accept(&ordinary, &waiter(&db, "cedar"), 10.0).unwrap().0.state,
         State::Accepted
     );
     assert_eq!(
-        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        db.admit_accept(&ordinary, &waiter(&db, "cedar"), 10.0).err(),
         Some("that computer is not waiting to join here")
     );
     db.forget().unwrap();
@@ -5618,11 +5610,11 @@ fn only_the_founder_or_an_admitter_accepts() {
         .unwrap();
     set_network_record(&db, &removed);
     assert_eq!(
-        db.admit_accept(&ordinary, "cedar", 10.0).err(),
+        db.admit_accept(&ordinary, &waiter(&db, "cedar"), 10.0).err(),
         Some("only the founder or an admitter lets a computer into a network")
     );
     assert_eq!(
-        db.admit_accept(&founder, "cedar", 10.0).err(),
+        db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).err(),
         Some("the join request is not signed")
     );
     db.forget().unwrap();
@@ -5635,7 +5627,7 @@ fn only_the_founder_or_an_admitter_accepts() {
     .unwrap();
     pending_network(&mut db, &founder);
     assert_eq!(
-        db.admit_accept(&founder, "cedar", 10.0).unwrap().0.state,
+        db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap().0.state,
         State::Accepted
     );
     let other = iroh::SecretKey::generate();
@@ -5652,7 +5644,7 @@ fn only_the_founder_or_an_admitter_accepts() {
     )
     .unwrap();
     assert_eq!(
-        db.admit_accept(&founder, "maple", 10.0).err(),
+        db.admit_accept(&founder, &waiter(&db, "maple"), 10.0).err(),
         Some("that computer is not waiting to join here")
     );
 }
@@ -5723,7 +5715,7 @@ fn accepts_stop_at_the_admitter_rate() {
     let newcomer = pending_network(&mut db, &founder);
     seed_admissions(&mut db, &founder, 4000.0);
     assert_eq!(
-        db.admit_accept(&founder, "cedar", 4000.0).err(),
+        db.admit_accept(&founder, &waiter(&db, "cedar"), 4000.0).err(),
         Some("too many admissions this hour")
     );
     assert_eq!(
@@ -5739,7 +5731,7 @@ fn accepts_stop_at_the_admitter_rate() {
     db.conn
         .execute("UPDATE records SET at = 399 WHERE counter = 1", [])
         .unwrap();
-    let (_, record) = db.admit_accept(&founder, "cedar", 4000.0).unwrap();
+    let (_, record) = db.admit_accept(&founder, &waiter(&db, "cedar"), 4000.0).unwrap();
     assert_eq!(record.counter(), 1001);
 }
 
@@ -5925,7 +5917,7 @@ fn an_accepted_newcomer_takes_the_view_whole() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     let membership::NetworkJoinAnswer::Admitted { view } =
         network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
     else {
@@ -5934,7 +5926,10 @@ fn an_accepted_newcomer_takes_the_view_whole() {
     assert_eq!(view.fleet, record);
     assert_eq!(view.computers.len(), 1);
     assert_eq!(view.computers[0].key, founder.public().to_string());
-    assert_eq!(view.computers[0].name, "birch");
+    assert_eq!(
+        view.computers[0].name,
+        crate::wire::short_name(&founder.public().to_string())
+    );
     assert!(view.computers.iter().all(|c| c.addrs.is_empty()));
     assert_eq!(view.records, vec![own_card.clone()]);
     assert_eq!(view.removed, vec![removed.clone()]);
@@ -6024,7 +6019,7 @@ fn personal_store_refuses_network_joins() {
         Err("not a network store")
     );
     assert_eq!(
-        db.admit_accept(&founder, "cedar", 10.0).err(),
+        db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).err(),
         Some("not a network store")
     );
     let view = JoinAnswer {
@@ -6097,7 +6092,7 @@ fn an_accept_refuses_consent_bound_to_another_inviter() {
         .unwrap();
     let newcomer = pending_network(&mut db, &admitter);
     assert_eq!(
-        db.admit_accept(&founder, "cedar", 10.0).err(),
+        db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).err(),
         Some("the join request is not signed")
     );
     assert_eq!(
@@ -6108,7 +6103,7 @@ fn an_accept_refuses_consent_bound_to_another_inviter() {
         introductions(&db.conn, &founder.public().to_string(), 10.0).unwrap(),
         0
     );
-    let (_, record) = db.admit_accept(&admitter, "cedar", 10.0).unwrap();
+    let (_, record) = db.admit_accept(&admitter, &waiter(&db, "cedar"), 10.0).unwrap();
     assert_eq!(record.verify(), Ok(()));
 }
 
@@ -6148,7 +6143,7 @@ fn network_join_views_withhold_sectioned_records() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     for together in [false, true] {
         if together {
             db.set_work_together(&founder, true, 10.0).unwrap();
@@ -6173,7 +6168,8 @@ fn network_join_views_withhold_sectioned_records() {
             panic!("still waiting")
         };
         assert_eq!(view.computers.len(), 3);
-        for (key, name) in [(&founder, "birch"), (&sectioned, "maple"), (&plain, "pine")] {
+        let own = crate::wire::short_name(&founder.public().to_string());
+        for (key, name) in [(&founder, own.as_str()), (&sectioned, "maple"), (&plain, "pine")] {
             assert!(
                 view.computers
                     .iter()
@@ -6205,7 +6201,7 @@ fn joined_network_skips_sectioned_records() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     let membership::NetworkJoinAnswer::Admitted { mut view } =
         network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
     else {
@@ -6226,7 +6222,7 @@ fn joined_network_skips_sectioned_records() {
     assert_eq!(joined.computers().unwrap().len(), 2);
     for known in &view.computers {
         let stored = joined.computer(&known.key).unwrap();
-        assert_eq!(stored.name.as_deref(), Some(known.name.as_str()));
+        assert_eq!(stored.name, Some(crate::wire::short_name(&known.key)));
         assert_eq!(stored.state, State::Accepted);
     }
     assert_eq!(
@@ -6282,7 +6278,7 @@ fn network_join_views_never_export_an_address() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap();
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     let membership::NetworkJoinAnswer::Admitted { mut view } =
         network_ask(&mut db, &founder, &code, &newcomer, "cedar").unwrap()
     else {
@@ -6318,7 +6314,7 @@ fn personal_ops_refuse_a_network_store() {
         network_ask(&mut db, &founder, &code, &newcomer, "cedar"),
         Ok(NetworkJoinAnswer::Waiting)
     );
-    assert_eq!(db.block("cedar").unwrap().state, State::Blocked);
+    assert_eq!(db.block(&waiter(&db, "cedar")).unwrap().state, State::Blocked);
     assert!(!db.waiting(&newcomer.public()).unwrap());
 }
 
@@ -6370,7 +6366,7 @@ fn a_personal_store_refuses_an_introduction_with_no_address() {
 
 #[test]
 fn an_introduction_accepts_a_request_waiting_here() {
-    for case in 0..5 {
+    for case in 0..4 {
         let temp = Temp::new();
         let (mut db, local) = network_store(&temp);
         let admitter = iroh::SecretKey::generate();
@@ -6385,21 +6381,13 @@ fn an_introduction_accepts_a_request_waiting_here() {
             2 => {
                 db.conn
                     .execute(
-                        "UPDATE computers SET name = 'maple' WHERE key = ?1",
-                        [newcomer.public().to_string()],
-                    )
-                    .unwrap();
-            }
-            3 => {
-                db.conn
-                    .execute(
                         "UPDATE computers SET state = 'accepted' WHERE key = ?1",
                         [newcomer.public().to_string()],
                     )
                     .unwrap();
             }
-            4 => {
-                db.block("cedar").unwrap();
+            3 => {
+                db.block(&waiter(&db, "cedar")).unwrap();
             }
             _ => {}
         }
@@ -6414,7 +6402,7 @@ fn an_introduction_accepts_a_request_waiting_here() {
         let result = db.apply(&local.public(), "birch", &intro, 10.0);
         if case == 0 {
             assert_eq!(result, Ok(Applied::Added { pending: false }));
-            let computer = db.computer("cedar").unwrap();
+            let computer = db.computer(&waiter(&db, "cedar")).unwrap();
             assert_eq!(computer.state, State::Accepted);
             assert_eq!(computer.invited_by, Some(admitter.public().to_string()));
             assert!(db.waiting(&newcomer.public()).unwrap());
@@ -6425,9 +6413,10 @@ fn an_introduction_accepts_a_request_waiting_here() {
     }
 }
 
+/// The stranger asked to join here under the very name the newcomer was introduced under.
 #[test]
-fn an_introduction_wins_a_name_a_waiting_stranger_holds() {
-    for case in 0..5 {
+fn an_introduction_leaves_a_waiting_stranger_of_the_same_name_alone() {
+    for refused in [false, true] {
         let temp = Temp::new();
         let (mut db, local) = network_store(&temp);
         let admitter = iroh::SecretKey::generate();
@@ -6435,25 +6424,8 @@ fn an_introduction_wins_a_name_a_waiting_stranger_holds() {
             .unwrap();
         insert_computer(&db, &admitter.public().to_string(), &[]);
         let stranger = pending_network(&mut db, &local);
-        match case {
-            1 => {
-                db.conn
-                    .execute(
-                        "UPDATE computers SET state = 'accepted' WHERE key = ?1",
-                        [stranger.public().to_string()],
-                    )
-                    .unwrap();
-            }
-            2 => {
-                db.block("cedar").unwrap();
-            }
-            3 => {
-                db.conn.execute("DELETE FROM join_requests", []).unwrap();
-            }
-            4 => {
-                db.conn.execute_batch("CREATE TRIGGER refuse_newcomer BEFORE INSERT ON computers BEGIN SELECT RAISE(ABORT, 'refuse'); END;").unwrap();
-            }
-            _ => {}
+        if refused {
+            db.conn.execute_batch("CREATE TRIGGER refuse_newcomer BEFORE INSERT ON computers BEGIN SELECT RAISE(ABORT, 'refuse'); END;").unwrap();
         }
         let newcomer = iroh::SecretKey::generate();
         let intro = network_introduction(
@@ -6465,39 +6437,18 @@ fn an_introduction_wins_a_name_a_waiting_stranger_holds() {
         );
         let before = db.computers().unwrap();
         let result = db.apply(&local.public(), "birch", &intro, 10.0);
-        if case == 0 {
+        if refused {
+            assert_eq!(result, Err(WRITE));
+            assert_eq!(db.computers().unwrap(), before);
+        } else {
             assert_eq!(result, Ok(Applied::Added { pending: false }));
-            assert!(db.computer(&stranger.public().to_string()).is_err());
-            assert!(!db.waiting(&stranger.public()).unwrap());
-            let computer = db.computer("cedar").unwrap();
-            assert_eq!(computer.key, newcomer.public().to_string());
+            let computer = db.computer(&newcomer.public().to_string()).unwrap();
             assert_eq!(computer.state, State::Accepted);
             assert_eq!(computer.invited_by, Some(admitter.public().to_string()));
-        } else {
-            assert_eq!(
-                result,
-                Err(if case == 4 {
-                    WRITE
-                } else {
-                    "the name is taken here"
-                })
-            );
-            assert_eq!(db.computers().unwrap(), before);
-            assert_eq!(
-                db.waiting(&stranger.public()).unwrap(),
-                case != 2 && case != 3
-            );
         }
-        assert_eq!(
-            db.conn
-                .query_row(
-                    "SELECT COUNT(*) FROM join_requests WHERE key = ?1",
-                    [stranger.public().to_string()],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-            i64::from(case != 0 && case != 3)
-        );
+        let waiting = db.computer(&stranger.public().to_string()).unwrap();
+        assert_eq!(waiting.state, State::Pending);
+        assert!(db.waiting(&stranger.public()).unwrap());
     }
 }
 
@@ -6581,7 +6532,7 @@ fn waiting_requests_stop_at_the_cap() {
         Ok(NetworkJoinAnswer::Waiting)
     );
     assert_eq!(db.conn.total_changes(), writes);
-    db.admit_accept(&local, "waiting0", 10.0).unwrap();
+    db.admit_accept(&local, &waiter(&db, "waiting0"), 10.0).unwrap();
     assert_eq!(
         network_ask(&mut db, &local, &code, &newcomer, "cedar"),
         Ok(NetworkJoinAnswer::Waiting)
@@ -6623,11 +6574,11 @@ fn scoped_acceptance_records_the_accepting_admitter() {
             db.apply(&founder.public(), "birch", &introduction, 11.0)
                 .unwrap();
         } else {
-            let (accepted, _) = db.admit_accept(&admitter, "cedar", 11.0).unwrap();
+            let (accepted, _) = db.admit_accept(&admitter, &waiter(&db, "cedar"), 11.0).unwrap();
             assert_eq!(accepted.invited_by, Some(admitter.public().to_string()));
         }
         assert_eq!(
-            db.computer("cedar").unwrap().invited_by,
+            db.computer(&waiter(&db, "cedar")).unwrap().invited_by,
             Some(admitter.public().to_string())
         );
     }
@@ -6638,7 +6589,6 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
     fn join(
         inviter_db: &mut FleetDb,
         inviter: &iroh::SecretKey,
-        inviter_name: &str,
         newcomer: &iroh::SecretKey,
         name: &str,
         temp: &Temp,
@@ -6656,7 +6606,6 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
         let ask = |db: &mut FleetDb| {
             db.admit_network(
                 inviter,
-                inviter_name,
                 &code,
                 &newcomer.public(),
                 name,
@@ -6666,7 +6615,7 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
             )
         };
         assert_eq!(ask(inviter_db), Ok(NetworkJoinAnswer::Waiting));
-        let (_, introduction) = inviter_db.admit_accept(inviter, name, 10.0).unwrap();
+        let (_, introduction) = inviter_db.admit_accept(inviter, &waiter(&inviter_db, name), 10.0).unwrap();
         let NetworkJoinAnswer::Admitted { view } = ask(inviter_db).unwrap() else {
             panic!("still waiting")
         };
@@ -6694,7 +6643,6 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
         let (mut other_db, _) = join(
             &mut founder_db,
             &founder,
-            "birch",
             &other,
             "elm",
             &other_temp,
@@ -6703,7 +6651,6 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
         let (mut db, _) = join(
             &mut founder_db,
             &founder,
-            "birch",
             &signer,
             "oak",
             &joined_temp,
@@ -6712,13 +6659,11 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
         let subject_temp = Temp::new();
         let own_invitee = matches!(case, "own" | "demoted");
         let (_, introduction) = if own_invitee {
-            join(&mut db, &signer, "oak", &subject, "cedar", &subject_temp)
+            join(&mut db, &signer, &subject, "cedar", &subject_temp)
         } else {
             join(
                 &mut other_db,
-                &other,
-                "elm",
-                &subject,
+                &other, &subject,
                 "cedar",
                 &subject_temp,
             )
@@ -6752,21 +6697,22 @@ fn scoped_removal_signing_requires_current_authority_and_invitation() {
         };
         assert!(db.computer(&key.public().to_string()).is_err());
         let before = db.conn.total_changes();
+        let target = subject.public().to_string();
         if matches!(case, "founder" | "own") {
-            assert!(db.removable(&key.public(), "cedar").is_ok(), "{case}");
-            let (record, removed) = db.remove(key, "cedar", 11.0).unwrap();
+            assert!(db.removable(&key.public(), &target).is_ok(), "{case}");
+            let (record, removed) = db.remove(key, &target, 11.0).unwrap();
             assert_eq!(record.verify(), Ok(()));
             assert_eq!(record.signer(), key.public().to_string());
             assert_eq!(removed, subject.public());
             assert!(tombstoned(&db.conn, &subject.public().to_string()).unwrap());
         } else {
             assert_eq!(
-                db.remove(key, "cedar", 11.0).err(),
+                db.remove(key, &target, 11.0).err(),
                 Some(REMOVE_AUTH),
                 "{case}"
             );
             assert_eq!(
-                db.removable(&key.public(), "cedar"),
+                db.removable(&key.public(), &target),
                 Err(REMOVE_AUTH),
                 "{case}"
             );
@@ -7505,7 +7451,7 @@ fn set_work_together_signs_over_todays_members_and_resends_unchanged() {
     assert_eq!(db.set_work_together(&own, true, 20.0), Ok((first.clone(), false)));
     let peer = pending_network(&mut db, &own);
     assert_eq!(db.network_members().unwrap().len(), 1);
-    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "cedar"), 10.0).unwrap();
     let mut members = vec![own.public().to_string(), peer.public().to_string()];
     members.sort();
     assert_eq!(db.network_members(), Ok(members.clone()));
@@ -7529,7 +7475,7 @@ fn an_agreement_is_signed_only_over_the_members_asked_about() {
     let (mut db, own) = network_store(&temp);
     let asked = db.network_members().unwrap();
     pending_network(&mut db, &own);
-    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "cedar"), 10.0).unwrap();
     let members = db.network_members().unwrap();
     assert_eq!(members.len(), 2);
     for wrong in [&asked[..], &[], &[members[1].clone(), members[0].clone()]] {
@@ -7571,7 +7517,7 @@ fn apply_work_together_takes_only_a_members_newer_record() {
     };
     let record = work_together::sign(body.clone(), &peer);
     assert_eq!(db.apply_work_together(&record, &peer.public()), Err("not a member"));
-    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "cedar"), 10.0).unwrap();
     assert_eq!(db.apply_work_together(&record, &peer.public()), Ok(true));
     assert_eq!(db.apply_work_together(&record, &peer.public()), Ok(false));
     let mut older = body.clone();
@@ -7595,7 +7541,7 @@ fn apply_work_together_takes_only_a_members_newer_record() {
     bad.signature = "0".repeat(128);
     assert_eq!(db.apply_work_together(&bad, &peer.public()), Err("not a work together record"));
     assert_eq!(load_work_together(&db.conn, &body.key).unwrap(), Some(newer));
-    db.block("cedar").unwrap();
+    db.block(&waiter(&db, "cedar")).unwrap();
     assert_eq!(db.apply_work_together(&record, &peer.public()), Err("not a member"));
     let other = Temp::new();
     assert_eq!(other.open().apply_work_together(&record, &peer.public()), Err("not a network store"));
@@ -7617,7 +7563,7 @@ fn works_together_needs_every_member_on_over_todays_list() {
     db.set_work_together(&own, true, 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(true));
     let peer = pending_network(&mut db, &own);
-    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "cedar"), 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
     db.set_work_together(&own, false, 10.0).unwrap();
     remote(&mut db, &peer, false, 1);
@@ -7629,21 +7575,21 @@ fn works_together_needs_every_member_on_over_todays_list() {
     let transient = iroh::SecretKey::generate();
     let (code, _) = db.create_network_code(&own, None, None, None, 10.0).unwrap();
     network_ask(&mut db, &own, &code, &transient, "spruce").unwrap();
-    db.admit_accept(&own, "spruce", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "spruce"), 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
-    db.remove(&own, "spruce", 10.0).unwrap();
+    db.remove(&own, &waiter(&db, "spruce"), 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(true));
     let third = iroh::SecretKey::generate();
     let (code, _) = db.create_network_code(&own, None, None, None, 10.0).unwrap();
     network_ask(&mut db, &own, &code, &third, "maple").unwrap();
-    db.admit_accept(&own, "maple", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "maple"), 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
     remote(&mut db, &third, true, 1);
     db.set_work_together(&own, true, 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
     remote(&mut db, &peer, true, 3);
     assert_eq!(db.works_together(), Ok(true));
-    db.remove(&own, "maple", 10.0).unwrap();
+    db.remove(&own, &waiter(&db, "maple"), 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
     db.set_work_together(&own, true, 10.0).unwrap();
     assert_eq!(db.works_together(), Ok(false));
@@ -7692,11 +7638,11 @@ fn apply_work_together_takes_a_record_only_from_its_signer() {
     let temp = Temp::new();
     let (mut db, own) = network_store(&temp);
     let peer = pending_network(&mut db, &own);
-    db.admit_accept(&own, "cedar", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "cedar"), 10.0).unwrap();
     let other = iroh::SecretKey::generate();
     let (code, _) = db.create_network_code(&own, None, None, None, 10.0).unwrap();
     network_ask(&mut db, &own, &code, &other, "maple").unwrap();
-    db.admit_accept(&own, "maple", 10.0).unwrap();
+    db.admit_accept(&own, &waiter(&db, "maple"), 10.0).unwrap();
     let record = crate::work_together::sign(crate::work_together::WorkTogetherBody {
         network: "a".repeat(64), key: peer.public().to_string(), version: 1,
         on: true, members: crate::work_together::members_hash(&db.network_members().unwrap()),

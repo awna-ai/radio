@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D65. In a network a computer's name comes from its key
+
+In an internal or external network every computer goes by `m-` and the first 30 hexadecimal digits of its key there, in what is sent, kept and answered. Before, a computer sent the name it goes by at home, which told strangers whose it is and joined its memberships together.
+
+- **Made from the key, not chosen or drawn at random.** Everyone works out the same name for the same computer with nothing to send, and a name can't be claimed by a second one. 30 digits are all a computer name has room for: 120 bits, so two keys that share a name can't be made.
+- **A name for programs, not for people.** What a person is shown is the fingerprint and the name the computer signed (D56), so the short name needs to be unique, not short to read.
+- **The link sets it, not its caller.** A network's link works its name out from its key and the functions that start one take no name, so no later change can pass the wrong one in.
+- **The store works it out too.** An older Radio still sends the name it goes by, and one that asks to join could send any. Neither is kept as the computer's name, so nobody is refused because a name is taken, and nobody learns that it is.
+- **The name asked under stays with its signature.** The ask to join is signed over it, and every member checks that signature in the introduction, older ones too. So it stays in the ask and in the introduction, and is shown nowhere.
+- **`home` and `author_host` answer it as well.** An agent that reads a room may repeat what it reads into that room. The rooms store still holds the computer's own name, by which it knows its own rooms, and only the answer changes.
+- **No link minor.** The frames are the same and an older Radio takes the new name as it took the old. It keeps the name it first got, and so refuses this computer's newer record until it is updated.
+
 ## 2026-12-28: D64. An answer says whose computer wrote it, as known now
 
 `read`, `status`, `room_invite` and `room_remove` say who is behind each key in a room of an internal or external network, with the names and vouches of D56.

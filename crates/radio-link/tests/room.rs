@@ -1827,7 +1827,7 @@ async fn a_two_room_turn_uses_one_connection_and_closes_it() {
         let db = Arc::new(Mutex::new(FleetDb::open(&path.join("members.db")).unwrap()));
         db.lock().unwrap().found_network(&own, common::FLEET, "garden", &path.join("recovery.key")).unwrap();
         let node = Node::start_network(own, radio_link::endpoint::NetworkRelays::new(&["http://127.0.0.1:1".into()], &[]).unwrap(),
-            Some(vec!["127.0.0.1:0".parse().unwrap()]), db, "maple".into(), SHA.into(), Limits::default(),
+            Some(vec!["127.0.0.1:0".parse().unwrap()]), db, SHA.into(), Limits::default(),
             Arc::new(radio_link::link::Together::new(common::FLEET.into(), false)), Arc::new(NoHandlers), None, None,
             Arc::default(), None, None, None).unwrap();
         let conn = rusqlite::Connection::open(path.join("members.db")).unwrap();

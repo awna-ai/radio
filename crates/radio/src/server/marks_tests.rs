@@ -52,7 +52,7 @@ fn marks_fixture(answer: Answer) -> (Fixture, Server, String, Arc<Mutex<Vec<Ask>
 }
 
 /// Lets a computer named `name` into `network` as this computer, its founder, does.
-fn let_in(server: &mut Server, network: &str, name: &str) {
+fn let_in(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
         .unwrap();
@@ -68,7 +68,6 @@ fn let_in(server: &mut Server, network: &str, name: &str) {
     );
     db.admit_network(
         &founder,
-        "test-host",
         &code,
         &newcomer.public(),
         name,
@@ -80,9 +79,10 @@ fn let_in(server: &mut Server, network: &str, name: &str) {
     drop(db);
     server
         .dispatch(
-            serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":name}),
+            serde_json::json!({"v":1,"op":"network_computer_accept","network":network,"computer":newcomer.public().to_string()}),
         )
         .unwrap();
+    newcomer
 }
 
 #[test]
@@ -172,7 +172,19 @@ fn a_shared_computers_marks_never_change_over_the_socket() {
 #[test]
 fn a_marks_alert_names_the_network_and_the_old_and_new_value() {
     let (_fixture, mut server, network, asked) = marks_fixture(Answer::Confirmed);
-    let_in(&mut server, &network, "cedar");
+    let cedar = let_in(&mut server, &network, "asked-under");
+    let key = cedar.public().to_string();
+    let body = radio_link::participant::NameBody {
+        network: network.clone(),
+        key: key.clone(),
+        version: 1,
+        name: "cedar".into(),
+    };
+    let name =
+        radio_link::participant::Record::Name(radio_link::participant::sign_name(body, &cedar));
+    let (mut db, _) = server.network_store_and_key(&network).unwrap();
+    assert_eq!(db.apply_participant(&name, &cedar.public()), Ok(true));
+    drop(db);
     for (request, _) in mark_requests(&network) {
         server.dispatch(request).unwrap();
         server.settle_confirmations();
@@ -187,7 +199,10 @@ fn a_marks_alert_names_the_network_and_the_old_and_new_value() {
         (
             "Change working together?",
             format!(
-                "{named}\nMark: working together\nNow: off\nNew: on\nMembers: this computer, cedar"
+                "{named}\nMark: working together\nNow: off\nNew: on\n\
+                 Members, by fingerprint and the name each gives itself:\n\
+                 this computer\n{} cedar",
+                &key[..16]
             ),
         ),
         (
@@ -436,21 +451,27 @@ fn a_choice_still_being_sent_is_made() {
 
 #[test]
 fn an_agreements_question_names_twenty_members_and_counts_the_rest() {
-    let member = |at: usize| radio_link::fleet_db::Computer {
-        key: format!("key-{at}"),
-        name: Some(format!("cedar-{at:02}")),
-        state: radio_link::fleet_db::State::Accepted,
-        invited_by: None,
-        trusted: false,
-        addrs: vec![],
-        last_seen: None,
+    let member = |at: usize| radio_client::NetworkParticipant {
+        computer: format!("key-{at}"),
+        own: at == 0,
+        participant: radio_client::Participant {
+            fingerprint: format!("{at:016}"),
+            same_fingerprint: false,
+            name: (at != 18).then(|| "cedar, maple".to_owned()),
+            vouched_by: None,
+            duplicate_name: true,
+        },
     };
-    let line = |others: usize| {
-        let computers: Vec<_> = (1..=others).map(member).collect();
-        super::marks::members_line(&computers, others + 1)
+    let lines = |others: usize| {
+        let members: Vec<_> = (0..=others).map(member).collect();
+        super::marks::member_lines(&members)
     };
-    assert!(line(19).ends_with("cedar-18, cedar-19"));
-    assert!(line(21).ends_with("cedar-18, cedar-19 and 2 more"));
+    let last = "\n0000000000000018 (no name)\n0000000000000019 cedar, maple";
+    assert!(lines(19).starts_with(
+        "\nMembers, by fingerprint and the name each gives itself:\nthis computer\n0000000000000001 "
+    ));
+    assert!(lines(19).ends_with(last));
+    assert!(lines(21).ends_with(&format!("{last}\nand 2 more")));
 }
 
 /// The fixture's computer with its Radio stopped.
@@ -756,13 +777,15 @@ fn rejoined(source: &NetworkJoinFixture, server: &mut Server) -> radio_client::N
             .unwrap();
     }
     assert!(server.require_network(&network).is_err());
-    // The admitter drops the computer that left, so its name is free again.
-    source
-        .db
-        .lock()
-        .unwrap()
-        .remove(&source.key, "test-host", now().unwrap())
+    // The admitter drops the computer that left; it comes back under a new key.
+    let mut db = source.db.lock().unwrap();
+    let computers = db.computers().unwrap();
+    let left = computers
+        .iter()
+        .find(|computer| computer.state == radio_link::fleet_db::State::Accepted)
         .unwrap();
+    db.remove(&source.key, &left.key, now().unwrap()).unwrap();
+    drop(db);
     joined(source, server)
 }
 

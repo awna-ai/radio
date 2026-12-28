@@ -142,7 +142,7 @@ fn network_store_keeps_each_applied_record_once() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &admitter, "maple").unwrap();
-    let (_, admitted) = db.admit_accept(&founder, "maple", 10.0).unwrap();
+    let (_, admitted) = db.admit_accept(&founder, &waiter(&db, "maple"), 10.0).unwrap();
     let member = iroh::SecretKey::generate();
     let introduction =
         network_introduction(&db.fleet().unwrap().unwrap(), &admitter, &member, 1, vec![]);
@@ -312,8 +312,8 @@ fn a_discarded_self_leave_never_reaches_the_history() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &member, "cedar").unwrap();
-    let (_, introduction) = db.admit_accept(&founder, "cedar", 11.0).unwrap();
-    assert_eq!(db.computer("cedar").unwrap().state, State::Accepted);
+    let (_, introduction) = db.admit_accept(&founder, &waiter(&db, "cedar"), 11.0).unwrap();
+    assert_eq!(db.computer(&waiter(&db, "cedar")).unwrap().state, State::Accepted);
     let history = db.relay_history().unwrap();
     assert_eq!(history_json(&history), signed_json(&[introduction]));
     assert_eq!(kept_count(&db), 1);
@@ -349,7 +349,7 @@ fn losing_held_removals_are_dropped_and_the_winner_is_sent_once() {
             .create_network_code(&founder, None, None, None, 10.0)
             .unwrap();
         network_ask(&mut db, &founder, &code, admitter, name).unwrap();
-        expected.push(db.admit_accept(&founder, name, 11.0).unwrap().1);
+        expected.push(db.admit_accept(&founder, &waiter(&db, name), 11.0).unwrap().1);
         db.add_admitter(&founder, &admitter.public().to_string())
             .unwrap();
     }
@@ -421,7 +421,7 @@ fn a_pending_computers_own_leave_is_not_sent() {
         .create_network_code(&founder, None, None, None, 10.0)
         .unwrap();
     network_ask(&mut db, &founder, &code, &accepted, "maple").unwrap();
-    let (_, introduction) = db.admit_accept(&founder, "maple", 11.0).unwrap();
+    let (_, introduction) = db.admit_accept(&founder, &waiter(&db, "maple"), 11.0).unwrap();
     let member = pending_network(&mut db, &founder);
     let leave = removal(&db, &member, &member.public(), 1);
     db.apply(&founder.public(), "birch", &leave, 12.0).unwrap();
@@ -608,7 +608,7 @@ fn a_blocked_pending_computer_does_not_stop_the_history() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let member = pending_network(&mut db, &founder);
-    assert_eq!(db.computer("cedar").unwrap().state, State::Pending);
+    assert_eq!(db.computer(&waiter(&db, "cedar")).unwrap().state, State::Pending);
     db.block(&member.public().to_string()).unwrap();
     assert!(db.relay_history().unwrap().history.is_empty());
 }
@@ -728,7 +728,7 @@ fn winning_held_removal_is_retagged_after_a_record_change() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);
     let admitter = pending_network(&mut db, &founder);
-    db.admit_accept(&founder, "cedar", 10.0).unwrap();
+    db.admit_accept(&founder, &waiter(&db, "cedar"), 10.0).unwrap();
     db.add_admitter(&founder, &admitter.public().to_string())
         .unwrap();
     let member = iroh::SecretKey::generate();

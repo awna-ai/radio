@@ -228,7 +228,6 @@ pub async fn answer(
             let code = NetworkCode::parse(&request.code)?;
             let answer = db.lock().map_err(|_| READ)?.admit_network(
                 key,
-                link.name(),
                 &code,
                 &connection.remote_id(),
                 &request.name,

@@ -92,7 +92,6 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         assert!(matches!(
             db.admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "orchard",
@@ -103,11 +102,11 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
             .unwrap(),
             NetworkJoinAnswer::Waiting
         ));
-        db.admit_accept(&founder, "orchard", now).unwrap();
+        db.admit_accept(&founder, &member.public().to_string(), now)
+            .unwrap();
         let NetworkJoinAnswer::Admitted { view } = db
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "orchard",
@@ -133,7 +132,6 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         member_store.db.clone(),
-        "orchard".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -232,7 +230,6 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -310,7 +307,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
             .computer(&newcomer.public().to_string())
             .unwrap();
         assert_eq!(waiting.state, State::Pending);
-        assert_eq!(waiting.name.as_deref(), Some("orchard"));
+        assert_eq!(waiting.name.as_deref(), Some(named(&newcomer).as_str()));
         assert!(waiting.addrs.is_empty());
         connection.close(0u32.into(), &[]);
         bounded(link.close()).await;
@@ -332,7 +329,6 @@ fn a_network_ask_refuses_no_relays_before_binding() {
             SecretKey::generate(),
             &[],
             &code,
-            "orchard".into(),
             SHA.into(),
             Limits::default(),
         )
@@ -377,7 +373,6 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -399,21 +394,14 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
                     .db
                     .lock()
                     .unwrap()
-                    .admit_accept(&founder, "orchard", now)
+                    .admit_accept(&founder, &newcomer.public().to_string(), now)
                     .unwrap();
             }
             let key = newcomer.clone();
             let relay = relay.clone();
             let code = code.clone();
             let answer = bounded(tokio::task::spawn_blocking(move || {
-                radio_link::node::ask_network(
-                    key,
-                    &[relay],
-                    &code,
-                    "orchard".into(),
-                    SHA.into(),
-                    Limits::default(),
-                )
+                radio_link::node::ask_network(key, &[relay], &code, SHA.into(), Limits::default())
             }))
             .await
             .unwrap()
@@ -466,7 +454,6 @@ fn a_node_accept_refuses_before_sending() {
         radio_link::endpoint::NetworkRelays::new(&["https://relay.example".into()], &[]).unwrap(),
         None,
         store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -546,7 +533,6 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         assert!(matches!(
             db.admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "orchard",
@@ -557,11 +543,11 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
             .unwrap(),
             NetworkJoinAnswer::Waiting
         ));
-        db.admit_accept(&founder, "orchard", now).unwrap();
+        db.admit_accept(&founder, &member.public().to_string(), now)
+            .unwrap();
         let NetworkJoinAnswer::Admitted { view } = db
             .admit_network(
                 &founder,
-                "garden",
                 &code,
                 &member.public(),
                 "orchard",
@@ -590,7 +576,6 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -608,7 +593,6 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         member_store.db.clone(),
-        "orchard".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -632,7 +616,6 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
                 key,
                 &[joining_relay],
                 &joining_code,
-                "cedar".into(),
                 SHA.into(),
                 Limits::default(),
             )
@@ -682,14 +665,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         .await
         .expect("the other member did not receive the introduction");
         let answer = bounded(tokio::task::spawn_blocking(move || {
-            radio_link::node::ask_network(
-                newcomer,
-                &[relay],
-                &code,
-                "cedar".into(),
-                SHA.into(),
-                Limits::default(),
-            )
+            radio_link::node::ask_network(newcomer, &[relay], &code, SHA.into(), Limits::default())
         }))
         .await
         .unwrap()
@@ -751,7 +727,12 @@ impl radio_link::room::RoomCache for PushRecorder {
     }
 }
 
-/// Founds a network as "garden" and admits "orchard" to it.
+/// What a computer is called in a network: by its key there.
+fn named(key: &SecretKey) -> String {
+    radio_link::wire::short_name(&key.public().to_string())
+}
+
+/// Founds a network and admits a computer that asks as "orchard" to it.
 fn admitted(
     founder_store: &Store,
     founder: &SecretKey,
@@ -782,7 +763,6 @@ fn admitted(
     assert!(matches!(
         db.admit_network(
             founder,
-            "garden",
             &code,
             &member.public(),
             "orchard",
@@ -793,11 +773,11 @@ fn admitted(
         .unwrap(),
         NetworkJoinAnswer::Waiting
     ));
-    db.admit_accept(founder, "orchard", now).unwrap();
+    db.admit_accept(founder, &member.public().to_string(), now)
+        .unwrap();
     let NetworkJoinAnswer::Admitted { view } = db
         .admit_network(
             founder,
-            "garden",
             &code,
             &member.public(),
             "orchard",
@@ -859,7 +839,7 @@ fn network_app_traffic(internal: bool) {
             .db
             .lock()
             .unwrap()
-            .computer("garden")
+            .computer(&founder.public().to_string())
             .unwrap()
             .addrs
             .is_empty()
@@ -873,7 +853,6 @@ fn network_app_traffic(internal: bool) {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), internal)),
@@ -894,7 +873,6 @@ fn network_app_traffic(internal: bool) {
             radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             member_store.db.clone(),
-            "orchard".into(),
             SHA.into(),
             Limits::default(),
             member_together.clone(),
@@ -909,12 +887,14 @@ fn network_app_traffic(internal: bool) {
         .unwrap(),
     );
     assert_eq!(
-        member_node.start_message("garden", "notes", "hi").err(),
+        member_node
+            .start_message(&named(&founder), "notes", "hi")
+            .err(),
         Some(radio_link::node::NOT_TOGETHER)
     );
     assert_eq!(
         member_node
-            .start_send("garden", "notes", "letter", &file_source)
+            .start_send(&named(&founder), "notes", "letter", &file_source)
             .err(),
         Some(radio_link::node::NOT_TOGETHER)
     );
@@ -930,7 +910,7 @@ fn network_app_traffic(internal: bool) {
         Some(radio_link::node::NOT_TOGETHER)
     );
     assert_eq!(
-        member_node.keep("notes", &["garden".into()]).err(),
+        member_node.keep("notes", &[named(&founder)]).err(),
         Some(radio_link::node::NOT_TOGETHER)
     );
     runtime.block_on(async {
@@ -999,7 +979,7 @@ fn network_app_traffic(internal: bool) {
         );
         assert_eq!(
             cache.0.lock().unwrap().take(),
-            Some((founder.public(), "garden".into(), network.clone()))
+            Some((founder.public(), named(&founder), network.clone()))
         );
         assert_eq!(
             app_answer(&peer).await,
@@ -1028,7 +1008,7 @@ fn network_app_traffic(internal: bool) {
             .db
             .lock()
             .unwrap()
-            .resign(&member, "orchard", &[], "notes", None, None, now)
+            .resign(&member, &named(&member), &[], "notes", None, None, now)
             .unwrap();
         bounded(peer.send_computer(&plain)).await.unwrap();
         wait_record(&founder_store, &member.public(), &plain).await;
@@ -1043,7 +1023,15 @@ fn network_app_traffic(internal: bool) {
             .db
             .lock()
             .unwrap()
-            .resign(&member, "orchard", &[], "notes", Some("section"), None, now)
+            .resign(
+                &member,
+                &named(&member),
+                &[],
+                "notes",
+                Some("section"),
+                None,
+                now,
+            )
             .unwrap();
         founder_store
             .db
@@ -1070,7 +1058,15 @@ fn network_app_traffic(internal: bool) {
             .db
             .lock()
             .unwrap()
-            .resign(&founder, "garden", &[], "notes", Some("section"), None, now)
+            .resign(
+                &founder,
+                &named(&founder),
+                &[],
+                "notes",
+                Some("section"),
+                None,
+                now,
+            )
             .unwrap();
         member_store
             .db
@@ -1164,17 +1160,19 @@ fn network_app_traffic(internal: bool) {
             );
             assert!(!founder_node.together_allowed());
             assert_eq!(
-                founder_node.start_message("orchard", "notes", "hi").err(),
-                Some(radio_link::node::NOT_TOGETHER)
-            );
-            assert_eq!(
                 founder_node
-                    .start_send("orchard", "notes", "letter", &file_source)
+                    .start_message(&named(&member), "notes", "hi")
                     .err(),
                 Some(radio_link::node::NOT_TOGETHER)
             );
             assert_eq!(
-                founder_node.keep("notes", &["orchard".into()]).err(),
+                founder_node
+                    .start_send(&named(&member), "notes", "letter", &file_source)
+                    .err(),
+                Some(radio_link::node::NOT_TOGETHER)
+            );
+            assert_eq!(
+                founder_node.keep("notes", &[named(&member)]).err(),
                 Some(radio_link::node::NOT_TOGETHER)
             );
             assert_eq!(
@@ -1228,12 +1226,17 @@ fn network_app_traffic(internal: bool) {
             );
             return;
         }
-        member_node.keep("notes", &["garden".into()]).unwrap();
-        assert_eq!(member_node.kept("notes")[0].name.as_deref(), Some("garden"));
+        member_node.keep("notes", &[named(&founder)]).unwrap();
+        assert_eq!(
+            member_node.kept("notes")[0].name.as_deref(),
+            Some(named(&founder).as_str())
+        );
         let pending_send = member_node
-            .start_send("garden", "notes", "paused", &file_source)
+            .start_send(&named(&founder), "notes", "paused", &file_source)
             .unwrap();
-        let pending_message = member_node.start_message("garden", "notes", "hi").unwrap();
+        let pending_message = member_node
+            .start_message(&named(&founder), "notes", "hi")
+            .unwrap();
         member_together.set_internal(false);
         member_node.refresh_together();
         assert!(member_node.kept("notes").is_empty());
@@ -1255,11 +1258,15 @@ fn network_app_traffic(internal: bool) {
         assert!(audit.runs.lock().unwrap().is_empty());
         member_together.set_internal(true);
         member_node.refresh_together();
-        member_node.keep("notes", &["garden".into()]).unwrap();
-        assert_eq!(member_node.kept("notes")[0].name.as_deref(), Some("garden"));
+        member_node.keep("notes", &[named(&founder)]).unwrap();
+        assert_eq!(
+            member_node.kept("notes")[0].name.as_deref(),
+            Some(named(&founder).as_str())
+        );
         let sender = member_node.clone();
+        let to = named(&founder);
         let reply = bounded(tokio::task::spawn_blocking(move || {
-            sender.message("garden", "notes", "hi")
+            sender.message(&to, "notes", "hi")
         }))
         .await
         .unwrap()
@@ -1269,9 +1276,12 @@ fn network_app_traffic(internal: bool) {
         let sender = member_node.clone();
         let source = file_source.clone();
         assert_eq!(
-            bounded(tokio::task::spawn_blocking(
-                move || sender.send_file("garden", "notes", "outgoing", &source)
-            ))
+            bounded(tokio::task::spawn_blocking(move || sender.send_file(
+                &named(&founder),
+                "notes",
+                "outgoing",
+                &source
+            )))
             .await
             .unwrap(),
             Ok(5)
@@ -1304,7 +1314,7 @@ fn network_app_traffic(internal: bool) {
                     assert_eq!(rows.len(), 2);
                     assert_eq!(rows[0].network, network);
                     assert_eq!(rows[0].scope, "internal");
-                    assert_eq!(rows[0].computer, "orchard");
+                    assert_eq!(rows[0].computer, named(&member));
                     assert_eq!(rows[0].key, member.public().to_string());
                     break;
                 }
@@ -1329,7 +1339,7 @@ fn network_app_traffic(internal: bool) {
             .unwrap()
             .resign(
                 &member,
-                "orchard",
+                &named(&member),
                 &[],
                 "notes",
                 Some("new-section"),
@@ -1517,14 +1527,13 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
     // The same computer on an internal network, taking files into the same folder.
     let server = runtime.block_on(common::test_relay());
     let relay = common::test_relay_url(&server);
-    let network_node = |key: &SecretKey, store: &Store, name: &str, own: bool| {
+    let network_node = |key: &SecretKey, store: &Store, own: bool| {
         Arc::new(
             Node::start_network(
                 key.clone(),
                 radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
                 None,
                 store.db.clone(),
-                name.into(),
                 SHA.into(),
                 Limits::default(),
                 Arc::new(Together::new(network.clone(), true)),
@@ -1539,8 +1548,8 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
             .unwrap(),
         )
     };
-    let founder_node = network_node(&founder, &founder_store, "garden", true);
-    let member_node = network_node(&member, &member_store, "orchard", false);
+    let founder_node = network_node(&founder, &founder_store, true);
+    let member_node = network_node(&member, &member_store, false);
     let from_own = |name: &str| birch.send_file("harbor", "notes", name, &source);
     runtime.block_on(async {
         bounded(founder_node.link().endpoint().online()).await;
@@ -1682,7 +1691,6 @@ fn a_direct_network_node_reports_its_fixed_address() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         Some(vec![addr]),
         store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new("a".repeat(64), true)),
@@ -1726,7 +1734,6 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         member_store.db.clone(),
-        "orchard".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -1748,7 +1755,6 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits::default(),
         Arc::new(radio_link::link::Together::new(network, true)),
@@ -1896,20 +1902,13 @@ fn let_in(
     let founder_key = founder.public().to_string();
     let consent = membership::consent(member, &network, &founder_key, name, &[]);
     let ask = |db: &mut FleetDb| {
-        db.admit_network(
-            founder,
-            "garden",
-            &code,
-            &member.public(),
-            name,
-            &[],
-            &consent,
-            now,
-        )
-        .unwrap()
+        db.admit_network(founder, &code, &member.public(), name, &[], &consent, now)
+            .unwrap()
     };
     ask(db);
-    let (_, introduction) = db.admit_accept(founder, name, now).unwrap();
+    let (_, introduction) = db
+        .admit_accept(founder, &member.public().to_string(), now)
+        .unwrap();
     let NetworkJoinAnswer::Admitted { view } = ask(db) else {
         panic!("the member was not admitted")
     };
@@ -1951,7 +1950,6 @@ fn network_version_window(malformed: bool) {
         radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
         None,
         founder_store.db.clone(),
-        "garden".into(),
         SHA.into(),
         Limits {
             catch_up: window,
@@ -2063,13 +2061,12 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
         catch_up: Duration::from_secs(1),
         ..Limits::default()
     };
-    let start = |key: &SecretKey, store: &Store, name: &str, hook| {
+    let start = |key: &SecretKey, store: &Store, hook| {
         Node::start_network(
             key.clone(),
             radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             store.db.clone(),
-            name.into(),
             SHA.into(),
             limits.clone(),
             Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -2083,7 +2080,7 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
         )
         .unwrap()
     };
-    let founder_node = start(&founder, &founder_store, "garden", None);
+    let founder_node = start(&founder, &founder_store, None);
     let calls = Arc::new(AtomicUsize::new(0));
     let hook_calls = calls.clone();
     let hook_store = member_store.db.clone();
@@ -2100,7 +2097,7 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
         assert!(free);
         hook_calls.fetch_add(1, Ordering::SeqCst);
     });
-    let member_node = start(&member, &member_store, "orchard", Some(hook));
+    let member_node = start(&member, &member_store, Some(hook));
     runtime.block_on(async {
         bounded(founder_node.link().endpoint().online()).await;
         bounded(member_node.link().endpoint().online()).await;
@@ -2161,13 +2158,12 @@ fn a_choice_signed_while_the_node_was_stopped_reaches_the_member_when_it_starts(
         .unwrap()
         .set_work_together(&founder, true, now)
         .unwrap();
-    let start = |key: &SecretKey, store: &Store, name: &str| {
+    let start = |key: &SecretKey, store: &Store| {
         Node::start_network(
             key.clone(),
             radio_link::endpoint::NetworkRelays::new(&[relay.to_string()], &[]).unwrap(),
             None,
             store.db.clone(),
-            name.into(),
             SHA.into(),
             Limits::default(),
             Arc::new(radio_link::link::Together::new(network.clone(), true)),
@@ -2181,10 +2177,10 @@ fn a_choice_signed_while_the_node_was_stopped_reaches_the_member_when_it_starts(
         )
         .unwrap()
     };
-    let founder_node = start(&founder, &founder_store, "garden");
+    let founder_node = start(&founder, &founder_store);
     runtime.block_on(bounded(founder_node.link().endpoint().online()));
     assert!(!founder_store.db.lock().unwrap().works_together().unwrap());
-    let member_node = start(&member, &member_store, "orchard");
+    let member_node = start(&member, &member_store);
     runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(20), async {
             while !(founder_store.db.lock().unwrap().works_together().unwrap()
@@ -2545,7 +2541,6 @@ impl Moderated {
             relays,
             None,
             computer.store.db.clone(),
-            computer.name.into(),
             SHA.into(),
             Limits {
                 catch_up,
@@ -3009,10 +3004,13 @@ fn other_refusals_and_a_removed_computers_join_carry_no_record() {
         };
         match case {
             0 => {
-                founder.db().block("maple").unwrap();
+                founder.db().block(&maple.key.public().to_string()).unwrap();
             }
             1 => {
-                founder.db().remove(&founder.key, "maple", 10.0).unwrap();
+                founder
+                    .db()
+                    .remove(&founder.key, &maple.key.public().to_string(), 10.0)
+                    .unwrap();
             }
             3 => {
                 founder
@@ -3375,7 +3373,7 @@ fn a_computer_outside_the_network_is_sent_no_record_and_answered_none() {
         let sends = link.dial(founder.key.public(), &[]).await.unwrap();
         assert!(asks.moderation_after(0).await.is_ok());
         assert_eq!(sends.send_moderation(&hide).await, Ok(()));
-        founder.db().block("maple").unwrap();
+        founder.db().block(&maple.key.public().to_string()).unwrap();
         assert!(asks.moderation_after(0).await.is_err());
         assert!(sends.send_moderation(&hide).await.is_err());
         link.close().await;
@@ -3449,7 +3447,10 @@ fn a_record_refused_before_its_signer_was_known_is_read_again() {
     let taken = cedar.db().apply_moderation(&hide, &birch.key.public());
     assert_eq!(taken, Ok(true));
     // The founder is off. Maple's store counts it out, so that maple asks cedar at once.
-    maple.db().block("garden").unwrap();
+    maple
+        .db()
+        .block(&network.garden.key.public().to_string())
+        .unwrap();
     let every = Duration::from_secs(1);
     let nodes = [cedar, maple].map(|computer| network.starts(computer, every));
     network.until_holds(maple, &[&known]);
@@ -3563,7 +3564,6 @@ impl Orchard {
                 network.relays(),
                 None,
                 store.db.clone(),
-                "orchard".into(),
                 SHA.into(),
                 Limits {
                     catch_up: ONCE,
@@ -4442,7 +4442,7 @@ fn a_computer_outside_the_network_is_sent_no_name_and_answered_none() {
         let sends = link.dial(founder.key.public(), &[]).await.unwrap();
         assert!(asks.participants_after(0).await.is_ok());
         assert_eq!(sends.send_participant(&maples).await, Ok(()));
-        founder.db().block("maple").unwrap();
+        founder.db().block(&maple.key.public().to_string()).unwrap();
         assert!(asks.participants_after(0).await.is_err());
         assert!(sends.send_participant(&maples).await.is_err());
         link.close().await;

@@ -103,7 +103,7 @@ impl Server {
             .map(|members| (network, members)))
     }
 
-    fn moderation_members(&self, network: &str) -> Result<Option<FleetDb>, String> {
+    pub(super) fn moderation_members(&self, network: &str) -> Result<Option<FleetDb>, String> {
         let Some(index) = &self.fleet_db_path else {
             return Ok(None);
         };
