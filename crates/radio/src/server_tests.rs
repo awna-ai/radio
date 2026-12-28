@@ -16231,32 +16231,38 @@ fn the_pause_holds_up_neither_a_confirmed_step_nor_an_ask() {
 #[test]
 fn an_alert_that_breaks_drops_its_step_and_the_next_is_shown() {
     let (_fixture, server, _, _) = held_fixture();
-    let shown = Arc::new(Mutex::new(0));
-    let count = Arc::clone(&shown);
+    let (shown_tx, shown) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let first = AtomicBool::new(true);
     let confirm: Arc<confirm::Confirm> = Arc::new(move |_: &Ask| {
-        let first = {
-            let mut shown = count.lock().unwrap();
-            *shown += 1;
-            *shown == 1
-        };
-        assert!(!first, "the alert broke");
+        if first.swap(false, Ordering::SeqCst) {
+            let _ = shown_tx.send(());
+            let _ = released.lock().unwrap().recv();
+            panic!("the alert broke");
+        }
         Answer::Confirmed
     });
-    let mut server = server
-        .with_confirm(Some(confirm))
-        .with_alert_pause(Duration::from_millis(300));
+    let mut server = server.with_confirm(Some(confirm));
     let wren = serde_json::json!({"kind":"helper","name":"wren"});
-    let ids: Vec<_> = (0..2)
+    let ids: Vec<_> = (0..=WAITING_MAX)
         .map(|_| held_id(server.dispatch(held_write("post", "cedar", &wren)).unwrap()))
         .collect();
     server.dispatch(approve_request(&ids[0])).unwrap();
-    server.dispatch(approve_request(&ids[1])).unwrap();
+    shown.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Every place is taken before the alert breaks, and nothing is asked for after it.
+    for id in &ids[1..] {
+        server.dispatch(approve_request(id)).unwrap();
+    }
+    drop(release);
     let settled = server.settle_confirmations();
-    assert_eq!(settled.len(), 1);
-    assert!(settled[0].is_ok(), "{settled:?}");
-    assert_eq!(*shown.lock().unwrap(), 2);
-    let held = held_list(&mut server);
-    assert_eq!(held.len(), 1, "the broken alert's post stays held");
+    assert_eq!(settled.len(), WAITING_MAX);
+    assert!(settled.iter().all(Result::is_ok), "{settled:?}");
+    assert_eq!(
+        held_list(&mut server).len(),
+        1,
+        "the broken alert's post stays held"
+    );
     // Its step was dropped, so it can be asked for again.
     confirmed(&mut server, approve_request(&ids[0])).unwrap();
     assert!(held_list(&mut server).is_empty());

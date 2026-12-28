@@ -268,7 +268,8 @@ impl Server {
         self
     }
 
-    /// Answers alerts with `confirm`, one straight after the other.
+    /// Answers alerts with `confirm`, one straight after the other unless `with_alert_pause`
+    /// follows.
     #[cfg(test)]
     pub(crate) fn with_confirm(mut self, confirm: Option<Arc<confirm::Confirm>>) -> Self {
         self.confirm = confirm;
