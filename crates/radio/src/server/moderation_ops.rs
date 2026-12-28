@@ -45,11 +45,7 @@ impl Server {
         {
             node.refresh_membership();
         }
-        if !records.is_empty()
-            && let Ok(sync) = self.network_sync()
-        {
-            network_links::pass_on_moderation(&sync, id, records);
-        }
+        self.pass_on(id, records);
         let standing = db.moderation_standing(&target)? as u64;
         Ok(Response {
             moderation: Some(Moderation { standing }),

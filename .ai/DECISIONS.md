@@ -2,6 +2,16 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-27: D62. An app vouches for the name the person saw
+
+The ops that sign names and vouches (`network_name_set`, `network_vouch`, `network_vouch_remove`) and the one that lists them are how an app gets at D56's records.
+
+- **A vouch request names the name.** A participant may change its name between the moment a person reads it and the click. Radio could vouch for whatever is shown when the request arrives, and the person would then stand behind a name they never saw. So the app sends what it showed, and another name by then is refused.
+- **Taking a vouch back is an op of its own.** One op with an optional name would read a request that forgot it as the opposite of what was meant.
+- **A change answers the one participant, and the list comes in pages.** A network has no fixed size, and a full list of a large one would not fit an answer. A new name can flag or clear a duplicate on somebody else, so an app reads its list again after one. The flags are worked out over the whole network for every page.
+- **The person is not asked.** N15 names the steps that need Radio's own alert, and these are not among them. A name or a vouch can be changed again, it is signed by this computer and no other, and admitting a stranger, which does more, asks nothing either (SECURITY, *Gaps the design accepts*).
+- **They have a push of their own beside the moderation records'.** Names are the bigger and the less urgent traffic, and in one push a removal would be sent only after members slow to take a name had answered. While a push runs, a newer name replaces the one that waits. That does not bound an app that sets name after name: past 120 a minute a member refuses this computer's names and vouches, and one refused so, a vouch taken back among them, reaches it only in a later catch-up.
+
 ## 2026-12-27: D61. The kinds Radio uses itself are no app's to register
 
 In a room of an internal or external network, the person here has the kind `person` at every other computer. `register` took that kind, so any app could write as the person, past the alert that asks them (N15).

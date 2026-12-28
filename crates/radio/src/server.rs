@@ -3,6 +3,7 @@ mod hides;
 mod marks;
 mod moderation_ops;
 mod mutes;
+mod name_ops;
 mod network_links;
 mod rate_ops;
 mod relay_ops;
@@ -983,6 +984,10 @@ impl Server {
             | Request::NetworkModerate { .. }
             | Request::NetworkModerateUndo { .. }
             | Request::NetworkParticipantBlock { .. }
+            | Request::NetworkNameSet { .. }
+            | Request::NetworkVouch { .. }
+            | Request::NetworkVouchRemove { .. }
+            | Request::NetworkParticipantList { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -2369,6 +2374,26 @@ impl Server {
                 on,
             } => {
                 return self.network_participant_block(&network, computer.as_deref(), on);
+            }
+            Request::NetworkNameSet { network, name } => {
+                return self.network_name_set(&network, &name, now);
+            }
+            Request::NetworkVouch {
+                network,
+                computer,
+                name,
+            } => {
+                return self.network_vouch(&network, &computer, Some(&name), now);
+            }
+            Request::NetworkVouchRemove { network, computer } => {
+                return self.network_vouch(&network, &computer, None, now);
+            }
+            Request::NetworkParticipantList {
+                network,
+                after,
+                limit,
+            } => {
+                return self.network_participant_list(&network, after.as_deref(), limit);
             }
             // With a `url` it changes a mark, which `apply` asks the person for.
             Request::NetworkRelayKnown { known, .. } => {

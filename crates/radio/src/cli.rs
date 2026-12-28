@@ -167,6 +167,12 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "participant", "blocked", rest @ ..] => {
             ("network_participant_blocked", 1, rest, &[])
         }
+        ["network", "participant", "list", rest @ ..] => {
+            ("network_participant_list", 1, rest, &["--after", "--limit"])
+        }
+        ["network", "participant", "vouch", rest @ ..] => ("network_vouch", 3, rest, &[]),
+        ["network", "participant", "unvouch", rest @ ..] => ("network_vouch_remove", 2, rest, &[]),
+        ["network", "name", rest @ ..] => ("network_name_set", 2, rest, &[]),
         ["network", "relay", "add", rest @ ..] => ("network_relay_add", 2, rest, &["--weight"]),
         ["network", "relay", "weight", rest @ ..] => ("network_relay_weight", 3, rest, &[]),
         ["network", "relay", "remove", rest @ ..] => ("network_relay_remove", 2, rest, &[]),
@@ -463,6 +469,24 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             network: positionals[0].into(),
             computer: None,
             on: None,
+        },
+        "network_participant_list" => Request::NetworkParticipantList {
+            network: positionals[0].into(),
+            after: seen.get("--after").map(|value| (*value).into()),
+            limit: limit()?,
+        },
+        "network_vouch" => Request::NetworkVouch {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+            name: positionals[2].into(),
+        },
+        "network_vouch_remove" => Request::NetworkVouchRemove {
+            network: positionals[0].into(),
+            computer: positionals[1].into(),
+        },
+        "network_name_set" => Request::NetworkNameSet {
+            network: positionals[0].into(),
+            name: positionals[1].into(),
         },
         "network_relay_add" => {
             body = Some(BodySource::File("-".into()));

@@ -1,0 +1,13 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_name_set",
+    "network": "unknown",
+    "name": "wren"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

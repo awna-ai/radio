@@ -63,13 +63,13 @@ fn hold_moderation(fixture: &RecordPushFixture) {
             && fixture
                 .founder
                 .network_links_for_test()
-                .waiting_for_test(&fixture.network)
+                .waiting_for_test::<ModerationRecord>(&fixture.network)
                 .is_none()
     });
     fixture
         .founder
         .network_links_for_test()
-        .hold_moderation_for_test(&fixture.network);
+        .hold_for_test::<ModerationRecord>(&fixture.network);
 }
 
 /// A founder with the room `garden`, one message in it, and a member that holds both.
@@ -685,10 +685,14 @@ fn records_signed_while_a_push_runs_wait_for_it_and_a_repeat_adds_none() {
     assert!(kept(&fixture.member, &network).is_empty());
 
     let sync = fixture.founder.network_sync().unwrap();
-    while super::super::network_links::hand_over_waiting(&sync, &network) {}
+    while super::super::network_links::hand_over_waiting::<ModerationRecord>(&sync, &network) {}
     assert_eq!(kept(&fixture.member, &network), signed);
-    let links = fixture.founder.network_links_for_test();
-    assert_eq!(links.waiting_for_test(&network), None, "the push ended");
+    let mut links = fixture.founder.network_links_for_test();
+    assert_eq!(
+        links.waiting_for_test::<ModerationRecord>(&network),
+        None,
+        "the push ended"
+    );
 }
 
 #[test]
@@ -984,7 +988,7 @@ fn a_room_read_fails_when_its_network_store_cannot_be_read() {
     assert!(read_numbers(&mut server, "garden").is_err());
 }
 
-fn removed_member() -> RecordPushFixture {
+pub(super) fn removed_member() -> RecordPushFixture {
     let fixture = shared_room();
     let network = fixture.network.clone();
     let log = fixture.member.log.clone();
@@ -1095,7 +1099,9 @@ fn a_mute_leaves_out_later_numbers_in_either_arrival_order_and_undo_restores_the
         if !mute_first {
             assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1, 2]));
             let sync = fixture.founder.network_sync().unwrap();
-            while super::super::network_links::hand_over_waiting(&sync, &network) {}
+            while super::super::network_links::hand_over_waiting::<ModerationRecord>(
+                &sync, &network,
+            ) {}
         }
         assert_eq!(read_numbers(&mut fixture.member, "garden"), Ok(vec![1]));
         assert_eq!(undo(&mut fixture.founder, &network, mute), Ok(0));
@@ -1731,7 +1737,7 @@ fn an_invited_participant_only_receives_the_stand_in_before_and_after_the_record
     }
     assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
     let sync = fixture.founder.network_sync().unwrap();
-    while super::super::network_links::hand_over_waiting(&sync, &network) {}
+    while super::super::network_links::hand_over_waiting::<ModerationRecord>(&sync, &network) {}
     fixture.wait_for(|| kept(&fixture.member, &network).len() == 1);
     assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
     let before = kept(&fixture.member, &network);
@@ -1835,7 +1841,9 @@ fn a_lifted_message_and_its_undo_arrive_in_either_order_and_can_be_hidden_again(
             assert_eq!(kept(&fixture.member, &network).len(), 1);
             assert_hidden_answer(&read_answer(&mut fixture.member, "birch"));
             let sync = fixture.founder.network_sync().unwrap();
-            while super::super::network_links::hand_over_waiting(&sync, &network) {}
+            while super::super::network_links::hand_over_waiting::<ModerationRecord>(
+                &sync, &network,
+            ) {}
             fixture.wait_for(|| kept(&fixture.member, &network).len() == 2);
         }
         let messages = fixture.member.store.since("birch", 0, 10).unwrap();

@@ -772,7 +772,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 57);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 58);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1803,6 +1803,35 @@ fn network_code_uses_and_role_commands_parse() {
             vec!["network", "participant", "blocked", "garden"],
             serde_json::json!({"op":"network_participant_block","network":"garden"}),
         ),
+        (
+            vec!["network", "name", "garden", "wren of the orchard"],
+            serde_json::json!({"op":"network_name_set","network":"garden","name":"wren of the orchard"}),
+        ),
+        (
+            vec!["network", "participant", "vouch", "garden", "birch", "wren"],
+            serde_json::json!({"op":"network_vouch","network":"garden","computer":"birch","name":"wren"}),
+        ),
+        (
+            vec!["network", "participant", "unvouch", "garden", "birch"],
+            serde_json::json!({"op":"network_vouch_remove","network":"garden","computer":"birch"}),
+        ),
+        (
+            vec!["network", "participant", "list", "garden"],
+            serde_json::json!({"op":"network_participant_list","network":"garden"}),
+        ),
+        (
+            vec![
+                "network",
+                "participant",
+                "list",
+                "garden",
+                "--after",
+                "birch",
+                "--limit",
+                "7",
+            ],
+            serde_json::json!({"op":"network_participant_list","network":"garden","after":"birch","limit":7}),
+        ),
     ] {
         assert_eq!(
             serde_json::to_value(parse(&args(&words)).unwrap().request).unwrap(),
@@ -1821,6 +1850,19 @@ fn network_code_uses_and_role_commands_parse() {
             "cedar",
         ],
         vec!["network", "participant", "blocked", "garden", "birch"],
+        vec!["network", "name", "garden"],
+        vec!["network", "name", "garden", "wren", "maple"],
+        vec!["network", "participant", "vouch", "garden", "birch"],
+        vec!["network", "participant", "unvouch", "garden"],
+        vec![
+            "network",
+            "participant",
+            "unvouch",
+            "garden",
+            "birch",
+            "wren",
+        ],
+        vec!["network", "participant", "list"],
         vec!["network", "moderate"],
         vec!["network", "moderate", "undo"],
         vec!["network", "moderate", "ban", "garden", "birch"],

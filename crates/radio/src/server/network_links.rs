@@ -1,5 +1,7 @@
 use super::*;
-use radio_link::{fleet::FleetRecord, fleet_db::Network, moderation::ModerationRecord, node::Node};
+use radio_link::{
+    fleet::FleetRecord, fleet_db::Network, moderation::ModerationRecord, node::Node, participant,
+};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 
@@ -44,8 +46,52 @@ pub(super) struct NetworkLinks {
     pushing: HashMap<String, usize>,
     // Networks whose record changed while their push was in flight.
     owed: HashSet<String>,
-    // Networks a moderation push runs for, each with the records that came in meanwhile.
+    // Networks a push of signed records runs for, each with those that came in meanwhile.
     moderating: HashMap<String, Vec<ModerationRecord>>,
+    naming: HashMap<String, Vec<participant::Record>>,
+}
+
+/// Waits for a push to end, and says how much of it was delivered.
+type Told = Box<dyn FnOnce() -> Result<usize, &'static str>>;
+
+/// A record this computer signed that the network's other members are to be handed. Each kind has its
+/// own push in a network, so a removal is sent without waiting for members slow to take a name.
+pub(super) trait Signed: Clone + Send + 'static {
+    /// What the push of this kind is logged as.
+    const PUSH: &'static str;
+    fn pushes(links: &mut NetworkLinks) -> &mut HashMap<String, Vec<Self>>;
+    /// Whether `self` makes the older `waiting` one needless.
+    fn replaces(&self, waiting: &Self) -> bool;
+    fn push(node: &Node, records: Vec<Self>) -> Result<Told, &'static str>;
+}
+
+impl Signed for ModerationRecord {
+    const PUSH: &'static str = "moderation_push";
+    fn pushes(links: &mut NetworkLinks) -> &mut HashMap<String, Vec<Self>> {
+        &mut links.moderating
+    }
+    fn replaces(&self, _: &Self) -> bool {
+        false
+    }
+    fn push(node: &Node, records: Vec<Self>) -> Result<Told, &'static str> {
+        let pending = node.push_moderation(records)?;
+        Ok(Box::new(|| pending.wait()))
+    }
+}
+
+impl Signed for participant::Record {
+    const PUSH: &'static str = "participant_push";
+    fn pushes(links: &mut NetworkLinks) -> &mut HashMap<String, Vec<Self>> {
+        &mut links.naming
+    }
+    /// A newer name, or a newer vouch for the same participant.
+    fn replaces(&self, waiting: &Self) -> bool {
+        (waiting.signer(), waiting.subject()) == (self.signer(), self.subject())
+    }
+    fn push(node: &Node, records: Vec<Self>) -> Result<Told, &'static str> {
+        let pending = node.push_participants(records)?;
+        Ok(Box::new(|| pending.wait()))
+    }
 }
 
 impl NetworkLinks {
@@ -74,15 +120,15 @@ impl NetworkLinks {
             .map_or(0, |node| node.link().moderation_rounds())
     }
 
-    /// As if a moderation push for the network were in flight.
+    /// As if a push of these records for the network were in flight.
     #[cfg(test)]
-    pub(super) fn hold_moderation_for_test(&mut self, id: &str) {
-        self.moderating.insert(id.into(), Vec::new());
+    pub(super) fn hold_for_test<R: Signed>(&mut self, id: &str) {
+        R::pushes(self).insert(id.into(), Vec::new());
     }
 
     #[cfg(test)]
-    pub(super) fn waiting_for_test(&self, id: &str) -> Option<Vec<ModerationRecord>> {
-        self.moderating.get(id).cloned()
+    pub(super) fn waiting_for_test<R: Signed>(&mut self, id: &str) -> Option<Vec<R>> {
+        R::pushes(self).get(id).cloned()
     }
 
     #[cfg(test)]
@@ -622,6 +668,15 @@ impl NetworkLinks {
 }
 
 impl Server {
+    /// Hands records this computer signed to the network's other members, when its links are set up.
+    pub(super) fn pass_on<R: Signed>(&mut self, id: &str, records: Vec<R>) {
+        if !records.is_empty()
+            && let Ok(sync) = self.network_sync()
+        {
+            pass_on(&sync, id, records);
+        }
+    }
+
     pub(super) fn network_sync(&mut self) -> Result<NetworkSync, String> {
         drop(self.fleet_db()?);
         Ok(NetworkSync {
@@ -748,69 +803,73 @@ fn push_held(sync: &NetworkSync, id: &str, record: &FleetRecord) {
     }
 }
 
-/// Hands a moderator's records to the network's other members in the background; one that is off, or
-/// any while this computer's own link is, reads them later, in a catch-up. One thread does it for a
-/// network, and what comes in meanwhile goes with its next push.
-pub(super) fn pass_on_moderation(sync: &NetworkSync, id: &str, records: Vec<ModerationRecord>) {
+/// Hands records this computer signed to the network's other members in the background; one that is
+/// off, or any while this computer's own link is, reads them later, in a catch-up. One thread does it
+/// for a network and a kind of record, and what comes in meanwhile goes with its next push.
+fn pass_on<R: Signed>(sync: &NetworkSync, id: &str, records: Vec<R>) {
     {
         let mut links = sync
             .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(waiting) = links.moderating.get_mut(id) {
-            waiting.extend(records);
+        if let Some(waiting) = R::pushes(&mut links).get_mut(id) {
+            for record in records {
+                waiting.retain(|waiting| !record.replaces(waiting));
+                waiting.push(record);
+            }
             return;
         }
         if links.node(id).is_none() {
             return;
         }
-        links.moderating.insert(id.into(), records);
+        R::pushes(&mut links).insert(id.into(), records);
     }
     let (worker_sync, worker_id) = (sync.clone(), id.to_owned());
     if std::thread::Builder::new()
-        .name("radio-moderation-push".into())
-        .spawn(move || while hand_over_waiting(&worker_sync, &worker_id) {})
+        .name(format!("radio-{}", R::PUSH))
+        .spawn(move || while hand_over_waiting::<R>(&worker_sync, &worker_id) {})
         .is_err()
     {
-        sync.links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .moderating
-            .remove(id);
-        log_moderation_push(sync, id, 0, Err("the push could not be started"));
+        R::pushes(
+            &mut sync
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .remove(id);
+        log_hand_over(sync, id, R::PUSH, 0, Err("the push could not be started"));
     }
 }
 
 /// Hands over what is waiting; false once nothing is, which ends the network's push.
-pub(super) fn hand_over_waiting(sync: &NetworkSync, id: &str) -> bool {
+pub(super) fn hand_over_waiting<R: Signed>(sync: &NetworkSync, id: &str) -> bool {
     let (count, pending) = {
         let mut links = sync
             .links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let records = links
-            .moderating
-            .get_mut(id)
-            .map(std::mem::take)
-            .unwrap_or_default();
+        let pushes = R::pushes(&mut links);
+        let records = pushes.get_mut(id).map(std::mem::take).unwrap_or_default();
         if records.is_empty() {
-            links.moderating.remove(id);
+            pushes.remove(id);
             return false;
         }
+        let count = records.len();
         let pending = links
             .node(id)
             .ok_or("the network's link is not running")
-            .and_then(|node| node.push_moderation(records.clone()));
-        (records.len(), pending)
+            .and_then(|node| R::push(node, records));
+        (count, pending)
     };
-    let result = pending.and_then(|pending| pending.wait());
-    log_moderation_push(sync, id, count, result);
+    let result = pending.and_then(|told| told());
+    log_hand_over(sync, id, R::PUSH, count, result);
     true
 }
 
-fn log_moderation_push(
+fn log_hand_over(
     sync: &NetworkSync,
     id: &str,
+    event: &str,
     records: usize,
     result: Result<usize, &'static str>,
 ) {
@@ -820,7 +879,7 @@ fn log_moderation_push(
     };
     let records = ("records", Field::Number(records as u64));
     let fields = [("network", Field::Text(id)), records, outcome];
-    sync.log.event("network", "moderation_push", &fields);
+    sync.log.event("network", event, &fields);
 }
 
 /// Release one push of the network. When it was the last and a change came in meanwhile, the

@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 57;
+pub const PROTOCOL_MINOR: u32 = 58;
 
-/// The ops major 1, minor 57 serves, in this order.
+/// The ops major 1, minor 58 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -89,6 +89,10 @@ pub const OPS: &[&str] = &[
     "network_moderate",
     "network_moderate_undo",
     "network_participant_block",
+    "network_name_set",
+    "network_vouch",
+    "network_vouch_remove",
+    "network_participant_list",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -514,6 +518,30 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
+    /// Signs the name this computer shows in a network other than personal, cleaned, and hands it to
+    /// the members (protocol minor 58).
+    NetworkNameSet { network: String, name: String },
+    /// Signs, as the founder or an admitter, that a participant is `name`, which must be the name it
+    /// shows here now (protocol minor 58).
+    NetworkVouch {
+        network: String,
+        /// The participant's network public key.
+        computer: String,
+        name: String,
+    },
+    /// Takes this computer's own vouch for a participant back (protocol minor 58).
+    NetworkVouchRemove { network: String, computer: String },
+    /// Lists a network's participants, this computer among them, with the names they signed, a page
+    /// at a time (protocol minor 58).
+    NetworkParticipantList {
+        network: String,
+        /// Returns only participants whose keys are strictly greater.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        /// The participant count, from 1 to 1,000, which is the default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// Reads the network's relay list.
     NetworkRelayList { network: String },
     /// Lists or changes the relays marked as this computer's person's or household's.
@@ -789,6 +817,13 @@ pub struct Response {
     /// by network_participant_block (minor 54).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Vec<String>>,
+    /// One page of a network's participants, in key order; answered by network_participant_list
+    /// (minor 58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_participants: Option<Vec<NetworkParticipant>>,
+    /// The participant whose name or vouch was asked to change, as it is now (minor 58).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_participant: Option<NetworkParticipant>,
     /// Whether a status line, join code or link address was there and is now gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<bool>,
@@ -1232,6 +1267,37 @@ pub struct NetworkInfo {
     pub rate: Option<NetworkRate>,
 }
 
+/// One computer of a network other than personal, as this computer knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkParticipant {
+    /// Its network public key, which the ops name it by.
+    pub computer: String,
+    /// True for this computer itself; absent for every other.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
+    pub participant: Participant,
+}
+
+/// What to show a participant as. Its name is its own claim: without `vouched_by` an app shows it as
+/// unverified, and always beside the fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Participant {
+    /// The first 16 hex digits of its key, or all 64 when `same_fingerprint`.
+    pub fingerprint: String,
+    /// True when another participant's key starts with the same 16 digits; absent otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub same_fingerprint: bool,
+    /// The name it signed for this network, absent when this computer holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The key of the founder or an admitter who vouches for exactly that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouched_by: Option<String>,
+    /// True when another participant's name reads the same; absent otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub duplicate_name: bool,
+}
+
 /// How often one participant may write into a network's rooms: posts, and as many status edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkRate {
@@ -1386,12 +1452,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1424,7 +1490,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1433,13 +1499,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1455,13 +1521,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1470,7 +1536,7 @@ mod tests {
 
     #[test]
     fn a_participant_block_lists_or_changes_and_its_answer_round_trips() {
-        assert_eq!(&OPS[74..], &["network_participant_block"]);
+        assert_eq!(&OPS[74..75], &["network_participant_block"]);
         for value in [
             serde_json::json!({"op":"network_participant_block","network":"garden"}),
             serde_json::json!({"op":"network_participant_block","network":"garden","computer":"a".repeat(64),"on":true}),
@@ -1490,8 +1556,60 @@ mod tests {
     }
 
     #[test]
+    fn the_name_and_vouch_ops_are_the_last_ops_in_minor_fifty_eight() {
+        assert_eq!(PROTOCOL_MINOR, 58);
+        assert_eq!(
+            &OPS[75..],
+            &[
+                "network_name_set",
+                "network_vouch",
+                "network_vouch_remove",
+                "network_participant_list"
+            ]
+        );
+        let (network, computer) = ("garden", "a".repeat(64));
+        for value in [
+            serde_json::json!({"op":"network_name_set","network":network,"name":"wren"}),
+            serde_json::json!({"op":"network_vouch","network":network,"computer":computer,"name":"wren"}),
+            serde_json::json!({"op":"network_vouch_remove","network":network,"computer":computer}),
+            serde_json::json!({"op":"network_participant_list","network":network}),
+            serde_json::json!({"op":"network_participant_list","network":network,"after":computer,"limit":7}),
+        ] {
+            let request: Request = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), value);
+            let mut extra = value;
+            extra["extra"] = true.into();
+            assert!(serde_json::from_value::<Request>(extra).is_err());
+        }
+        // A vouch names what it is for, so one without a name is never read as taking it back.
+        let unnamed =
+            serde_json::json!({"op":"network_vouch","network":network,"computer":computer});
+        assert!(serde_json::from_value::<Request>(unnamed).is_err());
+    }
+
+    #[test]
+    fn a_participant_says_only_what_holds() {
+        let plain = serde_json::json!({
+            "computer":"a".repeat(64),"participant":{"fingerprint":"a".repeat(16)}
+        });
+        let full = serde_json::json!({
+            "computer":"b".repeat(64),"own":true,"participant":{
+                "fingerprint":"b".repeat(64),"same_fingerprint":true,"name":"wren",
+                "vouched_by":"c".repeat(64),"duplicate_name":true
+            }
+        });
+        let answer = serde_json::json!({"ok":true,"network_participants":[plain, full],"network_participant":full});
+        let response: Response = serde_json::from_value(answer.clone()).unwrap();
+        let listed = response.network_participants.as_ref().unwrap();
+        assert!(!listed[0].own && !listed[0].participant.duplicate_name);
+        assert_eq!(listed[0].participant.name, None);
+        assert!(listed[1].own && listed[1].participant.same_fingerprint);
+        assert_eq!(serde_json::to_value(response).unwrap(), answer);
+    }
+
+    #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..74] {
             for act in [
@@ -1604,7 +1722,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1641,7 +1759,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1669,7 +1787,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 57);
+        assert_eq!(PROTOCOL_MINOR, 58);
         assert_eq!(
             &OPS[20..23],
             &[
