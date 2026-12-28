@@ -82,6 +82,43 @@ fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart
 }
 
 #[test]
+fn only_a_newer_copy_of_the_link_it_asked_about_is_a_sound_answer() {
+    let dir = std::env::temp_dir().join(format!("radio-linked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let founder = crate::SecretKey::generate();
+    let mut db = FleetDb::open(&dir.join("fleet.db")).unwrap();
+    db.found_network(&founder, &"b".repeat(64), "orchard", &dir.join("key"))
+        .unwrap();
+    let record = ask().body.record;
+    let other = crate::SecretKey::generate();
+    let (theirs, _) = found_network(&other, &"a".repeat(64), "garden").unwrap();
+    db.link_network(&founder, &theirs).unwrap();
+    let copy = |version: u64| {
+        let mut body = theirs.body.clone();
+        body.version = version;
+        LinkedCopy {
+            record: crate::fleet::sign(body, crate::fleet::Signer::Founder, &other),
+            ended: None,
+        }
+    };
+    let db = Mutex::new(db);
+    let entry = copy(1).entry();
+    assert_eq!(keep_newer(&db, &entry, &copy(9)), Ok(()));
+    assert_eq!(keep_newer(&db, &entry, &copy(9)), Err(NOT_NEWER));
+    assert_eq!(
+        keep_newer(&db, &"c".repeat(64), &copy(10)),
+        Err(NOT_NEWER),
+        "for another link"
+    );
+    let mut forged = copy(11);
+    forged.record.signature = record.signature;
+    assert!(keep_newer(&db, &entry, &forged).is_err());
+    let held = db.lock().unwrap().linked_copy(&entry).unwrap();
+    assert_eq!(held, Some(copy(9)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_malformed_request_is_not_answered_and_spends_nothing() {
     let catch_up = Duration::from_secs(600);
     let (allowances, from) = (Allowances::default(), crate::SecretKey::generate().public());

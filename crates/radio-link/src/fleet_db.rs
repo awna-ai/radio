@@ -40,7 +40,7 @@ mod participants;
 
 pub use blocks::BLOCKED_PARTICIPANTS_MAX;
 pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
-pub use linked::LinkedNetwork;
+pub use linked::{LinkedNetwork, OtherSide};
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
@@ -4468,6 +4468,11 @@ fn next_founder_record(
         return Err(NOT_THE_FOUNDER);
     }
     let mut body = current.body.clone();
+    // The founder the recovery key replaced signed these, maybe with a stolen key: a new founder
+    // agrees to each itself or not at all.
+    if current.signer == fleet::Signer::Recovery {
+        body.links.clear();
+    }
     change(&mut body)?;
     body.version = body.version.checked_add(by).ok_or(WRITE)?;
     let record = fleet::sign(body, fleet::Signer::Founder, key);

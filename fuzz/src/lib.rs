@@ -61,6 +61,10 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::ModerationAfter { .. } => true,
                 Request::Participant { record } => record.verify().is_ok(),
                 Request::ParticipantsAfter { .. } => true,
+                Request::LinkAsk { ask } => ask.verify().is_ok(),
+                Request::LinkedCopy { copy } => copy.verify().is_ok(),
+                // As for a network id above: the link resets a malformed one.
+                Request::LinkAskBack { .. } | Request::Linked { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
                 Request::RoomCheck { check } => radio_link::wire::valid_room_check(&check),
                 Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
@@ -102,7 +106,9 @@ pub fn frame(data: &[u8]) -> u32 {
                 Answer::Participants { page } => {
                     page.records.iter().all(|record| record.verify().is_ok())
                 }
-                Answer::RoomCheck { .. }
+                Answer::LinkedCopy { copy } => copy.verify().is_ok(),
+                Answer::LinkedOlder {}
+                | Answer::RoomCheck { .. }
                 | Answer::Reply { .. }
                 | Answer::Refused { .. }
                 | Answer::Hello { .. }
@@ -162,6 +168,8 @@ pub fn records(data: &[u8]) -> u32 {
         + check!(radio_link::moderation::ModerationRecord)
         + check!(radio_link::participant::NameRecord)
         + check!(radio_link::participant::VouchRecord)
+        + check!(radio_link::link_ask::LinkAsk)
+        + check!(radio_link::link_ask::LinkedCopy)
         + topic
 }
 
@@ -198,6 +206,7 @@ mod tests {
         code::{Hints, JoinCode},
         computer_record::{self, ComputerBody},
         fleet,
+        link_ask::{LinkAsk, LinkAskBody, LinkedCopy, sign_ask},
         membership::{self, JoinAnswer, RecordBody},
         moderation::{self, Act, ModerationBody},
         participant::{self, NameBody, Record, VouchBody},
@@ -247,6 +256,20 @@ mod tests {
             },
             &node(),
         )
+    }
+    fn linked() -> LinkedCopy {
+        LinkedCopy {
+            record: fleet::found(&node(), "garden").unwrap().0,
+            ended: None,
+        }
+    }
+    fn link_ask() -> LinkAsk {
+        let body = LinkAskBody {
+            from: node().public().to_string(),
+            to: "ab".repeat(32),
+            record: linked().record,
+        };
+        sign_ask(body, &node())
     }
     fn hide() -> moderation::ModerationRecord {
         let key = node().public().to_string();
@@ -423,6 +446,28 @@ mod tests {
                 },
             })
             .unwrap(),
+            serde_json::to_vec(&Request::LinkAsk {
+                ask: Box::new(link_ask()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::LinkAskBack {
+                network: "ab".repeat(32),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::Linked {
+                entry: linked().entry(),
+                place: Some(linked().place()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::LinkedCopy {
+                copy: Box::new(linked()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::LinkedCopy {
+                copy: Box::new(linked()),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::LinkedOlder {}).unwrap(),
             serde_json::to_vec(&Request::Lifted {
                 message: radio_link::wire::LiftedMessage {
                     room: "garden-1".into(),
@@ -595,6 +640,8 @@ mod tests {
             serde_json::to_vec(&work_together()).unwrap(),
             serde_json::to_vec(&named()).unwrap(),
             serde_json::to_vec(&vouched()).unwrap(),
+            serde_json::to_vec(&link_ask()).unwrap(),
+            serde_json::to_vec(&linked()).unwrap(),
             serde_json::to_vec(&introduction).unwrap(),
             serde_json::to_vec(&removal).unwrap(),
             serde_json::to_vec(&found).unwrap(),

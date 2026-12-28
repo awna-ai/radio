@@ -11,6 +11,7 @@ const LINKS_MAX: usize = 8;
 const NOT_LINKED: &str = "the network isn't linked with that one";
 // An older Radio joins no personal network whose record names a link.
 const PERSONAL: &str = "the personal network can't be linked yet";
+const OVERTAKEN: &str = "that network has a newer founder than the one who signed this";
 const NOT_FOUNDER_SIGNED: &str = "that record isn't signed by its network's founder";
 
 /// One network this store's network links with, as its founder signed it.
@@ -21,8 +22,18 @@ pub struct LinkedNetwork {
     /// The newest record this computer has of the other network; none until one reaches it.
     pub record: Option<FleetRecord>,
     /// Whether that record names this network too, under the founder the entry was signed for, so
-    /// the link stands.
+    /// the link stands. Never while this network has a new founder who has signed nothing yet.
     pub agreed: bool,
+}
+
+/// A network that may link with another, for that one's `FleetDb::copy_for`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherSide {
+    /// The entries in its record.
+    pub links: Vec<String>,
+    /// Its own `FleetBody::link_entry`, under each founder it had: one who was replaced may be the
+    /// one the other network named.
+    pub own: Vec<String>,
 }
 
 impl FleetDb {
@@ -41,20 +52,29 @@ impl FleetDb {
         Ok(record)
     }
 
-    /// Signs the record without `entry`. It names the entry, not a network's id, because a computer
-    /// may have the entry with no record of the network it is for.
+    /// Signs the record without `entry`, and closes the ask open for it, which would link the two
+    /// again. It names the entry, not a network's id, because a computer may have the entry with no
+    /// record of the network it is for.
     pub fn unlink_network(
         &mut self,
         key: &iroh::SecretKey,
         entry: &str,
     ) -> Result<FleetRecord, &'static str> {
         let tx = write(&mut self.conn)?;
+        if !founded(&tx, key)?
+            .body
+            .links
+            .iter()
+            .any(|held| held == entry)
+        {
+            return Err(NOT_LINKED);
+        }
         let record = next_founder_record(&tx, key, 1, |body| {
-            let at = body.links.iter().position(|held| held == entry);
-            body.links.remove(at.ok_or(NOT_LINKED)?);
+            body.links.retain(|held| held != entry);
             Ok(())
         })?;
         write_fleet_record(&tx, &record)?;
+        link_asks::close_for(&tx, entry)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(record)
     }
@@ -115,11 +135,12 @@ impl FleetDb {
         load(&self.conn, entry)
     }
 
-    /// What this network's members show a network whose entries are `links`: this network's newest
-    /// record under one of them and, once the recovery key named a new founder, that record too.
-    /// None when none of them is for this network, or this computer joined after the founder it is
-    /// for was replaced.
-    pub fn copy_for(&self, links: &[String]) -> Result<Option<LinkedCopy>, &'static str> {
+    /// What this network's members show the network `other`, whose store that is: this network's
+    /// newest record under the entry `other` has for it and, once the recovery key named a new
+    /// founder, that record too. Only what this network's founder agreed to show: a record that names
+    /// `other`, or the first one after it that no longer does, which ends the link. None when `other`
+    /// has no such entry or was never named, or when this computer joined after that.
+    pub fn copy_for(&self, other: &OtherSide) -> Result<Option<LinkedCopy>, &'static str> {
         network(&self.conn)?;
         let mut chain = self
             .conn
@@ -127,16 +148,48 @@ impl FleetDb {
             .map_err(|_| READ)?;
         let mut rows = chain.query([]).map_err(|_| READ)?;
         let mut ended = None;
+        let mut unlinked = None;
         while let Some(row) = rows.next().map_err(|_| READ)? {
             let text: String = row.get(0).map_err(|_| READ)?;
             let record: FleetRecord = serde_json::from_str(&text).map_err(|_| READ)?;
             if record.signer == fleet::Signer::Recovery {
+                // All under one entry are of one epoch, which starts with a recovery's record.
+                if unlinked.is_some() {
+                    break;
+                }
                 ended = ended.or(Some(record));
-            } else if links.contains(&record.body.link_entry()) {
-                return Ok(Some(LinkedCopy { record, ended }));
+            } else if other.links.contains(&record.body.link_entry()) {
+                if record.body.links.iter().any(|to| other.own.contains(to)) {
+                    let record = unlinked.unwrap_or(record);
+                    return Ok(Some(LinkedCopy { record, ended }));
+                }
+                unlinked = Some(record);
             }
         }
         Ok(None)
+    }
+
+    /// This network, as `copy_for` in the store of one it links with needs to know it.
+    pub fn other_side(&self) -> Result<OtherSide, &'static str> {
+        let mut own = vec![];
+        let mut chain = self
+            .conn
+            .prepare("SELECT record FROM fleet_records ORDER BY seq DESC")
+            .map_err(|_| READ)?;
+        let mut rows = chain.query([]).map_err(|_| READ)?;
+        while let Some(row) = rows.next().map_err(|_| READ)? {
+            let text: String = row.get(0).map_err(|_| READ)?;
+            let record: FleetRecord = serde_json::from_str(&text).map_err(|_| READ)?;
+            let entry = record.body.link_entry();
+            if !own.contains(&entry) {
+                own.push(entry);
+            }
+        }
+        let links = self.fleet()?.map(|fleet| fleet.body.links);
+        Ok(OtherSide {
+            links: links.unwrap_or_default(),
+            own,
+        })
     }
 
     /// The networks this one links with, in the order its founder signed them.
@@ -146,6 +199,7 @@ impl FleetDb {
             return Ok(vec![]);
         };
         let own = current.body.link_entry();
+        let signed = current.signer == fleet::Signer::Founder;
         current
             .body
             .links
@@ -155,7 +209,7 @@ impl FleetDb {
                 Ok(LinkedNetwork {
                     entry: entry.clone(),
                     agreed: copy.as_ref().is_some_and(|copy| {
-                        copy.ended.is_none() && copy.record.body.links.contains(&own)
+                        signed && copy.ended.is_none() && copy.record.body.links.contains(&own)
                     }),
                     record: copy.map(|copy| copy.newest().clone()),
                 })
@@ -185,6 +239,23 @@ pub(super) fn founded(
     Ok(current)
 }
 
+/// Refuses a record from before the newest founder known here of a network linked with this one.
+pub(super) fn not_overtaken(
+    conn: &Connection,
+    current: &FleetRecord,
+    other: &FleetRecord,
+) -> Result<(), &'static str> {
+    for entry in &current.body.links {
+        if let Some(held) = load(conn, entry)?
+            && held.newest().body.id == other.body.id
+            && held.newest().body.epoch > other.body.epoch
+        {
+            return Err(OVERTAKEN);
+        }
+    }
+    Ok(())
+}
+
 /// The entry a link with `other` replaces, if any, when the founder may sign one for it.
 pub(super) fn replaced(
     conn: &Connection,
@@ -193,6 +264,11 @@ pub(super) fn replaced(
 ) -> Result<Option<String>, &'static str> {
     if other.body.id == current.body.id {
         return Err("a network can't be linked with itself");
+    }
+    not_overtaken(conn, current, other)?;
+    // What a replaced founder signed goes with the new one's first record.
+    if current.signer == fleet::Signer::Recovery {
+        return Ok(None);
     }
     let entry = other.body.link_entry();
     let mut stale = None;
@@ -225,7 +301,8 @@ pub(super) fn replaced(
 }
 
 /// Signs `other` into this network's record and keeps its record. A record signed by the recovery
-/// key is signed again by the founder it named, even when the entry is in it already.
+/// key is signed again by the founder it named, even when the entry is in it already. This founder's
+/// own ask to that network closes.
 pub(super) fn link(
     conn: &Connection,
     key: &iroh::SecretKey,
@@ -235,21 +312,21 @@ pub(super) fn link(
     let stale = replaced(conn, &current, other)?;
     founder_signed(other)?;
     let entry = other.body.link_entry();
-    let linked = current.body.links.contains(&entry);
-    let record = if linked && current.signer == fleet::Signer::Founder {
+    let record = if current.signer == fleet::Signer::Founder && current.body.links.contains(&entry)
+    {
         current
     } else {
         let record = next_founder_record(conn, key, 1, |body| {
             body.links.retain(|signed| Some(signed) != stale.as_ref());
-            if !linked {
-                body.links.push(entry.clone());
-            }
+            body.links.push(entry.clone());
             Ok(())
         })?;
         write_fleet_record(conn, &record)?;
         record
     };
     keep(conn, &founders(other))?;
+    // It is answered: left open, it could link the two again after they were unlinked.
+    link_asks::close(conn, &other.body.id)?;
     Ok(record)
 }
 

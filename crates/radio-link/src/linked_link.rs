@@ -28,6 +28,7 @@ pub const READS: usize = 16;
 /// The longest one member is asked in a round, so a slow one can't hold up the others for long.
 const ROUND_MAX: Duration = Duration::from_secs(60);
 const BUSY: &str = "the fleet store is busy";
+const NOT_NEWER: &str = "not a newer copy";
 
 /// What each member may still ask of this computer.
 #[derive(Default)]
@@ -49,8 +50,8 @@ pub enum Held {
     Older,
 }
 
-/// The answer to an accepted member of this network; none when the request is malformed. A malformed
-/// one spends nothing, and a refusal says no more than that nothing was kept.
+/// The answer to an accepted member of this network; none when the id or entry it names is
+/// malformed, which spends nothing. A refusal says no more than that nothing was kept.
 pub(crate) fn answer(
     admission: &dyn Admission,
     allowances: &Allowances,
@@ -112,19 +113,18 @@ pub(crate) fn held(db: &FleetDb, entry: &str, place: Option<Place>) -> Result<He
     })
 }
 
-/// Shows `to`, the store of one network, the record of another whose store is `from`, when `to`'s
-/// network links with it. Gives the copy when it is new there, for the other members. The two locks
+/// Shows `to`, the store of one network, the record of another whose store is `from`, when each has
+/// named the other. Gives the copy when it is new there, for the other members. The two locks
 /// are never held together.
 pub(crate) fn bring(
     from: &Mutex<FleetDb>,
     to: &Mutex<FleetDb>,
 ) -> Result<Option<LinkedCopy>, &'static str> {
-    let fleet = to.lock().map_err(|_| BUSY)?.fleet()?;
-    let links = fleet.map(|fleet| fleet.body.links).unwrap_or_default();
-    if links.is_empty() {
+    let other = to.lock().map_err(|_| BUSY)?.other_side()?;
+    if other.links.is_empty() {
         return Ok(None);
     }
-    let Some(copy) = from.lock().map_err(|_| BUSY)?.copy_for(&links)? else {
+    let Some(copy) = from.lock().map_err(|_| BUSY)?.copy_for(&other)? else {
         return Ok(None);
     };
     let new = to.lock().map_err(|_| BUSY)?.apply_linked(&copy)?;
@@ -171,16 +171,23 @@ async fn compare(
     result
 }
 
+/// Keeps what a member answered with. An error when that isn't a newer copy for `entry`.
+fn keep_newer(db: &Mutex<FleetDb>, entry: &str, copy: &LinkedCopy) -> Result<(), &'static str> {
+    if copy.entry() != entry || !db.lock().map_err(|_| BUSY)?.apply_linked(copy)? {
+        return Err(NOT_NEWER);
+    }
+    Ok(())
+}
+
+/// Compares every copy. An error when one it got wasn't sound, so that the next member is asked.
 async fn compare_each(db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
     let read = |entry: &str| db.lock().map_err(|_| BUSY)?.linked_copy(entry);
     let fleet = db.lock().map_err(|_| BUSY)?.fleet()?;
+    let mut sound = Ok(());
     for entry in fleet.map(|fleet| fleet.body.links).unwrap_or_default() {
         let place = read(&entry)?.map(|copy| copy.place());
         match peer.ask_linked(&entry, place).await? {
-            // One that is refused is left: the next member may have a sound one.
-            Held::Newer(copy) => {
-                let _ = db.lock().map_err(|_| BUSY)?.apply_linked(&copy);
-            }
+            Held::Newer(copy) => sound = sound.and(keep_newer(db, &entry, &copy)),
             Held::Older => {
                 if let Some(copy) = read(&entry)? {
                     let _ = peer.send_linked(&copy).await;
@@ -189,7 +196,7 @@ async fn compare_each(db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static s
             Held::Same => {}
         }
     }
-    Ok(())
+    sound
 }
 
 #[cfg(test)]

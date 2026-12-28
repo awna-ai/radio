@@ -24,8 +24,8 @@ impl Garden {
     }
 
     fn agrees(&mut self, ask: &LinkAsk) -> Result<FleetRecord, &'static str> {
-        let network = &ask.body.record.body.id;
-        self.db.agree_to_link(&self.founder, &ask.body.from, network)
+        let entry = ask.body.record.body.link_entry();
+        self.db.agree_to_link(&self.founder, &ask.body.from, &entry)
     }
 
     /// The recovery key names cedar the founder, on cedar's own computer.
@@ -81,7 +81,8 @@ fn an_ask_waits_until_it_is_agreed_to_and_then_both_founders_have_signed() {
     );
     // And the garden counts it once the orchard's new record is brought there.
     assert!(!garden.db.linked_networks().unwrap()[0].agreed);
-    let copy = orchard.db.copy_for(&agreed.body.links).unwrap().unwrap();
+    let other = garden.db.other_side().unwrap();
+    let copy = orchard.db.copy_for(&other).unwrap().unwrap();
     assert_eq!(garden.db.apply_linked(&copy), Ok(true));
     assert!(garden.db.linked_networks().unwrap()[0].agreed);
 }
@@ -135,6 +136,7 @@ fn no_key_but_a_founders_makes_or_answers_an_ask() {
     let (mut garden, mut orchard) = (Garden::new(), Side::new('b', "orchard"));
     let (cedar, network) = (garden.cedar.clone(), garden.fleet());
     let id = orchard.record().body.id;
+    let entry = orchard.record().body.link_entry();
     for key in [&cedar, &garden.founder] {
         assert_eq!(
             orchard.db.ask_to_link(key, &cedar.public(), &network),
@@ -144,7 +146,7 @@ fn no_key_but_a_founders_makes_or_answers_an_ask() {
     let ask = garden.asked(&mut orchard);
     for key in [cedar.clone(), orchard.founder.clone()] {
         let (from, db) = (public(&cedar), &mut garden.db);
-        assert_eq!(db.agree_to_link(&key, &from, &id), Err(FOUNDER_ONLY));
+        assert_eq!(db.agree_to_link(&key, &from, &entry), Err(FOUNDER_ONLY));
         assert_eq!(db.decline_link_ask(&key, &from, &id), Err(FOUNDER_ONLY));
     }
     assert_eq!(garden.db.link_asks(), Ok(vec![ask.clone()]));
@@ -360,6 +362,57 @@ fn a_new_founder_is_answerable_for_no_ask_made_by_or_to_the_one_before() {
 }
 
 #[test]
+fn an_ask_from_a_founder_known_here_to_be_replaced_is_not_taken() {
+    let (mut garden, mut orchard) = (Garden::new(), Side::new('b', "orchard"));
+    let ask = garden.asked(&mut orchard);
+    garden.agrees(&ask).unwrap();
+    let recovered = orchard.recover(&iroh::SecretKey::generate());
+    assert_eq!(garden.db.apply_linked_record(&recovered), Ok(true));
+    let (birch, cedar) = (garden.founder.clone(), garden.cedar.public());
+    let newer = "that network has a newer founder than the one who signed this";
+    assert_eq!(garden.db.take_link_ask(&ask, &cedar), Err(newer));
+    let linked = garden.db.link_network(&birch, &ask.body.record);
+    assert_eq!(linked, Err(newer));
+    // The new founder's is, and takes the old entry's place.
+    let ask = garden.asked(&mut orchard);
+    let agreed = garden.agrees(&ask).unwrap();
+    assert_eq!(agreed.body.links, [orchard.record().body.link_entry()]);
+}
+
+#[test]
+fn a_founder_agrees_only_to_the_ask_it_was_shown() {
+    let (mut garden, orchard) = (Garden::new(), Side::new('b', "orchard"));
+    let mut other = Side::new('b', "orchard");
+    let entry = orchard.record().body.link_entry();
+    let ask = garden.asked(&mut other);
+    let (birch, cedar) = (garden.founder.clone(), public(&garden.cedar));
+    assert_eq!(
+        garden.db.agree_to_link(&birch, &cedar, &entry),
+        Err(NOT_ASKED)
+    );
+    assert_eq!(garden.db.link_asks(), Ok(vec![ask]));
+}
+
+#[test]
+fn a_link_that_was_ended_is_not_made_again_by_an_ask_left_open() {
+    let (mut garden, mut orchard) = (Garden::new(), Side::new('b', "orchard"));
+    let founder = orchard.founder.clone();
+    let cedar = garden.cedar.public();
+    let ask = garden.asked(&mut orchard);
+    let agreed = garden.agrees(&ask).unwrap();
+    // The orchard signed without waiting for the answer, which closes its ask.
+    orchard.link(&agreed).unwrap();
+    assert!(open(&orchard).is_empty());
+
+    // It asks once more, and then ends the link before the answer is in.
+    orchard.db.ask_to_link(&founder, &cedar, &agreed).unwrap();
+    let entry = agreed.body.link_entry();
+    orchard.db.unlink_network(&founder, &entry).unwrap();
+    assert!(open(&orchard).is_empty());
+    assert_eq!(orchard.db.settle_link_ask(&founder, &agreed), Ok(None));
+}
+
+#[test]
 fn a_computer_that_is_no_longer_a_member_has_no_ask_waiting() {
     let (mut garden, mut orchard) = (Garden::new(), Side::new('b', "orchard"));
     let (birch, cedar) = (garden.founder.clone(), garden.cedar.clone());
@@ -388,27 +441,51 @@ fn a_store_from_before_asks_keeps_its_links_and_forgetting_drops_the_asks() {
         .settle_link_ask(&orchard.founder, &agreed)
         .unwrap();
     let kept = orchard.only();
+    // An earlier version kept a recovery's record alone, and may have it for another network.
+    let mut library = Side::new('c', "library");
+    orchard.link(&library.record()).unwrap();
+    let recovered = library.recover(&iroh::SecretKey::generate());
+    assert_eq!(orchard.db.apply_linked_record(&recovered), Ok(true));
     orchard
         .db
         .conn
         .execute_batch(
-            "DROP TABLE link_asks; DROP TABLE open_link_asks;
+            "UPDATE linked_networks SET record = ended WHERE ended IS NOT NULL;
+             DROP TABLE link_asks; DROP TABLE open_link_asks;
              ALTER TABLE linked_networks DROP COLUMN ended; PRAGMA user_version = 34;",
         )
         .unwrap();
     let path = orchard.temp.path();
     orchard.db = FleetDb::open(&path).unwrap();
     assert_eq!(stored_version(&path).unwrap(), SCHEMA_VERSION);
-    assert_eq!(orchard.only(), kept);
-
-    let library = Side::new('c', "library");
-    let member = garden.cedar.public();
+    let linked = orchard.db.linked_networks().unwrap();
+    assert_eq!((linked.len(), &linked[0]), (2, &kept));
+    assert_eq!((&linked[1].record, linked[1].agreed), (&None, false));
     let founder = orchard.founder.clone();
+    orchard
+        .db
+        .unlink_network(&founder, &linked[1].entry)
+        .unwrap();
+    let member = garden.cedar.public();
     orchard
         .db
         .ask_to_link(&founder, &member, &library.record())
         .unwrap();
     assert_eq!(open(&orchard).len(), 1);
+    let conn = &orchard.db.conn;
+    conn.execute(
+        "INSERT INTO link_asks (member, network, entry, ask)
+         SELECT ?1, network, entry, ask FROM open_link_asks",
+        [public(&garden.cedar)],
+    )
+    .unwrap();
     orchard.db.forget().unwrap();
     assert!(open(&orchard).is_empty());
+    let left = "SELECT count(*) FROM link_asks";
+    let left: i64 = orchard
+        .db
+        .conn
+        .query_row(left, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }

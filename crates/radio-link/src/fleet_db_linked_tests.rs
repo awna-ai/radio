@@ -342,7 +342,10 @@ fn a_new_founder_ends_the_link_on_both_sides_until_it_is_signed_again() {
     let taken = fleet::sign(body, fleet::Signer::Founder, &stolen);
     assert_eq!(garden.db.apply_linked_record(&taken), Ok(false));
     assert!(!garden.only().agreed);
-    assert_eq!(garden.link(&taken), Err(OTHER_FOUNDER));
+    assert_eq!(
+        garden.link(&taken),
+        Err("that network has a newer founder than the one who signed this")
+    );
 
     // The new founder's own record can be linked, and takes the old one's place.
     assert_eq!(garden.link(&recovered), Err(NOT_FOUNDER_SIGNED));
@@ -481,7 +484,8 @@ fn a_copy_that_brings_the_recovery_ends_the_link_with_no_earlier_record_here() {
     let (garden, mut library) = linked();
     let links = garden.record().body.links;
     let agreed = library.record();
-    let copy = library.db.copy_for(&links).unwrap().unwrap();
+    let other = garden.db.other_side().unwrap();
+    let copy = library.db.copy_for(&other).unwrap().unwrap();
     assert_eq!((&copy.record, &copy.ended), (&agreed, &None));
 
     // Whoever took the founder's key goes on signing; the recovery key names another founder.
@@ -496,8 +500,12 @@ fn a_copy_that_brings_the_recovery_ends_the_link_with_no_earlier_record_here() {
     let signed = library.next(|_| ());
     library.db.store_record(&signed).unwrap();
     // The new founder's own record says nothing to a network linked under the one before.
-    let copy = library.db.copy_for(&links).unwrap().unwrap();
+    let copy = library.db.copy_for(&other).unwrap().unwrap();
     assert_eq!((&copy.record, &copy.ended), (&agreed, &Some(recovered.clone())));
+    // Nor does a second recovery hide the first; the newest is what it shows.
+    let again = library.recover(&iroh::SecretKey::generate());
+    let newest = library.db.copy_for(&other).unwrap().unwrap();
+    assert_eq!((&newest.record, &newest.ended), (&agreed, &Some(again)));
 
     for before in [None, Some(&taken)] {
         // A member with the garden's record and, at first, nothing yet of the library's.
@@ -536,11 +544,13 @@ fn a_copy_that_brings_the_recovery_ends_the_link_with_no_earlier_record_here() {
 #[test]
 fn a_network_shows_a_copy_only_to_one_that_links_with_it() {
     let (garden, library) = linked();
-    let own = garden.record().body.links;
+    let own = garden.db.other_side().unwrap();
+    assert_eq!(own.links, garden.record().body.links);
+    assert_eq!(own.own, [garden.record().body.link_entry()]);
     assert_eq!(garden.db.copy_for(&own), Ok(None));
-    assert_eq!(library.db.copy_for(&[]), Ok(None));
-    let copy = garden.db.copy_for(&library.record().body.links);
-    let copy = copy.unwrap().unwrap();
+    assert_eq!(library.db.copy_for(&OtherSide::default()), Ok(None));
+    let other = library.db.other_side().unwrap();
+    let copy = garden.db.copy_for(&other).unwrap().unwrap();
     assert_eq!(copy.record, garden.record());
     let mut orchard = Side::new('c', "orchard");
     assert_eq!(orchard.db.apply_linked(&copy), Err(NOT_LINKED));
@@ -548,6 +558,68 @@ fn a_network_shows_a_copy_only_to_one_that_links_with_it() {
     let (mut personal, _) = temp.found();
     assert_eq!(personal.apply_linked(&copy), Err(PERSONAL));
     assert_eq!(personal.copy_for(&own), Err("not a network store"));
+}
+
+#[test]
+fn a_network_shows_only_what_its_founder_agreed_to_show() {
+    let (mut garden, mut library) = garden_and_library();
+    // The garden alone has signed: the library's members show it nothing.
+    garden.link(&library.record()).unwrap();
+    let other = garden.db.other_side().unwrap();
+    assert_eq!(library.db.copy_for(&other), Ok(None));
+    let agreed = library.link(&garden.record()).unwrap();
+    let shown = |library: &Side, other: &OtherSide| {
+        let copy = library.db.copy_for(other).unwrap().unwrap();
+        assert_eq!(copy.ended, None);
+        copy.record
+    };
+    assert_eq!(shown(&library, &other), agreed);
+    let changed = library.next(|_| ());
+    library.db.store_record(&changed).unwrap();
+    assert_eq!(shown(&library, &other), changed);
+
+    // The first record without the garden ends the link, and nothing later is shown.
+    let entry = garden.record().body.link_entry();
+    let founder = library.founder.clone();
+    let ended = library.db.unlink_network(&founder, &entry).unwrap();
+    library.db.store_record(&library.next(|_| ())).unwrap();
+    assert_eq!(shown(&library, &other), ended);
+    let again = library.link(&garden.record()).unwrap();
+    assert_eq!(shown(&library, &other), again);
+
+    // The garden's founder is replaced: the library named the one before, so it still shows it.
+    garden.recover(&iroh::SecretKey::generate());
+    let other = garden.db.other_side().unwrap();
+    assert_eq!(other.own.len(), 2);
+    assert_eq!(shown(&library, &other), again);
+}
+
+#[test]
+fn a_new_founder_takes_over_none_of_the_links_the_one_before_signed() {
+    let (mut garden, library) = linked();
+    let inherited = garden.recover(&iroh::SecretKey::generate());
+    assert!(!inherited.body.links.is_empty());
+    // The library signs the new founder's entry; the garden's has agreed to nothing yet.
+    let mut body = library.record().body;
+    body.version += 1;
+    body.links = vec![inherited.body.link_entry()];
+    let signed = fleet::sign(body, fleet::Signer::Founder, &library.founder);
+    assert_eq!(garden.db.apply_linked_record(&signed), Ok(true));
+    assert!(!garden.only().agreed);
+    // Another choice of the founder's isn't a yes to them.
+    let mut orchard = Side::new('c', "orchard");
+    let record = garden.link(&orchard.record()).unwrap();
+    assert_eq!(record.body.links, [orchard.record().body.link_entry()]);
+
+    let entry = orchard.link(&garden.record()).unwrap().body.links[0].clone();
+    orchard.recover(&iroh::SecretKey::generate());
+    let founder = orchard.founder.clone();
+    let record = orchard.db.unlink_network(&founder, &entry).unwrap();
+    assert!(record.body.links.is_empty());
+    assert_eq!(
+        orchard.db.unlink_network(&founder, &entry),
+        Err(NOT_LINKED)
+    );
 }
 
 #[test]

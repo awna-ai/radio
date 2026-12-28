@@ -3635,9 +3635,10 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     assert_eq!(asks(garden), []);
     assert_eq!(cedar_node.ask_to_link(&ask), Ok(()));
 
+    let theirs = ask.body.record.body.link_entry();
     let agreed = garden
         .db()
-        .agree_to_link(&garden.key, &own.to_string(), &id)
+        .agree_to_link(&garden.key, &own.to_string(), &theirs)
         .unwrap();
     let told = garden_node.push_network_record(agreed.clone()).unwrap();
     assert_eq!(told.wait(), Ok(2));
@@ -3690,7 +3691,8 @@ fn linked_garden() -> (Moderated, radio_link::link_ask::LinkedCopy) {
         member.db().store_record(&linked).unwrap();
     }
     db.link_network(&founder, &linked).unwrap();
-    let copy = db.copy_for(&linked.body.links).unwrap().unwrap();
+    let other = garden.db().other_side().unwrap();
+    let copy = db.copy_for(&other).unwrap().unwrap();
     drop(db);
     (network, copy)
 }
@@ -3704,6 +3706,17 @@ fn a_member_that_was_off_reads_a_linked_networks_record_from_the_founder() {
     let _member = network.starts(maple, ONCE);
     until_shown(maple, &copy);
     assert!(stands(&maple.db()));
+}
+
+#[test]
+fn a_member_reads_a_linked_networks_record_from_a_moderator_while_the_founder_is_off() {
+    let (network, copy) = linked_garden();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    network.cedar_hears_of_maple();
+    cedar.db().apply_linked(&copy).unwrap();
+    let _moderator = network.starts(cedar, ONCE);
+    let _member = network.starts(maple, ONCE);
+    until_shown(maple, &copy);
 }
 
 #[test]

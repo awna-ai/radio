@@ -1,16 +1,18 @@
 //! Asking another network to link, and answering. The ask goes over the other network's own link,
 //! from a member of it that founded the asking network, and waits in its founder's store. The
 //! asking founder's store keeps the ask too: only while it is there does agreeing link the two.
-use super::linked::{founded, link, linkable, replaced};
+use super::linked::{founded, link, linkable, not_overtaken, replaced};
 use super::moderation::{accepted, stored_own_key};
 use super::*;
 use crate::link_ask::{LinkAsk, LinkAskBody, sign_ask};
 
 /// `ended` is the record that named the linked network a new founder, beside the one its entry is
-/// for. An ask is kept with the entry of the network whose store it is in, and goes when a new
+/// for; an earlier version kept it alone, which says too little now, so such a row goes and the founder
+/// unlinks that network before it links again. An ask is kept with the entry of the network whose store it is in, and goes when a new
 /// founder changes that: the ask was made by, or to, the one before.
 pub(super) const SCHEMA_35: &str = "
 ALTER TABLE linked_networks ADD COLUMN ended TEXT;
+DELETE FROM linked_networks WHERE json_extract(record, '$.signer') = 'recovery';
 CREATE TABLE IF NOT EXISTS link_asks (
     member TEXT NOT NULL CHECK (length(member) = 64),
     network TEXT NOT NULL CHECK (length(network) = 64),
@@ -123,7 +125,6 @@ impl FleetDb {
             return Ok(None);
         }
         let record = link(&tx, key, other)?;
-        close(&tx, &other.body.id)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(Some(record))
     }
@@ -150,6 +151,7 @@ impl FleetDb {
             if body.to != current.body.link_entry() || other.id == current.body.id {
                 return Err("not an ask to link with this network");
             }
+            not_overtaken(conn, &current, &body.record)?;
             let waiting = waiting(conn)?;
             if waiting.contains(ask) {
                 return Ok(false);
@@ -192,20 +194,22 @@ impl FleetDb {
     }
 
     /// Agrees to a waiting ask: signs the asking network into this one's record, which then goes to
-    /// the asker with every other member. The ask is over.
+    /// the asker with every other member. The ask is over. `entry` is the `FleetBody::link_entry` of
+    /// the record the founder was shown: the asker may have put another in its place meanwhile. The
+    /// two founders can compare it, which is all that tells a stolen founder key's ask apart.
     pub fn agree_to_link(
         &mut self,
         key: &iroh::SecretKey,
         from: &str,
-        network: &str,
+        entry: &str,
     ) -> Result<FleetRecord, &'static str> {
         let tx = write(&mut self.conn)?;
         let ask = waiting(&tx)?
             .into_iter()
-            .find(|ask| ask.body.from == from && ask.body.record.body.id == network)
+            .find(|ask| ask.body.from == from && ask.body.record.body.link_entry() == entry)
             .ok_or(NOT_ASKED)?;
         let record = link(&tx, key, &ask.body.record)?;
-        drop_ask(&tx, from, network)?;
+        drop_ask(&tx, from, &ask.body.record.body.id)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(record)
     }
@@ -273,7 +277,17 @@ fn one(
         .transpose()
 }
 
-fn close(conn: &Connection, network: &str) -> Result<bool, &'static str> {
+/// Closes this founder's ask to the network `entry` is for, when one is open.
+pub(super) fn close_for(conn: &Connection, entry: &str) -> Result<(), &'static str> {
+    conn.execute(
+        "DELETE FROM open_link_asks WHERE json_extract(ask, '$.body.to') = ?1",
+        [entry],
+    )
+    .map(drop)
+    .map_err(|_| WRITE)
+}
+
+pub(super) fn close(conn: &Connection, network: &str) -> Result<bool, &'static str> {
     conn.execute("DELETE FROM open_link_asks WHERE network = ?1", [network])
         .map(|closed| closed > 0)
         .map_err(|_| WRITE)
