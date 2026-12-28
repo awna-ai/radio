@@ -147,7 +147,7 @@ or drops it with `outbox_decline`.
     § *Members* says); or
   - the write's `drafted_from` names a network that ranks above the room's. `local` and `personal`
     rank highest, then `internal`, then `external`; a network with no index row ranks highest, so a
-    draft from it is held in any room except a local or personal one. No links between networks exist yet, so every pair counts.
+    draft from it is held in any room except a local or personal one. A link between the two networks changes nothing here yet, so every pair counts.
 - **Rooms and questions** (minor 35). A `create_room` whose `author` is a member, and a
   `deliberation_convene`, are held the same way: by an unbound member in a network this computer
   marks `external`, or drafted (`drafted_from`) in a network that ranks above the room's. A held

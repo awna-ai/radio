@@ -436,7 +436,9 @@ fn an_answer_is_to_the_ask_that_was_shown() {
     round(&mut server);
     assert_eq!(list(&mut server, &library).1, []);
     server.network_links_for_test().handing.clear();
+    server.network_links_for_test().handed = None;
     round(&mut server);
+    assert_eq!(server.network_links_for_test().handed, None, "not tried");
     assert_eq!(list(&mut server, &library).1, []);
     let (_, own) = list(&mut server, &garden);
     assert_eq!(own[0].delivered, None, "after a restart nobody knows");
@@ -669,6 +671,7 @@ fn an_ask_is_looked_at_again_right_before_it_is_handed_over() {
     let asked = entry(&server, &library);
     unlink(&mut server, &garden, &asked).unwrap();
     sync.hand_asks(&marks, read_before);
+    assert_eq!(server.network_links_for_test().handed, None, "not tried");
     assert_eq!(list(&mut server, &library).1, [], "taken back");
 
     request(&mut server, &garden, &library).unwrap();
@@ -676,6 +679,36 @@ fn an_ask_is_looked_at_again_right_before_it_is_handed_over() {
     mark(&mut server, &library, "external");
     sync.hand_asks(&marks, read_before);
     assert_eq!(list(&mut server, &library).1, [], "marked apart");
+}
+
+/// The word that an ask is taken back may get there before the ask itself does.
+#[test]
+fn an_ask_taken_back_on_its_way_is_taken_back_there_too() {
+    let (_fixture, mut server, garden, library) = both();
+    for _ in 0..50 {
+        request(&mut server, &garden, &library).unwrap();
+        quiet(&server);
+        server.network_links_for_test().handed = None;
+        let sync = server.network_sync().unwrap();
+        let handing = std::thread::spawn(move || sync.link_round().unwrap());
+        let mut on_its_way = false;
+        while !handing.is_finished() {
+            let mut links = server.network_links_for_test();
+            if links.handed.is_some() {
+                let mut asks = links.handing.drain();
+                on_its_way = asks.any(|(_, handing)| handing.delivered.is_none());
+                break;
+            }
+            drop(links);
+            std::thread::yield_now();
+        }
+        handing.join().unwrap();
+        if on_its_way {
+            assert_eq!(list(&mut server, &library).1, []);
+            return;
+        }
+    }
+    panic!("no ask was caught on its way");
 }
 
 /// A link that stops holds the links until its work ends, and that work may read the index.

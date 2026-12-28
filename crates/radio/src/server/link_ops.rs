@@ -176,6 +176,10 @@ impl Server {
         let _guard = self.relay_guard(id, false)?;
         let record = db.agree_to_link(&key, computer, entry)?;
         drop(db);
+        // An ask of this network's to the same one is closed with it.
+        links(&self.network_sync()?)
+            .handing
+            .remove(&(id.into(), other));
         self.link_signed(id, &record)?;
         self.links_answer(id)
     }
