@@ -467,6 +467,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
+| **`network_left_list`**, **`network_left_delete`** | What this computer still keeps of networks that are gone from `network_list`: a left personal network's rooms and keys, and the id of one forgotten while it was `external` (protocol minor 59). Either can get a code refused for a network that is really yours. `network_left_delete` deletes all of it for one network once you press Delete in Radio's own alert; the rooms can't be brought back. |
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks
@@ -854,8 +855,8 @@ Every op is also a `radio` command, so a shell script, a quick test or an app in
 use Radio by running the binary it bundles. Each command sends exactly its op's request over the
 socket and prints Radio's answer, unchanged, as one line of JSON. It adds no op, field or phrase,
 except that a command whose answer is `confirming: true` also says `waiting for your confirmation on
-this computer` on stderr, and that the four commands that change a mark work while Radio is stopped
-(below): the socket stays the contract.
+this computer` on stderr, and that the four commands that change a mark, and `radio network left delete`, work
+while Radio is stopped (below): the socket stays the contract.
 
 Python, with nothing but the standard library (3.7 or newer, so macOS's own `python3` runs it):
 
@@ -950,8 +951,9 @@ systemctl --user start ai.awna.radio
 
 On a Mac, stop it with `launchctl bootout gui/$(id -u)/ai.awna.radio` and start it with
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.awna.radio.plist`. The command changes nothing
-while a Radio runs. When Radio starts it sends a working-together choice once to each member it can reach;
-to reach one that was off, restart Radio while that member is on.
+while a Radio runs. `radio network left delete <network>` works the same way there; run
+`radio network left list` before you stop Radio, to see the id. When Radio starts it sends a
+working-together choice once to each member it can reach; to reach one that was off, restart Radio while that member is on.
 
 Status lines are under `line`, since `radio status` is the install status. `--as human:<name>` is
 the person at the computer. `--expires-at` is seconds since the Unix epoch. A body file is read as
@@ -1018,6 +1020,8 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network computer remove <network> <computer>` | `network_computer_remove` |
 | `radio network leave <network>` | `network_leave` |
 | `radio network forget <network>` | `network_forget` |
+| `radio network left list [--after <network>] [--limit <n>]` | `network_left_list` (protocol minor 59) |
+| `radio network left delete <network>` | `network_left_delete` (protocol minor 59) |
 | `radio resign --app <app> [--section <text>]` (`--section ""` removes it), or `--section-file <path>` (`-` reads stdin; an empty file is refused); `--roles <role>,...` (`--roles ""` clears them) | `resign` |
 | `radio computer records --app <app> [--after <id>] [--limit <n>]` | `computer_records` |
 | `radio link address add <address>` (an IP address, no port) | `link_address_add` |
@@ -1153,6 +1157,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | This computer's link addresses (`link_address_*`, carried in every join code it makes) | built |
 | Joining, removing and leaving over them (`network_join`, `network_computer_remove`, `network_leave`) | built |
 | Forgetting a left non-personal network (`network_forget`) | built |
+| Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

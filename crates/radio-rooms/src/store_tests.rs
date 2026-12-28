@@ -3917,3 +3917,31 @@ fn a_store_from_before_participants_gains_an_empty_participant_table() {
         Ok(vec![NET_A.to_owned(), NET_B.to_owned()])
     );
 }
+
+#[test]
+fn rooms_are_counted_by_network_and_the_oldest_are_named() {
+    let fixture = Store::new("rooms-by-network");
+    let mut store = fixture.open();
+    let (network, other) = ("ab".repeat(32), "cd".repeat(32));
+    assert_eq!(store.rooms_by_network(), Ok(vec![]));
+    for (room, title, at, network) in [
+        ("panel", "Third", 3.0, network.as_str()),
+        ("second", "First", 1.0, network.as_str()),
+        ("third", "Second", 2.0, network.as_str()),
+        ("other", "Other", 1.0, other.as_str()),
+        ("local", "Local", 1.0, "local"),
+    ] {
+        store
+            .create_deliberation(room, "node-a", title, "{\"round\":0}", at, network)
+            .unwrap();
+    }
+    assert_eq!(
+        store.rooms_by_network(),
+        Ok(vec![(network.clone(), 3), (other, 1)])
+    );
+    assert_eq!(
+        store.titles_in(&network, 2),
+        Ok(vec!["First".into(), "Second".into()])
+    );
+    assert_eq!(store.titles_in(&"ef".repeat(32), 2), Ok(vec![]));
+}

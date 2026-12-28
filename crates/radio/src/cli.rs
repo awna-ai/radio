@@ -140,6 +140,10 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         }
         ["network", "leave", rest @ ..] => ("network_leave", 1, rest, &[]),
         ["network", "forget", rest @ ..] => ("network_forget", 1, rest, &[]),
+        ["network", "left", "list", rest @ ..] => {
+            ("network_left_list", 0, rest, &["--after", "--limit"])
+        }
+        ["network", "left", "delete", rest @ ..] => ("network_left_delete", 1, rest, &[]),
         ["network", "code", "create", rest @ ..] => (
             "network_code_create",
             1,
@@ -529,6 +533,13 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
                 port: join_port,
             }
         }
+        "network_left_list" => Request::NetworkLeftList {
+            after: seen.get("--after").map(|value| (*value).into()),
+            limit: limit()?,
+        },
+        "network_left_delete" => Request::NetworkLeftDelete {
+            network: positionals[0].into(),
+        },
         "network_forget" => Request::NetworkForget {
             network: positionals[0].into(),
         },

@@ -555,6 +555,32 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
+    /// How many rooms this computer keeps of each network, by its id; its local rooms are no network's.
+    pub fn rooms_by_network(&self) -> Result<Vec<(String, u64)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT network, COUNT(*) FROM rooms WHERE network != 'local' GROUP BY network",
+            )
+            .map_err(|_| UNREADABLE)?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))
+            .and_then(Iterator::collect)
+            .map_err(|_| UNREADABLE.into())
+    }
+
+    /// The titles of the first `limit` rooms of a network, oldest first.
+    pub fn titles_in(&self, network: &str, limit: usize) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT title FROM rooms WHERE network = ?1 ORDER BY created, id LIMIT ?2",
+            )
+            .map_err(|_| UNREADABLE)?;
+        stmt.query_map(params![network, limit as i64], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Deletes a network's rooms and all records owned by those rooms atomically.
     pub fn delete_network_rooms(&mut self, network: &str) -> Result<usize, String> {
         if network == "local" {

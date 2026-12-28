@@ -8388,3 +8388,54 @@ fn the_founder_sets_the_rate_and_later_changes_keep_it() {
     let ceiling = db.set_rate(&founder, Rate::CEILING).unwrap();
     assert_eq!(ceiling.body.version, above.body.version + 1);
 }
+
+#[test]
+fn what_is_left_of_a_network_goes_only_with_its_rooms_and_never_under_a_row() {
+    let node = iroh::SecretKey::generate().public();
+    let (code, real) = answer(&iroh::SecretKey::generate());
+    let id = code.fleet.clone();
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let kept = "b".repeat(64);
+    let gone = || Ok(());
+    let never = || panic!("a room was deleted");
+    // A personal network, this computer's own, has a row until it is left.
+    db.joined(&node, &code, &real, 10.0).unwrap();
+    assert_eq!(
+        db.drop_left(&id, never),
+        Err("leave the network first".into())
+    );
+    db.forget().unwrap();
+    // Any other has one until it is forgotten.
+    db.add_network(&kept, "orchard", Scope::External).unwrap();
+    assert_eq!(
+        db.drop_left(&kept, never),
+        Err("leave the network first".into())
+    );
+    db.leave_network(&kept).unwrap();
+    assert_eq!(
+        db.drop_left(&kept, never),
+        Err("forget the network instead".into())
+    );
+    db.forget_network(&kept).unwrap();
+    db.conn
+        .execute("INSERT INTO forgotten_external (id) VALUES (?1)", [&id])
+        .unwrap();
+    assert_eq!(db.left_personals(), Ok(vec![id.clone()]));
+    let mut both = vec![id.clone(), kept.clone()];
+    both.sort();
+    assert_eq!(db.forgotten_externals(), Ok(both));
+
+    // The rooms stay, so the rows do.
+    assert_eq!(db.drop_left(&id, || Err("no".into())), Err("no".into()));
+    assert_eq!(
+        tables_holding(&db, &id),
+        ["forgotten_external", "left_personal"]
+    );
+    db.drop_left(&id, gone).unwrap();
+    assert_eq!(tables_holding(&db, &id), Vec::<String>::new());
+    assert_eq!(db.forgotten_externals(), Ok(vec![kept.clone()]));
+    // The id is any network's again.
+    let row = db.add_network(&id, "garden", Scope::Internal).unwrap();
+    assert_eq!(row.scope, Scope::Internal);
+}

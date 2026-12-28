@@ -8,6 +8,15 @@ const PERSONAL: &str = "the personal network's computers go by their own names";
 /// The most participants in one answer.
 pub(super) const PAGE_MAX: usize = 1000;
 
+/// How many a page holds: what was asked for, or the most.
+pub(super) fn page(limit: Option<u32>) -> Result<usize, String> {
+    let limit = limit.map_or(PAGE_MAX, |limit| limit as usize);
+    if !(1..=PAGE_MAX).contains(&limit) {
+        return Err("not a limit".into());
+    }
+    Ok(limit)
+}
+
 impl Server {
     pub(super) fn network_name_set(
         &mut self,
@@ -47,10 +56,7 @@ impl Server {
         if self.require_network(id)?.scope == "personal" {
             return Err(PERSONAL.into());
         }
-        let limit = limit.map_or(PAGE_MAX, |limit| limit as usize);
-        if !(1..=PAGE_MAX).contains(&limit) {
-            return Err("not a limit".into());
-        }
+        let limit = page(limit)?;
         // Every name in the network is compared for the flags, so it is the answer that is a page.
         let mut listed = listed(&self.network_store(id)?)?;
         listed.retain(|one| after.is_none_or(|after| one.computer.as_str() > after));

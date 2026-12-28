@@ -1418,6 +1418,43 @@ impl FleetDb {
         left_personal(&self.conn, id)
     }
 
+    /// The ids of the personal networks that were left here with their keys.
+    pub fn left_personals(&self) -> Result<Vec<String>, &'static str> {
+        ids(&self.conn, "SELECT id FROM left_personal ORDER BY id")
+    }
+
+    /// The ids of the networks forgotten here while they were marked external.
+    pub fn forgotten_externals(&self) -> Result<Vec<String>, &'static str> {
+        ids(&self.conn, "SELECT id FROM forgotten_external ORDER BY id")
+    }
+
+    /// Refuses a network that has a row here, of any kind: it is left or forgotten first.
+    pub fn require_no_row(&self, id: &str) -> Result<(), &'static str> {
+        require_no_row(&self.conn, id)
+    }
+
+    /// Drops what the index keeps of a network with no row, its keys and its external mark, and has
+    /// `rooms` delete its rooms from the store that holds them: all of it, or none when either fails.
+    /// The rooms go last, just before the commit. Should that alone fail, the rows stay without rooms,
+    /// which only holds more back, and it can be asked again.
+    pub fn drop_left(
+        &mut self,
+        id: &str,
+        rooms: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        require_no_row(&tx, id)?;
+        for table in ["left_personal", "forgotten_external"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])
+                .map_err(|_| WRITE)?;
+        }
+        rooms()?;
+        tx.commit().map_err(|_| WRITE.into())
+    }
+
     /// The keys to keep for this store's own personal network as its membership ends: those of the
     /// record it still holds, or those it kept when the record went.
     pub fn leaving_personal(&self, id: &str) -> Result<Option<LeftPersonal>, &'static str> {
@@ -3844,6 +3881,29 @@ fn load_network(conn: &Connection, id: &str) -> Result<Option<Network>, &'static
     )
     .optional()
     .map_err(|_| READ)
+}
+
+fn require_no_row(conn: &Connection, id: &str) -> Result<(), &'static str> {
+    let later = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM later_personal WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| READ)?;
+    match load_network(conn, id)? {
+        Some(row) if row.state == "left" => Err("forget the network instead"),
+        Some(_) => Err("leave the network first"),
+        None if later => Err("leave the network first"),
+        None => Ok(()),
+    }
+}
+
+fn ids(conn: &Connection, query: &str) -> Result<Vec<String>, &'static str> {
+    let mut stmt = conn.prepare(query).map_err(|_| READ)?;
+    stmt.query_map([], |row| row.get(0))
+        .and_then(Iterator::collect)
+        .map_err(|_| READ)
 }
 
 fn was_external(conn: &Connection, id: &str) -> Result<bool, &'static str> {

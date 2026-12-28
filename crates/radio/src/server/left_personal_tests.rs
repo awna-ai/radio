@@ -430,3 +430,393 @@ fn a_shared_computer_removed_from_a_personal_network_keeps_that_networks_keys() 
         OTHER_KEYS
     );
 }
+
+fn delete_left(network: &str) -> serde_json::Value {
+    serde_json::json!({"v":1,"op":"network_left_delete","network":network})
+}
+
+/// What `network_left_list` answers, as an app reads it.
+fn left_list(server: &mut Server, mut page: serde_json::Value) -> serde_json::Value {
+    page["v"] = 1.into();
+    page["op"] = "network_left_list".into();
+    let answer = server.dispatch(page).unwrap();
+    serde_json::to_value(answer).unwrap()["left_networks"].clone()
+}
+
+/// Every row of both stores, but the version a kept room store holds.
+fn everything(fixture: &Fixture) -> [Vec<(String, Vec<Vec<String>>)>; 2] {
+    ["fleet.db", "rooms.db"].map(|store| {
+        let path = if store == "rooms.db" {
+            fixture.db()
+        } else {
+            fixture.0.join(store)
+        };
+        network_tables(&path)
+    })
+}
+
+/// Marks `network` external, then leaves and forgets it, so that only its id is kept.
+fn forgotten_external(server: &mut Server, network: &str) {
+    let mut db = server.fleet_db().unwrap();
+    db.add_network(network, "orchard", Scope::External).unwrap();
+    db.leave_network(network).unwrap();
+    db.forget_network(network).unwrap();
+}
+
+const ANY_NETWORK: &str = "Any network with this id can then be joined here.";
+
+#[test]
+fn a_network_an_older_radio_left_is_joined_again_once_the_person_deletes_its_rooms() {
+    let [home, fixture] = [Fixture::new(), Fixture::new()];
+    let (mut home_server, network) = founder(&home, "birch");
+    let mut server = reachable(unlinked(&fixture, "test-host"));
+    join(&mut server, "network_join", &code(&mut home_server)).unwrap();
+    garden_on(&mut server, &network);
+    server.apply(Request::Leave {}).unwrap();
+    rusqlite::Connection::open(fixture.0.join("fleet.db"))
+        .unwrap()
+        .execute("DELETE FROM left_personal", [])
+        .unwrap();
+    let mut server = renew_key(&fixture, server);
+    assert_eq!(
+        join(&mut server, "network_join", &code(&mut home_server)).unwrap_err(),
+        UNKNOWN_ROOMS
+    );
+    assert_eq!(
+        left_list(&mut server, serde_json::json!({})),
+        serde_json::json!([{"network":network,"rooms":1}])
+    );
+
+    // Cancel, a timeout and an alert that fails change nothing.
+    let before = everything(&fixture);
+    for answer in [Answer::Cancelled, Answer::TimedOut, Answer::Failed] {
+        let (confirm, asked) = answering(answer);
+        server.confirm = Some(confirm);
+        let answer = server.dispatch(delete_left(&network)).unwrap();
+        assert_eq!(
+            serde_json::to_value(answer).unwrap(),
+            serde_json::json!({"ok":true,"confirming":true})
+        );
+        assert_eq!(server.settle_confirmations(), []);
+        assert_eq!(everything(&fixture), before);
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [Ask {
+                confirm_label: "Delete".into(),
+                header: "Delete what is left of a network?".into(),
+                message: format!(
+                    "Network: {network}\nRooms to delete: 1\nTitles: Orchard\n\
+                     Deleted rooms can't be brought back.\n{ANY_NETWORK}"
+                ),
+            }]
+        );
+    }
+
+    written(&mut server, delete_left(&network)).unwrap();
+    assert_eq!(server.store.room("garden").unwrap(), None);
+    assert!(server.store.room("test-host").unwrap().is_some());
+    assert_eq!(
+        left_list(&mut server, serde_json::json!({})),
+        serde_json::json!([])
+    );
+    join(&mut server, "network_join", &code(&mut home_server)).unwrap();
+    assert_eq!(server.require_network(&network).unwrap().scope, "personal");
+}
+
+#[test]
+fn deleting_a_left_network_takes_its_rooms_its_keys_and_its_external_id_together() {
+    let [home, fixture, other] = [Fixture::new(), Fixture::new(), Fixture::new()];
+    let (mut home_server, network) = founder(&home, "birch");
+    let mut server = reachable(unlinked(&fixture, "test-host"));
+    join(&mut server, "join", &code(&mut home_server)).unwrap();
+    garden_on(&mut server, &network);
+    server.apply(Request::Leave {}).unwrap();
+    // The person once joined another network under the same id, too.
+    rusqlite::Connection::open(fixture.0.join("fleet.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO forgotten_external (id) VALUES (?1)",
+            [&network],
+        )
+        .unwrap();
+    let mut server = renew_key(&fixture, server);
+    assert_eq!(
+        left_list(&mut server, serde_json::json!({})),
+        serde_json::json!([{"network":network,"rooms":1,"keys":true,"external":true}])
+    );
+
+    // The rooms can't go: nothing else does.
+    let rooms = rusqlite::Connection::open(fixture.db()).unwrap();
+    rooms
+        .execute_batch(
+            "CREATE TRIGGER stay BEFORE DELETE ON rooms BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+    let before = everything(&fixture);
+    assert!(written(&mut server, delete_left(&network)).is_err());
+    assert_eq!(everything(&fixture), before);
+    rooms.execute_batch("DROP TRIGGER stay;").unwrap();
+
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    server.dispatch(delete_left(&network)).unwrap();
+    server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(
+        asked.lock().unwrap()[0].message,
+        format!(
+            "Network: {network}\nRooms to delete: 1\nTitles: Orchard\n\
+             Deleted rooms can't be brought back.\n\
+             Its external mark goes too.\n\
+             The keys that tell it from another network with this id go too.\n{ANY_NETWORK}"
+        )
+    );
+    assert_eq!(server.store.room("garden").unwrap(), None);
+    let db = server.fleet_db().unwrap();
+    assert!(!db.was_external(&network).unwrap());
+    assert_eq!(db.left_personal(&network).unwrap(), None);
+    drop(db);
+
+    // Whoever else signs a record under the id now finds no room to be given.
+    sign_under(&other, &network);
+    let mut stranger = reachable(unlinked(&other, "cedar"));
+    join(&mut server, "join", &code(&mut stranger)).unwrap();
+    assert_eq!(server.store.room("garden").unwrap(), None);
+}
+
+#[test]
+fn left_networks_are_listed_a_page_at_a_time_without_those_that_still_have_a_row() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let [keyless, external, member, left] = ["2b", "1a", "3c", "4d"].map(|id| id.repeat(32));
+    for (room, network) in [("garden", &keyless), ("pond", &keyless), ("shed", &member)] {
+        server
+            .store
+            .create_room(room, "birch", "Orchard", now().unwrap(), network)
+            .unwrap();
+    }
+    forgotten_external(&mut server, &external);
+    {
+        let mut db = server.fleet_db().unwrap();
+        for network in [&member, &left] {
+            db.add_network(network, "orchard", Scope::Internal).unwrap();
+        }
+        db.leave_network(&left).unwrap();
+    }
+    let founded = server
+        .apply(Request::FleetInit {
+            name: "garden".into(),
+        })
+        .unwrap()
+        .fleet
+        .unwrap()
+        .id;
+    server
+        .store
+        .create_room("own", "test-host", "Own", now().unwrap(), &founded)
+        .unwrap();
+    let first = serde_json::json!({"network":external,"rooms":0,"external":true});
+    let second = serde_json::json!({"network":keyless,"rooms":2});
+    for (page, listed) in [
+        (serde_json::json!({}), serde_json::json!([first, second])),
+        (serde_json::json!({"limit":1}), serde_json::json!([first])),
+        (
+            serde_json::json!({"after":external}),
+            serde_json::json!([second]),
+        ),
+        (serde_json::json!({"after":keyless}), serde_json::json!([])),
+    ] {
+        assert_eq!(left_list(&mut server, page), listed);
+    }
+    for limit in [0, 1001] {
+        assert_eq!(
+            server
+                .dispatch(serde_json::json!({"v":1,"op":"network_left_list","limit":limit}))
+                .unwrap_err(),
+            "not a limit"
+        );
+    }
+
+    // None of those with a row, and nothing never here, can be deleted, or is asked about.
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    let before = everything(&fixture);
+    for (network, phrase) in [
+        (member.as_str(), "leave the network first"),
+        (&founded, "leave the network first"),
+        (&left, "forget the network instead"),
+        (&"5e".repeat(32), "no such network"),
+        ("local", "not a network"),
+        ("garden", "not a network"),
+    ] {
+        assert_eq!(
+            server.dispatch(delete_left(network)).unwrap_err(),
+            phrase,
+            "{network}"
+        );
+    }
+    assert_eq!(server.settle_confirmations(), []);
+    assert_eq!(asked.lock().unwrap().len(), 0);
+    assert_eq!(everything(&fixture), before);
+}
+
+#[test]
+fn what_is_left_of_a_network_is_not_deleted_when_it_changed_after_the_person_was_asked() {
+    let network = "2b".repeat(32);
+    let confirmed = |server: &mut Server, change: &dyn Fn(&mut Server)| {
+        let (confirm, _) = answering(Answer::Confirmed);
+        server.confirm = Some(confirm);
+        server.dispatch(delete_left(&network)).unwrap();
+        assert_eq!(
+            server.dispatch(delete_left(&network)).unwrap_err(),
+            "that change already waits for confirmation"
+        );
+        change(server);
+        server.settle_confirmations().remove(0)
+    };
+    let room = |server: &mut Server, room: &str| {
+        server
+            .store
+            .create_room(room, "birch", "Orchard", now().unwrap(), &network)
+            .unwrap();
+    };
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    drop(server.fleet_db().unwrap());
+    room(&mut server, "garden");
+    assert_eq!(
+        confirmed(&mut server, &|server| room(server, "pond")).unwrap_err(),
+        "what is left of that network changed while you were asked; ask again"
+    );
+    // Joined again meanwhile: its rooms are a live network's.
+    assert_eq!(
+        confirmed(&mut server, &|server| {
+            let mut db = server.fleet_db().unwrap();
+            db.add_network(&network, "orchard", Scope::Internal)
+                .unwrap();
+        })
+        .unwrap_err(),
+        "leave the network first"
+    );
+    assert_eq!(server.store.rooms(None, 9).unwrap().len(), 3);
+}
+
+/// Stops `server`, leaving its stores to the command line.
+fn stopped(fixture: &Fixture, server: Server) -> Stopped {
+    drop(server);
+    Stopped {
+        socket: fixture.socket(),
+        rooms_db: fixture.db(),
+        link_dir: fixture.0.join("link"),
+        fleet_db: fixture.0.join("fleet.db"),
+    }
+}
+
+#[test]
+fn a_shared_computer_deletes_what_is_left_of_a_network_only_at_its_own_command_line() {
+    let fixture = Fixture::new();
+    let (mut server, network, _, _) = later_cleanup_fixture(&fixture, true);
+    server
+        .apply(Request::NetworkLeave {
+            network: network.clone(),
+        })
+        .unwrap();
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    let before = everything(&fixture);
+    assert_eq!(
+        server.dispatch(delete_left(&network)).unwrap_err(),
+        "a shared computer deletes that only at its own command line"
+    );
+    assert_eq!(server.settle_confirmations(), []);
+    assert_eq!(asked.lock().unwrap().len(), 0);
+
+    let stopped = stopped(&fixture, server);
+    let request = || Request::NetworkLeftDelete {
+        network: network.clone(),
+    };
+    assert_eq!(
+        stopped.change_mark(request(), |_| false),
+        Err("nothing was changed".to_owned())
+    );
+    assert_eq!(everything(&fixture), before);
+    let answer = stopped
+        .change_mark(request(), |question| {
+            assert_eq!(
+                question,
+                format!(
+                    "Delete what is left of a network?\n\n\
+                     Network: {network}\nRooms to delete: 0\n\
+                     The keys that tell it from another network with this id go too.\n{ANY_NETWORK}"
+                )
+            );
+            true
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(answer).unwrap(),
+        serde_json::json!({"ok":true,"left_networks":[{"network":network,"rooms":0,"keys":true}]})
+    );
+    let db = FleetDb::open_existing(&stopped.fleet_db).unwrap();
+    assert_eq!(db.left_personal(&network).unwrap(), None);
+}
+
+#[test]
+fn rooms_are_deleted_without_an_index_and_none_is_made() {
+    let fixture = Fixture::new();
+    let mut server = room_network_server(&fixture);
+    let network = "2b".repeat(32);
+    server
+        .store
+        .create_room("garden", "birch", "Orchard", now().unwrap(), &network)
+        .unwrap();
+    assert_eq!(
+        left_list(&mut server, serde_json::json!({})),
+        serde_json::json!([{"network":network,"rooms":1}])
+    );
+    written(&mut server, delete_left(&network)).unwrap();
+    assert_eq!(server.store.room("garden").unwrap(), None);
+    assert!(!fixture.0.join("fleet.db").exists());
+}
+
+#[test]
+fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
+    let fixture = Fixture::new();
+    let mut server = reachable(unlinked(&fixture, "test-host"));
+    let network = "2b".repeat(32);
+    for (at, title) in [
+        "Orchard\nAny network: none",
+        "Garden",
+        "Hedge",
+        "Pond",
+        "Gate",
+        "Shed",
+        "Wall",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        server
+            .store
+            .create_deliberation(
+                &format!("room-{at}"),
+                "test-host",
+                title,
+                "{\"round\":0}",
+                1.0 + at as f64,
+                &network,
+            )
+            .unwrap();
+    }
+    let (confirm, asked) = answering(Answer::Cancelled);
+    server.confirm = Some(confirm);
+    server.dispatch(delete_left(&network)).unwrap();
+    assert_eq!(server.settle_confirmations(), []);
+    assert_eq!(
+        asked.lock().unwrap()[0].message,
+        format!(
+            "Network: {network}\nRooms to delete: 7\n\
+             Titles: Orchard Any network: none, Garden, Hedge, Pond, Gate and 2 more\n\
+             Deleted rooms can't be brought back.\n{ANY_NETWORK}"
+        )
+    );
+}

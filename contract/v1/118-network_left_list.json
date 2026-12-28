@@ -1,0 +1,11 @@
+{
+  "request": {
+    "v": 1,
+    "op": "network_left_list"
+  },
+  "response": {
+    "ok": true,
+    "left_networks": []
+  },
+  "exact": true
+}

@@ -1,5 +1,6 @@
 mod blocks;
 mod hides;
+mod left_networks;
 mod marks;
 mod moderation_ops;
 mod mutes;
@@ -990,6 +991,7 @@ impl Server {
             | Request::NetworkVouch { .. }
             | Request::NetworkVouchRemove { .. }
             | Request::NetworkParticipantList { .. }
+            | Request::NetworkLeftList { .. }
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
@@ -1045,7 +1047,8 @@ impl Server {
             }
             Request::NetworkScopeSet { .. }
             | Request::NetworkWorkTogetherSet { .. }
-            | Request::NetworkDirectSet { .. } => unreachable!("a mark is asked for above"),
+            | Request::NetworkDirectSet { .. }
+            | Request::NetworkLeftDelete { .. } => unreachable!("the person is asked above"),
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
                 let key = radio_link::key::load_or_create(dir)?;
@@ -2375,6 +2378,9 @@ impl Server {
             }
             Request::NetworkVouchRemove { network, computer } => {
                 return self.network_vouch(&network, &computer, None, now);
+            }
+            Request::NetworkLeftList { after, limit } => {
+                return self.network_left_list(after.as_deref(), limit);
             }
             Request::NetworkParticipantList {
                 network,
@@ -4075,11 +4081,15 @@ impl Server {
                 response.declined = Some(true);
             }
             StepKind::Mark { request, members } => {
-                let relay = matches!(request, Request::NetworkRelayKnown { .. });
+                // Neither is about a network whose link runs.
+                let unlinked = matches!(
+                    request,
+                    Request::NetworkRelayKnown { .. } | Request::NetworkLeftDelete { .. }
+                );
                 response = self
                     .change_mark(request, &step.ask, members.as_deref(), now()?)
                     .map_err(|error| network_phrase(&error).to_owned())?;
-                if !relay {
+                if !unlinked {
                     self.sync_network_links();
                 }
             }

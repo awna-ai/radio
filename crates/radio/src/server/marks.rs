@@ -1,11 +1,13 @@
 //! The person's marks on this computer: a network's scope, its working together and its direct
 //! connection, and the relays they trust. Asked for over the socket, a mark changes only once the
 //! person confirms it in Radio's own alert; with Radio stopped, `radio` asks at its command line.
+//! Deleting what is left of a network (`left_networks`) drops marks for good, and is asked the same way.
 use super::*;
 use radio_link::fleet_db::Scope;
 
 /// Refused over the socket: a shared computer has no one at it to answer an alert.
 const SHARED_MARKS: &str = "a shared computer's marks change only at its own command line";
+const SHARED_LEFT: &str = "a shared computer deletes that only at its own command line";
 const MARK_ASKED: &str = "that change already waits for confirmation";
 const MARK_MOVED: &str = "the mark changed while you were asked; ask again";
 const NOT_CHANGED: &str = "nothing was changed";
@@ -17,12 +19,14 @@ const NAMED_MAX: usize = 20;
 
 /// A change to one mark, checked, with the question that asks for it.
 #[derive(Debug, PartialEq, Eq)]
-struct MarkAsk {
+pub(super) struct MarkAsk {
     /// The mark itself, whatever its new value: one ask for it waits at a time.
-    about: String,
-    ask: Ask,
+    pub(super) about: String,
+    pub(super) ask: Ask,
     /// The keys of the members an agreement to work together covers, as the question names them.
-    members: Option<Vec<String>>,
+    pub(super) members: Option<Vec<String>>,
+    /// What refuses the change when the question changed after it was asked.
+    pub(super) moved: &'static str,
 }
 
 impl MarkAsk {
@@ -34,18 +38,20 @@ impl MarkAsk {
         }
         let shown = |line| ask.message.lines().any(|asked| asked == line);
         if self.ask.header != ask.header || !self.ask.message.lines().all(shown) {
-            return Err(MARK_MOVED.into());
+            return Err(self.moved.into());
         }
         Ok(())
     }
 }
 
-/// Whether `request` changes a mark. Listing the relays the person trusts changes none.
+/// Whether `request` changes a mark, or deletes what is left of a network and its marks with it.
+/// Listing the relays the person trusts changes none.
 pub fn changes_mark(request: &Request) -> bool {
     match request {
         Request::NetworkScopeSet { .. }
         | Request::NetworkWorkTogetherSet { .. }
-        | Request::NetworkDirectSet { .. } => true,
+        | Request::NetworkDirectSet { .. }
+        | Request::NetworkLeftDelete { .. } => true,
         Request::NetworkRelayKnown { url, .. } => url.is_some(),
         _ => false,
     }
@@ -54,13 +60,20 @@ pub fn changes_mark(request: &Request) -> bool {
 impl Server {
     /// Checks what can be checked with no change, then asks the person to confirm the mark.
     pub(super) fn ask_mark(&mut self, request: Request) -> Result<Response, String> {
+        let shared = if matches!(request, Request::NetworkLeftDelete { .. }) {
+            self.prune_removed_later()?;
+            SHARED_LEFT
+        } else {
+            SHARED_MARKS
+        };
         let MarkAsk {
             about,
             ask,
             members,
+            ..
         } = self.mark_ask(&request)?;
         if self.shared_computer()? {
-            return Err(SHARED_MARKS.into());
+            return Err(shared.into());
         }
         self.ask_confirmation(
             Step {
@@ -76,13 +89,21 @@ impl Server {
         })
     }
 
-    fn mark_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
-        // With no index yet there is no network and no relay marked, and asking makes none.
-        let no_index = self.fleet_db.is_none()
+    /// Whether there is no index yet: then there is no network and no relay marked, and asking makes
+    /// none.
+    pub(super) fn no_index(&self) -> bool {
+        self.fleet_db.is_none()
             && self.fleet_db_path.as_deref().is_some_and(|path| {
                 fs::symlink_metadata(path)
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            });
+            })
+    }
+
+    fn mark_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
+        if let Request::NetworkLeftDelete { network } = request {
+            return self.left_ask(network);
+        }
+        let no_index = self.no_index();
         if no_index && !matches!(request, Request::NetworkRelayKnown { .. }) {
             return Err("no such network".into());
         }
@@ -196,6 +217,7 @@ impl Server {
                 message: lines.join("\n"),
             },
             members,
+            moved: MARK_MOVED,
         })
     }
 
@@ -264,6 +286,7 @@ impl Server {
                 })
             }
             Request::NetworkRelayKnown { url, known } => self.network_relay_known(url, known, now),
+            Request::NetworkLeftDelete { network } => self.delete_left(&network),
             _ => unreachable!("not a mark"),
         }
     }
