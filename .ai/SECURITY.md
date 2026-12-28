@@ -491,10 +491,13 @@ when applying it.
   For a computer in both networks, `Node::bring_linked` shows each the other's record, and once a recovery key named a new
   founder that record too, beside the one the entry is for, so a computer with no earlier record also learns that the link
   ended. It shows a network only to one that network's founder key named: the records that name it, and the first one after
-  them that doesn't. A recovery is shown to every network that holds a record from the founder it replaced. Members compare what they hold as their links start and every ten minutes, with the founder or, while it is off, with two others. Not built: the
+  them that doesn't. A recovery is shown to every network that holds a record from the founder it replaced. Members compare what they hold as their links start and every ten minutes, with the founder or, while it is off, with two others. That runs
+  in the pause after the network record's round, never beside it, so one computer needs no more than the four connections a
+  member takes from it; the founder goes on after the one it was done with last. Not built: the
   ops, which are what will ask, sign the asker's entry and call `bring_linked`, this computer's own marks and shared rooms. Tests: `fleet_db_linked_tests.rs`, `fleet_db_link_ask_tests.rs`,
   `link_ask_tests.rs`, `linked_link_tests.rs`, `a_link_entry_names_a_network_by_its_id_epoch_founder_and_recovery_key_alone`,
-  and `an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it` with the tests after it in
+  and `an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it` with the tests after it and
+  `rounds_that_share_a_turn_never_ask_one_member_at_once` in
   `tests/network_node.rs`.
 - **N8. A shared computer never bridges.** Each of its memberships has its own key, store and
   endpoint, and it never passes a message, record, file or app operation from one membership to

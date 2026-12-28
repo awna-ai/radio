@@ -13,7 +13,11 @@ use crate::{
     moderation_link::Allowance,
     wire::{self, Answer, Request},
 };
-use std::{net::SocketAddr, sync::Mutex, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 use tokio::time::Instant;
 
 /// The most asks to link one member may make in a day, and as many it may take back. Refused ones
@@ -134,11 +138,12 @@ pub(crate) fn bring(
 }
 
 /// Compares the copies of every linked network's record with the founder, or with the first two
-/// admitters or moderators that answer in its place: one may keep back that a link ended. The founder compares with all of them: what a member
-/// brought while the founder was off may be held by them alone.
-pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>) {
+/// admitters or moderators that answer in its place: one may keep back that a link ended. The founder
+/// compares with all of them: what a member brought while the founder was off may be held by them
+/// alone. A round may be cut off, so the founder begins after `last`, the one it was done with last.
+pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>, last: &Mutex<Option<EndpointId>>) {
     let own = link.id();
-    let Some((asked, order)) = db.lock().ok().and_then(|db| {
+    let Some((founder, mut order)) = db.lock().ok().and_then(|db| {
         let body = db.fleet().ok().flatten()?.body;
         if body.links.is_empty() {
             return None;
@@ -152,11 +157,17 @@ pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>) {
     }) else {
         return;
     };
+    let done = || last.lock().unwrap_or_else(PoisonError::into_inner);
+    if founder == own {
+        crate::node::begin_after(&mut order, *done());
+    }
     let mut answered = 0;
     for (key, addrs) in order {
         let compared = tokio::time::timeout(ROUND_MAX, compare(link, db, key, &addrs)).await;
+        // Only now, so one that was cut off goes first in the next round.
+        *done() = Some(key);
         answered += usize::from(matches!(compared, Ok(Ok(()))));
-        if enough(own == asked, key == asked, answered) {
+        if enough(own == founder, key == founder, answered) {
             return;
         }
     }

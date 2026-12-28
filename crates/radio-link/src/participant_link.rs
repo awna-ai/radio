@@ -95,13 +95,8 @@ impl Reading {
         (*old_record, *old_signers, *old_members) = (record, signers, members);
     }
 
-    /// Begins after the one that was done last. A round may be cut off, and those at the end would
-    /// otherwise never have their turn.
     fn turns(&self, order: &mut [Recipient]) {
-        let last = self.lock().last;
-        if let Some(at) = order.iter().position(|(key, _)| Some(*key) == last) {
-            order.rotate_left(at + 1);
-        }
+        crate::node::begin_after(order, self.lock().last);
     }
 
     fn through(&self, from: EndpointId) -> u64 {

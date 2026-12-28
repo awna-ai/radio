@@ -1216,16 +1216,10 @@ async fn drive(
         joins.spawn(async move { tell_work_together(&teller_link, &teller_db).await });
         let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
         joins.spawn(async move {
-            catch_up_loop(
+            let last = Mutex::default();
+            catch_up_in_turn(
                 || catch_up_round(&asker_link, &asker_db, asker_hook.as_ref()),
-                catch_up_pause(catch_up),
-            )
-            .await;
-        });
-        let (linked_link, linked_db) = (link.clone(), db.clone());
-        joins.spawn(async move {
-            catch_up_loop(
-                || crate::linked_link::round(&linked_link, &linked_db),
+                || crate::linked_link::round(&asker_link, &asker_db, &last),
                 catch_up_pause(catch_up),
             )
             .await;
@@ -1410,6 +1404,14 @@ pub(crate) fn ask_order<'a>(
     order
 }
 
+/// Begins `order` after the one that was done last. A round may be cut off, and those at the end
+/// would otherwise never have their turn.
+pub(crate) fn begin_after(order: &mut [crate::fleet_db::Recipient], last: Option<EndpointId>) {
+    if let Some(at) = order.iter().position(|(key, _)| Some(*key) == last) {
+        order.rotate_left(at + 1);
+    }
+}
+
 /// Asks the founder, then each admitter, for a network record newer than the stored one, and
 /// stores the first newer answer. Any failure moves on to the next one.
 async fn catch_up_round(
@@ -1479,16 +1481,9 @@ fn catch_up_pause(window: Duration) -> Duration {
     window + window / 20
 }
 
-async fn catch_up_loop<F: Future<Output = ()>>(mut round: impl FnMut() -> F, pause: Duration) {
-    loop {
-        round().await;
-        tokio::time::sleep(pause).await;
-    }
-}
-
-/// As `catch_up_loop` does with `first`, and runs `second` in the pause after it. The next `first`
-/// is never late: it cuts off a `second` that is still running. The two take turns because one
-/// member may hold only `Limits::per_key` of another's inbound places, and each round dials its own.
+/// Runs `first` at once and again after each `pause`, and `second` in the pause. The next `first` is
+/// never late: it cuts off a `second` that is still running. The two take turns because one member
+/// may hold only `Limits::per_key` of another's inbound places, and each round dials its own.
 async fn catch_up_in_turn<F, S>(
     mut first: impl FnMut() -> F,
     mut second: impl FnMut() -> S,
@@ -1756,29 +1751,6 @@ mod tests {
             Duration::from_millis(2100)
         );
         assert_eq!(catch_up_pause(Duration::ZERO), Duration::from_millis(1050));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn catch_up_asks_before_sleeping() {
-        let count = Arc::new(AtomicU64::new(0));
-        let calls = count.clone();
-        let task = tokio::spawn(catch_up_loop(
-            move || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(())
-            },
-            Duration::from_secs(600),
-        ));
-        for (seconds, expected) in [(0, 1), (599, 1), (2, 2)] {
-            if seconds > 0 {
-                tokio::time::advance(Duration::from_secs(seconds)).await;
-            }
-            for _ in 0..3 {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(count.load(Ordering::SeqCst), expected);
-        }
-        task.abort();
     }
 
     #[tokio::test(start_paused = true)]

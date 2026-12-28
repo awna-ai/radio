@@ -4367,7 +4367,8 @@ fn the_founder_reads_names_from_every_admitter_and_moderator() {
     network.changes(Role::Moderator, maple, true, &[maple]);
     network.changes(Role::Admitter, &birch, true, &[&birch]);
     // Each only answers and hands nothing over, so what it is asked is the founder's own round.
-    let others = [cedar, maple, &birch].map(|computer| answers_at(&network, computer, 17));
+    let others =
+        [cedar, maple, &birch].map(|computer| answers_at(&network, computer, 17, Duration::ZERO));
     let node = network.starts(founder, ONCE);
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     for asked in &others {
@@ -4482,11 +4483,13 @@ fn personal_links_reset_both_requests_about_names() {
     });
 }
 
-/// Answers as a member's Radio at link minor `minor` would, and notes what it was asked.
+/// Answers as a member's Radio at link minor `minor` would, each time after `wait`, and notes what it
+/// was asked and, as `answered`, what it is about to answer.
 fn answers_at(
     network: &Moderated,
     computer: &Computer,
     minor: u32,
+    wait: Duration,
 ) -> Arc<Mutex<Vec<serde_json::Value>>> {
     use radio_link::{
         admit::Gate,
@@ -4533,7 +4536,10 @@ fn answers_at(
                         },
                         _ => Answer::Ok,
                     };
+                    let answered = serde_json::json!({ "answered": request["type"] });
                     noted.lock().unwrap().push(request);
+                    tokio::time::sleep(wait).await;
+                    noted.lock().unwrap().push(answered);
                     let _ = frame::write(&mut send, &answer, frame::CONTROL_CAP).await;
                     let _ = send.finish();
                 }
@@ -4556,7 +4562,7 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
     for (minor, sent) in [(16, false), (17, true)] {
         let network = Moderated::new();
         let (founder, cedar) = (&network.garden, &network.cedar);
-        let asked = answers_at(&network, founder, minor);
+        let asked = answers_at(&network, founder, minor, Duration::ZERO);
         let node = network.starts(cedar, ONCE);
         let name = cedar.names_itself("Sam");
         let pending = node.push_participants(vec![name]).unwrap();
@@ -4582,5 +4588,35 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
             assert_eq!(hello["hello"]["sha"], "0".repeat(64));
         }
         drop(node);
+    }
+}
+
+/// A member takes only four connections from one computer at a time, so a round that dials its own
+/// waits for the one it shares a turn with, however slow the member is.
+#[test]
+fn rounds_that_share_a_turn_never_ask_one_member_at_once() {
+    let (network, _) = linked_garden();
+    let slow = Duration::from_secs(1);
+    let asked = answers_at(&network, &network.garden, 17, slow);
+    let _node = network.starts(&network.cedar, ONCE);
+    let turns = [
+        ("network_version", "linked"),
+        ("moderation_after", "participants_after"),
+    ];
+    let at = |field: &str, kind: &str| {
+        let asked = asked.lock().unwrap();
+        asked.iter().position(|request| request[field] == kind)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    for (first, second) in turns {
+        while at("type", second).is_none() {
+            assert!(std::time::Instant::now() < deadline, "no {second}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let answered = at("answered", first).unwrap_or(usize::MAX);
+        assert!(
+            answered < at("type", second).unwrap(),
+            "{second} was asked while {first} was not answered yet"
+        );
     }
 }
