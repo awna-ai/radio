@@ -4308,6 +4308,8 @@ fn apply_network_add(
             params![newcomer, inviter],
         )
         .map_err(|_| WRITE)?;
+        // It may have asked here too, and been let in by another admitter.
+        participants::admit_name(tx, newcomer)?;
         return Ok(Applied::Added { pending: false });
     }
     insert_computer(
@@ -4773,6 +4775,7 @@ fn store_tombstone_row(
         params![key, name, signer, now],
     )?;
     execute_cached(tx, "DELETE FROM join_requests WHERE key = ?1", [key])?;
+    execute_cached(tx, "DELETE FROM join_names WHERE key = ?1", [key])?;
     execute_cached(tx, "DELETE FROM held WHERE subject = ?1", [key])
 }
 /// Runs a write whose prepared statement the connection keeps for the next row.

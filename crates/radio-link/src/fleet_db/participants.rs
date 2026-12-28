@@ -98,8 +98,9 @@ impl FleetDb {
     }
 
     /// Keeps the name a computer that waits to be let in here signed for this network. The first one it
-    /// sends stays, so what the person who lets it in was shown can't be changed under them. False when
-    /// none was kept: it doesn't wait here, it sent one before, or this is no name of its own.
+    /// sends stays, so a name the person who lets it in has read is not replaced under them; an ask that
+    /// came without one can still add one. False when none was kept: it doesn't wait here, it sent one
+    /// before, or this is no name of its own.
     pub fn keep_join_name(
         &mut self,
         newcomer: &iroh::EndpointId,
@@ -128,10 +129,11 @@ impl FleetDb {
     pub fn waiting_participants(&self) -> Result<HashMap<String, Participant>, &'static str> {
         let asked: Vec<(String, Option<String>)> = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT key, record FROM join_requests JOIN computers USING (key)
-                 LEFT JOIN join_names USING (key) WHERE state = 'pending'",
-            )
+                 LEFT JOIN join_names USING (key) WHERE state = 'pending' AND NOT {}",
+                super::moderation::removed("computers.key")
+            ))
             .and_then(|mut stmt| {
                 stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect()

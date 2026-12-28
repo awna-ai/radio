@@ -491,6 +491,18 @@ fn a_waiting_computer_is_listed_by_its_fingerprint_and_the_name_it_asked_with() 
     assert_eq!(listed.participant, None);
 }
 
+/// A network that was left keeps its store, and who waited there when it was.
+#[test]
+fn a_left_network_still_lists_who_waited() {
+    let (_fixture, mut server, network, _own, _cedar) = invite_fixture();
+    let named = waits_as(&mut server, &network, "wren");
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    let one = computer_of(&mut server, &network, &named);
+    assert_eq!(one.participant.unwrap().name.as_deref(), Some("wren"));
+}
+
 #[test]
 fn letting_a_computer_in_hands_its_name_to_the_others() {
     let mut fixture = held_names();

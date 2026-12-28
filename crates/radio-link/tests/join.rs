@@ -2147,3 +2147,24 @@ async fn a_personal_join_with_a_name_is_refused() {
     assert!(raw_request(&connection, &plain).await.is_ok());
     stop(&[&a, &b]).await;
 }
+
+#[tokio::test]
+async fn a_computer_another_admitter_lets_in_keeps_the_name_it_asked_with() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("maple", Limits::default()).await;
+    let c = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    let helper = b.link.id().to_string();
+    a.db.lock().unwrap().add_admitter(&a.key, &helper).unwrap();
+    network_enter(&a, &b).await;
+    let waits = Ok(join::NetworkJoin::Waiting);
+    let (here, there) = (network_code(&a), network_code(&b));
+    assert_eq!(ask_as(&a, &c, &here, "Lee Park", 1.0).await, waits);
+    assert_eq!(ask_as(&b, &c, &there, "Lee Park", 1.0).await, waits);
+    let newcomer = c.link.id().to_string();
+    let (_, introduction) = join::admit_accept(&b.link, &b.key, &b.db, &newcomer, now()).unwrap();
+    join::apply(&a.link, &a.db, &introduction, now()).unwrap();
+    assert_eq!(row(&a, c.link.id()).unwrap().state, State::Accepted);
+    assert_eq!(member_name(&a, &c).as_deref(), Some("Lee Park"));
+    stop(&[&a, &b, &c]).await;
+}

@@ -116,6 +116,45 @@ fn the_first_name_a_computer_sends_is_the_one_that_stays() {
 }
 
 #[test]
+fn an_ask_that_came_without_a_name_can_still_add_one() {
+    let mut door = Door::new();
+    let lee = door.asking();
+    assert_eq!(door.waiting(&lee).unwrap().name, None);
+    assert_eq!(door.ask(&lee), Waiting);
+    assert_eq!(door.send(&lee, "Lee Park"), Ok(true));
+    let shown = door.waiting(&lee).unwrap();
+    assert_eq!(shown.name.as_deref(), Some("Lee Park"));
+}
+
+#[test]
+fn a_waiting_computer_a_moderator_put_out_is_not_shown_or_compared() {
+    let mut door = Door::new();
+    let (out, lee) = (door.asking(), door.asking());
+    door.send(&out, "Lee Park").unwrap();
+    door.send(&lee, "Lee Park").unwrap();
+    assert!(door.waiting(&lee).unwrap().duplicate_name);
+    let (founder, record) = (public(&door.founder), door.db.fleet().unwrap().unwrap());
+    door.db
+        .conn
+        .execute(
+            "INSERT INTO out_notice VALUES (1, ?1, ?2, ?3, ?4)",
+            params![
+                public(&out),
+                founder,
+                record.body.epoch as i64,
+                record.body.version as i64
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        door.db.computer(&public(&out)).unwrap().state,
+        State::Removed
+    );
+    assert_eq!(door.waiting(&out), None);
+    assert!(!door.waiting(&lee).unwrap().duplicate_name);
+}
+
+#[test]
 fn a_name_that_reads_as_a_members_or_another_waiting_computers_is_flagged() {
     let mut door = Door::new();
     let founder = door.founder.clone();
@@ -186,9 +225,15 @@ fn letting_a_computer_in_keeps_the_name_it_asked_with_and_passes_it_on() {
     assert_eq!(member.name.as_deref(), Some("Lee Park"));
     assert_eq!(member.vouched_by, None);
     let record = Record::Name(door.signed(&lee, "Lee Park", 1));
-    assert_eq!(door.db.participant_page(0).unwrap().records, [record.clone()]);
     assert_eq!(
-        door.db.participant_name(&public(&lee)).unwrap().map(Record::Name),
+        door.db.participant_page(0).unwrap().records,
+        [record.clone()]
+    );
+    assert_eq!(
+        door.db
+            .participant_name(&public(&lee))
+            .unwrap()
+            .map(Record::Name),
         Some(record)
     );
     assert_eq!(door.kept_names(), 0);
@@ -229,9 +274,7 @@ fn a_waiting_computers_name_goes_with_its_ask() {
     door.send(&removed, "Lee Park").unwrap();
     door.send(&kept, "Robin Vale").unwrap();
     assert_eq!(door.kept_names(), 2);
-    door.db
-        .remove(&founder, &public(&removed), 12.0)
-        .unwrap();
+    door.db.remove(&founder, &public(&removed), 12.0).unwrap();
     assert_eq!(door.kept_names(), 1);
     door.db.forget().unwrap();
     assert_eq!(door.kept_names(), 0);

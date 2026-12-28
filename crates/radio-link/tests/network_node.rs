@@ -412,12 +412,14 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
             let key = newcomer.clone();
             let relay = relay.clone();
             let code = code.clone();
+            let chosen =
+                radio_link::participant::own_name(&key, &code.network, "Lee Park", now).unwrap();
             let answer = bounded(tokio::task::spawn_blocking(move || {
                 radio_link::node::ask_network(
                     key,
                     &[relay],
                     &code,
-                    None,
+                    Some(&chosen),
                     SHA.into(),
                     Limits::default(),
                 )
@@ -437,6 +439,9 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
                             .state,
                         State::Pending
                     );
+                    let waiting = store.db.lock().unwrap().waiting_participants().unwrap();
+                    let name = &waiting[&newcomer.public().to_string()].name;
+                    assert_eq!(name.as_deref(), Some("Lee Park"));
                 }
                 (true, NetworkAsk::Admitted(view)) => {
                     assert_eq!(view.fleet, record);

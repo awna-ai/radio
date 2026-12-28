@@ -2571,13 +2571,15 @@ impl Server {
                     };
                     let (row, delivered) = if let Some(pending) = pending {
                         let row = pending.computer.clone();
-                        (row, pending.wait()?)
+                        (row, pending.wait())
                     } else {
                         let (mut db, key) = self.network_store_and_key(&network)?;
                         let (row, _) = db.admit_accept(&key, &target, now)?;
-                        (row, 0)
+                        (row, Ok(0))
                     };
+                    // Also when telling the others takes long: the computer is let in already.
                     self.pass_on_name(&network, &row.key);
+                    let delivered = delivered?;
                     return Ok(Response {
                         network: Some(self.require_network(&network)?),
                         computer: Some(computer(row)),
