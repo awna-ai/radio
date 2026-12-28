@@ -16,7 +16,7 @@ const words = useRadioWords()
       <div v-if="entry.message.kind === 'quote'" class="card card-sm mb-2"><div class="card-body">
         <div class="fw-bold">{{ describeMessage(entry.message, words.person) }}</div>
         <QuoteBadges v-if="entry.message.quote" :quote="entry.message.quote" class="mb-2" />
-        <QuoteBody v-if="entry.message.quote" :quote="entry.message.quote" :now="now" /><p v-else class="mb-0">{{ entry.message.body }}</p>
+        <QuoteBody :message="entry.message" :now="now" />
       </div></div>
       <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2">{{ describeMessage(entry.message, words.person) }}</div>
       <div v-else class="card card-sm mb-2" :class="{ 'border-warning': entry.kind === 'interjection' }">

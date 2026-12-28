@@ -37,6 +37,12 @@ function readQuoted(value: unknown): QuotedMessage | null {
     ...(participant === undefined ? {} : { participant }) }
 }
 
+/** Somebody else's name or title among this screen's own words: in quotes it can't close. */
+export function inQuotes(text: string): string {
+  // Keep the set in sync with DOUBLE_QUOTES in crates/radio/src/server.rs.
+  return `“${text.replace(/[\u0022\u02ba\u02dd\u02ee\u05f4\u201c\u201d\u201e\u201f\u2033\u2036\u275d\u275e\u2760\u2e42\u3003\u301d\u301e\u301f\uff02\u{1f676}\u{1f677}\u{1f678}]/gu, "'")}”`
+}
+
 /** A quote as `read` gives it to the person, or null when this screen can't read it. */
 export function readQuote(value: unknown): Quote | null {
   if (!object(value) || typeof value.network !== 'string' || !optional<string>(value.network_name, 'string') || typeof value.scope !== 'string'

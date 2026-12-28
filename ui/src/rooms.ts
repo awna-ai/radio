@@ -55,8 +55,10 @@ export async function readMessages(transport: RadioTransport, room: string, pers
   return messages.slice(-limit).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
       || typeof message.body !== 'string' || !finite(message.sent_at)) return unreadable('read')
+    // One this screen can't read shows as its sentence, so it never keeps the rest of the room from the person.
+    const quote = readQuote(message.quote)
     return { seq: message.seq, kind: message.kind, authorHost: message.author_host, author: member(message.author, 'read'), body: message.body, sentAt: message.sent_at,
-      ...(message.quote === undefined ? {} : { quote: readQuote(message.quote) ?? unreadable('read') }) }
+      ...(quote === null ? {} : { quote }) }
   })
 }
 

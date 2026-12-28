@@ -41,7 +41,7 @@ const authors = computed(() => {
               <div class="row"><div class="col chat-bubble-author">{{ describeMessage(message, words.person) }}</div><div class="col-auto chat-bubble-date">{{ formatWhen(message.sentAt, now) }}</div></div>
               <QuoteBadges v-if="message.quote" :quote="message.quote" />
             </div>
-            <div class="chat-bubble-body"><QuoteBody v-if="message.quote" :quote="message.quote" :now="now" /><p v-else>{{ message.body }}</p></div>
+            <div class="chat-bubble-body"><QuoteBody :message="message" :now="now" /></div>
           </div></div>
         </div>
         <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeMessage(message, words.person) }}</div>

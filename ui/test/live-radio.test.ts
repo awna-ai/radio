@@ -139,7 +139,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await named('.list-group-item', 'Hearth').trigger('click')
     await until(() => expect(wrapper.findAll('blockquote > p').map((said) => said.text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.']))
     const bubble = wrapper.get('.chat-bubble')
-    for (const text of ['Internal', 'people only', 'For the north bed', 'juniper · helper', 'From Seed swap, orchard · 1 message between them left out']) expect(bubble.text()).toContain(text)
+    for (const text of ['Internal', 'people only', 'For the north bed', '“juniper” · helper', 'From orchard, room “Seed swap”', '1 message between them left out']) expect(bubble.text()).toContain(text)
     expect(bubble.findAll('blockquote .font-monospace').map((key) => key.text())).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/), expect.stringMatching(/^[0-9a-f]{16}$/)])
   })
 

@@ -17,7 +17,7 @@ function quote(extra: Record<string, unknown> = {}): Record<string, any> {
   return {
     network: 'net-1', network_name: 'Open orchard', scope: 'external', room: 'seed-swap', title: 'Seed swap',
     messages: [
-      { seq: 4, author_host: 'm-0a', author: { kind: 'human', name: 'sam' }, sent_at: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash' } },
+      { seq: 4, author_host: 'm-0a', author: { kind: 'person', name: 'sam' }, sent_at: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash' } },
       { seq: 5, author_host: 'm-0b', author: { kind: 'helper', name: 'fern' }, sent_at: 1699999060, body: 'Sorrel comes back every spring.', participant: { fingerprint: '19ac77f219ac77f2', name: 'elm', vouched_by: 'a'.repeat(64) } },
     ],
     left_out: 0, assistants_may_read: false, ...extra,
@@ -42,17 +42,19 @@ it('reads as the person, who alone gets a quote’s parts', async () => {
     quote: {
       networkName: 'Open orchard', network: 'net-1', scope: 'external', room: 'seed-swap', title: 'Seed swap', leftOut: 0, note: 'For the north bed', assistantsMayRead: false,
       messages: [
-        { seq: 4, authorHost: 'm-0a', author: { kind: 'human', name: 'sam' }, sentAt: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash', vouched: false, duplicateName: false } },
+        { seq: 4, authorHost: 'm-0a', author: { kind: 'person', name: 'sam' }, sentAt: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash', vouched: false, duplicateName: false } },
         { seq: 5, authorHost: 'm-0b', author: { kind: 'helper', name: 'fern' }, sentAt: 1699999060, body: 'Sorrel comes back every spring.', participant: { fingerprint: '19ac77f219ac77f2', name: 'elm', vouched: true, duplicateName: false } },
       ],
     },
   }])
   expect(fake.calls).toEqual([{ op: 'read', request: { room: 'garden', reader: { kind: 'human', name: 'sam' }, since: 4 } }])
 })
-it('reads without a reader when Radio takes none, and passes on what that read answers', async () => {
-  const older = fixtureTransport({ read: request => request?.reader ? { ok: false, error: 'not a request' } : fixture('09-read') })
+it.each(['not a request', 'a shared computer has no members of its own', 'not allowed'])('reads without a reader when that is refused with %s', async error => {
+  const older = fixtureTransport({ read: request => request?.reader ? { ok: false, error } : fixture('09-read') })
   expect(await readMessages(older, 'garden', 'sam', { limit: 1 })).toMatchObject([{ kind: 'status_set' }])
   expect(older.calls.map(call => call.request)).toEqual([{ room: 'garden', reader: { kind: 'human', name: 'sam' }, limit: 1 }, { room: 'garden', limit: 1 }])
+})
+it('passes on what the read without a reader answers, and asks once when Radio is not there', async () => {
   const refusing = fixtureTransport({ read: { ok: false, error: 'no such room' } })
   await expect(readMessages(refusing, 'garden', 'sam')).rejects.toMatchObject({ kind: 'refused', message: 'no such room' })
   const stopped = fixtureTransport({ read: 'unreachable' })
@@ -60,16 +62,18 @@ it('reads without a reader when Radio takes none, and passes on what that read a
   expect(stopped.calls).toHaveLength(1)
 })
 it.each([
-  ['network', 1], ['network_name', 1], ['scope', undefined], ['room', undefined], ['title', undefined], ['left_out', -1], ['note', 1], ['assistants_may_read', 'true'], ['messages', undefined],
-])('refuses a quote whose %s is %s', async (field, value) => {
-  await expect(readMessages(fixtureTransport({ read: read(quote({ [field]: value })) }), 'garden', 'sam')).rejects.toMatchObject({ op: 'read', kind: 'unreadable' })
+  ['network', 1], ['network_name', 1], ['scope', undefined], ['room', undefined], ['title', undefined], ['left_out', -1], ['left_out', 0.5], ['note', 1], ['assistants_may_read', 'true'], ['messages', undefined],
+])('reads a quote whose %s is %s without its parts, so the room still shows', async (field, value) => {
+  const [message] = await readMessages(fixtureTransport({ read: read(quote({ [field]: value })) }), 'garden', 'sam')
+  expect(message).toMatchObject({ kind: 'quote', body: sentence }); expect(message).not.toHaveProperty('quote')
 })
 it.each([
-  ['seq', 1.5], ['author_host', undefined], ['author', { kind: 'helper' }], ['sent_at', '1'], ['body', undefined], ['participant', {}],
+  ['seq', 1.5], ['seq', -1], ['author_host', undefined], ['author', { kind: 'helper' }], ['author', { name: 'fern' }], ['sent_at', '1'], ['body', undefined], ['participant', {}],
   ['participant', { fingerprint: 'b71e', name: 1 }], ['participant', { fingerprint: 'b71e', vouched_by: 1 }], ['participant', { fingerprint: 'b71e', duplicate_name: 'true' }],
-])('refuses a quoted message whose %s is %o', async (field, value) => {
+])('reads a quote without its parts when a message’s %s is %o', async (field, value) => {
   const parts = quote(); parts.messages[0][field] = value
-  await expect(readMessages(fixtureTransport({ read: read(parts) }), 'garden', 'sam')).rejects.toMatchObject({ op: 'read', kind: 'unreadable' })
+  const [message] = await readMessages(fixtureTransport({ read: read(parts) }), 'garden', 'sam')
+  expect(message).toMatchObject({ kind: 'quote', body: sentence }); expect(message).not.toHaveProperty('quote')
 })
 
 it('draws a quote for people only as a message of its own, with its parts', async () => {
@@ -82,12 +86,13 @@ it('draws a quote for people only as a message of its own, with its parts', asyn
   const quoted = bubble.findAll('blockquote')
   expect(quoted.map(one => one.get('p').text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.'])
   const time = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-  expect(quoted[0]!.get('footer').text()).toMatch(new RegExp(`^sam · person, ${time(1699999000)}`))
-  expect(quoted[1]!.get('footer').text()).toMatch(new RegExp(`^fern · helper, ${time(1699999060)}`))
+  expect(quoted[0]!.get('footer').text()).toMatch(new RegExp(`^“sam” · person, ${time(1699999000)}`))
+  expect(quoted[1]!.get('footer').text()).toMatch(new RegExp(`^“fern” · helper, ${time(1699999060)}`))
   expect(badges(quoted[0]!)).toEqual(['b71e03d9b71e03d9', 'unverified'])
   expect(badges(quoted[1]!)).toEqual(['19ac77f219ac77f2', 'vouched for'])
-  expect(quoted[0]!.text()).toContain('from ash'); expect(quoted[1]!.text()).toContain('from elm')
-  expect(bubble.text()).toContain('From Seed swap, Open orchard · 1 message between them left out')
+  expect(quoted[0]!.text()).toContain('from “ash”'); expect(quoted[1]!.text()).toContain('from “elm”')
+  expect(bubble.text()).toContain('From Open orchard, room “Seed swap”')
+  expect(bubble.get('.chat-bubble-body').element.lastElementChild!.textContent).toBe('1 message between them left out')
   expect(bubble.text()).not.toContain(sentence)
   expect(w.find('.chat .text-center').exists()).toBe(false)
   expect(w.findAll('.list-group-item').find(item => item.text().includes('Garden'))!.text()).toContain('You brought in 2 messages')
@@ -96,7 +101,7 @@ it('says when assistants may read a quote', async () => {
   const bubble = await shown(quote({ assistants_may_read: true, scope: 'internal' }))
   expect(bubble.get('.chat-bubble-title').findAll('.badge').map(badge => badge.text())).toEqual(['Internal', 'assistants may read'])
   expect(bubble.findAll('blockquote')).toHaveLength(2)
-  expect(bubble.text()).toContain('From Seed swap, Open orchard')
+  expect(bubble.text()).toContain('From Open orchard, room “Seed swap”')
   expect(bubble.text()).not.toContain('left out')
 })
 it('calls one message a quote, and counts what was left out', async () => {
@@ -111,11 +116,11 @@ it('names a network by its id once its record is gone, and a computer only by wh
   delete parts.messages[1].participant
   const bubble = await shown(parts)
   expect(badges(bubble)[0]).toBe('unknown network')
-  expect(bubble.text()).toContain('From seed-swap, net-1')
+  expect(bubble.text()).toContain('From net-1, room “seed-swap”')
   const [unnamed, unknown] = bubble.findAll('blockquote')
   expect(unnamed!.get('footer').text()).toContain('from a computer with no name')
   expect(badges(unnamed!)).toEqual(['b71e03d9b71e03d9'])
-  expect(unknown!.get('footer').text()).toContain('from a computer that calls itself m-0b')
+  expect(unknown!.get('footer').text()).toContain('from a computer that calls itself “m-0b”')
   expect(badges(unknown!)).toEqual(['unverified'])
 })
 it('marks a name that another computer uses too', async () => {
@@ -131,7 +136,23 @@ it('never calls the writer of a quoted message You, and keeps every name and tex
   expect(bubble.find('b').exists()).toBe(false)
   for (const text of ['<b>n</b>', '<b>t</b>', '<b>o</b>', '<b>x</b>', '<b>a</b>', '<b>p</b>']) expect(bubble.text()).toContain(text)
   expect(bubble.findAll('footer').every(footer => !footer.text().includes('You'))).toBe(true)
-  expect(bubble.findAll('bdi').map(name => name.text())).toEqual(['sam', 'ash', '<b>a</b>', '<b>p</b>', '<b>t</b>', '<b>n</b>'])
+  expect(bubble.findAll('bdi').map(name => name.text())).toEqual(['“sam”', '“ash”', '“<b>a</b>”', '“<b>p</b>”', '<b>n</b>', '“<b>t</b>”'])
+})
+it('keeps a name inside its quotes, and tells the person here from one elsewhere', async () => {
+  const parts = quote({ title: 'Seed swap”, home "x"' })
+  parts.messages[0].author = { kind: 'human', name: 'sam' }; parts.messages[1].author.name = 'You'
+  parts.messages[1].participant.name = 'elm” (vouched for)'
+  const bubble = await shown(parts)
+  const [here, there] = bubble.findAll('footer')
+  expect(here!.text()).toMatch(/^“sam” · person at this computer, /)
+  expect(there!.text()).toMatch(/^“You” · helper, /)
+  expect(there!.text()).toContain('from “elm\' (vouched for)”')
+  expect(bubble.text()).toContain('room “Seed swap\', home \'x\'”')
+})
+it('keeps the lines of a fenced text that came without parts', async () => {
+  const answer = read(); answer.messages[0]!.body = 'Said by Radio\n> <b>one</b>\n> two'
+  const body = (await screen({ read: answer })).get('.chat-bubble-body')
+  expect(body.findAll('div').map(line => line.text())).toEqual(['Said by Radio', '> <b>one</b>', '> two'])
 })
 it('draws a quote without parts as a message that says what Radio said', async () => {
   const bubble = await shown(undefined)
