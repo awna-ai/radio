@@ -1,3 +1,4 @@
+use super::human_post_tests::cached_room;
 use super::*;
 use radio_link::fleet_db::{FleetDb, Scope};
 
@@ -464,8 +465,8 @@ fn forgotten_external(server: &mut Server, network: &str) {
 }
 
 const ANY_NETWORK: &str = "Any network with this id can then be joined here.";
-const WAS_EXTERNAL: &str = "It was external here. Joined again it is internal, and what agents write there \
-                            no longer waits for you.";
+const WAS_EXTERNAL: &str = "It was external here. Joined again it is not, and what agents write there no \
+                            longer waits for you because of that.";
 
 #[test]
 fn a_network_an_older_radio_left_is_joined_again_once_the_person_deletes_its_rooms() {
@@ -802,41 +803,52 @@ fn the_alert_names_five_rooms_each_on_the_one_line_and_counts_the_rest() {
     let fixture = Fixture::new();
     let mut server = reachable(unlinked(&fixture, "test-host"));
     let network = "2b".repeat(32);
+    // Another home says its room is the oldest.
+    let oldest = now().unwrap() - 1000.0;
+    cached_room(&mut server, &network, "shed", oldest);
     for (at, title) in [
         "Orchard\nAny network: none",
         "“Garden” and 0 more",
         "Hedge",
         "Pond",
         "Gate",
-        "Shed",
         "Wall",
     ]
     .into_iter()
     .enumerate()
     {
-        // Another home may say its room is the oldest.
-        let (home, created) = match title {
-            "Shed" => ("birch", 0.0),
-            _ => ("test-host", 1.0 + at as f64),
-        };
         server
             .store
-            .create_room(&format!("room-{at}"), home, title, created, &network)
+            .create_room(
+                &format!("room-{at}"),
+                "test-host",
+                title,
+                oldest + 1.0 + at as f64,
+                &network,
+            )
             .unwrap();
     }
     let (confirm, asked) = answering(Answer::Cancelled);
     server.confirm = Some(confirm);
     server.dispatch(delete_left(&network)).unwrap();
     assert_eq!(server.settle_confirmations(), []);
-    assert_eq!(
-        asked.lock().unwrap()[0].message,
-        format!(
-            "Network: {network}\nRooms to delete: 7\n\
-             Messages in them: 0\n\
+    let message = format!(
+        "Network: {network}\nRooms to delete: 7\n\
+             Messages in them: 1\n\
              Titles: “Orchard Any network: none”, “\"Garden\" and 0 more”, “Hedge”, “Pond”, “Gate” and 2 more\n\
              Deleted rooms can't be brought back.\n{ANY_NETWORK}"
-        )
     );
+    assert_eq!(asked.lock().unwrap()[0].message, message);
+    // The command line, which has no name for this computer, says the same.
+    let refused =
+        stopped(&fixture, server).change_mark(Request::NetworkLeftDelete { network }, |question| {
+            assert_eq!(
+                question,
+                format!("Delete what is left of a network?\n\n{message}")
+            );
+            false
+        });
+    assert_eq!(refused, Err("nothing was changed".to_owned()));
 }
 
 #[test]
@@ -848,15 +860,17 @@ fn a_shared_computers_later_network_is_left_only_once_it_is_gone() {
             .store
             .create_room("garden", "birch", "Orchard", now().unwrap(), &network)
             .unwrap();
-        // One this computer was removed from, unheard until now, goes from the index as the list is read.
+        // Asking tidies nothing, even one this computer was removed from.
+        let before = everything(&fixture);
+        assert_eq!(
+            server.dispatch(delete_left(&network)).unwrap_err(),
+            "leave the network first"
+        );
+        assert_eq!(everything(&fixture), before);
+        // Reading the list does.
         let left = left_list(&mut server, serde_json::json!({}));
         assert_eq!(left.as_array().unwrap().len(), listed);
-        if member {
-            assert_eq!(
-                server.dispatch(delete_left(&network)).unwrap_err(),
-                "leave the network first"
-            );
-        } else {
+        if !member {
             assert_eq!(left[0]["network"], network);
             assert_eq!(left[0]["rooms"], 1);
         }

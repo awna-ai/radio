@@ -209,8 +209,8 @@ or drops it with `outbox_decline`.
     `network_left_list` lists it. `network_left_delete` deletes all of it for one network, its rooms, its keys and its
     external mark, once the person presses Delete in the same alert, under the same rules: it answers
     `confirming: true`, and Cancel, the timeout or a failed alert changes nothing. The alert names the network by its
-    id, how many rooms and messages go, with the titles of the first five rooms (this computer's own first), that
-    deleted rooms can't be brought back, what else goes, that one marked external is internal when joined again, and
+    id, how many rooms and messages go, with the titles of the first five rooms (those homed here first), that
+    deleted rooms can't be brought back, what else goes, that one marked external is not when it is joined again, and
     that any network with that id can then be joined here. A failure before the rooms are deleted changes nothing;
     should the last write fail after it, the rooms are gone and the rest is still listed, to be asked for again. When
     Radio would now say something else, it is refused with

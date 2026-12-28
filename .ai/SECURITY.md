@@ -1084,13 +1084,15 @@ when applying it.
   `server/left_personal_tests.rs` and the `left` tests in `fleet_db_tests.rs`.
   **Only the person drops what a gone network left** (minor 59, D63): `network_left_delete` writes nothing when asked and
   takes the marks' alert, queue and server thread, or at the command line their prompt. Its alert shows the id, how many
-  rooms and messages go, the titles of the first five rooms (this computer's own first, since another home chooses its
-  rooms' dates), each quoted on one line, what else goes, that a network marked external comes back internal, and
-  that any network with the id can then be joined. A room or message added while the alert was up refuses it. A network that has a row is refused when asked, and again inside the index's transaction, so one joined while
-  the alert was up keeps its rooms. The rooms, the kept keys and the kept external id go together (`drop_left`). A failure
+  rooms and messages go, the titles of the first five rooms (those homed here first, since another home chooses its
+  rooms' dates), each quoted on one line, what else goes, that a network marked external does not come back so, and
+  that any network with the id can then be joined. When what it says has changed, the counts included, the answer is
+  refused. A network that has a row is refused when asked, and again inside the index's transaction, so one joined
+  while the alert was up keeps its rooms. The rooms, the kept keys and the kept external id go together (`drop_left`). A failure
   before the rooms are deleted undoes all of it; one in the index's commit after it leaves the rows without rooms, which
   only refuses more. With no room left there is nothing for another network under that id to be given; the external
-  mark itself goes, as when the person marks the network internal, and the alert says so. Listing is a read and asks nothing. Proven by
+  mark itself goes, as when the person marks the network internal, and the alert says so. Listing asks nothing; it tidies the
+  index first, as `network_list` does. Proven by
   `a_network_an_older_radio_left_is_joined_again_once_the_person_deletes_its_rooms`,
   `deleting_a_left_network_takes_its_rooms_its_keys_and_its_external_id_together`,
   `what_is_left_of_a_network_is_not_deleted_when_it_changed_after_the_person_was_asked` and

@@ -88,10 +88,10 @@ impl Server {
         ];
         if left.rooms > 0 {
             // A title may be somebody else's text: each stays on the one line, in its quotes, and the
-            // rooms only this computer keeps come first.
+            // rooms homed here come first.
             let mut titles = self
                 .store
-                .titles_in(network, &self.host, TITLES_MAX)?
+                .titles_in(network, TITLES_MAX)?
                 .iter()
                 .map(|title| {
                     let title = radio_rooms::clean_status_line(title).replace(['“', '”'], "\"");
@@ -107,8 +107,8 @@ impl Server {
         }
         if left.external {
             lines.push(
-                "It was external here. Joined again it is internal, and what agents write there no longer \
-                 waits for you."
+                "It was external here. Joined again it is not, and what agents write there no longer waits \
+                 for you because of that."
                     .into(),
             );
         }
@@ -128,7 +128,7 @@ impl Server {
         })
     }
 
-    /// Deletes what is left of `network`, all of it or none, and answers what that was. With the rooms
+    /// Deletes all that is left of `network` and answers what that was. With the rooms
     /// gone there is nothing for another network under the id to be given.
     pub(super) fn delete_left(&mut self, network: &str) -> Result<Response, String> {
         let left = self

@@ -2,7 +2,7 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
-## 2026-12-28: D63. The person deletes everything a gone network left, or nothing
+## 2026-12-28: D63. The person deletes everything a gone network left, together
 
 A left personal network's rooms and keys, and the id of a network forgotten while it was external, are kept with no time limit, and some people are kept out of their own network by them. `network_left_delete` is the way out.
 

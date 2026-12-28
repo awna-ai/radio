@@ -3924,14 +3924,16 @@ fn rooms_are_counted_by_network_and_the_oldest_are_named() {
     let mut store = fixture.open();
     let (network, other) = ("ab".repeat(32), "cd".repeat(32));
     assert_eq!(store.rooms_by_network(), Ok(vec![]));
-    for (room, home, title, at, network) in [
-        ("panel", "node-a", "Second", 3.0, network.as_str()),
-        ("second", "node-b", "Third", 1.0, network.as_str()),
-        ("third", "node-a", "First", 2.0, network.as_str()),
-        ("other", "node-a", "Other", 1.0, other.as_str()),
-        ("local", "node-a", "Local", 1.0, "local"),
+    for (room, title, at, network) in [
+        ("panel", "Second", 3.0, network.as_str()),
+        ("second", "Third", 1.0, network.as_str()),
+        ("third", "First", 2.0, network.as_str()),
+        ("other", "Other", 1.0, other.as_str()),
+        ("local", "Local", 1.0, "local"),
     ] {
-        store.create_room(room, home, title, at, network).unwrap();
+        store
+            .create_room(room, "node-a", title, at, network)
+            .unwrap();
     }
     assert_eq!(store.messages_in(&network), Ok(0));
     for room in ["panel", "panel", "third", "other"] {
@@ -3945,12 +3947,20 @@ fn rooms_are_counted_by_network_and_the_oldest_are_named() {
         Ok(vec![(network.clone(), 3), (other, 1)])
     );
     assert_eq!(
-        store.titles_in(&network, "node-a", 2),
-        Ok(vec!["First".into(), "Second".into()])
-    );
-    assert_eq!(
-        store.titles_in(&network, "node-b", 2),
+        store.titles_in(&network, 2),
         Ok(vec!["Third".into(), "First".into()])
     );
-    assert_eq!(store.titles_in(&"ef".repeat(32), "node-a", 2), Ok(vec![]));
+    // Once it is another home's, the oldest comes after this computer's own.
+    store
+        .conn
+        .execute(
+            "INSERT INTO room_cache VALUES ('second', ?1, 0, 1.0)",
+            ["b".repeat(64)],
+        )
+        .unwrap();
+    assert_eq!(
+        store.titles_in(&network, 2),
+        Ok(vec!["First".into(), "Second".into()])
+    );
+    assert_eq!(store.titles_in(&"ef".repeat(32), 2), Ok(vec![]));
 }

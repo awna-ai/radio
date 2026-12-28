@@ -580,21 +580,16 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// The titles of a network's first `limit` rooms: those homed at `home`, then the rest, each oldest
+    /// The titles of a network's first `limit` rooms: those homed here, then the cached ones, each oldest
     /// first. Another home says when its own rooms were made.
-    pub fn titles_in(
-        &self,
-        network: &str,
-        home: &str,
-        limit: usize,
-    ) -> Result<Vec<String>, String> {
+    pub fn titles_in(&self, network: &str, limit: usize) -> Result<Vec<String>, String> {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT title FROM rooms WHERE network = ?1 ORDER BY home != ?2, created, id LIMIT ?3",
+                "SELECT title FROM rooms WHERE network = ?1 ORDER BY EXISTS(SELECT 1 FROM room_cache WHERE room = rooms.id), created, id LIMIT ?2",
             )
             .map_err(|_| UNREADABLE)?;
-        stmt.query_map(params![network, home, limit as i64], |row| row.get(0))
+        stmt.query_map(params![network, limit as i64], |row| row.get(0))
             .and_then(Iterator::collect)
             .map_err(|_| UNREADABLE.into())
     }
