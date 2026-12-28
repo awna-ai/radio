@@ -34,17 +34,19 @@ use std::{
 mod blocks;
 mod catch_up;
 mod link_asks;
+mod link_marks;
 mod linked;
 mod moderation;
 mod participants;
 
 pub use blocks::BLOCKED_PARTICIPANTS_MAX;
 pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
+pub use link_marks::LINK_MARKS_MAX;
 pub use linked::{LinkedNetwork, OtherSide};
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 37;
+pub const SCHEMA_VERSION: i64 = 38;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -1554,6 +1556,7 @@ impl FleetDb {
             params![id, name, port],
         )
         .map_err(|_| WRITE)?;
+        link_marks::joined(&tx, id)?;
         tx.commit().map_err(|_| WRITE)
     }
 
@@ -1748,6 +1751,7 @@ impl FleetDb {
             > 0;
         let scope = if was_external { Scope::External } else { scope };
         insert_network(&tx, id, name, scope)?;
+        link_marks::joined(&tx, id)?;
         let network = load_network(&tx, id)?.ok_or(READ)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(network)
@@ -3083,6 +3087,7 @@ impl FleetDb {
             &answer.fleet.body.name,
             Scope::Personal,
         )?;
+        link_marks::joined(&tx, &answer.fleet.body.id)?;
         store_members(&tx, answer, &inviter, now)?;
         for record in &answer.records {
             store_computer_record(&tx, record)?;
@@ -4981,7 +4986,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=36 => {}
+        3..=37 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5105,6 +5110,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
         tx.execute_batch(participants::SCHEMA_37)
             .map_err(|_| WRITE)?;
     }
+    if version < 38 {
+        tx.execute_batch(link_marks::SCHEMA_38).map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -5136,6 +5144,10 @@ mod tests {
 
     mod linked_tests {
         include!("fleet_db_linked_tests.rs");
+    }
+
+    mod link_mark_tests {
+        include!("fleet_db_link_mark_tests.rs");
     }
 
     mod link_ask_tests {

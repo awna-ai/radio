@@ -1080,6 +1080,7 @@ impl Server {
             Request::NetworkScopeSet { .. }
             | Request::NetworkWorkTogetherSet { .. }
             | Request::NetworkDirectSet { .. }
+            | Request::NetworkLinkMark { .. }
             | Request::NetworkLeftDelete { .. } => unreachable!("the person is asked above"),
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;

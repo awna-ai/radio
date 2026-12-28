@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 66
+Protocol minor: 67
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -208,7 +208,7 @@ or drops it with `outbox_decline`.
   step is not taken or dropped yet, and `too many steps wait for confirmation` past the 16, or past the 8 for a write of the person's own. Read `outbox_list` to see
   when a step was taken. An app shows held writes to the person and asks only on the person's word.
 - **Changing a mark** (minor 43, SECURITY N15). `network_scope_set`, `network_work_together_set`,
-  `network_direct_set`, and `network_relay_known` with a `url` change nothing when asked. They
+  `network_direct_set`, `network_link_mark` (minor 67), and `network_relay_known` with a `url` change nothing when asked. They
   answer `confirming: true` and wait for the person as an approval does: one alert at a time, the same pause and 16
   places, the same 2 minutes, a Cancel that Return presses. The alert names the network (for a relay,
   its URL), the mark, its value now and the new one, what else marking a network external turns
@@ -532,23 +532,39 @@ is shared over a link yet; shared rooms come later. The ops are asked of a netwo
 
 **Whether a link counts is each computer's own.** `counts` is true only when both founders signed and this computer
 marks both networks the same. Radio reads the marks each time it answers, so marking a network anew changes `counts` at
-once. `why_not` says why a link doesn't count, or why this computer would not agree to an ask:
+once. A network this computer is in goes by its own mark (`network_scope_set`), and by no other. One it isn't in has a
+mark only when the person made it with `network_link_mark` (minor 67). Any member of a network that links with it may ask for
+that; an ask waits on the founder's computer alone, so only that one marks the network it came from. `why_not` says why a link doesn't count, or why this computer would not agree to an ask:
 
 | `why_not` | Meaning |
 | --- | --- |
 | `shared` | This is a shared computer, which never links networks |
 | `not_agreed` | The other network's record held here does not name this one |
-| `no_mark` | This computer isn't in the other network, or knows that id under another founder, so it has no mark for it; or it can't read what it keeps of that network |
+| `no_mark` | This computer isn't in the other network and the person has not marked it, or it knows that id under another founder; or it can't read what it keeps of that network. In an ask this computer made, that it left the network it asked |
 | `other_scope` | One is internal here and the other external |
 
 A later minor may add a word; an app treats one it doesn't know as *doesn't count*. `network_link_request` and
 `network_link_accept` refuse for the same reasons, with `a shared computer never links networks`,
 `this computer isn't in that network, so it has no mark for it` and `an internal and an external network never link`.
-So for now the founder who agrees must be a member of the asking network too. `network_link_decline` and
+So a founder who isn't in the asking network marks it first (minor 67), and then agrees. `network_link_decline` and
 `network_link_unlink` work whatever the marks say, on a shared computer too, which then tells the other network nothing.
 
-Every op but `network_link_list` answers `only the network's founder links it with another` to anyone else, and all but
-`network_link_list` and `network_link_decline` answer `a relay change for this network is still running` while one is.
+**Marking a network this computer isn't in** (minor 67, SECURITY N7 and N15). `network_link_mark` takes the `entry` of a link
+or of a waiting ask of `network`, and `scope`: `internal` or `external`. It answers `confirming: true` and waits for the person as a
+changed mark does (§ *Posts held for review*, *Changing a mark*). Radio's alert names both networks, this computer's mark of
+its own one, the other founder's fingerprint, the `entry`, the mark now and the new one. It also says when the network was marked external
+while this computer was in it, when `network` links with that id under another founder already, and when it asked to link. A network has one mark, which counts for every link here with that `entry` and for no
+other: under a new founder or recovery key it has none until the person makes another, and that one ends the first, as the alert says. Joining the network drops the mark. Radio keeps the newest 100. There is no op that
+takes one off: marked the other way, the link doesn't count. Read `network_link_list` to see that it was made. Refused
+when asked: `the network isn't linked with that one, and hasn't asked it` for an `entry` that is neither,
+`this computer has no record of that network under that founder` while none has arrived, or once the newest one names another founder,
+`this computer has that network in its own list, and its mark there counts` for one it is in, or was removed from and has
+not left, `that network was personal here; it can't be another kind` for the id of a personal network it left,
+`this computer still holds rooms of a network with that id, and not that network's keys` as for a join,
+`a network's scope is internal or external`, `not a scope`, and `a shared computer never links networks`, at its command line too.
+
+Every op but `network_link_list` and `network_link_mark` answers `only the network's founder links it with another` to anyone else, and all but
+`network_link_list`, `network_link_mark` and `network_link_decline` answer `a relay change for this network is still running` while one is.
 `name` is the other network's own word for itself and may be anyone's; its `founder` is a key, whose first 16 digits are
 the fingerprint to compare.
 
@@ -736,6 +752,7 @@ Other phrases and refusal markings stay the same.
 | `network_left_delete` | `network` | `confirming: true` | Minor 59. Asks the person to delete everything `network_left_list` shows for that network (*Changing a mark*); nothing changes before they confirm. Read `network_left_list` to see when it was done. Records of files that arrived, members' bindings to the network and quotes brought in from its rooms stay, as after `network_forget`, and the rooms' bytes may stay in SQLite's free pages until they are reused. Leaving retired this computer's link key in a personal network, so joining it again may still need a new one. Refusals when asked: `not a network`, `no such network` (nothing is kept of it), `leave the network first` (it has a row, a personal network's included), `forget the network instead` (its row says `left`), `that change already waits for confirmation`, `too many steps wait for confirmation`, and those of a computer that can't show the alert or is shared |
 | `quote_post` | `from`, optional `from_network`, optional `messages: [seq]`, optional `result` (minor 65), `room`, `author: member`, optional `network` (minor 66), optional `note`, optional `assistants_may_read` | `seq`, or `queued: true` and `post_id` for a cached room, or `confirming: true` | Minor 62. Brings messages of the room `from`, in an internal or external network or one this computer has left, into `room` as one message of kind `quote` (§ *Text from other networks*). `room` is a room of this computer (network `local`) or, from minor 66, one of the personal network or of an internal one, which `network` then names, and into an internal one only from an external network. `messages` names 1 to 50 posts of `from`, in any order; without it, every post there, in a room of at most 50 posts and 1,000 messages, status changes counted. They are kept in their order in the room. `result: true` takes no `messages`: it brings in the result so far of the deliberation in `from`, a room kept on this computer, with each seat's last turn in the rounds that have finished. `from_network` is the network the app expects `from` in, as `network` is for `post`. `author` is a `human`. `note` is the person's own words, at most 200 characters, kept on one line. With `assistants_may_read: true`, and always into an internal network, it waits for the person's confirmation (§ *Posts held for review*). What `read` leaves out here, by a block or a mute, is not quoted: named, it answers `no such message`. Refusals: `only the person brings in a quote`, `no such room`, `name the network of the room the quote goes into`, `a quote goes only into a room of this computer, the personal network or an internal one`, `a quote comes only from a less trusted network's room`, `not a network`, `the room is in another network`, `no message to quote`, `no such message`, `only a post can be quoted` (a status change is not one), `a moderator hid that message` (also one `read` shows with a `note`, as a hide may mean it), `a quote holds at most 50 messages` (for a whole room, also one past 1,000 messages), `those messages are too far apart for one quote` (more than 1,000 numbers from the first to the last, both counted), `the note is too long`, `the quote is too long; pick fewer messages` (past 12 KiB as it is answered, about two of the longest messages, or 12 seats whose last turns are some 600 characters each), those of a `post` into that room, whose rate counts the quote's whole size, and those of a confirmation. With `result` also `a result is quoted whole; name no messages`, those of `deliberation_result` (`not a deliberation`, `no round has finished yet` and `a moderator hid a turn of this deliberation`), and `Radio did not number all of that deliberation's turns yet; pick its messages` for one that a seat took a turn in before minor 37 and none in a finished round since. The refusals of picked messages hold for the last turns too: one that `read` leaves out here answers `no such message`, and last turns more than 1,000 numbers apart are too far apart |
 | `network_link_list` | `network` | `network_links: [{entry, network?, name?, founder?, agreed, counts, why_not?}]`, `network_link_asks: [{own, network, name?, founder?, computer, entry, to, delivered?, why_not?}]` | Minor 64. The networks that `network` links with, and the asks that wait, for any member (§ *Links between networks*) |
+| `network_link_mark` | `network`, `entry`, `scope` (`internal` or `external`) | `confirming: true` | Minor 67. Changes nothing when asked: only the person's confirmation marks the network that `entry` is for, one this computer isn't in that `network` links with or that asked it to (§ *Links between networks*). For any member of `network` that has the link or the ask |
 | `network_link_request` | `network`, `other` | `network_links`, `network_link_asks` | Minor 64. On the founder's computer of `network`, also a member of `other`: asks the founder of `other` to link the two. Refused with `an internal and an external network never link`, `those networks are linked already`, `a network can't be linked with itself`, `too many asks to link are open; at most 8`, `too many linked networks; at most 8`, `that network has a newer founder than the one who signed this`, `that network is linked here under another founder; unlink it first` or `a network linked before isn't known on this computer; unlink it first`. Asking again starts the hand-over again |
 | `network_link_accept` | `network`, `computer`, `entry` | `network_links`, `network_link_asks` | Minor 64. On the founder's computer of `network`: agrees to the ask that `computer` made with exactly this `entry`, and signs it into the network's record. `that network didn't ask to link` when no such ask waits. Also refused with `too many linked networks; at most 8`, `that network has a newer founder than the one who signed this`, `that network is linked here under another founder; unlink it first` or `a network linked before isn't known on this computer; unlink it first` |
 | `network_link_decline` | `network`, `computer`, `entry` | `network_links`, `network_link_asks` | Minor 64. Drops that ask. The one who asked is not told. `that network didn't ask to link` when no such ask waits |
@@ -973,6 +990,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 64 adds `network_link_request`, `network_link_accept`, `network_link_decline`, `network_link_unlink` and `network_link_list`: the founders of two internal or two external networks link them, and each computer says whether the link counts by its own marks (§ *Links between networks*). Nothing is shared over a link yet, and none of the five asks the person in Radio's own alert. In `radio-client`, `NetworkLink` and `NetworkLinkAsk` are new and `Response` gains `network_links` and `network_link_asks`, each an `Option`, so a Rust app that builds one by hand adds `None`.
 - Minor 65 adds optional `result` to `quote_post`, which brings in what a deliberation came to with each seat's last turn, and optional `result` to a quote (§ *Text from other networks*). An app that does not know it shows such a quote as those last turns alone. In `radio-client`, `QuotedResult` is new, `Request::QuotePost` gains `result`, a `bool`, and `Quote` gains `result`, an `Option`, so a Rust app that builds one by hand adds `false` or `None`.
 - Minor 66 lets `quote_post` bring a quote into a room of the personal network or of an internal one, kept here or on another computer: the app names that room's network in the new optional `network`, and `a quote goes only into a room of this computer` is no refusal any more (§ *Text from other networks*). Into an internal network every quote waits for the person's confirmation. A quote on its way to a room's home is in `read`'s `outbox` with `kind: "quote"` and the fixed sentence as `body`, and one a moderator hid is no longer answered as a quote. In `radio-client`, `Request::QuotePost` gains `network`, an `Option`, so a Rust app that builds one by hand adds `None`.
+- Minor 67 adds `network_link_mark`, with which the person marks a network this computer isn't in, for one exact `entry`, in Radio's own alert (§ *Links between networks*). With it a founder who isn't in the asking network can agree, and a link counts for a person who is in only one of the two. No field changes. In `radio-client`, `Request::NetworkLinkMark` is new.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

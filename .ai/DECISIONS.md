@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D71. The person marks a linked network they are not in
+
+`network_link_mark` marks, in Radio's own alert, a network this computer isn't in (SECURITY N7 and N15, on D68). Without it only
+somebody in both networks could agree to a link, and it never counted for the members of one alone.
+
+- **The person's own step, never the other side's word.** What the other founder says of its network's kind would let a stranger choose which of this person's networks it links with.
+- **For one entry.** The entry holds the id, epoch, founder and recovery key the alert showed. A new founder is somebody the person has not been asked about.
+- **One mark of a network, not one for each link.** Marked by link, one network could be internal beside an internal network here and external beside an external one, and so join the two kinds. A founder can sign two entries for one network, with two recovery keys, so a mark for another entry of it ends the first, and the alert says so.
+- **This computer's own mark wins, and joining drops the other.** A mark made before joining would otherwise come back after the person marked the network anew as a member and left it.
+- **An external mark from before is shown, and doesn't decide.** For a network this computer left or forgot while it was external, the alert says so. A join brings that mark back unasked; here the person is being asked.
+- **Any member may mark, not only the founder.** Whether a link counts is each computer's own.
+- **Asks this computer made need its membership still.** Only a member of the asked network can ask, and signing the asker's side reads that network's own store.
+- **No op takes a mark off.** Marked the other way the link counts no more, which is all that taking it off would do for it.
+- **The newest 100 are kept.** A mark pushed out only makes a link count less.
+
 ## 2026-12-28: D70. A quote travels beside its message, and each computer decides who reads it
 
 Minor 66 brings quotes into the rooms of the personal network and of internal ones (SECURITY N6 and N15, on D66).

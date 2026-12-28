@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 66;
+pub const PROTOCOL_MINOR: u32 = 67;
 
-/// The ops major 1, minor 66 serves, in this order.
+/// The ops major 1, minor 67 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -101,6 +101,7 @@ pub const OPS: &[&str] = &[
     "network_link_decline",
     "network_link_unlink",
     "network_link_list",
+    "network_link_mark",
 ];
 /// The maximum request line size, in bytes including its newline.
 pub const REQUEST_MAX_BYTES: usize = 16 * 1024;
@@ -570,7 +571,8 @@ pub enum Request {
     /// minor 64). This computer is in both, and marks both internal or both external.
     NetworkLinkRequest { network: String, other: String },
     /// Agrees to an ask that waits in `network`, which this computer founded (protocol minor 64).
-    /// This computer is in the asking network too, and marks both the same.
+    /// This computer marks both networks the same, by its own mark of one it is in or by
+    /// `NetworkLinkMark`.
     NetworkLinkAccept {
         network: String,
         /// The `computer` of the ask.
@@ -593,6 +595,15 @@ pub enum Request {
     },
     /// Lists the networks `network` links with and the asks that wait (protocol minor 64).
     NetworkLinkList { network: String },
+    /// Asks the person to mark a network this computer isn't in, one that `network` links with or that
+    /// asked it to link (protocol minor 67). The mark holds for that exact `entry`.
+    NetworkLinkMark {
+        network: String,
+        /// The `entry` of the link or of the ask.
+        entry: String,
+        /// `internal` or `external`.
+        scope: String,
+    },
     /// Brings messages of another network's room into a room the person trusts more, as one quote, in
     /// Radio's own copy (protocol minor 62). When assistants may read it, or the room is an internal
     /// network's, Radio asks the person first.
@@ -1712,12 +1723,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1750,7 +1761,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1759,13 +1770,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1781,13 +1792,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1817,7 +1828,7 @@ mod tests {
 
     #[test]
     fn the_name_and_vouch_ops_are_the_last_ops_in_minor_fifty_eight() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
             &OPS[75..79],
             &[
@@ -1848,10 +1859,10 @@ mod tests {
     }
 
     #[test]
-    fn the_network_link_ops_are_the_last_ops_in_minor_sixty_four() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+    fn the_network_link_ops_are_in_minor_sixty_four() {
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
-            &OPS[82..],
+            &OPS[82..87],
             &[
                 "network_link_request",
                 "network_link_accept",
@@ -1899,8 +1910,30 @@ mod tests {
     }
 
     #[test]
+    fn marking_a_linked_network_is_the_last_op_in_minor_sixty_seven() {
+        assert_eq!(PROTOCOL_MINOR, 67);
+        assert_eq!(&OPS[87..], &["network_link_mark"]);
+        let value = serde_json::json!({
+            "op":"network_link_mark","network":"garden","entry":"ab","scope":"internal"
+        });
+        let request: Request = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), value);
+        for field in ["network", "entry", "scope"] {
+            let mut without = value.clone();
+            without.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<Request>(without).is_err(),
+                "{field}"
+            );
+        }
+        let mut extra = value;
+        extra["extra"] = true.into();
+        assert!(serde_json::from_value::<Request>(extra).is_err());
+    }
+
+    #[test]
     fn the_quote_op_is_in_minor_sixty_two() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[81..82], &["quote_post"]);
         let person = serde_json::json!({"kind":"human","name":"ash"});
         for value in [
@@ -1928,7 +1961,7 @@ mod tests {
 
     #[test]
     fn a_quote_says_what_a_deliberation_came_to_from_minor_sixty_five() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         let mut quote = serde_json::json!({
             "network":"ab","scope":"external","room":"garden","title":"Garden",
             "result":{"outcome":"agreed","rounds":2,"answer":["oak","elm"],"holdouts":["wren"],
@@ -1950,7 +1983,7 @@ mod tests {
 
     #[test]
     fn the_left_network_ops_are_in_minor_fifty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[79..81], &["network_left_list", "network_left_delete"]);
         for value in [
             serde_json::json!({"op":"network_left_list"}),
@@ -2028,7 +2061,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..74] {
             for act in [
@@ -2141,7 +2174,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -2178,7 +2211,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -2206,7 +2239,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 66);
+        assert_eq!(PROTOCOL_MINOR, 67);
         assert_eq!(
             &OPS[20..23],
             &[

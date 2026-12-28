@@ -290,5 +290,5 @@ fn an_older_store_gains_the_waiting_names() {
     drop(db);
     let db = temp.open();
     assert!(db.waiting_participants().unwrap().is_empty());
-    assert_eq!(stored_version(&temp.path()).unwrap(), 37);
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
 }

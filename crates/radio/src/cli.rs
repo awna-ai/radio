@@ -150,6 +150,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         ["network", "link", "decline", rest @ ..] => ("network_link_decline", 3, rest, &[]),
         ["network", "link", "unlink", rest @ ..] => ("network_link_unlink", 2, rest, &[]),
         ["network", "link", "list", rest @ ..] => ("network_link_list", 1, rest, &[]),
+        ["network", "link", "mark", rest @ ..] => ("network_link_mark", 3, rest, &[]),
         ["network", "code", "create", rest @ ..] => (
             "network_code_create",
             1,
@@ -584,6 +585,11 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
         },
         "network_link_list" => Request::NetworkLinkList {
             network: positionals[0].into(),
+        },
+        "network_link_mark" => Request::NetworkLinkMark {
+            network: positionals[0].into(),
+            entry: positionals[1].into(),
+            scope: positionals[2].into(),
         },
         "network_forget" => Request::NetworkForget {
             network: positionals[0].into(),

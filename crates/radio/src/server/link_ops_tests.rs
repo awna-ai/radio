@@ -12,6 +12,7 @@ const NO_MARK: &str = "this computer isn't in that network, so it has no mark fo
 const SHARED: &str = "a shared computer never links networks";
 const NOT_ASKED: &str = "that network didn't ask to link";
 const NOT_LINKED: &str = "the network isn't linked with that one, and hasn't asked it";
+const NO_RECORD: &str = "this computer has no record of that network under that founder";
 const FOUNDER_ONLY: &str = "only the network's founder links it with another";
 
 type Answered = Result<(Vec<NetworkLink>, Vec<NetworkLinkAsk>), String>;
@@ -915,4 +916,507 @@ fn two_founders_link_their_networks_over_the_link() {
     // The asker unlinks; its computer, in both, brings that to the other founder.
     unlink(&mut fixture.member, &orchard, &asked).unwrap();
     fixture.wait_for(|| !agreed(&fixture.founder, &network));
+}
+
+/// `orchard`, a network this computer isn't in: its founder's own store, and the member `cedar` of
+/// `garden` that founded it.
+struct Orchard {
+    home: Fixture,
+    db: FleetDb,
+    founder: radio_link::SecretKey,
+    cedar: String,
+    entry: String,
+}
+
+/// Orchard, with its ask to link with `garden` waiting there.
+fn orchard(server: &mut Server, garden: &str) -> Orchard {
+    let cedar = network_waiter(server, garden, "cedar").public();
+    let computer = cedar.to_string();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_computer_accept","network":garden,"computer":computer
+        }))
+        .unwrap();
+    let home = Fixture::new();
+    let founder = radio_link::SecretKey::generate();
+    let id = radio_link::fleet::new_network_id().unwrap();
+    let mut db = FleetDb::open(&home.0.join("fleet.db")).unwrap();
+    db.found_network(&founder, &id, "orchard", &home.0.join("recovery.key"))
+        .unwrap();
+    let mut store = server.network_store(garden).unwrap();
+    let theirs = store.fleet().unwrap().unwrap();
+    let ask = db.ask_to_link(&founder, &cedar, &theirs).unwrap();
+    assert_eq!(store.take_link_ask(&ask, &cedar), Ok(true));
+    Orchard {
+        home,
+        db,
+        founder,
+        cedar: computer,
+        entry: ask.body.record.body.link_entry(),
+    }
+}
+
+impl Orchard {
+    fn id(&self) -> String {
+        self.db.fleet().unwrap().unwrap().body.id
+    }
+
+    /// Its founder hears that garden's agreed, signs too, and garden's members are shown that.
+    fn sign(&mut self, server: &Server, garden: &str) {
+        let mut store = server.network_store(garden).unwrap();
+        let theirs = store.fleet().unwrap().unwrap();
+        let record = self.db.settle_link_ask(&self.founder, &theirs).unwrap();
+        assert_eq!(store.apply_linked_record(&record.unwrap()), Ok(true));
+    }
+
+    /// Its recovery key names another founder, and garden's members are shown that.
+    fn recovers(&self, server: &Server, garden: &str) {
+        let text = fs::read_to_string(self.home.0.join("recovery.key")).unwrap();
+        let text = text.trim();
+        let bytes: [u8; 32] =
+            std::array::from_fn(|n| u8::from_str_radix(&text[2 * n..2 * n + 2], 16).unwrap());
+        let mut body = self.db.fleet().unwrap().unwrap().body;
+        body.epoch += 1;
+        body.founder = radio_link::SecretKey::generate().public().to_string();
+        let recovery = radio_link::SecretKey::from_bytes(&bytes);
+        let record = radio_link::fleet::sign(body, radio_link::fleet::Signer::Recovery, &recovery);
+        let mut store = server.network_store(garden).unwrap();
+        assert_eq!(store.apply_linked_record(&record), Ok(true));
+    }
+}
+
+/// What the alert says, line by line, when `asking` is asked and then not confirmed.
+#[track_caller]
+fn question(server: &mut Server, asking: serde_json::Value) -> Vec<String> {
+    let (confirm, asked) = answering(Answer::Cancelled);
+    server.confirm = Some(confirm);
+    server.dispatch(asking).unwrap();
+    assert!(server.settle_confirmations().is_empty());
+    server.confirm = None;
+    let message = asked.lock().unwrap().remove(0).message;
+    message.lines().map(str::to_owned).collect()
+}
+
+fn link_mark(network: &str, entry: &str, scope: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v":1,"op":"network_link_mark","network":network,"entry":entry,"scope":scope
+    })
+}
+
+/// Why the one ask that waits in a network can't be agreed to here.
+#[track_caller]
+fn asked_why(server: &mut Server, network: &str) -> Option<String> {
+    let (_, asks) = list(server, network);
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    asks[0].why_not.clone()
+}
+
+#[test]
+fn a_mark_of_another_network_is_made_only_in_radios_own_alert() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    let no_mark = Some("no_mark".to_owned());
+    let asking = link_mark(&garden, &orchard.entry, "internal");
+    server.confirm = Some(answering(Answer::Cancelled).0);
+    assert_eq!(
+        server.dispatch(asking.clone()).unwrap().confirming,
+        Some(true)
+    );
+    assert!(server.settle_confirmations().is_empty());
+    assert_eq!(asked_why(&mut server, &garden), no_mark);
+
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    assert_eq!(
+        server.dispatch(asking.clone()).unwrap().confirming,
+        Some(true)
+    );
+    let again = server.dispatch(link_mark(&garden, &orchard.entry, "external"));
+    let waits = "that change already waits for confirmation";
+    assert_eq!(again.unwrap_err(), waits);
+    assert_eq!(
+        asked_why(&mut server, &garden),
+        no_mark,
+        "not before it is applied"
+    );
+    assert!(server.settle_confirmations().remove(0).is_ok());
+    assert_eq!(asked_why(&mut server, &garden), None);
+    marked(&mut server, link_mark(&garden, &orchard.entry, "external")).unwrap();
+    assert_eq!(asked_why(&mut server, &garden), Some("other_scope".into()));
+
+    let asked = asked.lock().unwrap();
+    let founder = orchard.founder.public().to_string();
+    let lines = |now: &str, new: &str| {
+        format!(
+            "Network: {garden} (garden)\nYour mark of it: internal\nOther network: {}\n\
+             Its name for itself: “orchard”\nIts founder, by fingerprint: {}\nLink: {}\n\
+             Mark: the other network, which this computer isn't in\nNow: {now}\nNew: {new}\n\
+             Its links then count on this computer with networks you mark {new}, and with no others.\n\
+             It asked to link. Your network can agree only while both marks are the same.",
+            orchard.id(),
+            &founder[..16],
+            orchard.entry
+        )
+    };
+    let ask = |message: String| Ask {
+        confirm_label: "Change".into(),
+        header: "Change your mark of another network?".into(),
+        message,
+    };
+    assert_eq!(
+        *asked,
+        [
+            ask(lines("no mark", "internal")),
+            ask(lines("internal", "external"))
+        ]
+    );
+}
+
+#[test]
+fn a_founder_who_is_not_in_the_asking_network_agrees_by_the_mark_they_made() {
+    let (_fixture, mut server, garden, _) = both();
+    let mut orchard = orchard(&mut server, &garden);
+    let accept =
+        |server: &mut Server| answer(server, "accept", &garden, &orchard.cedar, &orchard.entry);
+    assert_eq!(accept(&mut server), Err(NO_MARK.into()));
+    marked(&mut server, link_mark(&garden, &orchard.entry, "external")).unwrap();
+    assert_eq!(accept(&mut server), Err(OTHER_SCOPE.into()));
+    let answered = marked(&mut server, link_mark(&garden, &orchard.entry, "internal")).unwrap();
+    assert_eq!(answered.network_link_asks.unwrap()[0].why_not, None);
+    let (links, asks) = accept(&mut server).unwrap();
+    assert_eq!((links.len(), asks.len()), (1, 0));
+    let unsigned = (false, false, Some("not_agreed".into()));
+    assert_eq!(one(&mut server, &garden), unsigned);
+
+    orchard.sign(&server, &garden);
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+    // The mark of the link itself, and this network's own, are read each time.
+    marked(&mut server, link_mark(&garden, &orchard.entry, "external")).unwrap();
+    let apart = (true, false, Some("other_scope".into()));
+    assert_eq!(one(&mut server, &garden), apart);
+    mark(&mut server, &garden, "external");
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+}
+
+#[test]
+fn a_mark_is_for_the_founder_it_named() {
+    let (_fixture, mut server, garden, _) = both();
+    let mut orchard = orchard(&mut server, &garden);
+    marked(&mut server, link_mark(&garden, &orchard.entry, "internal")).unwrap();
+    answer(
+        &mut server,
+        "accept",
+        &garden,
+        &orchard.cedar,
+        &orchard.entry,
+    )
+    .unwrap();
+    orchard.sign(&server, &garden);
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+
+    let both_not = "Your network links with that id under another founder or recovery key already, \
+        and can't link with both.";
+    let says = |lines: Vec<String>| lines.iter().any(|line| line == both_not);
+    let own = question(&mut server, link_mark(&garden, &orchard.entry, "internal"));
+    assert!(!says(own));
+
+    // Somebody else's record under the same id is another entry, with no mark.
+    let (_, ask) = stranger(&mut server, &garden, &orchard.id());
+    let other = ask.body.record.body.link_entry();
+    assert_ne!(other, orchard.entry);
+    assert_eq!(asked_why(&mut server, &garden), Some("no_mark".into()));
+    let theirs = question(&mut server, link_mark(&garden, &other, "internal"));
+    assert!(says(theirs));
+
+    // One question about a network waits at a time, whichever link it is asked for.
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    server
+        .dispatch(link_mark(&garden, &orchard.entry, "internal"))
+        .unwrap();
+    let again = server.dispatch(link_mark(&garden, &other, "internal"));
+    assert_eq!(
+        again.unwrap_err(),
+        "that change already waits for confirmation"
+    );
+}
+
+#[test]
+fn a_network_this_computer_is_in_goes_by_its_own_mark_alone() {
+    let (_fixture, mut server, garden, library) = linked();
+    let theirs = entry(&server, &library);
+    let own = "this computer has that network in its own list, and its mark there counts";
+    let refused = server.dispatch(link_mark(&garden, &theirs, "external"));
+    assert_eq!(refused.unwrap_err(), own);
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+
+    // One it left goes by the mark the person makes then.
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+        .unwrap();
+    let left = (true, false, Some("no_mark".into()));
+    assert_eq!(one(&mut server, &garden), left);
+    marked(&mut server, link_mark(&garden, &theirs, "internal")).unwrap();
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+}
+
+/// As internal beside one link and external beside another, it would join the two kinds.
+#[test]
+fn a_network_marked_for_another_link_loses_the_mark_it_had() {
+    let (_fixture, mut server, garden, library) = both();
+    let orchard = orchard(&mut server, &garden);
+    marked(&mut server, link_mark(&garden, &orchard.entry, "internal")).unwrap();
+    assert_eq!(asked_why(&mut server, &garden), None);
+
+    mark(&mut server, &library, "external");
+    let (_, ask) = stranger(&mut server, &library, &orchard.id());
+    let other = ask.body.record.body.link_entry();
+    let lines = question(&mut server, link_mark(&library, &other, "external"));
+    let ends = format!(
+        "Now: no mark for this link. Your mark of that network for the link {}, internal, ends",
+        orchard.entry
+    );
+    assert!(lines.contains(&ends), "{lines:?}");
+    assert_eq!(asked_why(&mut server, &garden), None, "not confirmed");
+    marked(&mut server, link_mark(&library, &other, "external")).unwrap();
+    assert_eq!(asked_why(&mut server, &library), None);
+    assert_eq!(asked_why(&mut server, &garden), Some("no_mark".into()));
+}
+
+#[test]
+fn the_question_says_that_the_other_network_was_external_here() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    let external = "It was marked external while this computer was in it.".to_owned();
+    let asking = || link_mark(&garden, &orchard.entry, "internal");
+    assert!(!question(&mut server, asking()).contains(&external));
+    let mut index = server.fleet_db().unwrap();
+    index
+        .add_network(&orchard.id(), "orchard", Scope::External)
+        .unwrap();
+    index.leave_network(&orchard.id()).unwrap();
+    drop(index);
+    assert!(question(&mut server, asking()).contains(&external));
+    let mut index = server.fleet_db().unwrap();
+    index.forget_network(&orchard.id()).unwrap();
+    drop(index);
+    assert!(question(&mut server, asking()).contains(&external));
+}
+
+/// They may be a personal network's, left with no keys to know it by; a join is refused for them too.
+#[test]
+fn a_network_whose_rooms_nothing_is_known_of_takes_no_mark() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    let id = orchard.id();
+    let mut index = server.fleet_db().unwrap();
+    index.add_network(&id, "orchard", Scope::Internal).unwrap();
+    drop(index);
+    written(&mut server, room_network_open("create_room", "shed", &id)).unwrap();
+    server.fleet_db().unwrap().leave_network(&id).unwrap();
+    question(&mut server, link_mark(&garden, &orchard.entry, "internal"));
+    server.fleet_db().unwrap().forget_network(&id).unwrap();
+    let refused = server.dispatch(link_mark(&garden, &orchard.entry, "internal"));
+    let unknown =
+        "this computer still holds rooms of a network with that id, and not that network's keys";
+    assert_eq!(refused.unwrap_err(), unknown);
+}
+
+/// Library was asked, and this computer left it and marked it from outside. Only a member of the
+/// asked network could ask, so nothing is signed or handed over for that ask.
+#[test]
+fn an_ask_to_a_network_this_computer_left_is_not_brought_back_by_a_mark() {
+    for agreed in [false, true] {
+        let (_fixture, mut server, garden, library) = both();
+        request(&mut server, &garden, &library).unwrap();
+        let theirs = entry(&server, &library);
+        let asks = server.network_store(&garden).unwrap().open_link_asks();
+        let asks = asks.unwrap().into_iter();
+        let read_before: Vec<_> = asks
+            .map(|(other, ask)| ((garden.clone(), other), ask))
+            .collect();
+        assert_eq!(read_before.len(), 1);
+        if agreed {
+            round(&mut server);
+            let (asker, asking) = (key(&server, &library), entry(&server, &garden));
+            answer(&mut server, "accept", &library, &asker, &asking).unwrap();
+        }
+        server
+            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+            .unwrap();
+        let mut index = server.fleet_db().unwrap();
+        index
+            .set_link_mark(&library, &theirs, Scope::Internal)
+            .unwrap();
+        drop(index);
+        assert_eq!(asked_why(&mut server, &garden), Some("no_mark".into()));
+        let path = server.index_file().unwrap();
+        let index = FleetDb::open_existing(&path).unwrap();
+        let marks = link_ops::Marks {
+            index: &index,
+            index_path: &path,
+        };
+        let sync = server.network_sync().unwrap();
+        server.network_links_for_test().handed = None;
+        assert_eq!(sync.settle(&marks, &garden), Ok(()));
+        assert_eq!(list(&mut server, &garden).0, [], "nothing is signed");
+        if !agreed {
+            sync.hand_asks(&marks, read_before);
+            assert_eq!(server.network_links_for_test().handed, None, "not tried");
+        }
+    }
+}
+
+#[test]
+fn a_mark_of_another_network_is_refused_before_the_alert() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    let home = founded(&mut server, "home", "personal");
+    let nowhere = "ab".repeat(32);
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    let kind = "a network's scope is internal or external";
+    for (network, entry, scope, refused) in [
+        (&garden, &nowhere, "internal", NOT_LINKED),
+        (&garden, &orchard.entry, "personal", kind),
+        (&garden, &orchard.entry, "public", "not a scope"),
+        (&nowhere, &orchard.entry, "internal", "no such network"),
+        (
+            &home,
+            &orchard.entry,
+            "internal",
+            "the personal network can't be linked yet",
+        ),
+    ] {
+        let answer = server.dispatch(link_mark(network, entry, scope));
+        assert_eq!(answer.unwrap_err(), refused);
+    }
+    let mut index = server.fleet_db().unwrap();
+    index.set_shared_computer(true).unwrap();
+    drop(index);
+    let shared = server.dispatch(link_mark(&garden, &orchard.entry, "internal"));
+    assert_eq!(shared.unwrap_err(), SHARED);
+    assert!(server.settle_confirmations().is_empty());
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// The question names the founder the link is for, so there is none without that founder's record.
+#[test]
+fn a_link_whose_network_is_not_known_here_can_not_be_marked() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    marked(&mut server, link_mark(&garden, &orchard.entry, "internal")).unwrap();
+    answer(
+        &mut server,
+        "accept",
+        &garden,
+        &orchard.cedar,
+        &orchard.entry,
+    )
+    .unwrap();
+    let path = network_store_path(&server.index_file().unwrap(), &garden).unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute("DELETE FROM linked_networks", []).unwrap();
+    let unknown = server.dispatch(link_mark(&garden, &orchard.entry, "external"));
+    assert_eq!(unknown.unwrap_err(), NO_RECORD);
+}
+
+/// The newest record names a founder the link isn't for, so the question can't show it as the link's.
+#[test]
+fn a_link_whose_network_has_another_founder_since_can_not_be_marked() {
+    let (_fixture, mut server, garden, _) = both();
+    let mut orchard = orchard(&mut server, &garden);
+    marked(&mut server, link_mark(&garden, &orchard.entry, "internal")).unwrap();
+    answer(
+        &mut server,
+        "accept",
+        &garden,
+        &orchard.cedar,
+        &orchard.entry,
+    )
+    .unwrap();
+    orchard.sign(&server, &garden);
+    let lines = question(&mut server, link_mark(&garden, &orchard.entry, "external"));
+    assert!(!lines.iter().any(|line| line.starts_with("It asked")));
+    orchard.recovers(&server, &garden);
+    let ended = (false, false, Some("not_agreed".into()));
+    assert_eq!(one(&mut server, &garden), ended);
+    let refused = server.dispatch(link_mark(&garden, &orchard.entry, "external"));
+    assert_eq!(refused.unwrap_err(), NO_RECORD);
+}
+
+#[test]
+fn a_mark_whose_question_changed_while_it_was_asked_is_not_made() {
+    let (_fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    server
+        .dispatch(link_mark(&garden, &orchard.entry, "internal"))
+        .unwrap();
+    let mut index = server.fleet_db().unwrap();
+    index.set_network_scope(&garden, Scope::External).unwrap();
+    drop(index);
+    let settled = server.settle_confirmations().remove(0);
+    let moved = "the mark changed while you were asked; ask again";
+    assert_eq!(settled.unwrap_err(), moved);
+    assert_eq!(asked_why(&mut server, &garden), Some("no_mark".into()));
+
+    // This computer joined it meanwhile, so it has its own mark now.
+    server
+        .dispatch(link_mark(&garden, &orchard.entry, "internal"))
+        .unwrap();
+    let mut index = server.fleet_db().unwrap();
+    index
+        .add_network(&orchard.id(), "orchard", Scope::External)
+        .unwrap();
+    drop(index);
+    let settled = server.settle_confirmations().remove(0);
+    let own = "this computer has that network in its own list, and its mark there counts";
+    assert_eq!(settled.unwrap_err(), own);
+}
+
+#[test]
+fn marking_another_network_does_not_take_the_founder() {
+    let (_source, _home, mut member, joined, _) = member_and_founder();
+    member.confirm = Some(answering(Answer::Confirmed).0);
+    let nothing = member.dispatch(link_mark(&joined, &"ab".repeat(32), "internal"));
+    assert_eq!(
+        nothing.unwrap_err(),
+        NOT_LINKED,
+        "not that it isn't the founder"
+    );
+}
+
+#[test]
+fn another_network_is_marked_at_the_command_line_while_radio_is_stopped() {
+    let (fixture, mut server, garden, _) = both();
+    let orchard = orchard(&mut server, &garden);
+    let stopped = Stopped {
+        socket: fixture.socket(),
+        rooms_db: fixture.db(),
+        link_dir: server.link_dir.clone().unwrap(),
+        fleet_db: server.fleet_db_path.clone().unwrap(),
+    };
+    let request = || Request::NetworkLinkMark {
+        network: garden.clone(),
+        entry: orchard.entry.clone(),
+        scope: "internal".into(),
+    };
+    drop(server);
+    let mut index = FleetDb::open(&stopped.fleet_db).unwrap();
+    index.set_shared_computer(true).unwrap();
+    drop(index);
+    let refused = stopped.change_mark(request(), |_| panic!("asked"));
+    assert_eq!(refused.unwrap_err(), SHARED);
+    let mut index = FleetDb::open(&stopped.fleet_db).unwrap();
+    index.set_shared_computer(false).unwrap();
+    drop(index);
+    let refused = stopped.change_mark(request(), |_| false);
+    assert_eq!(refused.unwrap_err(), "nothing was changed");
+    let answer = stopped.change_mark(request(), |question| {
+        assert!(question.starts_with("Change your mark of another network?\n\nNetwork: "));
+        assert!(question.contains("\nNow: no mark\nNew: internal\n"));
+        true
+    });
+    let asks = answer.unwrap().network_link_asks.unwrap();
+    assert_eq!(asks[0].why_not, None);
 }

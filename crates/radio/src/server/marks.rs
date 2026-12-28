@@ -1,6 +1,7 @@
 //! The person's marks on this computer: a network's scope, its working together and its direct
 //! connection, and the relays they trust. Asked for over the socket, a mark changes only once the
 //! person confirms it in Radio's own alert; with Radio stopped, `radio` asks at its command line.
+//! `link_ops` has the mark of a linked network this computer isn't in.
 //! Deleting what is left of a network (`left_networks`) drops marks for good, and is asked the same way.
 use super::*;
 use radio_link::fleet_db::Scope;
@@ -9,7 +10,7 @@ use radio_link::fleet_db::Scope;
 const SHARED_MARKS: &str = "a shared computer's marks change only at its own command line";
 const SHARED_LEFT: &str = "a shared computer deletes that only at its own command line";
 const MARK_ASKED: &str = "that change already waits for confirmation";
-const MARK_MOVED: &str = "the mark changed while you were asked; ask again";
+pub(super) const MARK_MOVED: &str = "the mark changed while you were asked; ask again";
 const NOT_CHANGED: &str = "nothing was changed";
 /// Refused at the command line: only a Radio that starts upgrades the stores an older one keeps.
 const OLDER_STORES: &str =
@@ -51,6 +52,7 @@ pub fn changes_mark(request: &Request) -> bool {
         Request::NetworkScopeSet { .. }
         | Request::NetworkWorkTogetherSet { .. }
         | Request::NetworkDirectSet { .. }
+        | Request::NetworkLinkMark { .. }
         | Request::NetworkLeftDelete { .. } => true,
         Request::NetworkRelayKnown { url, .. } => url.is_some(),
         _ => false,
@@ -105,6 +107,14 @@ impl Server {
         let no_index = self.no_index();
         if no_index && !matches!(request, Request::NetworkRelayKnown { .. }) {
             return Err("no such network".into());
+        }
+        if let Request::NetworkLinkMark {
+            network,
+            entry,
+            scope,
+        } = request
+        {
+            return self.link_mark_ask(network, entry, scope);
         }
         let mut members = None;
         let (about, header, mut lines, now, new) = match request {
@@ -285,6 +295,11 @@ impl Server {
             }
             Request::NetworkRelayKnown { url, known } => self.network_relay_known(url, known, now),
             Request::NetworkLeftDelete { network } => self.delete_left(&network),
+            Request::NetworkLinkMark {
+                network,
+                entry,
+                scope,
+            } => self.link_mark(&network, &entry, &scope),
             _ => unreachable!("not a mark"),
         }
     }

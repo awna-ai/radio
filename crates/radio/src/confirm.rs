@@ -153,6 +153,7 @@ impl StepKind {
                 Request::NetworkWorkTogetherSet { .. } => "network_work_together_set",
                 Request::NetworkDirectSet { .. } => "network_direct_set",
                 Request::NetworkLeftDelete { .. } => "network_left_delete",
+                Request::NetworkLinkMark { .. } => "network_link_mark",
                 _ => "network_relay_known",
             },
             Self::Write(write) => match write.text {

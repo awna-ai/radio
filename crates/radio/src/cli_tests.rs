@@ -777,7 +777,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 66);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1874,6 +1874,12 @@ fn network_code_uses_and_role_commands_parse() {
         (
             vec!["network", "link", "unlink", "garden", "ab"],
             serde_json::json!({"op":"network_link_unlink","network":"garden","entry":"ab"}),
+        ),
+        (
+            vec!["network", "link", "mark", "garden", "ab", "external"],
+            serde_json::json!({
+                "op":"network_link_mark","network":"garden","entry":"ab","scope":"external"
+            }),
         ),
         (
             vec!["read", "porch", "--as", "human:ash", "--limit", "7"],
