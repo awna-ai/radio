@@ -72,9 +72,7 @@ fn code(server: &mut Server) -> String {
 
 /// Opens `garden` on `network`, with one message in it.
 fn garden_on(server: &mut Server, network: &str) {
-    server
-        .dispatch(room_network_open("create_room", "garden", network))
-        .unwrap();
+    written(server, room_network_open("create_room", "garden", network)).unwrap();
     server
         .store
         .post(
