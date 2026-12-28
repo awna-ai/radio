@@ -69,11 +69,13 @@ pub(super) struct Marks<'a> {
 }
 
 impl Marks<'_> {
-    /// This computer's own store of a network it is a member of now.
+    /// This computer's own store of a network it is a member of now. None for the personal one, which
+    /// has no store like these and links with nothing.
     fn member(&self, id: &str) -> Result<Option<(Scope, FleetDb)>, &'static str> {
         let rows = self.index.networks()?;
         let row = rows.iter().find(|row| row.id == id);
-        let Some(row) = row.filter(|row| row.state == "member") else {
+        let Some(row) = row.filter(|row| row.state == "member" && row.scope != Scope::Personal)
+        else {
             return Ok(None);
         };
         let db = open(self.index_path, id)?;
@@ -106,6 +108,13 @@ impl Marks<'_> {
         } else {
             None
         })
+    }
+
+    /// `why_not` for a list. A network whose store can't be read has no mark to go by: it counts for
+    /// nothing, and hides none of the others.
+    fn shown_why(&self, network: &str, other: &str, entry: &str) -> Option<WhyNot> {
+        let why = self.why_not(network, other, entry);
+        why.unwrap_or(Some(WhyNot::NoMark))
     }
 
     /// Whether this computer's own store of a linked network says that the link with the one under
@@ -174,12 +183,16 @@ impl Server {
         let other = waiting(&db, computer, entry)?.body.record.body.id;
         self.require_same_mark(id, &other, entry)?;
         let _guard = self.relay_guard(id, false)?;
+        let mut own = db.open_link_asks()?.into_iter();
+        let own = own.find(|(network, _)| *network == other);
         let record = db.agree_to_link(&key, computer, entry)?;
         drop(db);
-        // An ask of this network's to the same one is closed with it.
-        links(&self.network_sync()?)
-            .handing
-            .remove(&(id.into(), other));
+        // An ask of this network's to the same one is closed with it, so it goes there too.
+        if let Some((_, ask)) = own {
+            let sync = self.network_sync()?;
+            links(&sync).handing.remove(&(id.into(), other.clone()));
+            sync.take_back(id, &other, &ask);
+        }
         self.link_signed(id, &record)?;
         self.links_answer(id)
     }
@@ -319,12 +332,12 @@ impl Server {
             let body = link.record.map(|record| record.body);
             let agreed = link.agreed
                 && match (&body, &own) {
-                    (Some(body), Some(own)) => !marks.ended(body, own)?,
+                    (Some(body), Some(own)) => !marks.ended(body, own).unwrap_or(false),
                     _ => false,
                 };
             let why = match &body {
                 _ if marks.index.shared_computer()? => Some(WhyNot::Shared),
-                Some(body) if agreed => marks.why_not(id, &body.id, &link.entry)?,
+                Some(body) if agreed => marks.shown_why(id, &body.id, &link.entry),
                 _ => Some(WhyNot::NotAgreed),
             };
             let (network, name, founder) = body
@@ -348,7 +361,7 @@ impl Server {
             let body = ask.body.record.body;
             asks.push(NetworkLinkAsk {
                 own: false,
-                why_not: marks.why_not(id, &body.id, &entry)?.map(WhyNot::word),
+                why_not: marks.shown_why(id, &body.id, &entry).map(WhyNot::word),
                 network: body.id,
                 name: Some(body.name),
                 founder: Some(body.founder),
@@ -359,14 +372,12 @@ impl Server {
             });
         }
         for (other, ask) in db.open_link_asks()? {
-            let theirs = match marks.member(&other)? {
-                Some((_, db)) => db.fleet()?.map(|record| record.body),
-                None => None,
-            };
+            let theirs = marks.member(&other).ok().flatten();
+            let theirs = theirs.and_then(|(_, db)| Some(db.fleet().ok()??.body));
             let handing = handed.get(&other);
             asks.push(NetworkLinkAsk {
                 own: true,
-                why_not: marks.why_not(id, &other, &ask.body.to)?.map(WhyNot::word),
+                why_not: marks.shown_why(id, &other, &ask.body.to).map(WhyNot::word),
                 network: other,
                 name: theirs.as_ref().map(|body| body.name.clone()),
                 founder: theirs.map(|body| body.founder),
@@ -467,7 +478,7 @@ impl NetworkSync {
         let mut member = vec![];
         for row in index.networks()? {
             // One store that can't be read is no reason to leave the others out.
-            if row.scope != Scope::Personal && matches!(marks.member(&row.id), Ok(Some(_))) {
+            if matches!(marks.member(&row.id), Ok(Some(_))) {
                 member.push(row.id);
             }
         }
@@ -476,7 +487,7 @@ impl NetworkSync {
                 .unwrap_or_else(|error| self.linking_failed(id, error));
         }
         for to in &member {
-            self.show_linked(to, &member)
+            self.show_linked(&marks, to, &member)
                 .unwrap_or_else(|error| self.linking_failed(to, error));
         }
         let mut asks = vec![];
@@ -522,7 +533,12 @@ impl NetworkSync {
 
     /// Shows the network `to` the newest record of each one it links with. This computer's marks
     /// don't matter for it: they say what counts here, and a record may say that a link has ended.
-    fn show_linked(&self, to: &str, member: &[String]) -> Result<(), &'static str> {
+    pub(super) fn show_linked(
+        &self,
+        marks: &Marks,
+        to: &str,
+        member: &[String],
+    ) -> Result<(), &'static str> {
         let linked = open(&self.index_path, to)?.linked_networks()?;
         // An entry with no record here may be any network's.
         let may_be = |from: &String| {
@@ -531,14 +547,18 @@ impl NetworkSync {
         };
         let mut shown = Ok(());
         for from in member.iter().filter(|from| *from != to && may_be(from)) {
-            shown = shown.and(self.show_one(from, to));
+            shown = shown.and(self.show_one(marks, from, to));
         }
         shown
     }
 
-    fn show_one(&self, from: &str, to: &str) -> Result<(), &'static str> {
-        let from = Mutex::new(open(&self.index_path, from)?);
-        let store = Mutex::new(open(&self.index_path, to)?);
+    /// The one before it may have taken minutes, so whether this computer is still in both is read
+    /// right before.
+    fn show_one(&self, marks: &Marks, from: &str, to: &str) -> Result<(), &'static str> {
+        let (Some((_, from)), Some((_, store))) = (marks.member(from)?, marks.member(to)?) else {
+            return Ok(());
+        };
+        let (from, store) = (Mutex::new(from), Mutex::new(store));
         // A long chain of records is read here, so not with the links locked.
         let Some(copy) = radio_link::linked_link::bring(&from, &store)? else {
             return Ok(());

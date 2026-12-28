@@ -322,6 +322,48 @@ fn another_founders_record_under_a_known_id_borrows_no_mark() {
     assert_eq!(accepted, Err(NO_MARK.into()));
 }
 
+/// The id of an ask's network is the asker's to choose, and the personal one has no store like the
+/// others': one member's ask must not keep the founder from the answers about the rest.
+#[test]
+fn an_ask_under_the_personal_networks_id_waits_like_any_other() {
+    let (_fixture, mut server, garden, library) = linked();
+    let home = founded(&mut server, "home", "personal");
+    let (cedar, ask) = stranger(&mut server, &garden, &home);
+    let theirs = ask.body.record.body.link_entry();
+    let (links, asks) = list(&mut server, &garden);
+    assert_eq!(links[0].network, Some(library));
+    assert!(links[0].counts);
+    assert_eq!(asks[0].network, home);
+    assert_eq!(asks[0].why_not.as_deref(), Some("no_mark"));
+    let accepted = answer(&mut server, "accept", &garden, &cedar, &theirs);
+    assert_eq!(accepted, Err(NO_MARK.into()));
+    let (links, asks) = answer(&mut server, "decline", &garden, &cedar, &theirs).unwrap();
+    assert_eq!((links.len(), asks.len()), (1, 0));
+}
+
+/// The founder can still see and end the link, and the asks beside it.
+#[test]
+fn a_network_whose_store_cannot_be_read_links_nothing_and_hides_nothing() {
+    let (_fixture, mut server, garden, library) = linked();
+    let meadow = founded(&mut server, "meadow", "internal");
+    quiet(&server);
+    request(&mut server, &garden, &meadow).unwrap();
+    let asked = entry(&server, &library);
+    let index = server.index_file().unwrap();
+    for network in [&library, &meadow] {
+        let store = network_store_path(&index, network).unwrap();
+        fs::rename(&store, store.with_extension("away")).unwrap();
+    }
+    let unread = (true, false, Some("no_mark".into()));
+    assert_eq!(one(&mut server, &garden), unread);
+    let (_, asks) = list(&mut server, &garden);
+    assert_eq!(asks[0].network, meadow);
+    assert_eq!(asks[0].name, None);
+    assert_eq!(asks[0].why_not.as_deref(), Some("no_mark"));
+    let (links, asks) = unlink(&mut server, &garden, &asked).unwrap();
+    assert_eq!((links.len(), asks.len()), (0, 1));
+}
+
 #[test]
 fn a_shared_computer_links_nothing_and_carries_nothing() {
     let (_fixture, mut server, garden, library) = both();
@@ -497,6 +539,33 @@ fn unlinking_takes_back_an_open_ask() {
     assert!(server.network_links_for_test().handing.is_empty());
 }
 
+/// One yes answers both: neither founder is left with an ask from a network it is linked with.
+#[test]
+fn agreeing_takes_back_an_ask_the_other_way() {
+    let (_fixture, mut server, garden, library) = both();
+    request(&mut server, &garden, &library).unwrap();
+    request(&mut server, &library, &garden).unwrap();
+    round(&mut server);
+    for network in [&garden, &library] {
+        let (_, asks) = list(&mut server, network);
+        assert_eq!(asks.iter().filter(|ask| !ask.own).count(), 1);
+    }
+    let (asker, asks) = (key(&server, &library), entry(&server, &garden));
+    answer(&mut server, "accept", &library, &asker, &asks).unwrap();
+    let handing: Vec<_> = {
+        let links = server.network_links_for_test();
+        links.handing.keys().cloned().collect()
+    };
+    assert_eq!(handing, [(garden.clone(), library.clone())]);
+    let (_, asks) = list(&mut server, &garden);
+    assert!(asks.iter().all(|ask| ask.own), "taken back: {asks:?}");
+    round(&mut server);
+    for network in [&garden, &library] {
+        assert_eq!(one(&mut server, network), (true, true, None));
+        assert_eq!(list(&mut server, network).1, []);
+    }
+}
+
 #[test]
 fn unlinking_ends_the_link_for_both() {
     let (_fixture, mut server, garden, library) = linked();
@@ -570,6 +639,27 @@ fn an_ending_is_passed_on_between_networks_marked_apart() {
     assert!(told(&server, &library));
     round(&mut server);
     assert!(!told(&server, &library));
+}
+
+/// The one before it may take minutes, and this computer may leave a network meanwhile.
+#[test]
+fn nothing_is_shown_of_a_network_left_since_the_round_began() {
+    let (_fixture, mut server, garden, library) = linked();
+    let asked = entry(&server, &library);
+    unlink(&mut server, &garden, &asked).unwrap();
+    let path = server.index_file().unwrap();
+    let sync = server.network_sync().unwrap();
+    let index = FleetDb::open_existing(&path).unwrap();
+    let marks = link_ops::Marks {
+        index: &index,
+        index_path: &path,
+    };
+    let read_before = [garden.clone(), library.clone()];
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":garden}))
+        .unwrap();
+    sync.show_linked(&marks, &library, &read_before).unwrap();
+    assert!(told(&server, &library), "garden's record stays here");
 }
 
 #[test]

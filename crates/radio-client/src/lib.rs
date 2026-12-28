@@ -585,7 +585,7 @@ pub enum Request {
         entry: String,
     },
     /// Ends this network's side of a link, or takes back an ask that is still open (protocol minor
-    /// 63).
+    /// 64).
     NetworkLinkUnlink {
         network: String,
         /// The `entry` of the link, or the `to` of the ask.

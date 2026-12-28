@@ -516,7 +516,9 @@ when applying it.
   record, so it borrows this computer's mark only when the entry is for the founder this computer knows that network by.
   A link that a newer record in this computer's own store of the other network says has ended counts no more, though the
   copy beside it may be a round behind.
-  A network this computer isn't in has no mark, so its link never counts and its ask can't be agreed to here. The
+  A network this computer isn't in has no mark, so its link never counts and its ask can't be agreed to here. An ask's
+  network id is the asker's to choose too: one that names the personal network, or one whose store can't be read, has no
+  mark either, and never keeps the founder from the list of the others. The
   entries and the asker's side are signed under the same guard as a relay change, which adding a relay now holds from
   before it reads the record, so no two records are signed under one version. The marks are checked under it, right before
   the asker's side is signed; a mark that changes in that instant leaves a signed link that doesn't count here. A computer in both networks shows each the other's record in the background whatever its marks are, as
