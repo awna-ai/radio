@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D64. An answer says whose computer wrote it, as known now
+
+`read`, `status`, `room_invite` and `room_remove` say who is behind each key in a room of an internal or external network, with the names and vouches of D56.
+
+- **Worked out at each answer, never stored with the message.** A name can change and a vouch can be taken back, and an old message under a name that no longer counts would mislead. So an old message shows the name its computer has now.
+- **From this computer's own records.** The room's home sends keys only. If it sent names too, it could show a participant under any name.
+- **A computer that left has its fingerprint and nothing else.** Its name and vouches are deleted when it leaves (D56), and another computer may use the name since. Its messages stay, and the fingerprint still tells them apart.
+- **Keys that start the same are compared within the answer too.** The network's list compares members only; a former member's messages can stand in the same room as a member's whose key starts the same.
+- **`participants` stays a list of keys.** Apps read it, so the fuller list is a field beside it.
+- **The home sends the key that set a line, and only to a computer that can read it.** An older Radio refuses a push with a field it does not know, so its link minor is asked first. A line whose setter that computer has not been sent yet goes without the key: a line, unlike a message, does not wait for the participants.
+- **A copy judges a status edit by that key.** Before, an edit of a line another computer's member of the same kind and name had set was queued, refused by the home and shown as unreachable later. Now the app is told at once.
+
 ## 2026-12-28: D63. The person deletes everything a gone network left, together
 
 A left personal network's rooms and keys, and the id of a network forgotten while it was external, are kept with no time limit, and some people are kept out of their own network by them. `network_left_delete` is the way out.

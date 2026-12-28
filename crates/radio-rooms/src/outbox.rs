@@ -71,6 +71,10 @@ pub struct Queued {
     pub failed_at: Option<f64>,
 }
 
+/// A room's messages, its outbox when it is another computer's, and the key of the computer that wrote
+/// each message, by its number.
+pub type RoomRead = (Vec<Message>, Option<Vec<Queued>>, HashMap<u64, String>);
+
 impl RoomStore {
     /// Queues a status set for the home's bound key, cleaned as a local set is.
     #[allow(clippy::too_many_arguments)]
@@ -166,14 +170,14 @@ impl RoomStore {
             .map_err(|_| UNWRITABLE.into())
     }
 
-    /// Reads messages and the cached room's outbox from one consistent snapshot.
+    /// Reads a room from one consistent snapshot.
     pub fn read_with_outbox(
         &self,
         room: &str,
         since: Option<u64>,
         limit: usize,
         left_out: &[(String, u64)],
-    ) -> Result<(Vec<Message>, Option<Vec<Queued>>), String> {
+    ) -> Result<RoomRead, String> {
         let left_out: HashMap<_, _> = left_out.iter().cloned().collect();
         let tx = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
         let messages = match since {
@@ -185,8 +189,9 @@ impl RoomStore {
         } else {
             None
         };
+        let authors = self.author_keys(room, &messages)?;
         tx.commit().map_err(|_| UNREADABLE)?;
-        Ok((messages, outbox))
+        Ok((messages, outbox, authors))
     }
 
     /// Queues a cleaned post for the home's bound key.

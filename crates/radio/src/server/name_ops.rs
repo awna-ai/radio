@@ -2,7 +2,11 @@
 //! shows them from. What may be signed, and which vouch counts, is the network store's to say.
 use super::*;
 use radio_client::{NetworkParticipant, Participant};
-use radio_link::{fleet_db::FleetDb, participant::Record};
+use radio_link::{
+    fleet_db::FleetDb,
+    participant::{Record, fingerprint},
+};
+use std::collections::{BTreeSet, HashMap};
 
 const PERSONAL: &str = "the personal network's computers go by their own names";
 /// The most participants in one answer.
@@ -91,6 +95,113 @@ impl Server {
             ..success()
         })
     }
+
+    /// Whom a message or a status line nobody signed for belongs to: a room homed here is this
+    /// computer's own. Nobody, in another's: its home did not say.
+    pub(super) fn home_member(
+        &self,
+        room: &str,
+        members: &FleetDb,
+    ) -> Result<Option<String>, String> {
+        if self.store.is_cached(room)? {
+            return Ok(None);
+        }
+        Ok(match self.store.home_key(room)? {
+            Some(key) => Some(key),
+            None => members.own_network_key()?,
+        })
+    }
+
+    /// Who the computers in a room are, in the order given; nothing where the network has no
+    /// participants to name.
+    pub(super) fn room_participants(
+        &mut self,
+        room: &str,
+        keys: &[String],
+    ) -> Result<Option<Vec<NetworkParticipant>>, String> {
+        let Some((_, members)) = self.moderation_store(room)? else {
+            return Ok(None);
+        };
+        Ok(Some(named(&members, keys)?))
+    }
+
+    /// Refuses a change to a line someone else set, as its home would: in another computer's room
+    /// this computer changes only the lines it set there.
+    pub(super) fn require_status_owner(
+        &mut self,
+        room: &str,
+        key: &str,
+        author: &Author,
+        now: f64,
+    ) -> Result<(), String> {
+        let own = if self.store.is_cached(room)? {
+            match self.moderation_store(room)? {
+                Some((_, members)) => members.own_network_key()?,
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.store
+            .require_status_owner(room, key, author, own.as_deref(), now)
+    }
+}
+
+/// What an answer says of each of these computers, by its key.
+pub(super) fn shown<'a>(
+    db: &FleetDb,
+    keys: impl Iterator<Item = &'a String>,
+) -> Result<HashMap<String, Participant>, &'static str> {
+    let keys: Vec<_> = keys.collect::<BTreeSet<_>>().into_iter().cloned().collect();
+    Ok(named(db, &keys)?
+        .into_iter()
+        .map(|one| (one.computer, one.participant))
+        .collect())
+}
+
+/// These computers as the network knows them now, in the order given. One that is no member any more
+/// has its fingerprint and no name, and is told apart from a member whose key starts the same.
+/// Every name in the network is compared for the flags, so an answer asks once for all it shows.
+pub(super) fn named(
+    db: &FleetDb,
+    keys: &[String],
+) -> Result<Vec<NetworkParticipant>, &'static str> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let members: HashMap<_, _> = listed(db)?
+        .into_iter()
+        .map(|one| (one.computer.clone(), one))
+        .collect();
+    let own = db.own_network_key()?;
+    let everyone: BTreeSet<&String> = members.keys().chain(keys).collect();
+    let mut starts: HashMap<&str, usize> = HashMap::new();
+    for key in everyone {
+        *starts.entry(fingerprint(key)).or_default() += 1;
+    }
+    Ok(keys
+        .iter()
+        .map(|key| {
+            let same_fingerprint = starts[fingerprint(key)] > 1;
+            let fingerprint = if same_fingerprint {
+                key
+            } else {
+                fingerprint(key)
+            };
+            let member = members.get(key).map(|one| &one.participant);
+            NetworkParticipant {
+                computer: key.clone(),
+                own: own.as_ref() == Some(key),
+                participant: Participant {
+                    fingerprint: fingerprint.to_owned(),
+                    same_fingerprint,
+                    name: member.and_then(|one| one.name.clone()),
+                    vouched_by: member.and_then(|one| one.vouched_by.clone()),
+                    duplicate_name: member.is_some_and(|one| one.duplicate_name),
+                },
+            }
+        })
+        .collect())
 }
 
 /// Nobody, once a removal took the network's record and members off this computer.

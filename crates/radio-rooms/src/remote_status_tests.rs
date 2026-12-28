@@ -72,7 +72,7 @@ fn member_status_edits_enforce_ownership_and_remember_numbered_and_empty_retries
         assert_eq!(store.tail("room", 10).unwrap().len(), 1);
     }
     assert_eq!(
-        store.require_status_owner("room", "work", &other, NOW),
+        store.require_status_owner("room", "work", &other, None, NOW),
         Err(OWNED.into())
     );
     assert_eq!(
@@ -255,21 +255,21 @@ fn the_owner_check_ignores_an_expired_line() {
         )
         .unwrap();
     assert_eq!(
-        store.require_status_owner("room", "work", &other, NOW + 59.0),
+        store.require_status_owner("room", "work", &other, None, NOW + 59.0),
         Err(OWNED.into()),
         "a live line belongs to its owner"
     );
     assert_eq!(
-        store.require_status_owner("room", "work", &other, NOW + 60.0),
+        store.require_status_owner("room", "work", &other, None, NOW + 60.0),
         Ok(()),
         "an expired line is no one's"
     );
     assert_eq!(
-        store.require_status_owner("room", "work", &member(), NOW),
+        store.require_status_owner("room", "work", &member(), None, NOW),
         Ok(())
     );
     assert_eq!(
-        store.require_status_owner("room", "work", &Author::human("member"), NOW),
+        store.require_status_owner("room", "work", &Author::human("member"), None, NOW),
         Ok(())
     );
 }

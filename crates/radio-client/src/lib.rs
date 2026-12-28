@@ -10,9 +10,9 @@ pub use transport::{NO_ANSWER, NOT_RUNNING, call_json, request, request_line};
 /// The protocol major every request carries as `"v"`.
 pub const PROTOCOL_MAJOR: u32 = 1;
 /// The protocol minor of major 1 this crate speaks.
-pub const PROTOCOL_MINOR: u32 = 59;
+pub const PROTOCOL_MINOR: u32 = 60;
 
-/// The ops major 1, minor 59 serves, in this order.
+/// The ops major 1, minor 60 serves, in this order.
 pub const OPS: &[&str] = &[
     "hello",
     "register",
@@ -828,6 +828,9 @@ pub struct Response {
     /// room_remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participants: Option<Vec<String>>,
+    /// The same participants in the same order, with what to show each as (minor 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_participants: Option<Vec<NetworkParticipant>>,
     /// The network public keys of the participants blocked on this computer, in key order; answered
     /// by network_participant_block (minor 54).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1110,6 +1113,9 @@ pub struct Message {
     /// A sentence to show with the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Whose computer wrote it, in a room of a network other than personal (minor 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<Participant>,
 }
 
 fn post_kind() -> String {
@@ -1215,6 +1221,10 @@ pub struct StatusLine {
     /// When the status expires, in seconds since the Unix epoch, if set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<f64>,
+    /// Whose computer set it, in a room of a network other than personal; absent where this
+    /// computer can't tell (minor 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<Participant>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1466,6 +1476,7 @@ mod tests {
             delivered_at: None,
             hidden: None,
             note: None,
+            participant: None,
         };
         assert_eq!(response.messages, Some(vec![message.clone()]));
         assert_eq!(serde_json::to_value(message).unwrap(), value);
@@ -1488,12 +1499,12 @@ mod tests {
             assert!(serde_json::from_value::<Request>(unknown).is_err());
         }
         assert!(OPS.contains(&"network_relay_known"));
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
     }
 
     #[test]
     fn scoped_network_ops_are_appended_in_protocol_order() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(
             &OPS[39..62],
             &[
@@ -1526,7 +1537,7 @@ mod tests {
 
     #[test]
     fn held_write_ops_are_appended_after_the_network_ops() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(
             &OPS[62..65],
             &["outbox_list", "outbox_approve", "outbox_decline"]
@@ -1535,13 +1546,13 @@ mod tests {
 
     #[test]
     fn about_and_log_read_are_the_last_ops_in_minor_thirty_six() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[65..67], &["about", "log_read"]);
     }
 
     #[test]
     fn room_invite_is_the_last_op_in_minor_forty() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[67..68], &["room_invite"]);
     }
 
@@ -1557,13 +1568,13 @@ mod tests {
 
     #[test]
     fn network_rate_is_the_last_op_in_minor_forty_seven() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[69..70], &["network_rate"]);
     }
 
     #[test]
     fn the_moderator_ops_are_the_last_ops_in_minor_forty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(
             &OPS[70..72],
             &["network_moderator_add", "network_moderator_remove"]
@@ -1593,7 +1604,7 @@ mod tests {
 
     #[test]
     fn the_name_and_vouch_ops_are_the_last_ops_in_minor_fifty_eight() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(
             &OPS[75..79],
             &[
@@ -1625,7 +1636,7 @@ mod tests {
 
     #[test]
     fn the_left_network_ops_are_the_last_ops_in_minor_fifty_nine() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[79..], &["network_left_list", "network_left_delete"]);
         for value in [
             serde_json::json!({"op":"network_left_list"}),
@@ -1646,6 +1657,39 @@ mod tests {
         ]});
         let response: Response = serde_json::from_value(answer.clone()).unwrap();
         assert_eq!(serde_json::to_value(response).unwrap(), answer);
+    }
+
+    #[test]
+    fn a_message_a_line_and_a_room_say_whose_they_are() {
+        let who = serde_json::json!({"fingerprint":"a".repeat(16),"name":"wren"});
+        let author = serde_json::json!({"kind":"helper","name":"wren"});
+        let message = serde_json::json!({
+            "seq":1,"kind":"post","author_host":"birch","author":author,"body":"hello",
+            "sent_at":1.0,"participant":who
+        });
+        let line = serde_json::json!({
+            "key":"work","line":"ready","set_by":author,"set_at":1.0,"participant":who
+        });
+        let answer = serde_json::json!({
+            "ok":true,"messages":[message],"status":[line],"participants":["a".repeat(64)],
+            "room_participants":[{"computer":"a".repeat(64),"participant":who}]
+        });
+        let response: Response = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&response).unwrap(), answer);
+
+        let mut older = answer;
+        for list in ["messages", "status"] {
+            older[list][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("participant");
+        }
+        older.as_object_mut().unwrap().remove("room_participants");
+        let response: Response = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&response).unwrap(), older);
+        assert_eq!(response.messages.unwrap()[0].participant, None);
+        assert_eq!(response.status.unwrap()[0].participant, None);
+        assert_eq!(response.room_participants, None);
     }
 
     #[test]
@@ -1670,7 +1714,7 @@ mod tests {
 
     #[test]
     fn the_moderation_ops_are_the_last_ops_in_minor_fifty() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[72..74], &["network_moderate", "network_moderate_undo"]);
         for op in &OPS[72..74] {
             for act in [
@@ -1783,7 +1827,7 @@ mod tests {
 
     #[test]
     fn kept_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(&OPS[31..33], &["keep", "kept"]);
         for value in [
             serde_json::json!({"op":"keep","app":"notes","computers":["birch","cedar"]}),
@@ -1820,7 +1864,7 @@ mod tests {
 
     #[test]
     fn message_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(OPS[30], "message");
         let value =
             serde_json::json!({"op":"message","app":"notes","computer":"birch","body":"hello"});
@@ -1848,7 +1892,7 @@ mod tests {
 
     #[test]
     fn link_address_contract_round_trips() {
-        assert_eq!(PROTOCOL_MINOR, 59);
+        assert_eq!(PROTOCOL_MINOR, 60);
         assert_eq!(
             &OPS[20..23],
             &[

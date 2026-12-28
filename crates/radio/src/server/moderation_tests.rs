@@ -3369,6 +3369,8 @@ fn a_hidden_status_line_disappears_without_a_push_and_undo_restores_it() {
 
 #[path = "blocks_tests.rs"]
 mod blocks_tests;
+#[path = "shown_tests.rs"]
+mod shown_tests;
 
 #[path = "deliberation_moderation_tests.rs"]
 mod deliberation_moderation_tests;
@@ -3694,6 +3696,7 @@ fn an_ordinary_hidden_author_status_is_answered_at_home_and_in_a_personal_copy()
         set_by: "Hidden".into(),
         set_at: push.at,
         expires_at: None,
+        set_by_key: None,
     });
     server
         .room_cache()

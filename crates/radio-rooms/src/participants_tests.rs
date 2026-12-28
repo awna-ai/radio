@@ -276,12 +276,26 @@ fn a_push_is_refused_whole_when_an_author_or_a_participant_is_not_one() {
                     set_by: Author::human("wren"),
                     set_at: NOW,
                     expires_at: None,
+                    set_by_key: None,
                 })
             }),
         ),
         (
             "a first participant other than the home",
             changed(&|p| p.keys.reverse()),
+        ),
+        (
+            "a stranger as status owner",
+            changed(&|p| {
+                p.batch.status.push(StatusLine {
+                    key: "work".into(),
+                    line: "Ready".into(),
+                    set_by: Author::member("helper", "wren"),
+                    set_at: NOW,
+                    expires_at: None,
+                    set_by_key: Some(key('c')),
+                })
+            }),
         ),
         ("a participant twice", changed(&|p| p.keys.push(key('b')))),
         (
@@ -1122,4 +1136,86 @@ fn a_muted_participant_can_only_retry_a_numbered_post() {
     assert_eq!(send(&key('b'), '1'), Ok(old));
     assert_eq!(send(&key('c'), '2'), Err("no such room".into()));
     assert_eq!(send(&key('b'), '2'), Err(MUTED.into()));
+}
+
+#[test]
+fn a_line_goes_with_the_key_of_who_set_it_once_the_participant_holds_them() {
+    let (home_dir, member_dir) = (Store::new("line-home"), Store::new("line-member"));
+    let mut store = home(&home_dir);
+    let wren = Author::member("helper", "wren");
+    store
+        .set_status("garden", "home", "Ready", "maple", &wren, None, NOW)
+        .unwrap();
+    for i in 0..PARTICIPANTS_BATCH {
+        invite(&mut store, &format!("{i:064x}"));
+    }
+    let last = format!("{:064x}", PARTICIPANTS_BATCH - 1);
+    try_line(&mut store, &last, '1').unwrap().unwrap();
+    let setters = |lines: Vec<StatusLine>| -> Vec<Option<String>> {
+        lines.into_iter().map(|line| line.set_by_key).collect()
+    };
+    assert_eq!(
+        setters(store.status("garden", NOW).unwrap()),
+        [None, Some(last.clone())],
+        "a line this home set keeps no key"
+    );
+    let first = batch(&store, &key('b')).unwrap();
+    assert!(!first.keys.contains(&last));
+    assert_eq!(
+        setters(first.batch.status.clone()),
+        [Some(home_key()), None]
+    );
+    let mut cache = member_dir.open();
+    let held = apply(&mut cache, &first).unwrap();
+    store.participant_pushed(&key('b'), "garden", held).unwrap();
+    assert_eq!(
+        setters(cache.status("garden", NOW).unwrap()),
+        [Some(home_key()), None]
+    );
+    deliver(&mut store, &mut cache, &key('b'));
+    assert_eq!(
+        setters(cache.status("garden", NOW).unwrap()),
+        [Some(home_key()), Some(last)]
+    );
+}
+
+#[test]
+fn only_the_computer_that_set_a_copys_line_may_change_it_from_here() {
+    let (home_dir, member_dir) = (Store::new("own-home"), Store::new("own-member"));
+    let mut store = home(&home_dir);
+    let wren = Author::member("helper", "wren");
+    store
+        .set_status("garden", "home", "Ready", "maple", &wren, None, NOW)
+        .unwrap();
+    try_line(&mut store, &key('b'), '1').unwrap().unwrap();
+    let mut cache = member_dir.open();
+    deliver(&mut store, &mut cache, &key('b'));
+    let lines = cache.status("garden", NOW).unwrap();
+    let theirs = lines.iter().find(|line| line.key != "home").unwrap();
+    let own = key('b');
+    let may = |cache: &RoomStore, line: &str, by: &Author| {
+        cache.require_status_owner("garden", line, by, Some(&own), NOW)
+    };
+    let person = Author::human("sam");
+    assert_eq!(may(&cache, &theirs.key, &theirs.set_by), Ok(()));
+    assert_eq!(
+        may(&cache, &theirs.key, &person),
+        Ok(()),
+        "from this computer"
+    );
+    assert_eq!(may(&cache, "none", &wren), Ok(()));
+    for by in [&wren, &person] {
+        assert_eq!(may(&cache, "home", by), Err(OWNED.into()), "{by:?}");
+    }
+    let another = Author::member("helper", "sam");
+    assert_eq!(may(&cache, &theirs.key, &another), Err(OWNED.into()));
+
+    // A home that did not say whose a line is: only the member's kind and name can tell.
+    cache
+        .conn
+        .execute("UPDATE room_status SET set_by_key = NULL", [])
+        .unwrap();
+    assert_eq!(may(&cache, "home", &wren), Ok(()));
+    assert_eq!(may(&cache, "home", &person), Ok(()));
+    assert_eq!(may(&cache, "home", &another), Err(OWNED.into()));
 }

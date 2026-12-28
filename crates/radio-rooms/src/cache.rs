@@ -71,7 +71,8 @@ impl RoomStore {
     }
 
     /// Applies one push whole or not at all. With `people`, the room's participants come with it, each
-    /// message's `author_host` is its author's key, and a push may carry people and no message.
+    /// message's `author_host` is its author's key, as a status line's `set_by_key` is its setter's,
+    /// and a push may carry people and no message. Without, no line's key is kept.
     pub(super) fn apply_push(
         &mut self,
         network: &str,
@@ -167,6 +168,7 @@ impl RoomStore {
         }
         for line in &push.status {
             not_ahead(line.set_at, now)?;
+            let set_by_key = people.as_ref().and(line.set_by_key.clone());
             let (_, line) = prepare_status_set(
                 &line.key,
                 &line.line,
@@ -179,7 +181,7 @@ impl RoomStore {
             if bytes > STATUS_MAX_BYTES || !keys.insert(line.key.clone()) {
                 return Err("the room has too much status".into());
             }
-            status.push(line);
+            status.push(StatusLine { set_by_key, ..line });
         }
         tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
             .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network])).map_err(|_| UNWRITABLE)?;
@@ -208,8 +210,8 @@ impl RoomStore {
             .and_then(|mut stmt| stmt.execute([&push.room]))
             .map_err(|_| UNWRITABLE)?;
         for status in &status {
-            tx.prepare_cached("INSERT INTO room_status (room, key, line, set_by_kind, set_by, set_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
-                .and_then(|mut stmt| stmt.execute(params![push.room, status.key, status.line, status.set_by.kind, status.set_by.name, status.set_at, status.expires_at])).map_err(|_| UNWRITABLE)?;
+            tx.prepare_cached("INSERT INTO room_status (room, key, line, set_by_kind, set_by, set_at, expires_at, set_by_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
+                .and_then(|mut stmt| stmt.execute(params![push.room, status.key, status.line, status.set_by.kind, status.set_by.name, status.set_at, status.expires_at, status.set_by_key])).map_err(|_| UNWRITABLE)?;
         }
         tx.prepare_cached("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET through = excluded.through, cached_at = excluded.cached_at")
             .and_then(|mut stmt| stmt.execute(params![push.room, home_key, through as i64, now])).map_err(|_| UNWRITABLE)?;

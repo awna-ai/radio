@@ -605,6 +605,7 @@ fn cached_garden(server: &mut Server, network: &str) {
                     set_by: Author::member("helper", "wren"),
                     set_at: at,
                     expires_at: None,
+                    set_by_key: None,
                 }],
             },
             at,

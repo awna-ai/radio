@@ -582,7 +582,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":59},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":60},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -12613,6 +12613,7 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
         set_by: "wren".into(),
         set_at: push.at,
         expires_at: None,
+        set_by_key: None,
     });
     assert_eq!(
         cache.push(&IncomingPush {
@@ -12931,6 +12932,7 @@ fn cached_status_owned_by_another_member_is_refused_before_queueing() {
         set_by: "cedar".into(),
         set_at: push.at,
         expires_at: None,
+        set_by_key: None,
     });
     server
         .room_cache()
@@ -15476,6 +15478,7 @@ fn an_unbound_members_clear_leaves_only_for_a_line_the_room_shows() {
         set_by: radio_rooms::Author::member("helper", "wren"),
         set_at: now().unwrap(),
         expires_at: None,
+        set_by_key: None,
     };
     cache_hearth(&fixture, &outside, vec![line]);
     let mut clear = |name: &str, key: &str| {

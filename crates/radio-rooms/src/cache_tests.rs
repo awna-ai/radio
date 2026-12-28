@@ -28,6 +28,7 @@ fn push() -> CachedPush {
             set_by: Author::member("helper", "member"),
             set_at: NOW,
             expires_at: None,
+            set_by_key: None,
         }],
     }
 }

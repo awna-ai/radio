@@ -274,6 +274,7 @@ fn batch(push: &RoomPush) -> Result<CachedPush, &'static str> {
                 set_by: Author::member(&line.set_by_kind, &line.set_by),
                 set_at: seconds(line.set_at),
                 expires_at: line.expires_at.map(seconds),
+                set_by_key: line.set_by_key.clone(),
             })
             .collect(),
     })

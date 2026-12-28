@@ -1487,7 +1487,7 @@ impl Server {
                     }
                     None => Vec::new(),
                 };
-                let (messages, outbox) = self
+                let (messages, outbox, mut authors) = self
                     .store
                     .read_with_outbox(&room, since, limit, &left_out)?;
                 let hides: std::collections::HashMap<_, _> = match &records {
@@ -1518,6 +1518,18 @@ impl Server {
                         response.note = Some(room_checks::NOTE.into());
                     }
                 }
+                let shown = match &records {
+                    Some((_, members)) => {
+                        let home = self.home_member(&room, members)?;
+                        for message in &messages {
+                            if let (None, Some(home)) = (authors.get(&message.seq), &home) {
+                                authors.insert(message.seq, home.clone());
+                            }
+                        }
+                        name_ops::shown(members, authors.values())?
+                    }
+                    None => Default::default(),
+                };
                 response.outbox = outbox.map(|rows| {
                     rows.into_iter()
                         .map(|row| radio_client::OutboxPost {
@@ -1551,6 +1563,10 @@ impl Server {
                                 delivered_at: row.delivered_at,
                                 hidden,
                                 note,
+                                participant: authors
+                                    .get(&row.seq)
+                                    .and_then(|key| shown.get(key))
+                                    .cloned(),
                             }
                         })
                         .collect(),
@@ -1558,8 +1574,22 @@ impl Server {
             }
             Request::Status { room, networks } => {
                 self.require_room(&room, networks)?;
+                let mut lines = self.visible_status(&room, now)?;
+                let shown = match self.moderation_store(&room)? {
+                    Some((_, members)) => {
+                        let home = self.home_member(&room, &members)?;
+                        for line in &mut lines {
+                            line.set_by_key = line.set_by_key.take().or(home.clone());
+                        }
+                        name_ops::shown(
+                            &members,
+                            lines.iter().filter_map(|line| line.set_by_key.as_ref()),
+                        )?
+                    }
+                    None => Default::default(),
+                };
                 response.status = Some(
-                    self.visible_status(&room, now)?
+                    lines
                         .into_iter()
                         .map(|row| StatusLine {
                             key: row.key,
@@ -1567,6 +1597,7 @@ impl Server {
                             set_by: member(row.set_by),
                             set_at: row.set_at,
                             expires_at: row.expires_at,
+                            participant: row.set_by_key.and_then(|key| shown.get(&key)).cloned(),
                         })
                         .collect(),
                 );
@@ -1657,7 +1688,7 @@ impl Server {
                 )?;
                 self.require_in_network(&room, networks, network.as_deref())?;
                 let post_id = self.require_postable(&room, &author, networks)?;
-                self.store.require_status_owner(&room, &key, &author, now)?;
+                self.require_status_owner(&room, &key, &author, now)?;
                 if self.must_hold(&room, &author, &held)? {
                     self.hold(&room, &author, &line, held, now, &mut response)?;
                 } else if self.must_confirm(&room, &author)? {
@@ -1821,14 +1852,18 @@ impl Server {
                 computer,
                 networks,
             } => {
-                response.participants = Some(self.room_invite(&room, &computer, networks)?);
+                let keys = self.room_invite(&room, &computer, networks)?;
+                response.room_participants = self.room_participants(&room, &keys)?;
+                response.participants = Some(keys);
             }
             Request::RoomRemove {
                 room,
                 computer,
                 networks,
             } => {
-                response.participants = Some(self.room_remove(&room, &computer, networks)?);
+                let keys = self.room_remove(&room, &computer, networks)?;
+                response.room_participants = self.room_participants(&room, &keys)?;
+                response.participants = Some(keys);
             }
             Request::OutboxList { network } => {
                 if let Some(network) = &network {
@@ -1918,7 +1953,7 @@ impl Server {
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
                     self.require_unmuted(&room)?;
-                    self.store.require_status_owner(&room, &key, &author, now)?;
+                    self.require_status_owner(&room, &key, &author, now)?;
                     // The key is the member's own text: where its writes are held, a clear leaves
                     // only for a line the room already shows.
                     let undrafted = held_write(HeldKind::Status, None, None)?;
@@ -4194,7 +4229,7 @@ impl Server {
                     .release_queued_post(id, room, &self.host, &author, &body, &post_id, now)?,
                 HeldKind::Status => {
                     let key = held.key.as_deref().ok_or("not a status key")?;
-                    self.store.require_status_owner(room, key, &author, now)?;
+                    self.require_status_owner(room, key, &author, now)?;
                     self.store.release_queued_status(
                         id,
                         room,

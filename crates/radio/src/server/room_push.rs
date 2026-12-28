@@ -898,6 +898,7 @@ fn frame(
                 set_by: line.set_by.name,
                 set_at: millis(line.set_at),
                 expires_at: line.expires_at.map(millis),
+                set_by_key: line.set_by_key,
             })
             .collect(),
     };
@@ -973,6 +974,7 @@ mod tests {
                 set_by: Author::human("wren"),
                 set_at: 1.0,
                 expires_at: None,
+                set_by_key: None,
             }],
         };
         let result = frame(batch, None, 3_000);
@@ -3175,6 +3177,7 @@ mod tests {
                         set_by: Author::member(&line.set_by_kind, &line.set_by),
                         set_at: line.set_at as f64 / 1000.0,
                         expires_at: line.expires_at.map(|at| at as f64 / 1000.0),
+                        set_by_key: None,
                     })
                     .collect(),
             },

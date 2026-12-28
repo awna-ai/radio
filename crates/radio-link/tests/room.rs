@@ -512,7 +512,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 17));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 18));
 }
 
 #[tokio::test]
@@ -782,6 +782,28 @@ fn a_personal_push_names_no_participants_and_a_network_push_must() {
         wire::valid_network_push(&push)
     };
     let key = |i: usize| format!("{i:064x}");
+    // A status line's own computer: a membership key on a network link, and nothing on a personal one.
+    let set_by = |push: &wire::RoomPush, by: Option<String>| {
+        let mut push = push.clone();
+        push.status.truncate(1);
+        push.status[0].set_by_key = by;
+        push
+    };
+    assert!(wire::valid_network_push(&set_by(&network, Some(key(7)))));
+    assert!(wire::valid_network_push(&set_by(&network, None)));
+    for by in [
+        String::new(),
+        "orchard".into(),
+        key(7) + "0",
+        "A".repeat(64),
+    ] {
+        assert!(
+            !wire::valid_network_push(&set_by(&network, Some(by.clone()))),
+            "{by}"
+        );
+    }
+    assert!(wire::valid_room_push(&set_by(&personal, None)));
+    assert!(!wire::valid_room_push(&set_by(&personal, Some(key(7)))));
     assert!(changed(&|push, _| push.messages.clear()), "people alone");
     assert!(changed(&|_, people| people.keys.clear()), "messages alone");
     assert!(changed(
@@ -954,6 +976,7 @@ fn malformed_room_push_shapes_are_rejected() {
             set_by: "a member".into(),
             set_at: 1,
             expires_at: None,
+            set_by_key: None,
         })
         .collect();
     cases.push(bad);
@@ -1145,6 +1168,7 @@ fn room_push_shape_limits_are_inclusive() {
             set_by: "x".repeat(64),
             set_at: 1,
             expires_at: None,
+            set_by_key: None,
         })
         .collect();
     assert!(wire::valid_room_push(&valid));
@@ -1161,6 +1185,7 @@ fn room_push_names_are_capped_in_characters_like_the_store() {
         set_by: "😀".repeat(64),
         set_at: 1,
         expires_at: None,
+        set_by_key: None,
     }];
     assert!(
         wire::valid_room_push(&valid),

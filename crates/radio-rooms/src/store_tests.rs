@@ -323,7 +323,8 @@ fn status_checks_keys_and_counts_unicode_characters() {
             line: "a b c d".into(),
             set_by: Author::member("helper", "juniper"),
             set_at: 2.0,
-            expires_at: Some(5.0)
+            expires_at: Some(5.0),
+            set_by_key: None,
         }
     );
 }
@@ -1074,7 +1075,8 @@ fn check_earlier(version: usize) {
             line: "Ready".into(),
             set_by: human(),
             set_at: 4.0,
-            expires_at: Some(20.0)
+            expires_at: Some(20.0),
+            set_by_key: None,
         }]
     );
     let queued = store
@@ -1872,7 +1874,8 @@ fn imports_rooms_messages_and_status_into_an_empty_store() {
             line: "Ready".into(),
             set_by: Author::member("gardener", "Wren"),
             set_at: 4.0,
-            expires_at: Some(20.0)
+            expires_at: Some(20.0),
+            set_by_key: None,
         }]
     );
     let record: (String, f64, i64, i64, i64, i64) = store

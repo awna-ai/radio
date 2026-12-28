@@ -445,6 +445,9 @@ pub struct StatusLine {
     pub set_at: f64,
     /// When the status expires, in seconds since the Unix epoch, if set.
     pub expires_at: Option<f64>,
+    /// The membership key of the participant whose computer set it. Without one it was this
+    /// computer, in a room homed here; a copy of another's room was not told.
+    pub set_by_key: Option<String>,
 }
 
 #[path = "push.rs"]
@@ -456,7 +459,7 @@ pub use participants::{PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, a
 
 #[path = "outbox.rs"]
 mod outbox;
-pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE};
+pub use outbox::{Queued, QueuedKind, ROOM_UNREACHABLE, RoomRead};
 
 #[path = "held.rs"]
 mod held;
@@ -1210,15 +1213,7 @@ impl RoomStore {
         limit: usize,
         left_out: &HashMap<String, u64>,
     ) -> Result<Vec<Message>, String> {
-        let home: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT key FROM room_participants WHERE room = ?1 AND position = 0",
-                [room],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| UNREADABLE)?;
+        let home = self.home_key(room)?;
         let order = if after.is_some() { "ASC" } else { "DESC" };
         let mut stmt = self
             .conn
@@ -1254,7 +1249,7 @@ impl RoomStore {
     /// Lists unexpired status lines in key order, using seconds since the Unix epoch for `now`.
     pub fn status(&self, room: &str, now: f64) -> Result<Vec<StatusLine>, String> {
         let now = finite(now)?;
-        let mut stmt = self.conn.prepare_cached("SELECT key, line, set_by_kind, set_by, set_at, expires_at FROM room_status WHERE room = ?1 AND (expires_at IS NULL OR expires_at > ?2) ORDER BY key")
+        let mut stmt = self.conn.prepare_cached("SELECT key, line, set_by_kind, set_by, set_at, expires_at, set_by_key FROM room_status WHERE room = ?1 AND (expires_at IS NULL OR expires_at > ?2) ORDER BY key")
             .map_err(|_| UNREADABLE)?;
         stmt.query_map(params![room, now], |row| {
             Ok(StatusLine {
@@ -1263,6 +1258,7 @@ impl RoomStore {
                 set_by: Author::member(row.get::<_, String>(2)?, row.get::<_, String>(3)?),
                 set_at: row.get(4)?,
                 expires_at: row.get(5)?,
+                set_by_key: row.get(6)?,
             })
         })
         .and_then(|rows| rows.collect())
@@ -1529,6 +1525,7 @@ fn clean_status(
         set_by: by,
         set_at: now,
         expires_at,
+        set_by_key: None,
     })
 }
 

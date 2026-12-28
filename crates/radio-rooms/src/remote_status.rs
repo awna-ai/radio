@@ -26,13 +26,6 @@ impl RoomStore {
         seqs: &[u64],
         times: &[f64],
     ) -> Result<Vec<Message>, String> {
-        let seqs = format!(
-            "[{}]",
-            seqs.iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        );
         self.conn
             .prepare_cached(
                 "SELECT seq, kind, author_host, author_kind, author, body, sent_at, delivered_at
@@ -41,7 +34,7 @@ impl RoomStore {
                 ORDER BY seq",
             )
             .and_then(|mut stmt| {
-                stmt.query_map(params![room, seqs], message_row)?
+                stmt.query_map(params![room, json_numbers(seqs)], message_row)?
                     .filter(|event| {
                         event
                             .as_ref()
@@ -60,8 +53,9 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// Takes out of `lines`, read a moment ago, those one of `keys` set. A copy is not told who set a
-    /// line: one that no held message set goes too, while one of `keys` is, was or may be in the room.
+    /// Takes out of `lines`, read a moment ago, those one of `keys` set. A copy whose home did not say
+    /// who set a line goes by the held message that set it; a line with none goes too, while one of
+    /// `keys` is, was or may be in the room.
     pub fn status_lines_without(
         &self,
         room: &str,
@@ -79,10 +73,16 @@ impl RoomStore {
                 .or(everyone.first())
                 .is_some_and(|key| keys.contains(key))
         };
-        // For each line, whether it is theirs, once somebody is known to have set it.
-        let mut found: Vec<Option<bool>> = vec![None; lines.len()];
         let cached = self.is_cached(room)?;
-        if cached {
+        // For each line, whether it is theirs, once somebody is known to have set it.
+        let mut found: Vec<Option<bool>> = lines
+            .iter()
+            .map(|line| {
+                let told = !cached || line.set_by_key.is_some();
+                told.then(|| theirs(line.set_by_key.clone()))
+            })
+            .collect();
+        if found.contains(&None) {
             let set: Vec<_> = lines
                 .iter()
                 .map(|line| (line.set_at, status_event(&line.key, &line.line)))
@@ -94,8 +94,9 @@ impl RoomStore {
             let mut events = events.query([room]).map_err(|_| UNREADABLE)?;
             while let Some(event) = events.next().map_err(|_| UNREADABLE)? {
                 let at: f64 = event.get(0).map_err(|_| UNREADABLE)?;
-                for ((set_at, body), found) in set.iter().zip(&mut found) {
-                    if *set_at == at
+                for ((line, (set_at, body)), found) in lines.iter().zip(&set).zip(&mut found) {
+                    if line.set_by_key.is_none()
+                        && *set_at == at
                         && event.get_ref(1).ok().and_then(|text| text.as_str().ok())
                             == Some(body.as_str())
                     {
@@ -104,46 +105,76 @@ impl RoomStore {
                     }
                 }
             }
-        } else {
-            let mut stmt = self
-                .conn
-                .prepare_cached("SELECT set_by_key FROM room_status WHERE room = ?1 AND key = ?2 AND line = ?3 AND set_at = ?4")
-                .map_err(|_| UNREADABLE)?;
-            for (line, found) in lines.iter().zip(&mut found) {
-                *found = stmt
-                    .query_row(params![room, line.key, line.line, line.set_at], |row| {
-                        row.get(0)
-                    })
-                    .optional()
-                    .map_err(|_| UNREADABLE)?
-                    .map(theirs);
-            }
         }
-        // At the home a line with nobody to go by was replaced, or its room deleted, since it was read.
         // A copy's participants come a full batch at a time, so a shorter list is a whole one.
-        let unknown = !cached
-            || everyone.len() >= PARTICIPANTS_BATCH
-            || everyone.iter().any(|key| keys.contains(key));
+        let unknown =
+            everyone.len() >= PARTICIPANTS_BATCH || everyone.iter().any(|key| keys.contains(key));
         let mut found = found.into_iter();
         lines.retain(|_| !found.next().flatten().unwrap_or(unknown));
         Ok(lines)
     }
 
+    /// The computer that wrote each of these messages; one that wrote its own room's is its home.
+    pub(super) fn author_keys(
+        &self,
+        room: &str,
+        messages: &[Message],
+    ) -> Result<HashMap<u64, String>, String> {
+        if messages.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let home = self.home_key(room)?;
+        let seqs: Vec<_> = messages.iter().map(|message| message.seq).collect();
+        self.conn
+            .prepare_cached(
+                "SELECT seq, COALESCE(author_key, ?3) FROM messages
+                WHERE room = ?1 AND seq IN (SELECT value FROM json_each(?2))
+                    AND COALESCE(author_key, ?3) IS NOT NULL",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![room, json_numbers(&seqs), home], |row| {
+                    Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))
+                })?
+                .collect()
+            })
+            .map_err(|_| UNREADABLE.into())
+    }
+
+    /// The key of the computer a room with participants is homed on, its first one.
+    pub fn home_key(&self, room: &str) -> Result<Option<String>, String> {
+        self.conn
+            .prepare_cached("SELECT key FROM room_participants WHERE room = ?1 AND position = 0")
+            .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)).optional())
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Checks the local ownership rule against the room's live line, as a local edit would after
-    /// dropping expired lines; an expired line is no one's.
+    /// dropping expired lines; an expired line is no one's. On another computer's room, `own` is this
+    /// computer's key there, and a line the home said who set is judged as that home will: this
+    /// computer's only, and there a member's own.
     pub fn require_status_owner(
         &self,
         room: &str,
         key: &str,
         by: &Author,
+        own: Option<&str>,
         now: f64,
     ) -> Result<(), String> {
-        let by = clean_author(by)?;
-        if self.has_live_status(room, key, now)? {
-            require_owner(&self.conn, room, key, &by, None)
-        } else {
-            Ok(())
+        let mut by = clean_author(by)?;
+        if !self.has_live_status(room, key, now)? {
+            return Ok(());
         }
+        let told: Option<String> = self
+            .conn
+            .prepare_cached("SELECT set_by_key FROM room_status WHERE room = ?1 AND key = ?2")
+            .and_then(|mut stmt| stmt.query_row([room, key], |row| row.get(0)).optional())
+            .map_err(|_| UNREADABLE)?
+            .flatten();
+        let from = own.filter(|_| told.is_some());
+        if from.is_some() && by.is_human() {
+            by.kind = PERSON.into();
+        }
+        require_owner(&self.conn, room, key, &by, from)
     }
 
     /// Whether the room shows a line under `key` that has not expired.
@@ -309,6 +340,12 @@ impl RoomStore {
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(seq)
     }
+}
+
+/// Message numbers as the JSON list a query takes.
+fn json_numbers(seqs: &[u64]) -> String {
+    let seqs: Vec<_> = seqs.iter().map(u64::to_string).collect();
+    format!("[{}]", seqs.join(","))
 }
 
 /// What a sender's edit was answered, by the identifier its retries carry.

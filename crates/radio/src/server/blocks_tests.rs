@@ -43,7 +43,7 @@ fn status_keys(server: &mut Server) -> Vec<String> {
 }
 
 /// The home numbers a post of the member's computer.
-fn member_says(fixture: &mut RecordPushFixture, id: &str, body: &str) -> u64 {
+pub(super) fn member_says(fixture: &mut RecordPushFixture, id: &str, body: &str) -> u64 {
     let at = now().unwrap();
     let host = fixture.founder.host.clone();
     fixture
@@ -199,7 +199,7 @@ fn a_blocked_moderators_records_still_count() {
 }
 
 /// The home's line `home` and the member's line `member`, on both computers.
-fn status_conversation() -> RecordPushFixture {
+pub(super) fn status_conversation() -> RecordPushFixture {
     let mut fixture = shared_room();
     let network = fixture.network.clone();
     let at = now().unwrap();
@@ -269,6 +269,17 @@ fn a_copy_that_cannot_tell_who_set_a_line_leaves_it_out_only_while_someone_there
     let home = fixture.founder_key.public().to_string();
     let conn = rusqlite::Connection::open(&fixture.member.rooms_db_path).unwrap();
     conn.execute("DELETE FROM messages WHERE body LIKE 'home: %'", [])
+        .unwrap();
+    // The home told whose each line is, so the message that set it is not needed.
+    block(&mut fixture.member, &network, &home, true).unwrap();
+    assert_eq!(status_keys(&mut fixture.member), ["member"]);
+    block(&mut fixture.member, &network, &home, false).unwrap();
+    let member = fixture.member_key.public().to_string();
+    block(&mut fixture.member, &network, &member, true).unwrap();
+    assert_eq!(status_keys(&mut fixture.member), ["home"]);
+    block(&mut fixture.member, &network, &member, false).unwrap();
+    // As a home on an older Radio leaves it.
+    conn.execute("UPDATE room_status SET set_by_key = NULL", [])
         .unwrap();
     assert_eq!(status_keys(&mut fixture.member), ["home", "member"]);
     let stranger = radio_link::SecretKey::generate().public().to_string();

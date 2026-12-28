@@ -398,7 +398,7 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
             Authorization::Allow
         }))
         .unwrap();
-    let (messages, outbox) = store.read_with_outbox("room", None, 32, &[]).unwrap();
+    let (messages, outbox, _) = store.read_with_outbox("room", None, 32, &[]).unwrap();
     assert!(
         observed.load(Ordering::SeqCst),
         "the writer must push between the message and outbox queries"
@@ -412,7 +412,7 @@ fn reading_messages_and_outbox_uses_one_snapshot_during_a_push() {
         .conn
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .unwrap();
-    let (messages, outbox) = store.read_with_outbox("room", Some(1), 1, &[]).unwrap();
+    let (messages, outbox, _) = store.read_with_outbox("room", Some(1), 1, &[]).unwrap();
     assert_eq!(messages[0].seq, 2);
     assert!(outbox.unwrap().is_empty());
     store
@@ -728,7 +728,7 @@ fn a_tail_fills_its_page_before_the_muted_messages() {
             )
             .unwrap();
     }
-    let (messages, _) = store
+    let (messages, _, _) = store
         .read_with_outbox("garden", None, 3, &[("c".repeat(64), 0)])
         .unwrap();
     assert_eq!(
@@ -758,7 +758,7 @@ fn a_read_finds_three_messages_among_twenty_thousand_from_muted_authors() {
         .unwrap();
     let left_out: Vec<_> = (0..999).map(|n| (format!("{n:064x}"), 0)).collect();
     for since in [Some(0), None] {
-        let (messages, _) = store
+        let (messages, _, _) = store
             .read_with_outbox("garden", since, 3, &left_out)
             .unwrap();
         assert_eq!(
@@ -793,7 +793,7 @@ fn the_message_at_a_mutes_after_stays_readable_but_the_next_does_not() {
             .unwrap();
     }
     for since in [Some(0), None] {
-        let (messages, _) = store
+        let (messages, _, _) = store
             .read_with_outbox("garden", since, 10, &[(key(), 1)])
             .unwrap();
         assert_eq!(

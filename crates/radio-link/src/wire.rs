@@ -48,7 +48,12 @@ pub const LINK_MAJOR: u32 = 1;
 /// take that back; `Request::Linked` and `Request::LinkedCopy` pass on the records of the networks a
 /// network links with. An older computer resets all four: it is asked nothing, and holds no such
 /// record until it upgrades.
-pub const LINK_MINOR: u32 = 17;
+/// Minor 18 adds `set_by_key` to a pushed status line on network links: the membership key of the
+/// computer that set it. A computer whose hello says an older minor would refuse the push, so it is
+/// sent the line without.
+pub const LINK_MINOR: u32 = 18;
+/// The first link minor that takes a status line's `set_by_key`.
+pub const STATUS_KEYS_SINCE: u32 = 18;
 pub const NO_HANDLER: &str = "no_handler";
 pub const CLOCK: &str = "clock";
 pub const REPLAY: &str = "replay";
@@ -665,6 +670,9 @@ pub struct PushedStatus {
     pub set_by: String,
     pub set_at: u64,
     pub expires_at: Option<u64>,
+    /// The membership key of the participant whose computer set the line, on a network link only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by_key: Option<String>,
 }
 
 impl std::fmt::Debug for PushedStatus {
@@ -676,17 +684,21 @@ impl std::fmt::Debug for PushedStatus {
             .field("set_by", &self.set_by)
             .field("set_at", &self.set_at)
             .field("expires_at", &self.expires_at)
+            .field("set_by_key", &self.set_by_key)
             .finish()
     }
 }
 
 /// Whether a personal link's push is well formed: 1 to 32 messages, and no participants.
 pub fn valid_room_push(push: &RoomPush) -> bool {
-    push.participants.is_none() && !push.messages.is_empty() && sound_push(push)
+    push.participants.is_none()
+        && !push.messages.is_empty()
+        && push.status.iter().all(|line| line.set_by_key.is_none())
+        && sound_push(push)
 }
 
 /// Whether a network link's push is well formed: it brings participants, messages or both, and
-/// every author is a membership key.
+/// every author is a membership key, as is every computer that set a status line.
 pub fn valid_network_push(push: &RoomPush) -> bool {
     push.participants.as_ref().is_some_and(|people| {
         !(people.keys.is_empty() && push.messages.is_empty())
@@ -700,6 +712,10 @@ pub fn valid_network_push(push: &RoomPush) -> bool {
         .messages
         .iter()
         .all(|message| member_key(&message.author_host))
+        && push
+            .status
+            .iter()
+            .all(|line| line.set_by_key.as_deref().is_none_or(member_key))
         && sound_push(push)
 }
 

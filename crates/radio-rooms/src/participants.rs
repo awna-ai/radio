@@ -9,7 +9,8 @@ pub const PERSON: &str = "person";
 /// A home's push to one participant of a room: participants first, then messages once none is owed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticipantPush {
-    /// The room and its messages. Each message's `author_host` is its author's membership key.
+    /// The room and its messages. Each message's `author_host` is its author's membership key, and a
+    /// status line without a `set_by_key` was set by someone the member is not told of yet.
     pub batch: Batch,
     /// How many participants the member already holds.
     pub after: u64,
@@ -60,7 +61,13 @@ impl Incoming<'_> {
             && push.messages.iter().all(|message| {
                 members.contains(message.author_host.as_str()) && !message.author.is_human()
             })
-            && push.status.iter().all(|line| !line.set_by.is_human());
+            && push.status.iter().all(|line| {
+                !line.set_by.is_human()
+                    && line
+                        .set_by_key
+                        .as_ref()
+                        .is_none_or(|key| members.contains(key.as_str()))
+            });
         if sound {
             Ok(())
         } else {
@@ -196,6 +203,11 @@ impl RoomStore {
         let mut status = self.status(&room.id, now)?;
         for line in &mut status {
             as_person(&mut line.set_by, &room.home);
+            // Like a message's author, who set a line is named only to a member who holds them, or
+            // is sent them here; unlike a message, the line itself does not wait.
+            let setter = line.set_by_key.take().unwrap_or_else(|| own.clone());
+            let known = everyone.iter().take(held as usize + keys.len());
+            line.set_by_key = known.into_iter().find(|key| **key == setter).cloned();
         }
         Ok(Some(ParticipantPush {
             batch: Batch {

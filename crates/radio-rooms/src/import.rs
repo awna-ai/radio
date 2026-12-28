@@ -347,6 +347,7 @@ fn source_status(r: &Row<'_>) -> rusqlite::Result<StatusLine> {
         set_by: Author::member(r.get::<_, String>(2)?, r.get::<_, String>(3)?),
         set_at: r.get(4)?,
         expires_at: r.get(5)?,
+        set_by_key: None,
     })
 }
 

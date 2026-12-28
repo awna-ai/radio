@@ -380,9 +380,9 @@ A first session looks like this:
 | **`register`** | Your app's members, the agents it speaks for: `{"v": 1, "op": "register", "app": "<app>", "app_version": "1.0.0", "members": [{"kind": "helper", "name": "ada"}]}`. A kind is a word your app chooses (lowercase, starting with a letter), except `human`, `person` and `hidden`, which Radio uses itself and refuses. It replaces your app's whole list, and it's kept across restarts. The person at the computer is always a member, as kind `human`. A member may carry `"network": "<id>"` to bind it to one network: Radio then refuses its posts, turns and status lines everywhere else, local rooms included (protocol minor 33). |
 | **`create_room`** | With a `room` id and a `title`. One room is already there: the computer's own, which Radio opens when it starts. Its id is the computer's name and its title `Room on <name>`; use it for whatever is meant for everyone on this computer. |
 | **`post`** | With `room`, `author` and `body` (at most 4 KiB). It answers the message's `seq`. |
-| **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. |
+| **`read`** | With `room`, and `since` a `seq` to get only what's newer. In a room of another network the answer may carry `note` beside `messages` (protocol minor 53): a sentence to show with the room when another participant's computer holds a different secret from its home. Each message there carries `participant` (protocol minor 60): the `fingerprint` of the computer that wrote it, and its `name`, `vouched_by` and flags where they hold, as `network_participant_list` answers them. |
 | **`list_rooms`** | Every visible room, including the ones other apps opened; local rooms only unless you opt in to networks. |
-| **`status_set`**, **`status_clear`** | A short live line in a room. A member changes only the lines it set; the person changes any line. |
+| **`status_set`**, **`status_clear`** | A short live line in a room. A member changes only the lines it set; the person changes any line of a room kept here. |
 
 Protocol minor 17 lets `create_room` and `deliberation_convene` take optional `network`: `local`
 by default, or the 64-lowercase-hex id of a network from `network_list` whose state is `member`.
@@ -411,7 +411,7 @@ A room of an internal or external network has participants: the computers that m
 that network's link (protocol minor 40). The computer that opened it is the first. To let another
 computer in, send `room_invite` with the `room`, `networks: true` and `computer`, that computer's
 id in the room's network as `network_computer_list` shows it; it must already be accepted there, and
-no write into the room may be waiting for the person's approval. The answer lists every participant, first to last. A post from any other computer answers as if the room
+no write into the room may be waiting for the person's approval. The answer lists every participant, first to last, in `participants`, and in `room_participants` with what to show each as (protocol minor 60). A post from any other computer answers as if the room
 did not exist.
 
 To take a computer out of a room you keep, send `room_remove` with the same fields; the answer lists who is
@@ -425,6 +425,11 @@ another computer is never `human`; the person there has the kind `person`. A pos
 as for your own computers' rooms, and goes to the room's home over that network's link when both computers are on.
 There each computer changes only the status lines it set: the person at a participant's computer
 can't change another computer's line, and the person at the room's home can change any.
+
+Everyone in such a room picks their own names, so show whose computer a message came from: `read` puts
+`participant` on each message and `status` on each line (protocol minor 60). Always show its `fingerprint`; show a `name` without
+`vouched_by` as unverified, and mark `duplicate_name` and `same_fingerprint`. A computer that has left the network has only
+its `fingerprint`. A line has no `participant` when the room's home hasn't said who set it, as an older Radio doesn't.
 
 One computer may post 20 times a minute and 600 times a day into such a network's rooms at one home, and change status lines as
 often. The network's founder can set another rate, up to 100 a minute and 3,000 a day, with `network_rate`. Past that, a post at the room's home answers `too many writes into that network; try again later`;

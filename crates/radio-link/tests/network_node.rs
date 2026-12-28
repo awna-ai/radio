@@ -4557,6 +4557,56 @@ fn answers_at(
     asked
 }
 
+/// It would refuse a line that says which computer set it, and with it the whole push.
+#[test]
+fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
+    let line = |set_by_key: Option<String>| radio_link::wire::PushedStatus {
+        key: "work".into(),
+        line: "ready".into(),
+        set_by_kind: "helper".into(),
+        set_by: "wren".into(),
+        set_at: 1,
+        expires_at: None,
+        set_by_key,
+    };
+    for (minor, told) in [(17, false), (18, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let asked = answers_at(&network, cedar, minor);
+        let node = network.starts(founder, ONCE);
+        let pusher = node.room_pusher();
+        let own = founder.key.public().to_string();
+        let push = |status| radio_link::wire::RoomPush {
+            room: "garden".into(),
+            title: "Garden".into(),
+            created: 1,
+            after: 0,
+            from_start: true,
+            at: 1,
+            participants: Some(radio_link::wire::PushedParticipants {
+                after: 0,
+                keys: vec![own.clone()],
+            }),
+            messages: vec![],
+            status,
+        };
+        // What it answers is no push's answer; what it was sent is the matter here.
+        let _ = pusher.push(cedar.key.public(), &push(vec![line(Some(own.clone()))]));
+        let _ = pusher.push(cedar.key.public(), &push(vec![line(None)]));
+        let asked = asked.lock().unwrap();
+        let pushes: Vec<_> = asked
+            .iter()
+            .filter(|request| request["type"] == "room_push")
+            .map(|request| &request["push"]["status"][0])
+            .collect();
+        assert_eq!(pushes.len(), 2, "minor {minor}");
+        assert_eq!(pushes[0]["line"], "ready");
+        let named = pushes[0].get("set_by_key").and_then(|key| key.as_str());
+        assert_eq!(named, told.then_some(own.as_str()), "minor {minor}");
+        assert!(pushes[1].get("set_by_key").is_none());
+    }
+}
+
 #[test]
 fn an_older_radio_is_sent_no_name_and_asked_for_none() {
     for (minor, sent) in [(16, false), (17, true)] {

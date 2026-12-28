@@ -2099,14 +2099,21 @@ impl Peer {
         result
     }
 
+    /// Sends one push. A computer whose link is older than [`wire::STATUS_KEYS_SINCE`] would refuse
+    /// one that says which computer set a status line, so it is sent the lines without.
     pub async fn send_room_push(
         &self,
         push: &wire::RoomPush,
     ) -> Result<crate::room::Cached, &'static str> {
-        room_push_answer(
-            self.request(&Request::RoomPush { push: push.clone() })
-                .await?,
-        )
+        let mut push = push.clone();
+        if push.status.iter().any(|line| line.set_by_key.is_some())
+            && !self.speaks(wire::STATUS_KEYS_SINCE).await?
+        {
+            for line in &mut push.status {
+                line.set_by_key = None;
+            }
+        }
+        room_push_answer(self.request(&Request::RoomPush { push }).await?)
     }
 
     pub async fn send_lifted(&self, message: &wire::LiftedMessage) -> Result<(), &'static str> {
