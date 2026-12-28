@@ -125,6 +125,24 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect((await app('code_list', {})).codes).toEqual([])
   })
 
+  it('draws a quote the person brought in from another network', async () => {
+    const { network } = await app('network_init', { name: 'orchard', scope: 'internal' })
+    await app('create_room', { room: 'seed-swap', title: 'Seed swap', network: network.id, author: juniper })
+    for (const body of ['Any shade-tolerant greens?', 'Not this one', 'Sorrel comes back every spring.']) {
+      await app('post', { room: 'seed-swap', author: juniper, body, networks: true })
+    }
+    await app('create_room', { room: 'hearth', title: 'Hearth' })
+    const brought = await app('quote_post', { from: 'seed-swap', messages: [1, 3], room: 'hearth', author: { kind: 'human', name: 'sam' }, note: 'For the north bed' })
+    expect(brought.confirming).toBeUndefined()
+    await open('Rooms')
+    await until(() => expect(named('.list-group-item', 'Hearth').text()).toContain('You brought in 2 messages'))
+    await named('.list-group-item', 'Hearth').trigger('click')
+    await until(() => expect(wrapper.findAll('blockquote > p').map((said) => said.text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.']))
+    const bubble = wrapper.get('.chat-bubble')
+    for (const text of ['Internal', 'people only', 'For the north bed', 'juniper · helper', 'From Seed swap, orchard · 1 message between them left out']) expect(bubble.text()).toContain(text)
+    expect(bubble.findAll('blockquote .font-monospace').map((key) => key.text())).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/), expect.stringMatching(/^[0-9a-f]{16}$/)])
+  })
+
   it('shows Radio’s status and its own log', async () => {
     await open('Status and log')
     await until(() => {

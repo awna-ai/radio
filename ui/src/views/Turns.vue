@@ -3,7 +3,9 @@ import { IconInfoCircle } from '@tabler/icons-vue'
 import type { RoundGroup } from '../panels'
 import { authorInitial, authorKind, authorName, authorTone, describeMessage } from '../people'
 import { useRadioWords } from '../words'
-defineProps<{ groups: RoundGroup[] }>()
+import QuoteBadges from './QuoteBadges.vue'
+import QuoteBody from './QuoteBody.vue'
+defineProps<{ groups: RoundGroup[]; now: number }>()
 const words = useRadioWords()
 </script>
 
@@ -11,7 +13,12 @@ const words = useRadioWords()
   <template v-for="(group, index) in groups" :key="group.number">
     <div class="subheader" :class="index === 0 ? 'mb-2' : 'mt-3 mb-2'">{{ group.label }}</div>
     <template v-for="entry in group.entries" :key="entry.message.seq">
-      <div v-if="entry.kind === 'note'" class="text-center text-secondary small my-2">{{ describeMessage(entry.message, words.person) }}</div>
+      <div v-if="entry.message.kind === 'quote'" class="card card-sm mb-2"><div class="card-body">
+        <div class="fw-bold">{{ describeMessage(entry.message, words.person) }}</div>
+        <QuoteBadges v-if="entry.message.quote" :quote="entry.message.quote" class="mb-2" />
+        <QuoteBody v-if="entry.message.quote" :quote="entry.message.quote" :now="now" /><p v-else class="mb-0">{{ entry.message.body }}</p>
+      </div></div>
+      <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2">{{ describeMessage(entry.message, words.person) }}</div>
       <div v-else class="card card-sm mb-2" :class="{ 'border-warning': entry.kind === 'interjection' }">
         <div class="card-body">
           <div class="d-flex align-items-center gap-2 mb-2">

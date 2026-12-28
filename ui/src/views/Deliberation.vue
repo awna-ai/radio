@@ -13,7 +13,7 @@ import Interject from './Interject.vue'
 const props = defineProps<{ room: string; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room)
+const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room, () => words.person)
 </script>
 
 <template>
@@ -35,7 +35,7 @@ const { panel, messages, result, title, created, loading, error, conversationErr
         <div class="card-body">
           <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
           <p v-if="!messages.length" class="text-secondary">No turns yet.</p>
-          <Turns v-else :groups="groups" />
+          <Turns v-else :groups="groups" :now="now" />
         </div>
         <Interject v-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
       </div>

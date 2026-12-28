@@ -4,7 +4,7 @@ import { readResult, type PanelResult } from '../results'
 import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
 
-export function usePanel(transport: RadioTransport, room: string) {
+export function usePanel(transport: RadioTransport, room: string, person: () => string) {
   const panel = ref<PanelState | null>(null)
   const messages = ref<Message[]>([])
   const result = ref<PanelResult | null>(null)
@@ -41,11 +41,11 @@ export function usePanel(transport: RadioTransport, room: string) {
       const reads = await Promise.allSettled([
         (async () => {
           const since = loaded ? messages.value.at(-1)?.seq ?? 0 : undefined
-          let page = await readMessages(transport, room, since === undefined ? {} : { since })
+          let page = await readMessages(transport, room, person(), since === undefined ? {} : { since })
           let incoming = page
           for (let pages = 1; pages < 10 && page.length === 500 && current(); pages++) {
             const cursor = page.at(-1)!.seq
-            page = await readMessages(transport, room, { since: cursor })
+            page = await readMessages(transport, room, person(), { since: cursor })
             incoming = incoming.concat(page).slice(-500)
             if (page.length && page.at(-1)!.seq <= cursor) break
           }

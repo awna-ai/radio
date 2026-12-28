@@ -67,7 +67,7 @@ it('shows expired panels without an interjection form', async () => {
 })
 it('polls since the newest message and results only when state changes and stops on unmount', async () => {
   const answer = state(); const fake = fakePanels({ deliberation_state: answer }); const w = await open(fake)
-  await tick(); expect(fake.calls.filter(c => c.op === 'read').at(-1)?.request).toEqual({ room: 'council', since: 2 })
+  await tick(); expect(fake.calls.filter(c => c.op === 'read').at(-1)?.request).toEqual({ room: 'council', reader: { kind: 'human', name: 'sam' }, since: 2 })
   expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(1)
   answer.deliberation.round = 1; await tick(); expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(2)
   const count = fake.calls.length; w.unmount(); await vi.advanceTimersByTimeAsync(20000); expect(fake.calls).toHaveLength(count)

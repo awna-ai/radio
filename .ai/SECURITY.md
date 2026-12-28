@@ -1604,7 +1604,11 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 - The screen's Rooms view renders every string from Radio as text. It posts only what the person typed,
   as `human`, on Send. It lists and reads local rooms only (no `networks`). Text from another network
   can still reach a local room when a same-user member, or a write as `human`, copies it there
-  (CONTRACT § *Text from other networks*); the view renders it as text only. It shows a `human` author
+  (CONTRACT § *Text from other networks*); the view renders it as text only. It reads as the person
+  (`reader`), so it gets a quote's parts (N6), and it draws a quote as a message of its own, never in
+  the person's bubble: it never calls who wrote a quoted message *You*, sets each name apart
+  (`<bdi>`), shows the key's fingerprint beside a computer's name, and says *unverified*, *vouched
+  for* and a name used twice in badges, which no name can draw. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
   webview's `localStorage` (room ids and numbers only, at most 1,000). Its New room form sends `create_room`
   with only the title the person typed and the room id made from it or typed, with no `author` (the person's room, never held) and no
@@ -1976,3 +1980,4 @@ missing objects, and reads ref names.
 - 2026-12-28: a computer that asks to join an internal or external network can send the display name the person chose, signed (N12, D67, protocol minor 63, link minor 19): `network_join` takes a `name`, `network_computer_list` shows it with the fingerprint while the computer waits, and letting it in keeps it and hands it on. `fleet.db` version 37 adds `join_names`. That closes the gap on an ask that told the person who approves it nothing but a key.
 - 2026-12-28: a network's founder can link it with another over the socket (N7, N8, D68, protocol minor 64): `network_link_request`, `network_link_accept`, `network_link_decline`, `network_link_unlink` and `network_link_list`. Whether a link counts is worked out from this computer's own marks each time, a shared computer links and passes on nothing, and a computer in both networks shows each the other's record. None of the five asks the person (a gap), and nothing is shared over a link yet. No link minor and no schema change.
 - 2026-12-28: the person can bring a deliberation's result into a room of this computer (N6, N15, D69, protocol minor 65): `quote_post` takes `result`, and Radio copies the agreed answer, the seats that held out, every seat with its network and each seat's last turn itself. The refusals are those of `deliberation_result`, and one more when a seat's turn has no number; it has the same tick, alert, fence and size bound as any quote. No link minor and no schema change.
+- 2026-12-28: the screen reads as the person and draws a quote from its parts (N6): `read` with a `reader` joins the fields an app may forward from the page. A page that could already read every local room now also gets the quotes in them that agents may not read. A Radio that takes no reader (an older one, or a shared computer's) is read without one, and the quote is then its one sentence or its fenced text. No protocol change.

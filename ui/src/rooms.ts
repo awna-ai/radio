@@ -1,8 +1,9 @@
+import { readQuote, type Quote } from './quotes'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 export interface Room { id: string; home: string; title: string; created: number; lastSeq: number }
 export interface Member { kind: string; name: string }
-export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number }
+export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number; quote?: Quote }
 export interface StatusLine { key: string; line: string; setBy: Member; setAt: number }
 export interface PanelState { kind: string; round: number; seats: Member[]; posted: Member[]; outcome: string; expired: boolean; n?: number; timeBox?: string; timeBoxEnds?: number; turns: { round: number; seqs: number[] }[] }
 
@@ -39,17 +40,23 @@ export async function readRooms(transport: RadioTransport): Promise<Room[]> {
   return rooms
 }
 
-export async function readMessages(transport: RadioTransport, room: string, options: { since?: number; limit?: number } = {}): Promise<Message[]> {
+/** Reads as the person, who alone gets a quote's parts. */
+export async function readMessages(transport: RadioTransport, room: string, person: string, options: { since?: number; limit?: number } = {}): Promise<Message[]> {
   const request: Record<string, unknown> = { room }
   if (options.since !== undefined) request.since = options.since
   if (options.limit !== undefined) request.limit = options.limit
-  const { messages } = await callRadio(transport, 'read', request)
+  const { messages } = await callRadio(transport, 'read', { ...request, reader: { kind: 'human', name: person } }).catch((error: unknown) => {
+    // An older Radio and a shared computer take no reader. Without one a quote is only its sentence, so the room still reads.
+    if (error instanceof RadioError && error.kind === 'refused') return callRadio(transport, 'read', request)
+    throw error
+  })
   if (!Array.isArray(messages)) return unreadable('read')
   const limit = options.limit ?? (options.since === undefined ? 50 : 500)
   return messages.slice(-limit).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
       || typeof message.body !== 'string' || !finite(message.sent_at)) return unreadable('read')
-    return { seq: message.seq, kind: message.kind, authorHost: message.author_host, author: member(message.author, 'read'), body: message.body, sentAt: message.sent_at }
+    return { seq: message.seq, kind: message.kind, authorHost: message.author_host, author: member(message.author, 'read'), body: message.body, sentAt: message.sent_at,
+      ...(message.quote === undefined ? {} : { quote: readQuote(message.quote) ?? unreadable('read') }) }
   })
 }
 

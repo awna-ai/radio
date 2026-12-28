@@ -24,7 +24,7 @@ describe('the README’s section for an app that mounts the screen', () => {
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
       'computer_remove computer', 'computer_trust computer', 'create_room room title', 'deliberation_result room',
       'deliberation_state room', 'deliveries app after limit', 'list_rooms limit after', 'log_read after limit',
-      'post room author body', 'read room since limit', 'status room',
+      'post room author body', 'read room since limit reader', 'status room',
     ])
   })
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createRoom, readRooms, readMessages, readStatus, readPanel, postAsPerson } from '../src/rooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
+const reader = { kind: 'human', name: 'sam' }
 describe('room readers', () => {
   it('reads the recorded rooms', async () => {
     expect(await readRooms(fixtureTransport({ list_rooms: fixture('08-list_rooms') }))).toEqual([
@@ -26,10 +27,10 @@ describe('room readers', () => {
   })
   it('reads messages and sends only the given cursor and limit', async () => {
     const fake = fixtureTransport()
-    const messages = await readMessages(fake, 'garden')
+    const messages = await readMessages(fake, 'garden', 'sam')
     expect(messages[0]).toEqual({ seq: 1, kind: 'post', authorHost: 'test-host', author: { kind: 'helper', name: 'juniper' }, body: 'Hello garden', sentAt: 1700000000 })
-    await readMessages(fake, 'garden', { since: 4, limit: 1 })
-    expect(fake.calls).toEqual([{ op: 'read', request: { room: 'garden' } }, { op: 'read', request: { room: 'garden', since: 4, limit: 1 } }])
+    await readMessages(fake, 'garden', 'sam', { since: 4, limit: 1 })
+    expect(fake.calls).toEqual([{ op: 'read', request: { room: 'garden', reader } }, { op: 'read', request: { room: 'garden', reader, since: 4, limit: 1 } }])
   })
   it('reads status lines', async () => {
     expect(await readStatus(fixtureTransport(), 'garden')).toEqual([{ key: 'plan', line: 'Plant seeds', setBy: { kind: 'human', name: 'sam' }, setAt: 1700000000 }])
@@ -62,7 +63,7 @@ it.each([
   const answer = fixture(name)
   answer[array][0][field] = value
   const fake = fixtureTransport({ [op]: answer })
-  const result = op === 'list_rooms' ? readRooms(fake) : op === 'read' ? readMessages(fake, 'garden') : readStatus(fake, 'garden')
+  const result = op === 'list_rooms' ? readRooms(fake) : op === 'read' ? readMessages(fake, 'garden', 'sam') : readStatus(fake, 'garden')
   await expect(result).rejects.toMatchObject({ op, kind: 'unreadable', message: 'Radio sent an answer this screen cannot read' })
 })
 it.each([['round', -1], ['seats', [{}]], ['posted', 'wrong'], ['expired', 'false'], ['kind', undefined], ['outcome', undefined]])('refuses an unreadable panel field %s', async (field, value) => {
@@ -82,7 +83,7 @@ it('takes only the first five hundred rooms from an oversized page and ends pagi
 it.each([[{}, 50], [{ since: 0 }, 500], [{ limit: 2 }, 2], [{ since: 0, limit: 1 }, 1]])('keeps only the newest messages requested with %j', async (options, limit) => {
   const message = fixture('09-read').messages[0]
   const fake = fixtureTransport({ read: { ok: true, messages: Array.from({ length: 501 }, (_, i) => ({ ...message, seq: i + 1 })) } })
-  const messages = await readMessages(fake, 'garden', options)
+  const messages = await readMessages(fake, 'garden', 'sam', options)
   expect(messages).toHaveLength(limit)
   expect(messages[0].seq).toBe(502 - limit)
   expect(messages.at(-1)!.seq).toBe(501)

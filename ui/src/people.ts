@@ -17,9 +17,10 @@ export function authorTone(member: Member, person: string): string {
   for (let index = 0; index < key.length; index++) hash += key.charCodeAt(index)
   return tones[hash % tones.length]!
 }
-export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body'>, person: string): string {
+export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body' | 'quote'>, person: string): string {
   const who = authorLabel(message.author, person)
   if (message.kind === 'status_set') return `${who} set ${message.body}`
   if (message.kind === 'status_clear') return `${who} cleared ${message.body}`
+  if (message.kind === 'quote') return `${who} brought in ${message.quote && message.quote.messages.length > 1 ? `${message.quote.messages.length} messages` : 'a quote'}`
   return `${who}: ${message.body}`
 }

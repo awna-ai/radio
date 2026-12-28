@@ -4,6 +4,7 @@ import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport, type RadioTransport } from '../src/transport'
 import { fixture, fixtureTransport } from './fake-transport'
 
+const reader = { kind: 'human', name: 'sam' }
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const mounted: ReturnType<typeof mount>[] = []
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers() })
@@ -84,7 +85,7 @@ it('polls after completion reads since the last message and stops on unmount', a
   const w = screen(fake); await flushPromises()
   await tick()
   expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(2)
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', since: 4 } })
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 4 } })
   expect(w.text()).toContain('New reply')
   w.unmount(); const count = fake.calls.length
   await vi.advanceTimersByTimeAsync(20000)
@@ -96,7 +97,7 @@ it('drops an old room read that finishes after switching rooms', async () => {
   const transport: RadioTransport = { call: (op, request) => op === 'read' && request?.since ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) }
   const w = screen(transport); await flushPromises(); await tick()
   await room(w, 'Room on test-host').trigger('click'); await flushPromises()
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'test-host' } })
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'test-host', reader } })
   finish({ ok: true, messages: [{ ...fixture('09-read').messages[0], seq: 5, body: 'Old late reply' }] })
   await flushPromises()
   expect(w.text()).not.toContain('Old late reply')
@@ -108,7 +109,7 @@ it('sends the exact text as the person clears it and reads immediately', async (
   await button(w, 'Send').trigger('click'); await flushPromises()
   expect(fake.calls).toContainEqual({ op: 'post', request: { room: 'garden', author: { kind: 'human', name: 'sam' }, body: ' Hi ' } })
   expect((textarea(w).element as HTMLTextAreaElement).value).toBe('')
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', since: 4 } })
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 4 } })
   await textarea(w).setValue('Hi')
   await textarea(w).trigger('keydown', { key: 'Enter', ctrlKey: true }); await flushPromises()
   expect(fake.calls.filter(c => c.op === 'post')).toHaveLength(2)
@@ -298,7 +299,7 @@ it('keeps only the newest five hundred messages while paging forward', async () 
   expect(w.findAll('.chat-bubble')).toHaveLength(500)
   expect(w.findAll('.chat-bubble-body')[0].text()).toBe('Reply 2')
   expect(w.findAll('.chat-bubble-body').at(-1)!.text()).toBe('Last reply')
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', since: 500 } })
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 500 } })
 })
 it('disables sending while a post is in flight', async () => {
   let finish!: (answer: unknown) => void
@@ -527,7 +528,7 @@ it('keeps a second created room pending while the first room read is in flight',
   const w = screen(fake); await newRoom(w, 'First')
   await w.get('form').trigger('submit'); await flushPromises()
   expect(room(w, 'First').classes()).toContain('active')
-  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'first' } })
+  expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'first', reader } })
   await newRoom(w, 'Second'); await w.get('form').trigger('submit'); await flushPromises()
   finish({ ok: true, messages: [] }); await flushPromises()
   await vi.advanceTimersByTimeAsync(0); await flushPromises()

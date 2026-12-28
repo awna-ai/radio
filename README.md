@@ -817,7 +817,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | --- | --- | --- |
 | `about` | none | shows whether Radio runs, its version and the apps that use it |
 | `list_rooms` | `limit`, `after` | lists the rooms and the deliberations |
-| `read` | `room`, `since`, `limit` | shows a room's messages |
+| `read` | `room`, `since`, `limit`, `reader` | shows a room's messages. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text |
 | `status` | `room` | shows a room's status lines |
 | `create_room` | `room`, `title` | opens a room, from **New room** |
 | `post` | `room`, `author`, `body` | posts as the person |

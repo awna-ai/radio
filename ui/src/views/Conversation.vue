@@ -4,6 +4,8 @@ import type { Room, Message, StatusLine, Member } from '../rooms'
 import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeMessage } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
+import QuoteBadges from './QuoteBadges.vue'
+import QuoteBody from './QuoteBody.vue'
 const props = defineProps<{ room: Room; messages: Message[]; status: StatusLine[]; now: number }>()
 const words = useRadioWords()
 const authors = computed(() => {
@@ -31,7 +33,18 @@ const authors = computed(() => {
     </div>
     <div class="card-body"><div class="chat"><div class="chat-bubbles">
       <template v-for="message in messages" :key="message.seq">
-        <div v-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeMessage(message, words.person) }}</div>
+        <!-- What a quote holds is other people's words, so it is never drawn as the person's own bubble. -->
+        <div v-if="message.kind === 'quote'" class="row align-items-end">
+          <div class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
+          <div class="col col-lg-8"><div class="chat-bubble">
+            <div class="chat-bubble-title">
+              <div class="row"><div class="col chat-bubble-author">{{ describeMessage(message, words.person) }}</div><div class="col-auto chat-bubble-date">{{ formatWhen(message.sentAt, now) }}</div></div>
+              <QuoteBadges v-if="message.quote" :quote="message.quote" />
+            </div>
+            <div class="chat-bubble-body"><QuoteBody v-if="message.quote" :quote="message.quote" :now="now" /><p v-else>{{ message.body }}</p></div>
+          </div></div>
+        </div>
+        <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeMessage(message, words.person) }}</div>
         <div v-else class="row align-items-end" :class="{ 'justify-content-end': isPerson(message.author, words.person) }">
           <div v-if="!isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
           <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': isPerson(message.author, words.person) }">

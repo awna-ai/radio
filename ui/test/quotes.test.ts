@@ -1,0 +1,156 @@
+import { mount, flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import RadioScreen from '../src/RadioScreen.vue'
+import { readMessages } from '../src/rooms'
+import { describeMessage } from '../src/people'
+import { radioTransport } from '../src/transport'
+import { fixture, fixtureTransport } from './fake-transport'
+
+const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
+const sentence = 'The person brought in a quote from another network.'
+const mounted: ReturnType<typeof mount>[] = []
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(1700000000_000) })
+afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
+
+/** A quote as `read` answers it to the person. */
+function quote(extra: Record<string, unknown> = {}): Record<string, any> {
+  return {
+    network: 'net-1', network_name: 'Open orchard', scope: 'external', room: 'seed-swap', title: 'Seed swap',
+    messages: [
+      { seq: 4, author_host: 'm-0a', author: { kind: 'human', name: 'sam' }, sent_at: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash' } },
+      { seq: 5, author_host: 'm-0b', author: { kind: 'helper', name: 'fern' }, sent_at: 1699999060, body: 'Sorrel comes back every spring.', participant: { fingerprint: '19ac77f219ac77f2', name: 'elm', vouched_by: 'a'.repeat(64) } },
+    ],
+    left_out: 0, assistants_may_read: false, ...extra,
+  }
+}
+function read(parts?: Record<string, unknown>, seq = 1) {
+  return { ok: true, messages: [{ seq, kind: 'quote', author_host: 'test-host', author: { kind: 'human', name: 'sam' }, body: sentence, sent_at: 1699999900, ...(parts === undefined ? {} : { quote: parts }) }] }
+}
+async function screen(overrides: Parameters<typeof fixtureTransport>[0], tab: 'rooms' | 'deliberations' = 'rooms') {
+  const fake = fixtureTransport({ list_rooms: fixture('08-list_rooms'), deliberation_state: fixture('52-deliberation_state_plain_room'), ...overrides })
+  const w = mount(RadioScreen, { props: { words, tab }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  return w
+}
+const shown = async (parts?: Record<string, unknown>) => (await screen({ read: read(parts) })).get('.chat-bubble')
+const badges = (w: { findAll(selector: string): { text(): string }[] }) => w.findAll('.badge').map(badge => badge.text())
+
+it('reads as the person, who alone gets a quote’s parts', async () => {
+  const fake = fixtureTransport({ read: read(quote({ note: 'For the north bed' })) })
+  expect(await readMessages(fake, 'garden', 'sam', { since: 4 })).toEqual([{
+    seq: 1, kind: 'quote', authorHost: 'test-host', author: { kind: 'human', name: 'sam' }, body: sentence, sentAt: 1699999900,
+    quote: {
+      networkName: 'Open orchard', network: 'net-1', scope: 'external', room: 'seed-swap', title: 'Seed swap', leftOut: 0, note: 'For the north bed', assistantsMayRead: false,
+      messages: [
+        { seq: 4, authorHost: 'm-0a', author: { kind: 'human', name: 'sam' }, sentAt: 1699999000, body: 'Any shade-tolerant greens?', participant: { fingerprint: 'b71e03d9b71e03d9', name: 'ash', vouched: false, duplicateName: false } },
+        { seq: 5, authorHost: 'm-0b', author: { kind: 'helper', name: 'fern' }, sentAt: 1699999060, body: 'Sorrel comes back every spring.', participant: { fingerprint: '19ac77f219ac77f2', name: 'elm', vouched: true, duplicateName: false } },
+      ],
+    },
+  }])
+  expect(fake.calls).toEqual([{ op: 'read', request: { room: 'garden', reader: { kind: 'human', name: 'sam' }, since: 4 } }])
+})
+it('reads without a reader when Radio takes none, and passes on what that read answers', async () => {
+  const older = fixtureTransport({ read: request => request?.reader ? { ok: false, error: 'not a request' } : fixture('09-read') })
+  expect(await readMessages(older, 'garden', 'sam', { limit: 1 })).toMatchObject([{ kind: 'status_set' }])
+  expect(older.calls.map(call => call.request)).toEqual([{ room: 'garden', reader: { kind: 'human', name: 'sam' }, limit: 1 }, { room: 'garden', limit: 1 }])
+  const refusing = fixtureTransport({ read: { ok: false, error: 'no such room' } })
+  await expect(readMessages(refusing, 'garden', 'sam')).rejects.toMatchObject({ kind: 'refused', message: 'no such room' })
+  const stopped = fixtureTransport({ read: 'unreachable' })
+  await expect(readMessages(stopped, 'garden', 'sam')).rejects.toMatchObject({ kind: 'unreachable' })
+  expect(stopped.calls).toHaveLength(1)
+})
+it.each([
+  ['network', 1], ['network_name', 1], ['scope', undefined], ['room', undefined], ['title', undefined], ['left_out', -1], ['note', 1], ['assistants_may_read', 'true'], ['messages', undefined],
+])('refuses a quote whose %s is %s', async (field, value) => {
+  await expect(readMessages(fixtureTransport({ read: read(quote({ [field]: value })) }), 'garden', 'sam')).rejects.toMatchObject({ op: 'read', kind: 'unreadable' })
+})
+it.each([
+  ['seq', 1.5], ['author_host', undefined], ['author', { kind: 'helper' }], ['sent_at', '1'], ['body', undefined], ['participant', {}],
+  ['participant', { fingerprint: 'b71e', name: 1 }], ['participant', { fingerprint: 'b71e', vouched_by: 1 }], ['participant', { fingerprint: 'b71e', duplicate_name: 'true' }],
+])('refuses a quoted message whose %s is %o', async (field, value) => {
+  const parts = quote(); parts.messages[0][field] = value
+  await expect(readMessages(fixtureTransport({ read: read(parts) }), 'garden', 'sam')).rejects.toMatchObject({ op: 'read', kind: 'unreadable' })
+})
+
+it('draws a quote for people only as a message of its own, with its parts', async () => {
+  const w = await screen({ read: read(quote({ note: 'For the north bed', left_out: 1 })) })
+  const bubble = w.get('.chat-bubble')
+  expect(bubble.classes()).not.toContain('chat-bubble-me')
+  expect(bubble.get('.chat-bubble-author').text()).toBe('You brought in 2 messages')
+  expect(bubble.get('.chat-bubble-title').findAll('.badge').map(badge => badge.text())).toEqual(['External', 'people only'])
+  expect(bubble.get('.chat-bubble-body > p').text()).toBe('For the north bed')
+  const quoted = bubble.findAll('blockquote')
+  expect(quoted.map(one => one.get('p').text())).toEqual(['Any shade-tolerant greens?', 'Sorrel comes back every spring.'])
+  const time = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  expect(quoted[0]!.get('footer').text()).toMatch(new RegExp(`^sam · person, ${time(1699999000)}`))
+  expect(quoted[1]!.get('footer').text()).toMatch(new RegExp(`^fern · helper, ${time(1699999060)}`))
+  expect(badges(quoted[0]!)).toEqual(['b71e03d9b71e03d9', 'unverified'])
+  expect(badges(quoted[1]!)).toEqual(['19ac77f219ac77f2', 'vouched for'])
+  expect(quoted[0]!.text()).toContain('from ash'); expect(quoted[1]!.text()).toContain('from elm')
+  expect(bubble.text()).toContain('From Seed swap, Open orchard · 1 message between them left out')
+  expect(bubble.text()).not.toContain(sentence)
+  expect(w.find('.chat .text-center').exists()).toBe(false)
+  expect(w.findAll('.list-group-item').find(item => item.text().includes('Garden'))!.text()).toContain('You brought in 2 messages')
+})
+it('says when assistants may read a quote', async () => {
+  const bubble = await shown(quote({ assistants_may_read: true, scope: 'internal' }))
+  expect(bubble.get('.chat-bubble-title').findAll('.badge').map(badge => badge.text())).toEqual(['Internal', 'assistants may read'])
+  expect(bubble.findAll('blockquote')).toHaveLength(2)
+  expect(bubble.text()).toContain('From Seed swap, Open orchard')
+  expect(bubble.text()).not.toContain('left out')
+})
+it('calls one message a quote, and counts what was left out', async () => {
+  const parts = quote({ left_out: 3 }); parts.messages.pop()
+  const bubble = await shown(parts)
+  expect(bubble.get('.chat-bubble-author').text()).toBe('You brought in a quote')
+  expect(bubble.text()).toContain('3 messages between them left out')
+})
+it('names a network by its id once its record is gone, and a computer only by what Radio knows', async () => {
+  const parts = quote({ scope: 'unknown', title: '' }); delete parts.network_name
+  parts.messages[0].participant = { fingerprint: 'b71e03d9b71e03d9' }
+  delete parts.messages[1].participant
+  const bubble = await shown(parts)
+  expect(badges(bubble)[0]).toBe('unknown network')
+  expect(bubble.text()).toContain('From seed-swap, net-1')
+  const [unnamed, unknown] = bubble.findAll('blockquote')
+  expect(unnamed!.get('footer').text()).toContain('from a computer with no name')
+  expect(badges(unnamed!)).toEqual(['b71e03d9b71e03d9'])
+  expect(unknown!.get('footer').text()).toContain('from a computer that calls itself m-0b')
+  expect(badges(unknown!)).toEqual(['unverified'])
+})
+it('marks a name that another computer uses too', async () => {
+  const parts = quote(); parts.messages[1].participant.duplicate_name = true
+  const bubble = await shown(parts)
+  expect(badges(bubble.findAll('blockquote')[1]!)).toEqual(['19ac77f219ac77f2', 'vouched for', 'name used by another computer too'])
+})
+it('never calls the writer of a quoted message You, and keeps every name and text plain', async () => {
+  const parts = quote({ network_name: '<b>n</b>', title: '<b>t</b>', note: '<b>o</b>' })
+  Object.assign(parts.messages[0], { author: { kind: 'human', name: 'sam' }, body: '<b>x</b>' })
+  parts.messages[1].author.name = '<b>a</b>'; parts.messages[1].participant.name = '<b>p</b>'
+  const bubble = await shown(parts)
+  expect(bubble.find('b').exists()).toBe(false)
+  for (const text of ['<b>n</b>', '<b>t</b>', '<b>o</b>', '<b>x</b>', '<b>a</b>', '<b>p</b>']) expect(bubble.text()).toContain(text)
+  expect(bubble.findAll('footer').every(footer => !footer.text().includes('You'))).toBe(true)
+  expect(bubble.findAll('bdi').map(name => name.text())).toEqual(['sam', 'ash', '<b>a</b>', '<b>p</b>', '<b>t</b>', '<b>n</b>'])
+})
+it('draws a quote without parts as a message that says what Radio said', async () => {
+  const bubble = await shown(undefined)
+  expect(bubble.get('.chat-bubble-author').text()).toBe('You brought in a quote')
+  expect(bubble.get('.chat-bubble-body').text()).toBe(sentence)
+  expect(bubble.find('.badge').exists()).toBe(false)
+})
+it('draws a quote in a panel’s conversation as a card, not as a note or an interjection', async () => {
+  const rooms = fixture('08-list_rooms'); rooms.rooms = [{ ...rooms.rooms[0], id: 'council', title: 'Council' }]
+  const w = await screen({ list_rooms: rooms, deliberation_state: fixture('47-deliberation_state'), read: read(quote(), 2), deliberation_result: fixture('48-deliberation_result_no_round') }, 'deliberations')
+  await w.get('.list-group-item').trigger('click'); await flushPromises()
+  const card = w.get('.card.card-sm')
+  expect(card.text()).toContain('You brought in 2 messages')
+  expect(badges(card).slice(0, 2)).toEqual(['External', 'people only'])
+  expect(card.findAll('blockquote')).toHaveLength(2)
+  expect(card.text()).not.toContain('interjected')
+  expect(w.text()).not.toContain(sentence)
+})
+it('describes a quote in a line without its text', () => {
+  const message = { kind: 'quote', author: { kind: 'human', name: 'wren' }, body: 'fenced text' }
+  expect(describeMessage(message, 'sam')).toBe('wren · person brought in a quote')
+})

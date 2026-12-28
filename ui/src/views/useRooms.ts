@@ -59,11 +59,11 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       const since = loaded ? messages.value.at(-1)?.seq ?? 0 : undefined
       const results = await Promise.allSettled([
         (async () => {
-          let page = await readMessages(transport, room, since === undefined ? {} : { since })
+          let page = await readMessages(transport, room, person(), since === undefined ? {} : { since })
           let incoming = page
           for (let pages = 1; pages < 10 && page.length === 500 && current(); pages++) {
             const cursor = page.at(-1)!.seq
-            page = await readMessages(transport, room, { since: cursor })
+            page = await readMessages(transport, room, person(), { since: cursor })
             incoming = incoming.concat(page).slice(-500)
             if (page.length && page.at(-1)!.seq <= cursor) break
           }
@@ -112,7 +112,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       }
       if (room.lastSeq > 0 && detail.previewSeq !== room.lastSeq) {
         tasks.push(async () => {
-          const page = await readMessages(transport, room.id, { limit: 1 })
+          const page = await readMessages(transport, room.id, person(), { limit: 1 })
           if (!stopped) Object.assign(details.value.get(room.id)!, { preview: page.at(-1), previewSeq: room.lastSeq })
         })
       }
