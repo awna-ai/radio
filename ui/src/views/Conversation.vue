@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Room, Message, StatusLine, Member } from '../rooms'
-import { isPerson, authorName, authorInitial, authorTone, describeMessage } from '../people'
+import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeMessage } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
 const props = defineProps<{ room: Room; messages: Message[]; status: StatusLine[]; now: number }>()
@@ -27,7 +27,7 @@ const authors = computed(() => {
     </div>
     <div v-if="status.length" class="card-body border-bottom py-2">
       <div class="subheader mb-1">Status lines</div>
-      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorName(line.setBy, words.person) }}</span></div>
+      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorLabel(line.setBy, words.person) }}</span></div>
     </div>
     <div class="card-body"><div class="chat"><div class="chat-bubbles">
       <template v-for="message in messages" :key="message.seq">
@@ -36,7 +36,7 @@ const authors = computed(() => {
           <div v-if="!isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
           <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': isPerson(message.author, words.person) }">
             <div class="chat-bubble-title"><div class="row">
-              <div class="col chat-bubble-author">{{ authorName(message.author, words.person) }}<span v-if="!isPerson(message.author, words.person)" class="text-secondary"> · {{ message.author.kind === 'human' ? 'person' : message.author.kind }}</span></div>
+              <div class="col chat-bubble-author">{{ authorName(message.author, words.person) }}<span v-if="authorKind(message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(message.author, words.person) }}</span></div>
               <div class="col-auto chat-bubble-date">{{ formatWhen(message.sentAt, now) }}</div>
             </div></div>
             <div class="chat-bubble-body"><p>{{ message.body }}</p></div>

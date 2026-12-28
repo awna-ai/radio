@@ -45,7 +45,7 @@ it('shows recorded rooms messages status lines and local computer wording', asyn
   expect(room(w, 'Room on test-host').text()).toContain('No messages yet')
   expect(w.get('.chat-bubble').text()).toContain('Hello garden')
   expect(w.get('.chat-bubble-author').text()).toBe('juniper · helper')
-  for (const line of ['juniper set mood: Ready', 'juniper cleared mood', 'You set plan: Plant seeds', 'plan · Plant seeds · You', 'on this computer']) expect(w.text()).toContain(line)
+  for (const line of ['juniper · helper set mood: Ready', 'juniper · helper cleared mood', 'You set plan: Plant seeds', 'plan · Plant seeds · You', 'on this computer']) expect(w.text()).toContain(line)
   expect(w.get('.col-lg-4 .card-header .card-actions button').text()).toBe('New room')
 })
 it('counts unread rooms from the saved map and marks a clicked room seen', async () => {
@@ -370,12 +370,12 @@ it('reserves You and right hand bubbles for the host person name', async () => {
   expect(row.classes()).not.toContain('justify-content-end')
   expect(row.get('.avatar').text()).toBe('W')
   expect(row.get('.avatar').classes()).toContain('bg-cyan-lt')
-  expect(w.get('.chat-bubbles .text-center').text()).toBe('wren set Ready')
-  expect(room(w, 'Garden').text()).toContain('wren set Ready')
+  expect(w.get('.chat-bubbles .text-center').text()).toBe('wren · person set Ready')
+  expect(room(w, 'Garden').text()).toContain('wren · person set Ready')
   const badges = w.findAll('.col-lg-8 .badge')
   expect(badges[0].text()).toContain('You')
   expect(badges[0].classes()).toContain('bg-yellow-lt')
-  expect(badges[1].text()).toContain('wren')
+  expect(badges[1].text()).toBe('mood · ' + line.line + ' · wren · person')
   expect(badges[1].classes()).toContain('bg-cyan-lt')
 })
 
@@ -384,12 +384,12 @@ it('updates the preview and bubble when the host person name changes', async () 
   const w = screen(fakeRooms({ read: { ok: true, messages: [
     { ...message, kind: 'post', author: { kind: 'human', name: 'wren' } },
   ] } })); await flushPromises()
-  expect(room(w, 'Garden').text()).toContain('wren: Hello garden')
+  expect(room(w, 'Garden').text()).toContain('wren · person: Hello garden')
   expect(w.get('.chat-bubble').classes()).not.toContain('chat-bubble-me')
   expect(w.get('.chat-bubble-author').text()).toBe('wren · person')
   await w.setProps({ words: { ...words, person: 'wren' } }); await flushPromises()
   expect(room(w, 'Garden').text()).toContain('You: Hello garden')
-  expect(room(w, 'Garden').text()).not.toContain('wren:')
+  expect(room(w, 'Garden').text()).not.toContain('wren')
   expect(w.get('.chat-bubble').classes()).toContain('chat-bubble-me')
   expect(w.get('.chat-bubble-author').text()).toBe('You')
 })
@@ -662,4 +662,26 @@ it('clears a missing new room after the first list started after creation', asyn
   visible = true; await tick()
   expect(room(w, 'Garden').classes()).toContain('active')
   expect(room(w, 'Garden Party').classes()).not.toContain('active')
+})
+it('tells a helper under the person name from the person in status lines and their messages', async () => {
+  const message = fixture('09-read').messages[0]
+  const helper = { kind: 'helper', name: 'sam' }
+  const person = { kind: 'human', name: 'sam' }
+  const w = screen(fakeRooms({
+    read: { ok: true, messages: [
+      { ...message, seq: 1, kind: 'status_set', author: helper, body: 'plan: Rest' },
+      { ...message, seq: 2, kind: 'status_set', author: person, body: 'plan: Rest' },
+      { ...message, seq: 3, kind: 'status_clear', author: person, body: 'plan' },
+      { ...message, seq: 4, kind: 'status_clear', author: helper, body: 'plan' },
+    ] },
+    status: { ok: true, status: [
+      { key: 'mood', line: 'Rest', set_by: helper, set_at: 1700000000 },
+      { key: 'plan', line: 'Rest', set_by: person, set_at: 1700000000 },
+    ] },
+  })); await flushPromises()
+  expect(w.findAll('.col-lg-8 .badge').map(badge => badge.text())).toEqual(['mood · Rest · sam · helper', 'plan · Rest · You'])
+  expect(w.findAll('.chat-bubbles .text-center').map(line => line.text())).toEqual([
+    'sam · helper set plan: Rest', 'You set plan: Rest', 'You cleared plan', 'sam · helper cleared plan',
+  ])
+  expect(room(w, 'Garden').text()).toContain('sam · helper cleared plan')
 })

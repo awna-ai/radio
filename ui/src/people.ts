@@ -2,6 +2,12 @@ import type { Member, Message } from './rooms'
 
 export function isPerson(member: Member, person: string): boolean { return member.kind === 'human' && member.name === person }
 export function authorName(member: Member, person: string): string { return isPerson(member, person) ? 'You' : member.name }
+/** The kind to show beside a member's name, or null for the person, who reads as You. A name is its app's own word, so a name shown alone can pass for another member's. */
+export function authorKind(member: Member, person: string): string | null { return isPerson(member, person) ? null : member.kind === 'human' ? 'person' : member.kind }
+export function authorLabel(member: Member, person: string): string {
+  const kind = authorKind(member, person)
+  return kind === null ? authorName(member, person) : `${authorName(member, person)} · ${kind}`
+}
 export function authorInitial(member: Member, person: string): string { return isPerson(member, person) ? 'Y' : member.name.charAt(0).toUpperCase() }
 const tones = ['bg-azure-lt', 'bg-purple-lt', 'bg-green-lt', 'bg-orange-lt', 'bg-pink-lt', 'bg-teal-lt', 'bg-indigo-lt', 'bg-cyan-lt']
 export function authorTone(member: Member, person: string): string {
@@ -12,7 +18,7 @@ export function authorTone(member: Member, person: string): string {
   return tones[hash % tones.length]!
 }
 export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body'>, person: string): string {
-  const who = authorName(message.author, person)
+  const who = authorLabel(message.author, person)
   if (message.kind === 'status_set') return `${who} set ${message.body}`
   if (message.kind === 'status_clear') return `${who} cleared ${message.body}`
   return `${who}: ${message.body}`

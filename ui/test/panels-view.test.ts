@@ -247,7 +247,7 @@ it('shows text drafts agreement references and a centred note', async () => {
   read.messages = [{ ...read.messages[0], body: '```deliberation\nposition: agree\ndraft: "Plant trees"\nagree_with: "fern.r1"\n```' }, { ...read.messages[0], seq: 2, kind: 'status_set', body: 'thinking' }]
   const w = await open(fakePanels({ deliberation_state: state({ kind: 'text' }), read }))
   expect(w.text()).toContain('Panel · a text'); expect(w.text()).toContain('Plant trees'); expect(w.text()).toContain('Agrees with fern.r1')
-  expect(w.get('.text-center.text-secondary.small.my-2').text()).toBe('juniper set thinking')
+  expect(w.get('.text-center.text-secondary.small.my-2').text()).toBe('juniper · helper set thinking')
 })
 it('shows none for an empty answer', async () => {
   const result = fixture('50-deliberation_result'); result.result.answer = []
@@ -322,4 +322,18 @@ it.each([
   const w = await open(fakePanels({ deliberation_state: state({ time_box, time_box_ends: 2000 + seconds }) }))
   expect(w.text()).toContain(`${minutes} min left`)
   expect(w.get('progress').attributes('value')).toBe(String(used))
+})
+it('tells a helper under the person name from the person in a panel note', async () => {
+  const read = messages()
+  const helper = { kind: 'helper', name: 'sam' }
+  const person = { kind: 'human', name: 'sam' }
+  read.messages = [read.messages[0],
+    { ...read.messages[0], seq: 2, author: helper, body: 'I agree' },
+    { ...read.messages[0], seq: 3, kind: 'status_set', author: helper, body: 'plan: Rest' },
+    { ...read.messages[0], seq: 4, kind: 'status_set', author: person, body: 'plan: Rest' },
+  ]
+  const w = await open(fakePanels({ read }))
+  expect(w.findAll('.text-center.text-secondary.small.my-2').map(note => note.text())).toEqual([
+    'sam · helper: I agree', 'sam · helper set plan: Rest', 'You set plan: Rest',
+  ])
 })
