@@ -3,7 +3,8 @@ use super::*;
 const OWED: &str = "
     JOIN room_participants p ON p.room = i.room AND p.key = i.member AND p.removed = 0
     JOIN room_pushes s ON s.room = i.room AND s.member = i.member AND s.through >= i.seq";
-const HOMED: &str = "r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+const HOMED: &str =
+    "(r.network = ?1 OR r.shared_with = ?1) AND r.home = ?2 AND r.network <> 'local'
     AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)";
 
 fn stand_ins_query() -> String {

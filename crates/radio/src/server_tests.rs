@@ -609,7 +609,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":71},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":72},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -12708,6 +12708,7 @@ pub(super) fn pushed_room() -> radio_link::wire::RoomPush {
         }],
         status: vec![],
         participants: None,
+        shared: None,
     }
 }
 
@@ -15562,6 +15563,7 @@ fn cache_hearth(fixture: &Fixture, network: &str, status: Vec<radio_rooms::Statu
         },
         after: 0,
         keys: vec![home.clone(), own.clone()],
+        shared: None,
     };
     radio_rooms::RoomStore::open(&fixture.db())
         .unwrap()
@@ -15662,6 +15664,7 @@ fn a_network_cache_takes_only_its_own_networks_rooms_and_names_authors_itself() 
         Arc::new(Mutex::new(members)),
         network.clone(),
         (own.clone(), "test-host".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut push = participant_push(&cedar_id, &own);
     push.room = "meadow".into();
@@ -15979,6 +15982,7 @@ fn a_computer_with_no_personal_link_still_drops_what_its_caches_keep_no_longer()
         },
         after: 0,
         keys: vec![cedar_id.clone(), own.clone()],
+        shared: None,
     };
     store
         .cache_participant_push(
@@ -16703,6 +16707,7 @@ fn a_network_cache_keeps_only_its_rooms_home_secret_while_a_member() {
         members(&server, &network),
         network.clone(),
         (own.clone(), "test-host".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut push = participant_push(&home.to_string(), &own);
     push.room = "meadow".into();

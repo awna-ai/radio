@@ -186,8 +186,9 @@ impl RoomStore {
             }
             status.push(StatusLine { set_by_key, ..line });
         }
-        tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
-            .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network])).map_err(|_| UNWRITABLE)?;
+        let (shared_with, theirs) = share(people.as_ref());
+        tx.prepare_cached("INSERT INTO rooms (id, home, title, created, network, shared_with, theirs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (id) DO UPDATE SET title = excluded.title, created = excluded.created")
+            .and_then(|mut stmt| stmt.execute(params![push.room, home, title, created, network, shared_with, theirs])).map_err(|_| UNWRITABLE)?;
         for (position, key) in known.iter().enumerate().skip(participants_held) {
             insert_participant(&tx, &push.room, key, position as i64)?;
         }
@@ -196,6 +197,12 @@ impl RoomStore {
         for (message, pushed) in messages.iter().zip(&push.messages) {
             // What the next prune would drop is not stored: a push reads no more than it brings.
             if old(message) {
+                continue;
+            }
+            if people
+                .as_ref()
+                .is_some_and(|people| people.leaves_out(&pushed.author_host))
+            {
                 continue;
             }
             let author_key = people.as_ref().map(|_| pushed.author_host.as_str());
@@ -276,13 +283,12 @@ fn standing(
     push: &CachedPush,
     people: Option<&super::participants::Incoming<'_>>,
 ) -> Result<Standing, String> {
-    let room: Option<(String, Option<String>, Option<i64>)> = conn.prepare_cached("SELECT rooms.network, room_cache.home_key, room_cache.through FROM rooms LEFT JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
-        .and_then(|mut stmt| stmt.query_map([&push.room], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
+    let (shared_with, theirs) = share(people);
+    let room: Option<(bool, Option<String>, Option<i64>)> = conn.prepare_cached("SELECT rooms.network = ?2 AND rooms.shared_with IS ?3 AND rooms.theirs = ?4, room_cache.home_key, room_cache.through FROM rooms LEFT JOIN room_cache ON room_cache.room = rooms.id WHERE rooms.id = ?1")
+        .and_then(|mut stmt| stmt.query_map(params![push.room, network, shared_with, theirs], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.next().transpose()).map_err(|_| UNREADABLE)?;
     let new = room.is_none();
     let (foreign, through) = match room {
-        Some((stored_network, Some(stored_key), Some(through)))
-            if stored_network == network && stored_key == home_key =>
-        {
+        Some((true, Some(stored_key), Some(through))) if stored_key == home_key => {
             (false, u64::try_from(through).map_err(|_| UNREADABLE)?)
         }
         Some(_) => (true, 0),
@@ -317,6 +323,15 @@ fn standing(
         participants: held,
         known,
     })
+}
+
+/// The other network of the pushed room, when it is a shared one, and whether the room belongs to it.
+fn share<'a>(people: Option<&super::participants::Incoming<'a>>) -> (Option<&'a str>, bool) {
+    people
+        .and_then(|people| people.shared)
+        .map_or((None, false), |shared| {
+            (Some(shared.network.as_str()), shared.theirs)
+        })
 }
 
 fn cached(conn: &Connection, room: &str) -> Result<bool, String> {

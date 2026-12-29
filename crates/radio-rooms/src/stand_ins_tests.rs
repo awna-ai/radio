@@ -48,8 +48,8 @@ fn a_store_from_before_stand_ins_keeps_its_messages_and_owes_only_new_stand_ins(
     store
         .conn
         .execute_batch(&format!(
-            "DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes; DROP TABLE room_checks; DROP TABLE room_stand_ins; UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 6
+            "DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes; DROP TABLE room_checks; DROP TABLE room_stand_ins; UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 7
         ))
         .unwrap();
     drop(store);

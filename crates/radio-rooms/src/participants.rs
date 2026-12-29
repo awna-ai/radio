@@ -15,6 +15,55 @@ pub struct ParticipantPush {
     pub after: u64,
     /// The next participants' membership keys, in the order they joined; the home is always the first.
     pub keys: Vec<String>,
+    /// The other network of a room that is shared with a linked one.
+    pub shared: Option<SharedRoom>,
+}
+
+/// What a push of a shared room says besides, seen from the network it goes over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRoom {
+    /// The other of the room's two networks.
+    pub network: String,
+    /// Whether the room belongs to that one, and not to the network the push goes over.
+    pub theirs: bool,
+    /// Those of this push that neither network shows any more. They keep their places in the room, and
+    /// what they wrote is not kept.
+    pub ended: Vec<String>,
+}
+
+impl ParticipantPush {
+    /// Names the home by the key it has in the network the push goes over, `own`, where the room's own
+    /// network knows it by `opener`: no network is told the key it has in another.
+    pub fn from_home(&mut self, opener: &str, own: &str) {
+        let batch = &mut self.batch;
+        let authors = batch.messages.iter_mut().map(|it| &mut it.author_host);
+        let setters = batch
+            .status
+            .iter_mut()
+            .filter_map(|it| it.set_by_key.as_mut());
+        for key in self.keys.iter_mut().chain(authors).chain(setters) {
+            if key == opener {
+                own.clone_into(key);
+            }
+        }
+    }
+
+    /// Everybody the push names, each once: those it brings, who wrote its messages and who set its
+    /// status lines.
+    pub fn named(&self) -> std::collections::BTreeSet<&str> {
+        let authors = self.batch.messages.iter().map(|it| &it.author_host);
+        let setters = self
+            .batch
+            .status
+            .iter()
+            .filter_map(|it| it.set_by_key.as_ref());
+        self.keys
+            .iter()
+            .chain(authors)
+            .chain(setters)
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 /// How much of a room a participant's cache holds.
@@ -35,9 +84,16 @@ pub(super) struct Incoming<'a> {
     pub(super) name_of: &'a dyn Fn(&str) -> Option<String>,
     /// The most each author may have written.
     pub(super) rate: Rate,
+    pub(super) shared: Option<&'a SharedRoom>,
 }
 
 impl Incoming<'_> {
+    /// Whether what `key` wrote is left out: neither of a shared room's networks shows who it is.
+    pub(super) fn leaves_out(&self, key: &str) -> bool {
+        self.shared
+            .is_some_and(|shared| shared.ended.iter().any(|ended| ended == key))
+    }
+
     /// Adds this push's participants to `known`, refusing one that is malformed, repeated or past the
     /// cap, a room whose first participant is not its home, and anything written by a non-participant.
     pub(super) fn join(
@@ -75,18 +131,19 @@ impl Incoming<'_> {
     }
 }
 
-/// Every participant of the rooms homed at `?2` on network `?1`, with what each already holds. `start` is
-/// the first message young enough to cache, where a participant that holds none begins. A removed
-/// participant is owed nothing, but its place still counts, so its messages keep their author. Nor is
-/// anyone in a room shared with a linked network: no Radio checks yet who of the other one may be in it.
+/// Every participant of the rooms homed at `?2` on network `?1` or shared with it, with what each
+/// already holds. `start` is the first message young enough to cache, where a participant that holds none
+/// begins. A removed participant is owed nothing, but its place still counts, so its messages keep their
+/// author. Who is in a shared room may be of the other network alone: the caller sends each only what
+/// goes over a network they are in.
 const HOLDINGS: &str = "
     WITH shared AS MATERIALIZED (
         SELECT r.id, r.home, r.title, r.created, r.network, r.shared_with,
             COALESCE((SELECT MAX(seq) FROM messages WHERE room = r.id), 0) AS last_seq,
             (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id) AS people,
             (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) AS start
-        FROM rooms r WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
-            AND r.shared_with IS NULL
+        FROM rooms r WHERE (r.network = ?1 OR r.shared_with = ?1) AND r.home = ?2
+            AND r.network <> 'local'
             AND EXISTS(SELECT 1 FROM room_participants WHERE room = r.id)
             AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
     ), holdings AS (
@@ -229,6 +286,14 @@ impl RoomStore {
             let known = everyone.iter().take(held as usize + keys.len());
             line.set_by_key = known.into_iter().find(|key| **key == setter).cloned();
         }
+        let shared = room.shared_with.map(|other| {
+            let theirs = other == network;
+            SharedRoom {
+                network: if theirs { room.network } else { other },
+                theirs,
+                ended: Vec::new(),
+            }
+        });
         Ok(Some(ParticipantPush {
             batch: Batch {
                 room: room.id,
@@ -242,7 +307,23 @@ impl RoomStore {
             },
             after: held,
             keys,
+            shared,
         }))
+    }
+
+    /// The other network of a room shared with a linked one, as a room of `network` or one that came
+    /// here through it.
+    pub fn shared_room(&self, network: &str, room: &str) -> Result<Option<String>, String> {
+        Ok(self.room(room)?.and_then(|row| match row.shared_with {
+            Some(other) if row.network == network => Some(other),
+            Some(other) if other == network => Some(row.network),
+            _ => None,
+        }))
+    }
+
+    /// The key by which a room's own network knows its home, once the room has participants.
+    pub fn opener(&self, room: &str) -> Result<Option<String>, String> {
+        Ok(places(&self.conn, room)?.into_iter().next())
     }
 
     /// Records what a participant holds, clamped to what this home has.
@@ -303,6 +384,7 @@ impl RoomStore {
             own,
             name_of: &name_of,
             rate,
+            shared: push.shared.as_ref(),
         };
         self.apply_push(network, home_name, home_key, &push.batch, Some(people), now)
     }
@@ -344,3 +426,7 @@ pub fn as_person(author: &mut Author, home: &str) {
 #[cfg(test)]
 #[path = "participants_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shared_rooms_tests.rs"]
+mod shared_tests;

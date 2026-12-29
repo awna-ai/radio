@@ -2,6 +2,22 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D81. A shared room's home sends it to both sides
+
+A room shared with a linked network stayed on the computer that opened it (D74). That computer is in both networks, and the
+others may be in one alone, so how the room reaches them was left to decide (SECURITY N7).
+
+- **The home sends to each participant over the network the two have in common.** No computer passes a room on for another, and a link never carries a third network's room, because the push names the other network and the one it goes to must have a link with it that counts.
+- **Each side knows the home by the key it has there.** A network is told no key of another (N2), and a card for the home's other key would tell exactly that. The rooms store keeps the opener's key in the room's own network; the push replaces it on the way out.
+- **Every participant checks everyone in it.** N7 asks for the other network's member list as its founder signed it, never the home's word. So the cards (D72) go first, over the same link, and a Radio refuses a push that names a key it can't show. Refusing the whole push, and not leaving that part out, loses nothing: the home keeps what the participant holds and sends the rest once the card is there.
+- **Somebody who left must not stop the room.** Their place is part of the numbering of the participants, and no new card can be signed for them. So the home names those who ended, and a Radio that can't show them keeps the place and leaves out what they wrote and set. It believes this only of keys it can't show itself, so it gives a home no new way to put words in anyone's mouth.
+- **What is known of a removal comes before a card.** A card lasts up to 14 days. The home is in both networks and hears of most removals sooner.
+- **A copy says which network it came through.** A computer in the linked network alone knows nothing of the room's own, so its copy has the network it is in as `network`, which every check of a network's rooms goes by, and `theirs` in the store says that the room belongs to the other (`rooms.db` version 27). On the socket the two look alike for now: no app asks yet.
+- **An older Radio is sent nothing** (link minor 25). It would refuse the field, and without it the room would look like one of its own network with strangers in it.
+- **The signer goes by its own marks too.** Until now a founder's computer signed for anyone who asked while the two records named each other. The link now asks Radio before it signs, for all of that network's links together: an ask doesn't say which one it is for.
+- **The room is read only where the link doesn't count,** for the person and the room's own members too (N7). Nobody on the other side would get what they write. Invitations still go by their own rules, and somebody can always be taken out.
+- **What others write waits for the next step.** The home still takes nothing over a link into such a room, so a computer with a copy refuses a post there and queues none.
+
 ## 2026-12-29: D80. A relay is asked about what waits from before a recovery, and then gets the recovery
 
 D79 sent a relay the recovery first and the membership records after it. Once a relay goes by the new founder it refuses what the replaced one

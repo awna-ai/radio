@@ -227,6 +227,7 @@ mod tests {
                             status: vec![],
                             at: 1,
                             participants: None,
+                            shared: None,
                         },
                     })
                     .map(|held| held.through)

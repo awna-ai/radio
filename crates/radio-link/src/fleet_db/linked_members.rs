@@ -113,6 +113,21 @@ impl FleetDb {
         Ok(record.body.founder == key || held(&tx, &record, entry, key, now)?.is_some())
     }
 
+    /// The card that shows `key` is a member of the network linked under `entry`, if one counts at `now`.
+    /// Its founder has none.
+    pub fn linked_card(
+        &self,
+        entry: &str,
+        key: &str,
+        now: f64,
+    ) -> Result<Option<MemberCard>, &'static str> {
+        let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
+        match standing(&linked_in(&tx)?, entry) {
+            Some(record) => held_card(&tx, record, entry, key, now),
+            None => Ok(None),
+        }
+    }
+
     /// Those of `keys` to have a card signed for: of the network linked under `entry`, with no card
     /// that counts at `now`, or with one of a week ago.
     pub fn member_cards_due(
@@ -177,6 +192,17 @@ fn held(
     subject: &str,
     now: f64,
 ) -> Result<Option<u64>, &'static str> {
+    Ok(held_card(conn, record, entry, subject, now)?.map(|card| card.body.at))
+}
+
+/// The card kept for `subject`, if it counts at `now`.
+fn held_card(
+    conn: &Connection,
+    record: &FleetRecord,
+    entry: &str,
+    subject: &str,
+    now: f64,
+) -> Result<Option<MemberCard>, &'static str> {
     let text: Option<String> = conn
         .prepare_cached("SELECT card FROM linked_members WHERE entry = ?1 AND subject = ?2")
         .and_then(|mut stmt| {
@@ -186,15 +212,13 @@ fn held(
         .map_err(|_| READ)?;
     // One that can't be read is as none: another takes its place.
     let card: Option<MemberCard> = text.and_then(|text| serde_json::from_str(&text).ok());
-    Ok(card
-        .filter(|card| {
-            card.body.entry == entry
-                && card.body.subject == subject
-                && may_vouch(record, &card.body.signer)
-                && counting(now).contains(&card.body.at)
-                && card.verify().is_ok()
-        })
-        .map(|card| card.body.at))
+    Ok(card.filter(|card| {
+        card.body.entry == entry
+            && card.body.subject == subject
+            && may_vouch(record, &card.body.signer)
+            && counting(now).contains(&card.body.at)
+            && card.verify().is_ok()
+    }))
 }
 
 /// How many more members of one linked network fit, worked out once for all the cards of a message.

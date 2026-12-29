@@ -324,6 +324,11 @@ impl NetworkSync {
         let (wake, receiver) = std::sync::mpsc::sync_channel(1);
         // A room store that will not open leaves the link up; each part tries it again when used.
         let path = self.rooms.as_ref();
+        let links = super::shared_links::SharedLinks::new(self.index_path.clone());
+        let signs = {
+            let (links, id) = (links.clone(), id.to_owned());
+            Arc::new(move || links.signs(&id)) as radio_link::node::Signs
+        };
         let home = path.map(|path| {
             let store = self.rooms_on(id, radio_rooms::RoomStore::open(path));
             Arc::new(super::room_home::NetworkHome::open(
@@ -342,6 +347,7 @@ impl NetworkSync {
                 db.clone(),
                 id.to_owned(),
                 (own.to_string(), self.host.clone()),
+                links.clone(),
             )) as Arc<dyn radio_link::room::RoomCache>
         });
         let node = Node::start_network(
@@ -359,6 +365,7 @@ impl NetworkSync {
             Some(self.record_hook()),
             home,
             cache,
+            Some(signs),
         )?;
         let pushes = path.and_then(|path| {
             self.rooms_on(
@@ -368,6 +375,7 @@ impl NetworkSync {
                     super::room_push::Audience::Participants {
                         network: id.to_owned(),
                         members: db.clone(),
+                        links,
                     },
                     self.host.clone(),
                     own,

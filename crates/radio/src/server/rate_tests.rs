@@ -600,6 +600,7 @@ fn a_receiver_keeps_what_the_highest_rate_ever_set_allowed() {
         members(&server, &network),
         network.clone(),
         (own.clone(), "test-host".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let kept = |room: &str| {
         let mut push = participant_push(&cedar_id, &own);

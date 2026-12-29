@@ -122,6 +122,7 @@ fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
         members,
         network.clone(),
         (own.clone(), "maple".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut push = participant_push(&cedar_id, &own);
     push.room = "birch".into();
@@ -228,6 +229,7 @@ fn a_lifted_message_from_the_home_cannot_replace_a_real_cached_message() {
         members(&server, &network),
         network.clone(),
         (own.clone(), "maple".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut push = participant_push(&cedar_id, &own);
     push.room = "birch".into();
@@ -2649,6 +2651,7 @@ impl CheckFixture {
             members(&server, &network),
             network.clone(),
             (own.clone(), "maple".into()),
+            crate::server::shared_links::SharedLinks::none(),
         );
         let mut push = participant_push(&home.public().to_string(), &own);
         push.room = "maple".into();
@@ -2891,6 +2894,7 @@ fn room_checks_show_a_read_note_on_both_copies_only_after_a_mismatch() {
             members(&first.server, &first.network),
             first.network.clone(),
             (member.clone(), "birch".into()),
+            crate::server::shared_links::SharedLinks::none(),
         );
         cache
             .push(&IncomingPush {
@@ -3087,6 +3091,7 @@ fn a_homes_removal_frame_clears_a_difference_note_until_the_participant_returns(
         members(&first.server, &first.network),
         first.network.clone(),
         (member.clone(), "birch".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     cache
         .push(&IncomingPush {

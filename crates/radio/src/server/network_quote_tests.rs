@@ -734,6 +734,7 @@ fn a_home_refuses_what_it_would_not_serve_and_a_copy_keeps_the_message_without_i
         members,
         network.clone(),
         (own.clone(), "maple".into()),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut push = participant_push(&cedar_id, &own);
     push.room = "birch".into();

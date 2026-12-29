@@ -142,6 +142,7 @@ fn an_arriving_removal_stops_the_network_node_and_closes_its_link() {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -237,6 +238,7 @@ fn a_network_node_answers_a_relay_only_join_and_stores_the_waiter() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
         None,
@@ -389,6 +391,7 @@ fn a_one_shot_network_ask_waits_then_receives_the_admitted_record() {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     let newcomer = SecretKey::generate();
@@ -488,6 +491,7 @@ fn a_node_accept_refuses_before_sending() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
         None,
@@ -613,6 +617,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     let member_node = Node::start_network(
@@ -627,6 +632,7 @@ fn an_admitters_accept_reaches_the_other_members_over_the_relay() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
         None,
@@ -898,6 +904,7 @@ fn network_app_traffic(internal: bool) {
         None,
         Some(home.clone()),
         None,
+        None,
     )
     .unwrap();
     let cache = Arc::new(PushRecorder::default());
@@ -918,6 +925,7 @@ fn network_app_traffic(internal: bool) {
             None,
             None,
             Some(cache.clone()),
+            None,
         )
         .unwrap(),
     );
@@ -991,6 +999,7 @@ fn network_app_traffic(internal: bool) {
                 after: 0,
                 keys: vec![founder.public().to_string(), member.public().to_string()],
             }),
+            shared: None,
         };
         let unsent = push.clone();
         let to = member.public();
@@ -1581,6 +1590,7 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap(),
         )
@@ -1738,6 +1748,7 @@ fn a_direct_network_node_reports_its_fixed_address() {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(node.addrs(), vec![addr]);
@@ -1785,6 +1796,7 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         })),
         None,
         None,
+        None,
     )
     .unwrap();
     let founder_node = Node::start_network(
@@ -1799,6 +1811,7 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
         None,
         None,
         Arc::default(),
+        None,
         None,
         None,
         None,
@@ -2026,6 +2039,7 @@ fn network_version_window(malformed: bool) {
         None,
         None,
         None,
+        None,
     )
     .unwrap();
     runtime.block_on(async {
@@ -2143,6 +2157,7 @@ fn a_member_catches_up_on_a_record_the_founder_never_pushed() {
             hook,
             None,
             None,
+            None,
         )
         .unwrap()
     };
@@ -2237,6 +2252,7 @@ fn a_choice_signed_while_the_node_was_stopped_reaches_the_member_when_it_starts(
             None,
             None,
             Arc::default(),
+            None,
             None,
             None,
             None,
@@ -2630,6 +2646,7 @@ impl Moderated {
             None,
             None,
             Arc::default(),
+            None,
             None,
             None,
             None,
@@ -3757,6 +3774,7 @@ impl Orchard {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
             network.waits(node.link().endpoint().online());
@@ -3975,6 +3993,44 @@ fn a_computer_in_both_networks_shows_one_the_members_of_the_other() {
     assert!(birch_knows(&maple_key) && birch_knows(&cedar_key));
     assert!(birch_knows(&garden_key), "the record names the founder");
     assert!(!birch_knows(&stranger));
+}
+
+#[test]
+fn a_signer_whose_own_marks_say_no_signs_for_nobody_who_asks() {
+    let (network, _orchard, [garden_node, cedar_node, _maple_node]) = linked_with_an_orchard();
+    let keys = [network.maple.key.public().to_string()];
+    drop(garden_node);
+    let counts = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signs = {
+        let counts = counts.clone();
+        Arc::new(move || counts.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    let node = Node::start_network(
+        network.garden.key.clone(),
+        network.relays(),
+        None,
+        network.garden.store.db.clone(),
+        SHA.into(),
+        Limits::default(),
+        network.together(),
+        Arc::new(radio_link::handler::NoHandlers),
+        None,
+        None,
+        Arc::default(),
+        None,
+        None,
+        None,
+        Some(signs),
+    )
+    .unwrap();
+    network.waits(node.link().endpoint().online());
+    let asked = || {
+        let cards = cedar_node.member_cards(keys.to_vec(), now()).unwrap();
+        cards.wait().unwrap().len()
+    };
+    assert_eq!(asked(), 0);
+    counts.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(asked(), 1);
 }
 
 #[test]
@@ -4940,6 +4996,7 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
             }),
             messages: vec![],
             status,
+            shared: None,
         };
         // What it answers is no push's answer; what it was sent is the matter here.
         let _ = pusher.push(cedar.key.public(), &push(vec![line(Some(own.clone()))]));
@@ -4959,6 +5016,50 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
 }
 
 /// It would refuse any of the three, and with a push the whole room.
+/// It has no word for the other network, so it would refuse each push as one it can't read.
+#[test]
+fn an_older_radio_is_sent_nothing_of_a_shared_room() {
+    use radio_link::wire::{BAD_POST, PushedParticipants, PushedShare, RoomPush};
+    for (minor, sent) in [(24, false), (25, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let asked = answers_at(&network, cedar, minor, Duration::ZERO);
+        let node = network.starts(founder, ONCE);
+        let shared = Some(PushedShare {
+            network: "ab".repeat(32),
+            theirs: false,
+            ended: vec![],
+        });
+        let push = |room: &str, shared| RoomPush {
+            room: room.into(),
+            title: "Porch".into(),
+            created: 1,
+            after: 0,
+            from_start: true,
+            at: 1,
+            participants: Some(PushedParticipants {
+                after: 0,
+                keys: vec![founder.key.public().to_string()],
+            }),
+            messages: vec![],
+            status: vec![],
+            shared,
+        };
+        let pusher = node.room_pusher();
+        let answer = pusher.push(cedar.key.public(), &push("porch", shared));
+        assert_eq!(answer == Err(BAD_POST), !sent, "minor {minor}");
+        let _ = pusher.push(cedar.key.public(), &push("shed", None));
+        let asked = asked.lock().unwrap();
+        let rooms: Vec<_> = asked
+            .iter()
+            .filter(|request| request["type"] == "room_push")
+            .map(|request| request["push"]["room"].as_str().unwrap())
+            .collect();
+        let expected: &[&str] = if sent { &["porch", "shed"] } else { &["shed"] };
+        assert_eq!(rooms, expected, "minor {minor}");
+    }
+}
+
 #[test]
 fn an_older_radio_is_sent_every_message_without_what_it_quotes() {
     use radio_link::wire;
@@ -5000,6 +5101,7 @@ fn an_older_radio_is_sent_every_message_without_what_it_quotes() {
                 expires_at: None,
                 set_by_key: Some(own.clone()),
             }],
+            shared: None,
         };
         let post = |given| wire::RoomPost {
             room: "garden".into(),

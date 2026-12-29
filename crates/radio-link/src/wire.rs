@@ -72,7 +72,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// missed the record with which the recovery key named a new founder is handed that one too, as it
 /// takes no later record without it. An older computer would refuse the ask, so it is asked without,
 /// and an ask without is answered without.
-pub const LINK_MINOR: u32 = 24;
+/// Minor 25 adds `shared` to `Request::RoomPush` on network links: the other network of a room shared with
+/// a linked one, whose participants are of either. A computer whose hello says an older minor would refuse
+/// the push, and is sent nothing of such a room.
+pub const LINK_MINOR: u32 = 25;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
@@ -81,6 +84,8 @@ pub const QUOTES_SINCE: u32 = 20;
 pub const MEMBER_CARDS_SINCE: u32 = 21;
 /// The first link minor that takes an `epoch` in an ask for a newer network record.
 pub const EPOCHS_SINCE: u32 = 24;
+/// The first link minor that takes a room shared with a linked network.
+pub const SHARED_ROOMS_SINCE: u32 = 25;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -695,7 +700,26 @@ pub struct RoomPush {
     /// Always present on a network link and never on a personal one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participants: Option<PushedParticipants>,
+    /// Only on a network link, and there only for a room shared with a linked network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<PushedShare>,
 }
+
+/// What a push of a shared room says besides, seen from the network whose link carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushedShare {
+    /// The id of the other of the room's two networks.
+    pub network: String,
+    /// Whether the room belongs to that one, and not to the network whose link this is.
+    pub theirs: bool,
+    /// The keys in this push that its home can't show to be members of either network any more, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<String>,
+}
+
+/// The most keys one push names: its participants, its messages' authors, and who set its status lines.
+const NAMED_MAX: usize = PUSHED_PARTICIPANTS + 32 + 20;
 
 /// The most participants one push carries.
 pub const PUSHED_PARTICIPANTS: usize = 128;
@@ -708,7 +732,7 @@ pub const ROOM_PARTICIPANTS: u64 = 1_000;
 pub struct PushedParticipants {
     /// How many participants come before the first key.
     pub after: u64,
-    /// Membership keys in the room's network.
+    /// Membership keys in the room's network, or in the linked one of a shared room.
     pub keys: Vec<String>,
 }
 
@@ -775,6 +799,7 @@ impl std::fmt::Debug for PushedStatus {
 /// Whether a personal link's push is well formed: 1 to 32 messages, and no participants.
 pub fn valid_room_push(push: &RoomPush) -> bool {
     push.participants.is_none()
+        && push.shared.is_none()
         && !push.messages.is_empty()
         && push.status.iter().all(|line| line.set_by_key.is_none())
         && sound_push(push)
@@ -799,6 +824,11 @@ pub fn valid_network_push(push: &RoomPush) -> bool {
             .status
             .iter()
             .all(|line| line.set_by_key.as_deref().is_none_or(member_key))
+        && push.shared.as_ref().is_none_or(|shared| {
+            member_key(&shared.network)
+                && shared.ended.len() <= NAMED_MAX
+                && shared.ended.iter().all(|key| member_key(key))
+        })
         && sound_push(push)
 }
 

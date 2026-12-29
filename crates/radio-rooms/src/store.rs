@@ -330,6 +330,14 @@ const MIGRATIONS: &[&str] = &[
         CHECK (shared_with IS NULL OR (length(shared_with) = 64 AND shared_with NOT GLOB '*[^0-9a-f]*'
             AND room IS NULL AND network <> 'local' AND shared_with <> network));
 ",
+    // Whether a shared room belongs to the network in `shared_with`, and came here through the one in
+    // `network`: a computer in the linked network alone holds it so.
+    "
+    ALTER TABLE rooms ADD COLUMN theirs INTEGER NOT NULL DEFAULT 0
+        CHECK (theirs IN (0, 1) AND (theirs = 0 OR shared_with IS NOT NULL));
+    CREATE TRIGGER room_theirs_immutable BEFORE UPDATE OF theirs ON rooms
+        BEGIN SELECT RAISE(ABORT, 'the network a room belongs to cannot change'); END;
+",
 ];
 
 /// The most participants one room keeps.
@@ -469,7 +477,8 @@ pub struct RoomRow {
     pub id: String,
     /// The network fixed when this room was opened.
     pub network: String,
-    /// The linked network it is shared with, fixed then too.
+    /// The linked network it is shared with, fixed then too. In a copy that came through the linked
+    /// network, that one is `network` and this is the one the room belongs to.
     pub shared_with: Option<String>,
     /// The host where the room is homed.
     pub home: String,
@@ -514,7 +523,9 @@ mod push;
 
 #[path = "participants.rs"]
 mod participants;
-pub use participants::{PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, as_person};
+pub use participants::{
+    PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, SharedRoom, as_person,
+};
 
 #[path = "outbox.rs"]
 mod outbox;

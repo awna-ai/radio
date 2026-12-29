@@ -1,19 +1,21 @@
+use super::shared_links::SharedLinks;
 use radio_link::{
     EndpointId,
     admit::Standing,
     fleet::FleetRecord,
     fleet_db::{FleetDb, State},
+    member_card::MemberCard,
     node::RoomPusher,
     room::Cached,
     wire::{
         BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, PushedMessage, PushedParticipants,
-        PushedStatus, ROOM_HELD, ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret,
+        PushedShare, PushedStatus, ROOM_HELD, ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret,
         RoomStatusEdit, valid_network_push, valid_room_push,
     },
 };
 use radio_rooms::{Batch, Positions, RoomStore, millis};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -51,6 +53,8 @@ pub(super) enum Audience {
         network: String,
         /// The network's own store, for its record and membership.
         members: Arc<Mutex<FleetDb>>,
+        /// Which rooms shared with a linked network go over this one's link.
+        links: SharedLinks,
     },
 }
 
@@ -59,6 +63,16 @@ impl Audience {
         match self {
             Audience::Personal(_) => true,
             Audience::Participants { members, .. } => may_send(members, own, key),
+        }
+    }
+
+    /// Whether `room` may go to `key` over this network's link now.
+    fn carries(&self, store: &RoomStore, network: &str, room: &str, key: &EndpointId) -> bool {
+        match self {
+            Audience::Personal(_) => true,
+            Audience::Participants { members, links, .. } => links
+                .carries(store, members, network, room, key)
+                .unwrap_or(false),
         }
     }
 }
@@ -82,6 +96,8 @@ trait Line: Send {
     fn connected(&self, key: &EndpointId) -> bool;
     fn record(&self, key: EndpointId, record: &FleetRecord) -> Result<(), &'static str>;
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str>;
+    /// Hands over the cards of a linked network's members; whether the participant now holds them all.
+    fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str>;
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str>;
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str>;
     fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str>;
@@ -100,6 +116,9 @@ impl Line for RoomPusher {
     }
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
         self.push(key, push)
+    }
+    fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str> {
+        self.cards(key, cards)
     }
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.secret(key, secret)
@@ -163,6 +182,7 @@ impl Worker {
                 forgot_secrets: false,
                 went_back: HashMap::new(),
                 told: HashMap::new(),
+                carded: HashMap::new(),
                 pruned: Instant::now(),
                 turn,
             };
@@ -222,6 +242,15 @@ struct Told {
     refused: Option<(Version, u32, Instant)>,
 }
 
+/// What a participant is sent next.
+struct Owed {
+    push: RoomPush,
+    /// The messages in it that a hide stands in for.
+    stand_ins: Vec<u64>,
+    /// The cards that show it who in a shared room is of the other network.
+    cards: Vec<MemberCard>,
+}
+
 struct Pusher {
     store: RoomStore,
     audience: Audience,
@@ -245,6 +274,8 @@ struct Pusher {
     went_back: HashMap<(EndpointId, String), Instant>,
     /// The network record each participant holds or could not take.
     told: HashMap<EndpointId, Told>,
+    /// The cards each participant has said it holds, by their signatures.
+    carded: HashMap<EndpointId, HashSet<String>>,
     pruned: Instant,
     /// How long one participant's turn may last; the person's own computers have no such limit.
     turn: Option<Duration>,
@@ -463,6 +494,7 @@ impl Pusher {
                 Audience::Personal(_) => true,
             };
             if hidden
+                || !self.audience.carries(&self.store, network, room, &key)
                 || !self.running()
                 || !self.audience.may_send(&self.own, &key)
                 || self.turn.is_some_and(|turn| started.elapsed() >= turn)
@@ -552,6 +584,9 @@ impl Pusher {
                 .secrets_refused
                 .get(&room)
                 .is_some_and(|failure| Instant::now() < failure.next)
+                || !self
+                    .audience
+                    .carries(&self.store, network, &after_room, &key)
             {
                 continue;
             }
@@ -692,7 +727,12 @@ impl Pusher {
             && self.audience.may_send(&self.own, &key)
             && ((sent == 0 && !told) || self.turn.is_none_or(|turn| started.elapsed() < turn))
         {
-            let Some((push, stand_ins)) = self.next_push(&member, network, &after_room)? else {
+            let Some(Owed {
+                push,
+                stand_ins,
+                cards,
+            }) = self.next_push(&member, network, &after_room)?
+            else {
                 break;
             };
             let room = (key, push.room.clone());
@@ -714,6 +754,20 @@ impl Pusher {
                 told = true;
                 continue;
             }
+            let cards = self.missing(&key, cards);
+            if valid && !cards.is_empty() {
+                // As with the record, the push is chosen again once the cards are there.
+                told = true;
+                if self.link.cards(key, &cards)? {
+                    let held = self.carded.entry(key).or_default();
+                    held.extend(cards.into_iter().map(|card| card.signature));
+                } else {
+                    let failure = Failure::advance(self.refused.get(&room), Instant::now());
+                    self.refused.insert(room, failure);
+                    after_room = push.room;
+                }
+                continue;
+            }
             sent += 1;
             let answer = if valid {
                 self.store
@@ -728,6 +782,10 @@ impl Pusher {
                     self.record(key, &push, held)?;
                 }
                 Err(reason) if refuses_room(reason) => {
+                    // One that lost its store holds no card any more.
+                    if push.shared.is_some() {
+                        self.carded.remove(&key);
+                    }
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());
                     self.refused.insert(room, failure);
                     after_room = push.room;
@@ -736,6 +794,14 @@ impl Pusher {
             }
         }
         Ok(())
+    }
+
+    /// Those of `cards` that the participant has not said it holds.
+    fn missing(&self, key: &EndpointId, mut cards: Vec<MemberCard>) -> Vec<MemberCard> {
+        if let Some(held) = self.carded.get(key) {
+            cards.retain(|card| !held.contains(&card.signature));
+        }
+        cards
     }
 
     /// Sends a participant the network's record before what it allows, when a founder has set a rate:
@@ -782,40 +848,67 @@ impl Pusher {
         if turns < TELLS { Err(reason) } else { Ok(true) }
     }
 
-    /// The next push owed to `member`, from the first room after `after_room`.
+    /// The next push owed to `member`, from the first room after `after_room` that may go to it now.
     fn next_push(
         &self,
         member: &str,
         network: &str,
         after_room: &str,
-    ) -> Result<Option<(RoomPush, Vec<u64>)>, String> {
+    ) -> Result<Option<Owed>, String> {
         let now = super::now()?;
-        match &self.audience {
-            Audience::Personal(_) => self
-                .store
-                .push_batch(member, network, &self.host, now, 32, after_room)?
-                .map(|batch| frame(batch, None, millis(now)).map(|push| (push, Vec::new()))),
-            Audience::Participants { members, .. } => self
-                .store
-                .participant_batch(member, network, &self.host, now, 32, after_room)?
-                .map(|mut push| {
-                    let replaced = {
-                        let members = members.lock().map_err(|_| ROOM_STORE)?;
-                        super::hides::for_push(&self.store, &members, network, &mut push.batch)?
-                    };
-                    let people = PushedParticipants {
-                        after: push.after,
-                        keys: push.keys,
-                    };
-                    let frame = frame(push.batch, Some(people), millis(now))?;
-                    let replaced = replaced
-                        .into_iter()
-                        .filter(|seq| frame.messages.iter().any(|message| message.seq == *seq))
-                        .collect();
-                    Ok((frame, replaced))
-                }),
+        let (members, links) = match &self.audience {
+            Audience::Personal(_) => {
+                return self
+                    .store
+                    .push_batch(member, network, &self.host, now, 32, after_room)?
+                    .map(|batch| {
+                        Ok(Owed {
+                            push: frame(batch, None, None, millis(now))?,
+                            stand_ins: Vec::new(),
+                            cards: Vec::new(),
+                        })
+                    })
+                    .transpose();
+            }
+            Audience::Participants { members, links, .. } => (members, links),
+        };
+        let mut after_room = after_room.to_owned();
+        let store = &self.store;
+        while let Some(mut push) =
+            store.participant_batch(member, network, &self.host, now, 32, &after_room)?
+        {
+            let members = members.lock().map_err(|_| ROOM_STORE)?;
+            if push.shared.is_some()
+                && let Some(opener) = store.opener(&push.batch.room)?
+            {
+                push.from_home(&opener, &self.own.to_string());
+            }
+            let Some(cards) = links.ready(&mut push, &members, network, &self.own, member)? else {
+                after_room = push.batch.room;
+                continue;
+            };
+            let replaced = super::hides::for_push(store, &members, network, &mut push.batch)?;
+            drop(members);
+            let people = PushedParticipants {
+                after: push.after,
+                keys: push.keys,
+            };
+            let shared = push.shared.map(|shared| PushedShare {
+                network: shared.network,
+                theirs: shared.theirs,
+                ended: shared.ended,
+            });
+            let push = frame(push.batch, Some(people), shared, millis(now))?;
+            let numbers: HashSet<u64> = push.messages.iter().map(|message| message.seq).collect();
+            return Ok(Some(Owed {
+                push,
+                stand_ins: (replaced.into_iter())
+                    .filter(|seq| numbers.contains(seq))
+                    .collect(),
+                cards,
+            }));
         }
-        .transpose()
+        Ok(None)
     }
 
     /// Keeps what a member says it holds after `push`.
@@ -865,6 +958,7 @@ fn refuses_room(reason: &str) -> bool {
 fn frame(
     mut batch: Batch,
     participants: Option<PushedParticipants>,
+    shared: Option<PushedShare>,
     at: u64,
 ) -> Result<RoomPush, String> {
     let mut push = RoomPush {
@@ -875,6 +969,7 @@ fn frame(
         from_start: batch.from_start,
         at,
         participants,
+        shared,
         messages: batch
             .messages
             .into_iter()
@@ -945,6 +1040,10 @@ impl Failure {
     }
 }
 #[cfg(test)]
+#[path = "shared_push_tests.rs"]
+mod shared_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use radio_link::wire::Request;
@@ -980,7 +1079,7 @@ mod tests {
             }],
             quotes: Default::default(),
         };
-        let result = frame(batch, None, 3_000);
+        let result = frame(batch, None, None, 3_000);
         assert!(
             result.is_ok(),
             "a valid batch must become a bounded room push"
@@ -1066,6 +1165,9 @@ mod tests {
         fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str> {
             self.sent.lock().unwrap().push(key);
             self.answers.lock().unwrap()(key, push)
+        }
+        fn cards(&self, _: EndpointId, _: &[MemberCard]) -> Result<bool, &'static str> {
+            unreachable!("no room here is shared")
         }
         fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
             let sent = self
@@ -1156,7 +1258,11 @@ mod tests {
         };
         let pusher = Pusher {
             store,
-            audience: Audience::Participants { network, members },
+            audience: Audience::Participants {
+                network,
+                members,
+                links: SharedLinks::none(),
+            },
             host: "maple".into(),
             own,
             link: Box::new(line.clone()),
@@ -1171,6 +1277,7 @@ mod tests {
             forgot_secrets: false,
             went_back: HashMap::new(),
             told: HashMap::new(),
+            carded: HashMap::new(),
             pruned: Instant::now(),
             turn: Some(TURN),
         };
@@ -1208,6 +1315,7 @@ mod tests {
             },
             after: 0,
             keys: vec![both[0].to_string(), worker.own.to_string()],
+            shared: None,
         };
         worker
             .store
@@ -2835,6 +2943,7 @@ mod tests {
                 members: Arc::new(Mutex::new(
                     FleetDb::open(&folder.join("members.db")).unwrap(),
                 )),
+                links: SharedLinks::none(),
             },
             forgot_secrets: false,
             ..worker
@@ -3070,7 +3179,7 @@ mod tests {
                 .next_push(&participant.to_string(), &network, "")
                 .unwrap()
                 .unwrap()
-                .0;
+                .push;
             assert_eq!(push.messages[0].author_kind, "hidden");
             assert_eq!(push.messages[0].author, "Hidden");
             assert_eq!(push.messages[0].body, "A moderator hid this message.");
@@ -3107,6 +3216,7 @@ mod tests {
                 },
                 after: people.after,
                 keys: people.keys.clone(),
+                shared: None,
             };
             let mut copy = RoomStore::open(&folder.join(format!("{}.db", participant))).unwrap();
             let at = crate::server::now().unwrap();
@@ -3189,6 +3299,7 @@ mod tests {
             },
             after: people.after,
             keys: people.keys.clone(),
+            shared: None,
         };
         let held = copy
             .cache_participant_push(
@@ -3239,13 +3350,17 @@ mod tests {
                     .next_push(&participant.to_string(), &"ab".repeat(32), "")
                     .unwrap()
                     .unwrap()
-                    .0;
+                    .push;
                 take_status_push(&mut copy, &worker, participant, &push);
                 worker.record(participant, &push, all(&push)).unwrap();
                 say_more(&mut worker);
             }
             hide_number(&worker, &founder, seq);
-            let (push, replaced) = worker
+            let Owed {
+                push,
+                stand_ins: replaced,
+                ..
+            } = worker
                 .next_push(&participant.to_string(), &"ab".repeat(32), "")
                 .unwrap()
                 .unwrap();
@@ -3298,7 +3413,11 @@ mod tests {
         let network = "ab".repeat(32);
         let pushes = |worker: &Pusher| {
             [blocked, other].map(|to| {
-                let (mut push, replaced) = worker
+                let Owed {
+                    mut push,
+                    stand_ins: replaced,
+                    ..
+                } = worker
                     .next_push(&to.to_string(), &network, "")
                     .unwrap()
                     .unwrap();
@@ -3354,7 +3473,11 @@ mod tests {
         for seq in &hidden {
             hide_number(&worker, &founder, *seq);
         }
-        let (push, replaced) = worker
+        let Owed {
+            push,
+            stand_ins: replaced,
+            ..
+        } = worker
             .next_push(&participant.to_string(), &"ab".repeat(32), "")
             .unwrap()
             .unwrap();
@@ -3577,6 +3700,7 @@ mod tests {
                 },
                 after: 0,
                 keys: vec![home.to_string(), own.clone()],
+                shared: None,
             };
             store
                 .cache_participant_push(
@@ -3630,6 +3754,7 @@ mod tests {
             },
             after: 0,
             keys: vec![home.to_string(), own.to_string()],
+            shared: None,
         };
         let store = &mut worker.store;
         store

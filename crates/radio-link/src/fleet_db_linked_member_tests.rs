@@ -426,3 +426,20 @@ fn a_store_from_before_member_cards_opens_with_none() {
     let entry = "a".repeat(64);
     assert_eq!(db.linked_member(&entry, &entry, NOW), Ok(false));
 }
+
+#[test]
+fn the_card_that_shows_a_member_is_handed_on_while_it_counts() {
+    let mut linked = Linked::new();
+    let (founder, cedar) = (linked.garden.founder.clone(), linked.garden.cedar.clone());
+    let card = linked.card(&founder, &cedar, NOW);
+    assert!(linked.takes(&card, NOW));
+    let entry = linked.entry();
+    let shows = |entry: &str, key: &iroh::SecretKey, now: f64| {
+        let library = &linked.library.db;
+        library.linked_card(entry, &public(key), now).unwrap()
+    };
+    assert_eq!(shows(&entry, &cedar, NOW), Some(card));
+    assert_eq!(shows(&entry, &founder, NOW), None, "the record names it");
+    assert_eq!(shows(&"c".repeat(64), &cedar, NOW), None);
+    assert_eq!(shows(&entry, &cedar, NOW + 15.0 * 86_400.0), None);
+}

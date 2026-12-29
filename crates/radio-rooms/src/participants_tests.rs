@@ -364,6 +364,7 @@ fn a_cache_refuses_a_room_past_the_participant_cap() {
         },
         after: 0,
         keys: vec![home_key()],
+        shared: None,
     };
     for i in 0..PARTICIPANTS_MAX as u64 - 1 {
         push.keys.push(format!("{i:064x}"));
@@ -541,7 +542,7 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 12
+            MIGRATIONS.len() - 13
         ))
         .unwrap();
     drop(store);
@@ -1103,7 +1104,7 @@ fn a_store_from_before_removals_keeps_every_participant() {
         .execute_batch(&format!(
             "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 9
+            MIGRATIONS.len() - 10
         ))
         .unwrap();
     drop(store);

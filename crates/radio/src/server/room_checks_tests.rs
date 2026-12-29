@@ -121,6 +121,7 @@ impl Fixture {
                 .into_iter()
                 .chain(keys.iter().map(ToString::to_string))
                 .collect(),
+            shared: None,
         };
         self.checker
             .store
@@ -733,6 +734,7 @@ fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
                 f.checker.own.to_string(),
                 f.member.to_string(),
             ],
+            shared: None,
         };
         other
             .cache_participant_push(
@@ -769,6 +771,7 @@ fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
             f.checker.members.clone(),
             f.checker.network.clone(),
             (f.member.to_string(), "birch".into()),
+            crate::server::shared_links::SharedLinks::none(),
         );
         let own = f.checker.own;
         let network = f.checker.network.clone();

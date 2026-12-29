@@ -18,7 +18,7 @@ const OWED: &str = "
     FROM rooms r
     JOIN room_participants p ON p.room = r.id AND p.removed = 0
     JOIN room_pushes s ON s.room = r.id AND s.member = p.key
-    WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+    WHERE (r.network = ?1 OR r.shared_with = ?1) AND r.home = ?2 AND r.network <> 'local'
         AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
         AND s.participants = (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id)
         AND s.secret = 0";
@@ -79,22 +79,24 @@ impl RoomStore {
         home: &str,
         after_room: &str,
     ) -> Result<Option<OwedSecret>, String> {
-        let room: Option<String> = self
+        let room: Option<(String, String)> = self
             .conn
             .prepare_cached(&format!(
-                "SELECT r.id {OWED} AND p.key = ?3 AND r.id > ?4 ORDER BY r.id LIMIT 1"
+                "SELECT r.id, r.network {OWED} AND p.key = ?3 AND r.id > ?4 ORDER BY r.id LIMIT 1"
             ))
             .and_then(|mut stmt| {
-                stmt.query_map(params![network, home, member, after_room], |row| row.get(0))?
-                    .next()
-                    .transpose()
+                stmt.query_map(params![network, home, member, after_room], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .next()
+                .transpose()
             })
             .map_err(|_| UNREADABLE)?;
-        let Some(room) = room else {
+        let Some((room, belongs)) = room else {
             return Ok(None);
         };
         let removed = removed_places(&self.conn, &room)?;
-        Ok(self.room_secret(network, &room)?.map(|secret| OwedSecret {
+        Ok(self.room_secret(&belongs, &room)?.map(|secret| OwedSecret {
             room,
             secret,
             removed,
@@ -139,7 +141,7 @@ impl RoomStore {
         self.conn
             .prepare_cached(
                 "UPDATE room_pushes SET secret = 0
-                WHERE room IN (SELECT id FROM rooms WHERE network = ?1)",
+                WHERE room IN (SELECT id FROM rooms WHERE network = ?1 OR shared_with = ?1)",
             )
             .and_then(|mut stmt| stmt.execute([network]))
             .map(|_| ())

@@ -135,6 +135,7 @@ impl Node {
         on_record: Option<Arc<dyn Fn() + Send + Sync>>,
         rooms: Option<Arc<dyn crate::room::RoomHome>>,
         room_cache: Option<Arc<dyn crate::room::RoomCache>>,
+        signs: Option<Signs>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -162,7 +163,7 @@ impl Node {
             together,
         ))?);
         Ok(Self::drive_link(
-            runtime, link, key, db, limits, false, on_record,
+            runtime, link, key, db, limits, false, on_record, signs,
         ))
     }
 
@@ -192,10 +193,11 @@ impl Node {
         link.configure_fleet(db.clone());
         let _ = runtime.block_on(link.sync_topic());
         Ok(Self::drive_link(
-            runtime, link, key, db, limits, true, on_record,
+            runtime, link, key, db, limits, true, on_record, None,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn drive_link(
         runtime: Arc<Runtime>,
         link: Arc<Link>,
@@ -204,6 +206,7 @@ impl Node {
         limits: Limits,
         topics: bool,
         on_record: Option<Arc<dyn Fn() + Send + Sync>>,
+        signs: Option<Signs>,
     ) -> Self {
         link.refresh_together_from(&db);
         let (stop, stopped) = oneshot::channel();
@@ -224,6 +227,7 @@ impl Node {
                 driver_ended.clone(),
                 driver_published,
                 on_record,
+                signs,
                 driver_catch_up,
             ));
             driver_ended.store(true, Ordering::Release);
@@ -822,6 +826,10 @@ impl Linking {
     }
 }
 
+/// Whether this computer signs cards for the members that ask it now. Without one it goes by the two
+/// networks' records alone.
+pub type Signs = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// A blocking room sender for a worker outside the link's runtime.
 #[derive(Clone)]
 pub struct RoomPusher {
@@ -843,6 +851,18 @@ impl RoomPusher {
             key,
             move |peer| async move { peer.send_room_push(&push).await },
         )
+    }
+
+    /// Hands a participant the cards of a linked network's members; whether it now holds them all.
+    pub fn cards(
+        &self,
+        key: EndpointId,
+        cards: &[crate::member_card::MemberCard],
+    ) -> Result<bool, &'static str> {
+        let cards = cards.to_vec();
+        self.request(key, move |peer| async move {
+            Ok(crate::linked_link::hand_cards(&peer, &cards).await)
+        })
     }
 
     pub fn lifted(
@@ -1298,6 +1318,7 @@ async fn drive(
     ended: Arc<AtomicBool>,
     published: Arc<AtomicU64>,
     on_record: Option<Arc<dyn Fn() + Send + Sync>>,
+    signs: Option<Signs>,
     catch_up: Duration,
 ) {
     let (sender, mut events) = mpsc::channel(64);
@@ -1458,9 +1479,12 @@ async fn drive(
                     let _ = held.send(applied.is_some());
                 }
                 Some(Event::MemberCardsFor { keys, signed }) => {
-                    let cards = db
-                        .lock()
-                        .ok()
+                    // Asked before the store is locked: it reads that store too.
+                    let cards = signs
+                        .as_ref()
+                        .is_none_or(|signs| signs())
+                        .then(|| db.lock().ok())
+                        .flatten()
                         .and_then(|db| db.sign_member_cards(&key, &keys, now()).ok());
                     let _ = signed.send(cards);
                 }

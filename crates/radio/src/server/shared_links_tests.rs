@@ -1,0 +1,529 @@
+//! What is asked before a room shared with a linked network goes over a link or is taken from one, on
+//! a home in both networks and on computers in one of them.
+use super::*;
+use radio_link::{
+    SecretKey,
+    fleet_db::{Scope, network_store_path},
+    membership,
+};
+use radio_rooms::{Author, Batch, Belongs, Message, SharedRoom, StatusLine};
+use std::path::Path;
+
+/// One of the two networks, whose founder is the home itself.
+pub(in crate::server) struct Side {
+    pub(in crate::server) id: String,
+    pub(in crate::server) key: SecretKey,
+}
+
+impl Side {
+    pub(in crate::server) fn own(&self) -> EndpointId {
+        self.key.public()
+    }
+}
+
+/// A home that founded the garden and the library, linked them, and marks both internal.
+pub(in crate::server) struct Linked {
+    pub(in crate::server) folder: PathBuf,
+    pub(in crate::server) garden: Side,
+    pub(in crate::server) library: Side,
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+pub(in crate::server) fn now() -> f64 {
+    crate::server::now().unwrap()
+}
+
+fn folder() -> PathBuf {
+    let folder = std::env::temp_dir().join(format!(
+        "radio-shared-links-{}",
+        SecretKey::generate().public()
+    ));
+    std::fs::create_dir_all(folder.join("networks")).unwrap();
+    folder
+}
+
+fn index(folder: &Path) -> FleetDb {
+    FleetDb::open(&folder.join("fleet.db")).unwrap()
+}
+
+impl Linked {
+    pub(in crate::server) fn new() -> Self {
+        let folder = folder();
+        let founds = |name: &str| {
+            let side = Side {
+                id: radio_link::fleet::new_network_id().unwrap(),
+                key: SecretKey::generate(),
+            };
+            index(&folder)
+                .add_network(&side.id, name, Scope::Internal)
+                .unwrap();
+            let path = network_store_path(&folder.join("fleet.db"), &side.id).unwrap();
+            let recovery = folder.join(format!("{name}.key"));
+            FleetDb::open(&path)
+                .unwrap()
+                .found_network(&side.key, &side.id, name, &recovery)
+                .unwrap();
+            side
+        };
+        let (garden, library) = (founds("garden"), founds("library"));
+        let linked = Self {
+            folder,
+            garden,
+            library,
+        };
+        let (garden, library) = (&linked.garden, &linked.library);
+        let first = linked.store(library).fleet().unwrap().unwrap();
+        let asked = linked.store(garden).link_network(&garden.key, &first);
+        let agreed = linked
+            .store(library)
+            .link_network(&library.key, &asked.unwrap())
+            .unwrap();
+        let applied = linked.store(garden).apply_linked_record(&agreed);
+        assert_eq!(applied, Ok(true));
+        linked
+    }
+
+    pub(in crate::server) fn links(&self) -> SharedLinks {
+        SharedLinks::new(self.folder.join("fleet.db"))
+    }
+
+    pub(in crate::server) fn store(&self, side: &Side) -> FleetDb {
+        let path = network_store_path(&self.folder.join("fleet.db"), &side.id).unwrap();
+        FleetDb::open_existing(&path).unwrap()
+    }
+
+    fn entry(&self, side: &Side) -> String {
+        let record = self.store(side).fleet().unwrap();
+        record.unwrap().body.link_entry()
+    }
+
+    /// A computer accepted into `side`'s network.
+    pub(in crate::server) fn member(&self, side: &Side, name: &str) -> EndpointId {
+        let (mut store, newcomer) = (self.store(side), SecretKey::generate());
+        let (code, _) = store
+            .create_network_code(&side.key, None, None, None, now())
+            .unwrap();
+        let founder = side.own().to_string();
+        let consent = membership::consent(&newcomer, &side.id, &founder, name, &[]);
+        let own = newcomer.public();
+        store
+            .admit_network(&side.key, &code, &own, name, &[], &consent, now())
+            .unwrap();
+        store
+            .admit_accept(&side.key, &own.to_string(), now())
+            .unwrap();
+        own
+    }
+
+    /// Shows `to`'s network, in the store at `at`, that `member` is one of `from`'s.
+    fn show_at(&self, at: &mut FleetDb, from: &Side, member: &EndpointId) {
+        let asked = [member.to_string()];
+        let cards = self
+            .store(from)
+            .sign_member_cards(&from.key, &asked, now())
+            .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(at.apply_member_cards(&cards, now()), Ok(true));
+    }
+
+    pub(in crate::server) fn show(&self, from: &Side, to: &Side, member: &EndpointId) {
+        self.show_at(&mut self.store(to), from, member);
+    }
+
+    /// This computer's mark of one of its networks.
+    pub(in crate::server) fn mark(&self, side: &Side, scope: Scope) {
+        index(&self.folder)
+            .set_network_scope(&side.id, scope)
+            .unwrap();
+    }
+
+    /// `porch`, a room of the garden's shared with the library, with these computers in it besides the
+    /// home, which wrote there.
+    pub(in crate::server) fn porch(&self, inside: &[&EndpointId]) -> RoomStore {
+        let mut rooms = RoomStore::open(&self.folder.join("rooms.db")).unwrap();
+        let belongs = Belongs {
+            network: &self.garden.id,
+            shared_with: Some(&self.library.id),
+        };
+        rooms
+            .create_room("porch", "maple", "Porch", now(), belongs)
+            .unwrap();
+        for member in inside {
+            rooms
+                .add_participant(
+                    "porch",
+                    &self.garden.id,
+                    "maple",
+                    &self.garden.own().to_string(),
+                    &member.to_string(),
+                )
+                .unwrap();
+        }
+        let wren = Author::member("helper", "wren");
+        rooms.post("porch", "maple", &wren, "hello", now()).unwrap();
+        rooms
+    }
+}
+
+/// A computer in the library alone, marking the garden internal: its own index and its store of the
+/// library, as the library's founder has it.
+struct Alone {
+    folder: PathBuf,
+    library: String,
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl Alone {
+    fn new(linked: &Linked) -> Self {
+        let alone = Self {
+            folder: folder(),
+            library: linked.library.id.clone(),
+        };
+        let path = |folder: &Path| {
+            network_store_path(&folder.join("fleet.db"), &linked.library.id).unwrap()
+        };
+        std::fs::copy(path(&linked.folder), path(&alone.folder)).unwrap();
+        let mut index = index(&alone.folder);
+        index
+            .add_network(&linked.library.id, "library", Scope::Internal)
+            .unwrap();
+        alone.mark(linked, Scope::Internal);
+        alone
+    }
+
+    fn mark(&self, linked: &Linked, scope: Scope) {
+        index(&self.folder)
+            .set_link_mark(&linked.garden.id, &linked.entry(&linked.garden), scope)
+            .unwrap();
+    }
+
+    fn links(&self) -> SharedLinks {
+        SharedLinks::new(self.folder.join("fleet.db"))
+    }
+
+    fn store(&self) -> FleetDb {
+        let path = network_store_path(&self.folder.join("fleet.db"), &self.library).unwrap();
+        FleetDb::open_existing(&path).unwrap()
+    }
+}
+
+/// A push of a room of `other`'s that names these computers, the first of them its home, with a message
+/// and a status line of each.
+fn push(other: &str, keys: &[&EndpointId]) -> ParticipantPush {
+    let keys: Vec<_> = keys.iter().map(ToString::to_string).collect();
+    let said = |(seq, key): (usize, &String)| Message {
+        seq: seq as u64 + 1,
+        kind: radio_rooms::MessageKind::Post,
+        author_host: key.clone(),
+        author: Author::member("helper", "wren"),
+        body: "hello".into(),
+        sent_at: now(),
+        delivered_at: None,
+    };
+    let line = |(n, key): (usize, &String)| StatusLine {
+        key: format!("work-{n}"),
+        line: "ready".into(),
+        set_by: Author::member("helper", "wren"),
+        set_at: now(),
+        expires_at: None,
+        set_by_key: Some(key.clone()),
+    };
+    ParticipantPush {
+        batch: Batch {
+            room: "porch".into(),
+            title: "Porch".into(),
+            created: now(),
+            after: 0,
+            from_start: true,
+            messages: keys.iter().enumerate().map(said).collect(),
+            status: keys.iter().enumerate().map(line).collect(),
+            quotes: Default::default(),
+        },
+        after: 0,
+        keys,
+        shared: Some(SharedRoom {
+            network: other.into(),
+            theirs: true,
+            ended: vec![],
+        }),
+    }
+}
+
+fn setters(push: &ParticipantPush) -> Vec<String> {
+    let lines = push.batch.status.iter();
+    lines.filter_map(|line| line.set_by_key.clone()).collect()
+}
+
+#[test]
+fn a_computer_signs_cards_only_while_a_link_counts_by_its_own_marks() {
+    let linked = Linked::new();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
+    let signs = || [garden, library].map(|side| links.signs(&side.id));
+    assert_eq!(signs(), [true, true]);
+    linked.mark(library, Scope::External);
+    assert_eq!(signs(), [false, false]);
+    linked.mark(library, Scope::Internal);
+    index(&linked.folder).set_shared_computer(true).unwrap();
+    assert_eq!(signs(), [false, false], "a shared computer signs none");
+    index(&linked.folder).set_shared_computer(false).unwrap();
+    assert_eq!(signs(), [true, true]);
+
+    let entry = linked.entry(library);
+    let ended = linked.store(garden).unlink_network(&garden.key, &entry);
+    ended.unwrap();
+    assert!(!links.signs(&garden.id));
+    assert!(!links.signs(&"ab".repeat(32)), "nor for one it isn't in");
+    assert!(
+        !SharedLinks::none().signs(&garden.id),
+        "nor when it can't read"
+    );
+}
+
+#[test]
+fn a_shared_room_goes_only_to_members_of_the_links_network_and_while_it_counts() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let cedar = linked.member(garden, "cedar");
+    let birch = linked.member(library, "birch");
+    let mut rooms = linked.porch(&[&cedar, &birch]);
+    rooms
+        .create_room("shed", "maple", "Shed", now(), &garden.id)
+        .unwrap();
+    let carries = |side: &Side, room: &str, member: &EndpointId| {
+        let members = Mutex::new(linked.store(side));
+        linked
+            .links()
+            .carries(&rooms, &members, &side.id, room, member)
+            .unwrap()
+    };
+    assert!(carries(garden, "porch", &cedar));
+    assert!(carries(library, "porch", &birch));
+    assert!(!carries(garden, "porch", &birch));
+    assert!(!carries(library, "porch", &cedar));
+    linked.mark(library, Scope::External);
+    assert!(!carries(garden, "porch", &cedar));
+    assert!(!carries(library, "porch", &birch));
+    assert!(carries(garden, "shed", &cedar), "that one is not shared");
+}
+
+#[test]
+fn a_push_is_ready_once_every_card_it_needs_is_here() {
+    let linked = Linked::new();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
+    let cedar = linked.member(garden, "cedar");
+    let birch = linked.member(library, "birch");
+    let rooms = linked.porch(&[&cedar, &birch]);
+    // The cards that go with the push for `member` over `side`'s link, by whom they show, and who
+    // the push says neither network shows any more.
+    let ready = |side: &Side, member: &EndpointId| {
+        let member = member.to_string();
+        let mut push = rooms
+            .participant_batch(&member, &side.id, "maple", now(), 32, "")
+            .unwrap()
+            .unwrap();
+        let own = side.own();
+        push.from_home(&garden.own().to_string(), &own.to_string());
+        let members = linked.store(side);
+        let cards = links.ready(&mut push, &members, &side.id, &own, &member);
+        let subjects = |cards: Vec<MemberCard>| -> Vec<String> {
+            cards.into_iter().map(|card| card.body.subject).collect()
+        };
+        (cards.unwrap().map(subjects), push.shared.unwrap().ended)
+    };
+    let not_yet = || (None, vec![]);
+    let with = |member: &EndpointId| (Some(vec![member.to_string()]), vec![]);
+    assert_eq!(ready(garden, &cedar), not_yet(), "birch has no card");
+    assert_eq!(ready(library, &birch), not_yet(), "cedar has no card");
+    linked.show(library, garden, &birch);
+    assert_eq!(ready(garden, &cedar), with(&birch));
+    assert_eq!(ready(library, &birch), not_yet());
+    linked.show(garden, library, &cedar);
+    assert_eq!(ready(library, &birch), with(&cedar));
+    assert_eq!(
+        ready(garden, &birch),
+        not_yet(),
+        "birch is in the other one"
+    );
+
+    linked.mark(library, Scope::External);
+    assert_eq!(ready(garden, &cedar), not_yet());
+    assert_eq!(ready(library, &birch), not_yet());
+    linked.mark(library, Scope::Internal);
+
+    // Its card would count for days yet; the room goes on without waiting for another.
+    let mut store = linked.store(library);
+    store
+        .remove(&library.key, &birch.to_string(), now())
+        .unwrap();
+    let ended = (Some(vec![]), vec![birch.to_string()]);
+    assert_eq!(ready(garden, &cedar), ended);
+    assert_eq!(ready(library, &birch), not_yet());
+}
+
+#[test]
+fn a_room_that_is_not_shared_is_asked_nothing() {
+    let linked = Linked::new();
+    let members = linked.store(&linked.garden);
+    let (own, id) = (linked.garden.own(), &linked.garden.id);
+    let stranger = SecretKey::generate().public();
+    let mut push = push(id, &[&own, &stranger]);
+    push.shared = None;
+    let (links, before) = (SharedLinks::none(), push.clone());
+    let ready = links.ready(&mut push, &members, id, &own, "nobody");
+    assert_eq!(ready, Ok(Some(vec![])));
+    let key = own.to_string();
+    let taken = links.require_shown(&mut push, &members, id, &key, &key);
+    assert_eq!(taken, Ok(()));
+    assert_eq!(push, before);
+}
+
+#[test]
+fn a_computer_in_one_network_takes_a_shared_room_only_when_each_key_is_shown() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let home = linked.member(library, "maple");
+    let birch = linked.member(library, "birch");
+    let cedar = linked.member(garden, "cedar");
+    let alone = Alone::new(&linked);
+    let takes = |other: &str, keys: &[&EndpointId]| {
+        let mut push = push(other, keys);
+        let [own, from] = [&birch, &home].map(ToString::to_string);
+        let members = alone.store();
+        let taken = alone
+            .links()
+            .require_shown(&mut push, &members, &library.id, &own, &from);
+        taken.map(|()| push.shared.unwrap().ended)
+    };
+    let everyone = [&home, &birch, &cedar];
+    assert_eq!(takes(&garden.id, &everyone), Err(BAD_POST), "no card yet");
+    linked.show_at(&mut alone.store(), garden, &cedar);
+    assert_eq!(takes(&garden.id, &everyone), Ok(vec![]));
+    let founder = garden.own();
+    let with_founder = [&home, &birch, &founder];
+    assert_eq!(takes(&garden.id, &with_founder), Ok(vec![]));
+    let stranger = SecretKey::generate().public();
+    let with_stranger = [&home, &birch, &stranger];
+    assert_eq!(takes(&garden.id, &with_stranger), Err(BAD_POST));
+
+    // A third network's room, one of this network itself, and one of no network at all.
+    for other in ["ab".repeat(32), library.id.clone(), "garden".into()] {
+        assert_eq!(takes(&other, &everyone), Err(BAD_POST), "{other}");
+    }
+    alone.mark(&linked, Scope::External);
+    assert_eq!(takes(&garden.id, &everyone), Err(BAD_POST));
+    alone.mark(&linked, Scope::Internal);
+    assert_eq!(takes(&garden.id, &everyone), Ok(vec![]));
+}
+
+/// The home may name anyone as ended, so that is believed only of those nothing here shows.
+#[test]
+fn of_someone_who_ended_only_the_place_is_taken() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let home = linked.member(library, "maple");
+    let birch = linked.member(library, "birch");
+    let cedar = linked.member(garden, "cedar");
+    let alone = Alone::new(&linked);
+    linked.show_at(&mut alone.store(), garden, &cedar);
+    let gone = SecretKey::generate().public();
+    let mut push = push(&garden.id, &[&home, &birch, &cedar, &gone]);
+    let mut unnamed = push.batch.status[0].clone();
+    unnamed.set_by_key = None;
+    push.batch.status.push(unnamed);
+    let share = push.shared.as_mut().unwrap();
+    share.ended = vec![gone.to_string(), cedar.to_string()];
+    let [own, from] = [&birch, &home].map(ToString::to_string);
+    let members = alone.store();
+    let taken = alone
+        .links()
+        .require_shown(&mut push, &members, &library.id, &own, &from);
+    assert_eq!(taken, Ok(()));
+    assert_eq!(push.shared.as_ref().unwrap().ended, [gone.to_string()]);
+    assert_eq!(push.keys.len(), 4, "everyone keeps their place");
+    let shown = [&home, &birch, &cedar].map(ToString::to_string);
+    assert_eq!(setters(&push), shown);
+    assert_eq!(push.batch.status.len(), 3, "nor one that names nobody");
+}
+
+#[test]
+fn a_card_shows_nobody_that_this_computer_knows_was_removed() {
+    let linked = Linked::new();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
+    let home = linked.member(library, "maple");
+    let cedar = linked.member(garden, "cedar");
+    linked.show(garden, library, &cedar);
+    // The home in both, so it has its own word of the garden too.
+    let takes = || {
+        let mut push = push(&garden.id, &[&home, &cedar]);
+        let [own, from] = [&library.own(), &home].map(ToString::to_string);
+        let members = linked.store(library);
+        links.require_shown(&mut push, &members, &library.id, &own, &from)
+    };
+    assert_eq!(takes(), Ok(()));
+    linked
+        .store(garden)
+        .remove(&garden.key, &cedar.to_string(), now())
+        .unwrap();
+    assert_eq!(takes(), Err(BAD_POST));
+}
+
+#[test]
+fn a_rooms_secret_and_lifted_messages_need_the_link_and_a_shown_author() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let home = linked.member(library, "maple");
+    let birch = linked.member(library, "birch");
+    let cedar = linked.member(garden, "cedar");
+    let alone = Alone::new(&linked);
+    let mut rooms = RoomStore::open(&alone.folder.join("rooms.db")).unwrap();
+    let [from, own] = [&home, &birch].map(ToString::to_string);
+    let nobody = |_: &str| None;
+    let rate = radio_rooms::Rate {
+        minute: 30,
+        day: 1000,
+    };
+    let pushed = push(&garden.id, &[&home, &birch, &cedar]);
+    rooms
+        .cache_participant_push(
+            &library.id,
+            &own,
+            "maple",
+            &from,
+            &pushed,
+            nobody,
+            rate,
+            now(),
+        )
+        .unwrap();
+    let held = |seq: Option<u64>| {
+        let members = alone.store();
+        alone
+            .links()
+            .require_held(&rooms, &members, &library.id, &from, ("porch", seq))
+    };
+    assert_eq!(held(None), Ok(()));
+    assert_eq!(held(Some(1)), Ok(()), "the home's own");
+    assert_eq!(held(Some(2)), Ok(()), "a member of the library");
+    assert_eq!(held(Some(3)), Err(BAD_POST), "no card shows cedar now");
+    linked.show_at(&mut alone.store(), garden, &cedar);
+    assert_eq!(held(Some(3)), Ok(()));
+    assert_eq!(held(Some(9)), Ok(()), "the store refuses that itself");
+    alone.mark(&linked, Scope::External);
+    for seq in [None, Some(1), Some(3)] {
+        assert_eq!(held(seq), Err(NO_ROOM));
+    }
+    let members = alone.store();
+    let links = SharedLinks::none();
+    let other = links.require_held(&rooms, &members, &library.id, &from, ("shed", None));
+    assert_eq!(other, Ok(()), "a room that isn't shared, or isn't here");
+}

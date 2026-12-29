@@ -1,4 +1,4 @@
-use super::{rate_ops::stored_rate, room_home::require_standing};
+use super::{rate_ops::stored_rate, room_home::require_standing, shared_links::SharedLinks};
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
@@ -7,7 +7,7 @@ use radio_link::{
 };
 use radio_rooms::{
     Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
-    SECRET_DIFFERS, StatusLine, Text,
+    SECRET_DIFFERS, SharedRoom, StatusLine, Text,
 };
 use std::{
     collections::HashMap,
@@ -71,6 +71,7 @@ pub(super) struct NetworkCache {
     network: String,
     /// This computer's key in the network, and its name.
     own: (String, String),
+    links: SharedLinks,
 }
 
 impl NetworkCache {
@@ -80,6 +81,7 @@ impl NetworkCache {
         members: Arc<Mutex<FleetDb>>,
         network: String,
         own: (String, String),
+        links: SharedLinks,
     ) -> Self {
         Self {
             store: Mutex::new(super::room_home::LinkStore::new(path, None)),
@@ -87,7 +89,22 @@ impl NetworkCache {
             members,
             network,
             own,
+            links,
         }
+    }
+
+    /// Refuses what `from` sends for a room held here, or for its message `seq`, when the room is a
+    /// shared one that takes nothing now.
+    fn require_held(
+        &self,
+        store: &RoomStore,
+        from: &str,
+        room: &str,
+        seq: Option<u64>,
+    ) -> Result<(), &'static str> {
+        let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+        self.links
+            .require_held(store, &members, &self.network, from, (room, seq))
     }
 
     /// The names this computer knows the authors by; the home never says a computer's name.
@@ -155,13 +172,14 @@ impl RoomCache for NetworkCache {
                 Some(quote) => Text::Quote(quote),
                 None => Text::Said(&message.body),
             };
-        self.store
-            .lock()
-            .map_err(|_| ROOM_STORE)?
-            .get()?
+        let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = held.get()?;
+        let from = incoming.from.to_string();
+        self.require_held(store, &from, &message.room, Some(message.seq))?;
+        store
             .replace_stand_in(
                 &self.network,
-                &incoming.from.to_string(),
+                &from,
                 &message.room,
                 message.seq,
                 &Author::member(&message.author_kind, &message.author),
@@ -178,6 +196,7 @@ impl RoomCache for NetworkCache {
         let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = held.get()?;
         let home = incoming.from.to_string();
+        self.require_held(store, &home, &incoming.secret.room, None)?;
         let removed = store.keep_removed(
             &self.network,
             &home,
@@ -207,11 +226,22 @@ impl RoomCache for NetworkCache {
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
         self.require_member(incoming.network, &incoming.from)?;
         let people = incoming.push.participants.as_ref().ok_or(BAD_POST)?;
-        let push = ParticipantPush {
+        let mut push = ParticipantPush {
             batch: batch(incoming.push, true)?,
             after: people.after,
             keys: people.keys.clone(),
+            shared: incoming.push.shared.as_ref().map(|shared| SharedRoom {
+                network: shared.network.clone(),
+                theirs: shared.theirs,
+                ended: shared.ended.clone(),
+            }),
         };
+        let from = incoming.from.to_string();
+        {
+            let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+            self.links
+                .require_shown(&mut push, &members, &self.network, &self.own.0, &from)?;
+        }
         let names = self.names(incoming.push)?;
         let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
         self.store
@@ -222,7 +252,7 @@ impl RoomCache for NetworkCache {
                 &self.network,
                 &self.own.0,
                 incoming.from_name,
-                &incoming.from.to_string(),
+                &from,
                 &push,
                 |key| names.get(key).cloned(),
                 rate,

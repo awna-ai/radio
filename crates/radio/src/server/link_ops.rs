@@ -218,6 +218,33 @@ impl Marks<'_> {
         Ok(Err(reason))
     }
 
+    /// The entry of the link between `network` and `other` while it counts on this computer.
+    pub(super) fn entry(&self, network: &str, other: &str) -> Result<Option<String>, &'static str> {
+        Ok(match self.member(network)? {
+            Some((_, db)) => self.counting(network, &db, other)?.ok(),
+            None => None,
+        })
+    }
+
+    /// This computer's own store of a network it is a member of now.
+    pub(super) fn own_store(&self, id: &str) -> Result<Option<FleetDb>, &'static str> {
+        Ok(self.member(id)?.map(|(_, db)| db))
+    }
+
+    /// Whether any link of `network` counts on this computer.
+    pub(super) fn any_counts(&self, network: &str) -> Result<bool, &'static str> {
+        let Some((_, db)) = self.member(network)? else {
+            return Ok(false);
+        };
+        let own = db.fleet()?.map(|record| record.body.link_entry());
+        for link in db.linked_networks()? {
+            if self.standing(network, own.as_deref(), &link)?.1.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// `why_not` for a list. A network whose store can't be read has no mark to go by: it counts for
     /// nothing, and hides none of the others.
     fn shown_why(&self, network: &str, other: &str, entry: &str) -> Option<WhyNot> {

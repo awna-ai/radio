@@ -16,6 +16,7 @@ mod room_checks;
 mod room_home;
 mod room_outbox;
 mod room_push;
+mod shared_links;
 use crate::confirm::{self, Ask, HumanRoom, HumanText, HumanWrite, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::install::{FileLock, names_file};
@@ -29,7 +30,8 @@ use radio_client::{
 use radio_link::fleet_db::Role;
 use radio_panels::TimeBox;
 use radio_rooms::{
-    Author, Belongs, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore,
+    Author, Belongs, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomRow,
+    RoomStore,
 };
 use relay_ops::WaitingRelay;
 use std::{
@@ -69,6 +71,10 @@ const UNBOUND: &str = "radio.sock could not be set up";
 pub const SHARED_NO_MEMBERS: &str = "a shared computer has no members of its own";
 pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
 pub const NO_INVITATIONS: &str = "the room takes no invitations";
+const SHARED_READ_ONLY: &str =
+    "the link between the room's two networks doesn't count here, so the room is read only";
+const SHARED_ELSEWHERE: &str =
+    "a room shared with a linked network takes nothing from other computers yet";
 pub const NO_PARTICIPANTS: &str = "the room has no participants";
 pub const NOT_COMPUTER_ID: &str = "not a computer id";
 pub const NOT_NETWORK_MEMBER: &str = "that computer is not a member of the network";
@@ -3532,6 +3538,10 @@ impl Server {
     fn queued_write(&mut self, room: &str, author: &radio_rooms::Author) -> Result<String, String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
         self.require_room_network(&row.network)?;
+        // Its home takes nothing over a link yet, so nothing waits for it either.
+        if row.shared_with.is_some() {
+            return Err(SHARED_ELSEWHERE.into());
+        }
         // The home's link counts a name in bytes; refuse here what it would refuse, so one
         // write never holds the queue behind it.
         if radio_rooms::clean_author(author)?.name.len() > NAME_MAX_BYTES {
@@ -3629,8 +3639,7 @@ impl Server {
         if self.shared_computer()? {
             return Err(SHARED_NO_ROOMS.into());
         }
-        self.require_writable_room(room, networks)?;
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
+        let network = self.require_own_room(room, networks)?.network;
         if network == "local"
             || self
                 .fleet_db()?
@@ -3642,10 +3651,24 @@ impl Server {
         Ok(network)
     }
 
-    fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
+    /// Checks that a room is homed here and nobody has left its network.
+    fn require_own_room(&mut self, room: &str, networks: bool) -> Result<RoomRow, String> {
         self.store.require_writable(room, networks)?;
         let row = self.store.room(room)?.ok_or("no such room")?;
-        self.require_room_network(&row.network)
+        self.require_room_network(&row.network)?;
+        Ok(row)
+    }
+
+    /// [`Self::require_own_room`] for a write: a room shared with a linked network is read only while
+    /// their link doesn't count here (SECURITY N7).
+    fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
+        let row = self.require_own_room(room, networks)?;
+        if let Some(other) = &row.shared_with
+            && self.counting_link(&row.network, other)?.is_err()
+        {
+            return Err(SHARED_READ_ONLY.into());
+        }
+        Ok(())
     }
 
     fn member(&mut self, member: Member) -> Result<Author, String> {
@@ -4576,7 +4599,8 @@ impl Server {
             Err(error)
                 if error == "that network was left"
                     || error == "no such network"
-                    || error == REMOVED_HERE =>
+                    || error == REMOVED_HERE
+                    || error == SHARED_READ_ONLY =>
             {
                 false
             }

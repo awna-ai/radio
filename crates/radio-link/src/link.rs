@@ -2189,16 +2189,22 @@ impl Peer {
 
     /// Sends one push. A computer whose link is older than [`wire::STATUS_KEYS_SINCE`] would refuse
     /// one that says which computer set a status line, so it is sent the lines without, and one older
-    /// than [`wire::QUOTES_SINCE`] is sent its messages without what they quote.
+    /// than [`wire::QUOTES_SINCE`] is sent its messages without what they quote. One older than
+    /// [`wire::SHARED_ROOMS_SINCE`] is sent nothing of a shared room, which counts as a refusal of that
+    /// room alone.
     pub async fn send_room_push(
         &self,
         push: &wire::RoomPush,
     ) -> Result<crate::room::Cached, &'static str> {
         let mut push = push.clone();
-        if push.status.iter().any(|line| line.set_by_key.is_some())
+        if push.shared.is_some()
+            || push.status.iter().any(|line| line.set_by_key.is_some())
             || push.messages.iter().any(|message| message.quote.is_some())
         {
             let minor = self.minor().await?;
+            if push.shared.is_some() && minor < wire::SHARED_ROOMS_SINCE {
+                return Err(wire::BAD_POST);
+            }
             if minor < wire::STATUS_KEYS_SINCE {
                 for line in &mut push.status {
                     line.set_by_key = None;
@@ -3651,6 +3657,7 @@ mod room_tests {
                 status: vec![],
                 at: 0,
                 participants: None,
+                shared: None,
             },
         };
         assert_eq!(request_wait(&push, &limits), limits.frame * 3);

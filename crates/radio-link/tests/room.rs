@@ -512,7 +512,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 24));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 25));
 }
 
 #[tokio::test]
@@ -809,6 +809,30 @@ fn a_personal_push_names_no_participants_and_a_network_push_must() {
             "{by}"
         );
     }
+    // The other network of a shared room: only on a network link too.
+    let shared = |push: &wire::RoomPush, network: &str, ended: Vec<String>| {
+        let mut push = push.clone();
+        push.shared = Some(wire::PushedShare {
+            network: network.into(),
+            theirs: true,
+            ended,
+        });
+        push
+    };
+    for ended in [vec![], vec![key(7)], (0..180).map(key).collect()] {
+        let push = shared(&network, &key(1), ended);
+        assert!(wire::valid_network_push(&push));
+    }
+    for (other, ended) in [
+        ("orchard".to_owned(), vec![]),
+        ("A".repeat(64), vec![]),
+        (key(1), vec!["cedar".to_owned()]),
+        (key(1), (0..181).map(key).collect()),
+    ] {
+        let push = shared(&network, &other, ended);
+        assert!(!wire::valid_network_push(&push), "{other}");
+    }
+    assert!(!wire::valid_room_push(&shared(&personal, &key(1), vec![])));
     assert!(wire::valid_room_push(&set_by(&personal, None)));
     assert!(!wire::valid_room_push(&set_by(&personal, Some(key(7)))));
     assert!(changed(&|push, _| push.messages.clear()), "people alone");
@@ -1829,7 +1853,7 @@ async fn a_two_room_turn_uses_one_connection_and_closes_it() {
         let node = Node::start_network(own, radio_link::endpoint::NetworkRelays::new(&["http://127.0.0.1:1".into()], &[]).unwrap(),
             Some(vec!["127.0.0.1:0".parse().unwrap()]), db, SHA.into(), Limits::default(),
             Arc::new(radio_link::link::Together::new(common::FLEET.into(), false)), Arc::new(NoHandlers), None, None,
-            Arc::default(), None, None, None).unwrap();
+            Arc::default(), None, None, None, None).unwrap();
         let conn = rusqlite::Connection::open(path.join("members.db")).unwrap();
         conn.execute("INSERT INTO computers (key, name, state, trusted, addrs, added) VALUES (?1, 'birch', 'accepted', 0, ?2, 1)",
             rusqlite::params![to.to_string(), serde_json::to_string(&addrs).unwrap()]).unwrap();

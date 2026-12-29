@@ -396,7 +396,9 @@ unknown id `no such network`, and a left network `that network was left`.
 Protocol minor 68 lets both take `shared_with` too: the id of a network linked with that one, whose
 members may be in the room as well. It needs a computer in both networks, on which their link counts
 (`CONTRACT.md` § *Links between networks*). From protocol minor 70 `room_invite` takes any member of the linked
-network; Radio may have to ask that network first, and then says to invite it again. Nothing of a shared room is sent to other computers yet.
+network; Radio may have to ask that network first, and then says to invite it again. From protocol
+minor 72 the computer that opened the room sends it to its members in both networks. Only that computer writes there so far, and
+only while the link counts on it.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean
@@ -632,6 +634,9 @@ section per app.
   since your personal network links as an internal one does. The members of a network you link it
   with see its name and the key of the computer that founded it. An older computer resets these
   requests, so it hears of no ask.
+- Link minor 25 carries a room shared with a linked network to its members in both. Each of them is
+  first shown who else is in it, by a card that the other network's founder or an admitter signed. An
+  older computer gets nothing of the room until it is updated.
 
 ### Sending files
 

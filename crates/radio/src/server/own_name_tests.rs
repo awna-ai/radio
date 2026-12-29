@@ -136,6 +136,7 @@ fn what_was_written_under_an_older_name_is_answered_by_key() {
         },
         after: 0,
         keys: vec![home.clone(), own.clone(), third.clone()],
+        shared: None,
     };
     let named = |key: &str| Some(if key == third { "heron" } else { "test-host" }.to_owned());
     server
