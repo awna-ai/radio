@@ -1561,26 +1561,66 @@ fn old_token_registers_with_default_limits() {
     );
 }
 
+fn recovered(f: &Fixture, new: &iroh::SecretKey) -> FleetRecord {
+    let mut body = f.record.body.clone();
+    body.epoch += 1;
+    body.founder = new.public().to_string();
+    fleet::sign(body, Signer::Recovery, &f.recovery)
+}
+
 #[test]
-fn recovery_cannot_add_a_founder_to_a_full_network() {
+fn on_a_full_network_a_new_founder_takes_the_replaced_founders_place() {
     let f = Fixture::new();
+    let oak = iroh::SecretKey::generate();
     f.register_with_limits(
-        &[],
+        &[f.intro(&f.founder, &oak, 1)],
         Limits {
-            members: 1,
+            members: 2,
             ..Limits::DEFAULT
         },
     )
     .unwrap();
+    let new = iroh::SecretKey::generate();
+    let record = recovered(&f, &new);
+    assert_eq!(
+        f.registry.update_record(URL, &record.body.id, &record, 100),
+        Ok((true, vec![f.founder.public()]))
+    );
+    let reopened = Registry::open_existing(&f.path).unwrap();
+    for registry in [&f.registry, &reopened] {
+        assert!(registry.allows(&new.public()));
+        assert!(registry.allows(&oak.public()));
+        assert!(!registry.allows(&f.founder.public()));
+        assert_eq!(registry.networks()[0].1, 2);
+    }
+}
+
+#[test]
+fn a_full_network_without_the_replaced_founder_has_no_place_for_the_new_one() {
+    let mut f = Fixture::new();
+    let (oak, fir) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
     let mut body = f.record.body.clone();
-    body.epoch += 1;
-    body.founder = iroh::SecretKey::generate().public().to_string();
-    let record = fleet::sign(body, Signer::Recovery, &f.recovery);
+    body.admitters = vec![oak.public().to_string()];
+    f.record = fleet::sign(body, Signer::Founder, &f.founder);
+    f.register_with_limits(
+        &[f.intro(&f.founder, &oak, 1)],
+        Limits {
+            members: 2,
+            ..Limits::DEFAULT
+        },
+    )
+    .unwrap();
+    let left = f.removal(&f.founder, &f.founder, 2);
+    f.registry
+        .apply_records(&f.record.body.id, &[left, f.intro(&oak, &fir, 1)], 100)
+        .unwrap();
+    assert!(f.registry.allows(&fir.public()));
+    let record = recovered(&f, &iroh::SecretKey::generate());
     assert_eq!(
         f.registry.update_record(URL, &record.body.id, &record, 100),
         Err(Refusal::Forbidden("the network is full"))
     );
-    assert_eq!(f.registry.networks()[0].1, 1);
+    assert_eq!(f.registry.networks()[0].1, 2);
 }
 
 #[test]

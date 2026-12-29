@@ -660,6 +660,32 @@ fn push_post_retries_invalid_answers_without_losing_records() {
 }
 
 #[test]
+fn push_post_counts_every_record_refused_when_the_relay_does_not_take_the_request() {
+    let record = record();
+    let who = iroh::SecretKey::generate();
+    let removal = crate::membership::sign(
+        crate::membership::RecordBody::Removal {
+            fleet: record.body.id.clone(),
+            signer: who.public().to_string(),
+            counter: 1,
+            subject: who.public().to_string(),
+        },
+        &who,
+    );
+    for status in [400, 413] {
+        assert_eq!(
+            post_records(
+                &Answer::new(status, b"private relay words"),
+                URL,
+                &record.body.id,
+                &[removal.clone(), removal.clone()]
+            ),
+            Ok(vec![RecordAnswer::Refused; 2])
+        );
+    }
+}
+
+#[test]
 fn push_put_maps_version_and_registration_answers() {
     let record = record();
     for (status, body, expected) in [

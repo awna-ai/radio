@@ -149,6 +149,10 @@ pub fn post_records(
     if status == 404 {
         return Err(Fail::NotRegistered);
     }
+    // Asking again would get the same answer, and a recovery waits for one about these.
+    if matches!(status, 400 | 413) {
+        return Ok(vec![RecordAnswer::Refused; records.len()]);
+    }
     if status != 200 || body.len() > RELAY_ANSWER_MAX {
         return Err(Fail::Unreachable);
     }

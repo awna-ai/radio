@@ -17,6 +17,8 @@ struct LocalRelay {
     network: String,
     calls: Mutex<Vec<String>>,
     outcomes: Mutex<Vec<Vec<RecordOutcome>>>,
+    /// The network's record it took last.
+    taken: Mutex<Option<crate::fleet::FleetRecord>>,
 }
 
 impl RelayTransport for LocalRelay {
@@ -69,7 +71,10 @@ impl RelayTransport for LocalRelay {
                 .registry
                 .update_record(RELAY, &self.network, &record, 100)
             {
-                Ok((registered, _)) => serde_json::json!({"registered":registered}),
+                Ok((registered, _)) => {
+                    *self.taken.lock().unwrap() = Some(record);
+                    serde_json::json!({"registered":registered})
+                }
                 Err(Refusal::BadRequest(phrase)) => return Ok((400, phrase.into())),
                 Err(Refusal::Forbidden(phrase)) => return Ok((403, phrase.into())),
                 Err(error) => panic!("the relay must not answer {error:?}"),
@@ -136,6 +141,7 @@ fn transport(temp: &Temp, db: &mut FleetDb, founder: &SecretKey, members: u32) -
         network: id,
         calls: Mutex::new(vec![]),
         outcomes: Mutex::new(vec![]),
+        taken: Mutex::new(None),
     }
 }
 
@@ -401,102 +407,291 @@ fn introduction(network: &str, signer: &SecretKey, counter: u64, who: &SecretKey
     )
 }
 
-#[test]
-fn a_full_relay_gets_the_removal_that_frees_a_place_and_then_the_recovery() {
-    let temp = Temp::new();
-    let (mut db, old) = store(&temp);
-    let mut index = FleetDb::open(&temp.0.join("index.db")).unwrap();
-    index.mark_relay(RELAY, 10.0).unwrap();
-    let oak = SecretKey::generate();
-    admit(&mut db, &old, &oak, "oak");
-    let transport = transport(&temp, &mut db, &old, 2);
-    assert!(transport.registry.allows(&oak.public()));
-    // The relay is off from here on, and full.
-    let new = SecretKey::generate();
-    let mut db_new = joined(&temp, &mut db, &old, &new);
-    let removal = removal(&transport.network, &old, 100, &oak);
-    // Pine was let in after, and would take oak's place.
-    let pine = SecretKey::generate();
-    let introduction = introduction(&transport.network, &old, 101, &pine);
-    for record in [&removal, &introduction] {
-        db_new.apply(&new.public(), "cedar", record, 100.0).unwrap();
+/// Pushes until nothing is due at `now`; answers how many passes it took.
+fn push_all(db: &mut FleetDb, index: &FleetDb, transport: &LocalRelay, now: f64) -> usize {
+    for passes in 0..100 {
+        if db.relay_push_due(now).unwrap().is_empty() {
+            return passes;
+        }
+        push(db, index, transport, now);
     }
-    recover(&temp, &mut db_new, &new);
-    let newest = db_new.bumped_record(&new, 1).unwrap();
-    db_new.store_record(&newest).unwrap();
-    push(&mut db_new, &index, &transport, 102.0);
-    assert!(!transport.registry.allows(&oak.public()));
-    assert_eq!(
-        db_new.relay_push_due(102.0).unwrap()[0].record,
-        Some(newest.clone())
-    );
-    push(&mut db_new, &index, &transport, 102.0);
-    assert!(transport.registry.allows(&new.public()));
-    assert!(!transport.registry.allows(&pine.public()));
-    assert_eq!(
-        transport
-            .registry
-            .update_record(RELAY, &transport.network, &newest, 103),
-        Err(Refusal::BadRequest("the fleet record is not newer"))
-    );
+    panic!("the push doesn't end");
 }
 
-/// A known limit (D79): the relay goes by the recovery first, so it refuses these for good.
-#[test]
-fn what_the_replaced_founder_signed_and_the_relay_missed_is_refused_after_the_recovery() {
-    for full in [true, false] {
+/// A network whose relay is off from here on: `old` founded it and `new` joined it since.
+struct Missed {
+    temp: Temp,
+    old: SecretKey,
+    new: SecretKey,
+    db: FleetDb,
+    index: FleetDb,
+    transport: LocalRelay,
+}
+
+impl Missed {
+    /// `known` are members on the relay, the first an admitter, and it takes `limit` with the founder.
+    fn new(known: &[&SecretKey], limit: u32) -> Self {
         let temp = Temp::new();
         let (mut db, old) = store(&temp);
         let mut index = FleetDb::open(&temp.0.join("index.db")).unwrap();
         index.mark_relay(RELAY, 10.0).unwrap();
-        let (oak, elm) = (SecretKey::generate(), SecretKey::generate());
-        admit(&mut db, &old, &oak, "oak");
-        admit(&mut db, &old, &elm, "elm");
-        let limit = if full { 3 } else { Limits::DEFAULT.members };
-        let transport = transport(&temp, &mut db, &old, limit);
-        let new = SecretKey::generate();
-        let mut db_new = joined(&temp, &mut db, &old, &new);
-        let pine = SecretKey::generate();
-        for record in [
-            removal(&transport.network, &old, 100, &oak),
-            removal(&transport.network, &old, 101, &elm),
-            introduction(&transport.network, &old, 102, &pine),
-        ] {
-            db_new
-                .apply(&new.public(), "cedar", &record, 100.0)
+        for (key, name) in known.iter().zip(["oak", "elm"]) {
+            admit(&mut db, &old, key, name);
+        }
+        if let Some(first) = known.first() {
+            db.change_role(&old, &first.public().to_string(), Role::Admitter, true)
                 .unwrap();
         }
-        recover(&temp, &mut db_new, &new);
-        let newest = db_new.bumped_record(&new, 1).unwrap();
-        db_new.store_record(&newest).unwrap();
-        for round in 0..6 {
-            push(
-                &mut db_new,
-                &index,
-                &transport,
-                102.0 + 100_000.0 * f64::from(round),
-            );
+        let transport = transport(&temp, &mut db, &old, limit);
+        let new = SecretKey::generate();
+        let db = joined(&temp, &mut db, &old, &new);
+        Self {
+            temp,
+            old,
+            new,
+            db,
+            index,
+            transport,
         }
-        assert!(transport.registry.allows(&new.public()), "full: {full}");
-        assert!(!transport.registry.allows(&pine.public()), "full: {full}");
-        // Only a relay with no place for the founder is sent the removals first. The other goes on
-        // admitting who was removed.
-        for removed in [&oak, &elm] {
-            assert_eq!(transport.registry.allows(&removed.public()), !full);
-        }
-        let due = db_new.relay_push_due(1_000_000.0).unwrap();
-        assert!(due[0].record.is_none(), "full: {full}");
-        assert!(
-            due[0].records.iter().any(|(_, record)| matches!(
-                &record.body,
-                RecordBody::Introduction { newcomer, .. } if *newcomer == pine.public().to_string()
-            )),
-            "full: {full}"
-        );
-        // It is not for want of a place: the new founder's own newcomer gets in.
-        let ash = SecretKey::generate();
-        admit(&mut db_new, &new, &ash, "ash");
-        push(&mut db_new, &index, &transport, 2_000_000.0);
-        assert!(transport.registry.allows(&ash.public()), "full: {full}");
     }
+
+    fn hears(&mut self, records: &[SignedRecord]) {
+        for record in records {
+            self.db
+                .apply(&self.new.public(), "cedar", record, 100.0)
+                .unwrap();
+        }
+    }
+
+    fn recover(&mut self) {
+        recover(&self.temp, &mut self.db, &self.new);
+    }
+
+    fn sign_newer(&mut self) {
+        let newest = self.db.bumped_record(&self.new, 1).unwrap();
+        self.db.store_record(&newest).unwrap();
+    }
+
+    fn push_all(&mut self, now: f64) -> usize {
+        push_all(&mut self.db, &self.index, &self.transport, now)
+    }
+
+    fn allows(&self, key: &SecretKey) -> bool {
+        self.transport.registry.allows(&key.public())
+    }
+
+    /// The relay took the newest record.
+    fn settled(&self) -> bool {
+        *self.transport.taken.lock().unwrap() == self.db.fleet().unwrap()
+    }
+}
+
+#[test]
+fn what_the_replaced_founder_signed_and_the_relay_missed_goes_before_the_recovery() {
+    for full in [true, false] {
+        for newer in [true, false] {
+            let (oak, elm, pine) = (
+                SecretKey::generate(),
+                SecretKey::generate(),
+                SecretKey::generate(),
+            );
+            let limit = if full { 3 } else { Limits::DEFAULT.members };
+            let mut missed = Missed::new(&[&oak, &elm], limit);
+            let id = missed.transport.network.clone();
+            missed.hears(&[
+                removal(&id, &missed.old, 100, &oak),
+                removal(&id, &missed.old, 101, &elm),
+                introduction(&id, &missed.old, 102, &pine),
+            ]);
+            missed.recover();
+            if newer {
+                missed.sign_newer();
+            }
+            // Nothing waits for a retry.
+            assert_eq!(missed.push_all(102.0), 2, "full: {full}, newer: {newer}");
+            assert!(missed.settled());
+            assert!(missed.allows(&missed.new) && missed.allows(&pine));
+            assert!(!missed.allows(&oak) && !missed.allows(&elm));
+        }
+    }
+}
+
+#[test]
+fn a_newcomer_in_the_last_place_does_not_keep_the_new_founder_out() {
+    let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
+    let mut missed = Missed::new(&[&oak], 2);
+    let id = missed.transport.network.clone();
+    missed.hears(&[
+        removal(&id, &missed.old, 100, &oak),
+        introduction(&id, &missed.old, 101, &pine),
+    ]);
+    missed.recover();
+    missed.sign_newer();
+    missed.push_all(102.0);
+    assert!(missed.settled());
+    assert!(missed.allows(&missed.new) && missed.allows(&pine));
+    assert!(!missed.allows(&missed.old) && !missed.allows(&oak));
+}
+
+#[test]
+fn a_place_freed_before_the_recovery_goes_to_the_introduction_ahead_of_the_removal() {
+    let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
+    let mut missed = Missed::new(&[&oak], 2);
+    let id = missed.transport.network.clone();
+    missed.hears(&[
+        introduction(&id, &missed.old, 100, &pine),
+        removal(&id, &missed.old, 101, &oak),
+    ]);
+    missed.recover();
+    missed.push_all(102.0);
+    assert!(missed.settled());
+    assert!(missed.allows(&missed.new) && missed.allows(&pine));
+    assert!(!missed.allows(&oak));
+}
+
+#[test]
+fn whom_an_admitter_let_in_before_leaving_gets_in_before_the_recovery() {
+    let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
+    let mut missed = Missed::new(&[&oak], Limits::DEFAULT.members);
+    let id = missed.transport.network.clone();
+    missed.hears(&[
+        introduction(&id, &oak, 1, &pine),
+        removal(&id, &oak, 2, &oak),
+    ]);
+    missed.recover();
+    missed.push_all(102.0);
+    assert!(missed.settled());
+    assert!(missed.allows(&missed.new) && missed.allows(&pine));
+    assert!(!missed.allows(&oak));
+}
+
+#[test]
+fn every_batch_that_waits_goes_before_the_recovery() {
+    for limit in [2, Limits::DEFAULT.members] {
+        let oak = SecretKey::generate();
+        let mut missed = Missed::new(&[&oak], limit);
+        let id = missed.transport.network.clone();
+        let mut records: Vec<_> = (100..400)
+            .map(|counter| removal(&id, &missed.old, counter, &SecretKey::generate()))
+            .collect();
+        records.push(removal(&id, &missed.old, 400, &oak));
+        missed.hears(&records);
+        missed.recover();
+        missed.sign_newer();
+        assert_eq!(missed.push_all(102.0), 3, "limit: {limit}");
+        assert!(missed.settled());
+        assert!(missed.allows(&missed.new));
+        assert!(!missed.allows(&oak), "limit: {limit}");
+    }
+}
+
+#[test]
+fn what_a_relay_refuses_before_the_recovery_does_not_hold_the_recovery_up() {
+    let oak = SecretKey::generate();
+    let mut missed = Missed::new(&[&oak], Limits::DEFAULT.members);
+    let id = missed.transport.network.clone();
+    // The relay went by a founder it took from elsewhere, so it refuses the replaced one's removal.
+    missed.hears(&[removal(&id, &missed.old, 100, &oak)]);
+    missed.recover();
+    let recovery = missed.db.fleet().unwrap().unwrap();
+    missed
+        .transport
+        .registry
+        .update_record(RELAY, &id, &recovery, 100)
+        .unwrap();
+    missed.sign_newer();
+    push(&mut missed.db, &missed.index, &missed.transport, 102.0);
+    assert_eq!(
+        missed.transport.outcomes.lock().unwrap().len(),
+        1,
+        "the removal goes first"
+    );
+    assert!(!missed.settled());
+    push(&mut missed.db, &missed.index, &missed.transport, 102.0);
+    assert!(missed.settled());
+}
+
+/// The relay, but it answers membership records with `status`.
+struct NoRecords<'a> {
+    relay: &'a LocalRelay,
+    status: u16,
+}
+
+impl RelayTransport for NoRecords<'_> {
+    fn send(
+        &self,
+        method: RelayMethod,
+        url: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), &'static str> {
+        if url.ends_with("/records") {
+            return Ok((self.status, b"no".to_vec()));
+        }
+        self.relay.send(method, url, body)
+    }
+}
+
+#[test]
+fn the_recovery_waits_for_records_that_failed_but_not_for_ones_the_relay_cannot_read() {
+    for (status, waits) in [(500, true), (400, false), (413, false)] {
+        let oak = SecretKey::generate();
+        let mut missed = Missed::new(&[&oak], Limits::DEFAULT.members);
+        let id = missed.transport.network.clone();
+        missed.hears(&[removal(&id, &missed.old, 100, &oak)]);
+        missed.recover();
+        let relay = NoRecords {
+            relay: &missed.transport,
+            status,
+        };
+        for _ in 0..2 {
+            push_marked(
+                &mut missed.db,
+                &missed.index,
+                &id,
+                &relay,
+                102.0,
+                103.0,
+                &mut || 0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        }
+        assert_eq!(missed.settled(), !waits, "{status}");
+        if waits {
+            missed.push_all(200.0);
+            assert!(missed.settled() && !missed.allows(&oak));
+        }
+    }
+}
+
+#[test]
+fn a_full_relay_without_the_replaced_founder_gets_the_removal_that_frees_a_place() {
+    let (oak, elm, fir, pine) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let mut missed = Missed::new(&[&oak, &elm], 3);
+    let id = missed.transport.network.clone();
+    let introduced = introduction(&id, &oak, 1, &fir);
+    let left = removal(&id, &missed.old, 100, &missed.old);
+    missed
+        .transport
+        .registry
+        .apply_records(&id, &[left, introduced.clone()], 100)
+        .unwrap();
+    assert!(missed.allows(&fir));
+    missed.hears(&[introduced]);
+    missed.recover();
+    // Pine was let in after, and would take fir's place.
+    missed.hears(&[
+        removal(&id, &oak, 2, &fir),
+        introduction(&id, &oak, 3, &pine),
+    ]);
+    for _ in 0..3 {
+        push(&mut missed.db, &missed.index, &missed.transport, 102.0);
+    }
+    assert!(missed.settled());
+    assert!(missed.allows(&missed.new) && !missed.allows(&fir) && !missed.allows(&pine));
 }

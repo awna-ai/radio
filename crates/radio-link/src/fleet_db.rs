@@ -496,6 +496,8 @@ pub struct RelayPush {
     pub relay: String,
     pub record: Option<FleetRecord>,
     pub records: Vec<(i64, SignedRecord)>,
+    /// The records are from before a recovery, and the network's record waits for them.
+    pub earlier: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1251,30 +1253,54 @@ impl FleetDb {
                 .optional()
                 .map_err(|_| READ)?;
             let Some(record_due) = due else { continue };
-            let mut stmt = self.conn.prepare(
-                "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq WHERE o.relay = ?1 ORDER BY o.answered, o.seq LIMIT 256",
-            ).map_err(|_| READ)?;
-            let rows = stmt
-                .query_map([relay], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|_| READ)?;
-            let mut records = Vec::new();
-            for row in rows {
-                let (seq, text) = row.map_err(|_| READ)?;
-                let signed = serde_json::from_str(&text).map_err(|_| READ)?;
-                records.push((seq, signed));
+            // Once a relay goes by a recovery it refuses what the replaced founder signed. So it is
+            // asked once about each record from before the recovery first.
+            let mut records = if record_due {
+                self.relay_waiting(relay, Some(record.body.epoch))?
+            } else {
+                vec![]
+            };
+            let earlier = !records.is_empty();
+            if !earlier {
+                records = self.relay_waiting(relay, None)?;
             }
-            records.sort_by_key(|(seq, _)| *seq);
             if record_due || !records.is_empty() {
                 pushes.push(RelayPush {
                     relay: relay.clone(),
-                    record: record_due.then(|| record.clone()),
+                    record: (record_due && !earlier).then(|| record.clone()),
                     records,
+                    earlier,
                 });
             }
         }
         Ok(pushes)
+    }
+
+    /// The first records that wait for a relay, by sequence. With `before`, only those kept under a
+    /// record of an earlier epoch that the relay has not answered about.
+    fn relay_waiting(
+        &self,
+        relay: &str,
+        before: Option<u64>,
+    ) -> Result<Vec<(i64, SignedRecord)>, &'static str> {
+        let before = before.map(i64::try_from).transpose().map_err(|_| READ)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq JOIN fleet_records f ON f.seq = m.under
+             WHERE o.relay = ?1 AND (?2 IS NULL OR (f.epoch < ?2 AND o.answered = 0)) ORDER BY o.answered, o.seq LIMIT 256",
+        ).map_err(|_| READ)?;
+        let rows = stmt
+            .query_map(params![relay, before], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| READ)?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (seq, text) = row.map_err(|_| READ)?;
+            let signed = serde_json::from_str(&text).map_err(|_| READ)?;
+            records.push((seq, signed));
+        }
+        records.sort_by_key(|(seq, _)| *seq);
+        Ok(records)
     }
 
     /// Defers a relay without changing its queued work or failure count.
@@ -1365,6 +1391,8 @@ impl FleetDb {
             if let Some(Ok(answers)) = &outcome.post
                 && answers.len() == sent.records.len()
             {
+                // The network's record waits for these answers, whatever they are.
+                progress |= sent.earlier;
                 for ((seq, _), answer) in sent.records.iter().zip(answers) {
                     if matches!(answer, RecordAnswer::Applied | RecordAnswer::Already) {
                         progress |= tx

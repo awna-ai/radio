@@ -34,6 +34,24 @@ fn done(db: &mut FleetDb, sent: &RelayOut, answer: Result<OutAnswer, Fail>, now:
 }
 
 fn records_taken(db: &mut FleetDb) {
+    // What waits from before a recovery is asked about first.
+    for sent in db.relay_push_due(20.0).unwrap() {
+        if sent.earlier {
+            let answers = vec![crate::relay_client::RecordAnswer::Already; sent.records.len()];
+            db.relay_push_done(
+                &sent.relay,
+                &sent,
+                &PushOutcome {
+                    put: None,
+                    post: Some(Ok(answers)),
+                },
+                20.0,
+                0.0,
+                RelayBackoff::default(),
+            )
+            .unwrap();
+        }
+    }
     for sent in db.relay_push_due(20.0).unwrap() {
         if sent.record.is_some() {
             db.relay_push_done(

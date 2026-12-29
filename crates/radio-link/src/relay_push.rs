@@ -1,7 +1,7 @@
 use crate::{
     fleet_db::{FleetDb, RelayBackoff},
     membership::{RecordBody, SignedRecord},
-    relay_client::{self, Fail, PushOutcome, PutAnswer, RelayTransport},
+    relay_client::{self, Fail, PushOutcome, PutAnswer, RecordAnswer, RelayTransport},
 };
 
 pub struct PushPass {
@@ -136,12 +136,19 @@ fn pass(
                 .iter()
                 .map(|(_, record)| record.clone())
                 .collect();
-            outcome.post = Some(relay_client::post_records(
-                transport,
-                &sent.relay,
-                network,
-                &records,
-            ));
+            let post = || relay_client::post_records(transport, &sent.relay, network, &records);
+            let mut answer = post();
+            // A removal may have freed a place for an introduction ahead of it, which the relay
+            // takes only until it goes by the new founder.
+            if sent.earlier
+                && answer.as_ref().is_ok_and(|answers| {
+                    answers.contains(&RecordAnswer::Applied)
+                        && answers.contains(&RecordAnswer::Refused)
+                })
+            {
+                answer = post();
+            }
+            outcome.post = Some(answer);
         }
         if store.relay_push_done(&sent.relay, &sent, &outcome, now, jitter(), backoff)? {
             result.unregistered += 1;

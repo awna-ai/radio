@@ -457,7 +457,15 @@ impl Registry {
                 return Err(Refusal::BadRequest("the record names a removed computer"));
             }
             if !data.members.contains(&record.body.founder) {
-                if data.members.len() >= data.limits().members as usize {
+                let limit = data.limits().members as usize;
+                // Only a recovery names another founder. The one it replaced is gone or a thief,
+                // so on a full relay their place goes to the new one.
+                if data.members.len() >= limit
+                    && let Some(old) = &data.record
+                {
+                    data.members.remove(&old.body.founder);
+                }
+                if data.members.len() >= limit {
                     return Err(Refusal::Forbidden("the network is full"));
                 }
                 data.members.insert(record.body.founder.clone());
