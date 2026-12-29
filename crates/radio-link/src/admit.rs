@@ -124,6 +124,10 @@ pub trait Admission: Send + Sync + 'static {
     fn linked_copy(&self, _copy: &crate::link_ask::LinkedCopy) -> bool {
         false
     }
+    /// Whether this computer now holds each of these cards, or one at least as new.
+    fn member_cards(&self, _cards: &[crate::member_card::MemberCard]) -> bool {
+        false
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -225,6 +229,14 @@ impl Admission for Mutex<FleetDb> {
     fn linked_copy(&self, copy: &crate::link_ask::LinkedCopy) -> bool {
         self.lock()
             .is_ok_and(|mut db| db.apply_linked(copy).is_ok())
+    }
+
+    fn member_cards(&self, cards: &[crate::member_card::MemberCard]) -> bool {
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        self.lock()
+            .is_ok_and(|mut db| db.apply_member_cards(cards, now.as_secs_f64()) == Ok(true))
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

@@ -4645,7 +4645,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_names; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -4988,7 +4988,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=37 => {}
+        3..=38 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),

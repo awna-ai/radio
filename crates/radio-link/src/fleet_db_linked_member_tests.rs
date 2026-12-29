@@ -66,6 +66,20 @@ impl Linked {
             .unwrap()
     }
 
+    /// Fills the list with copies of the one card in it, each under a made-up key.
+    fn fill(&self) {
+        self.library
+            .db
+            .conn
+            .execute(
+                "INSERT INTO linked_members (entry, subject, signer, at, card)
+                 WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 SELECT entry, printf('%064d', i), signer, at, card FROM linked_members, n",
+                [LINKED_MEMBERS_MAX as i64],
+            )
+            .unwrap();
+    }
+
     fn kept(&self) -> i64 {
         self.library
             .db
@@ -251,17 +265,7 @@ fn a_full_list_drops_the_cards_that_ended_and_takes_no_other_new_member() {
     );
     let card = linked.card(&founder, &cedar, NOW);
     assert!(linked.takes(&card, NOW));
-    linked
-        .library
-        .db
-        .conn
-        .execute(
-            "INSERT INTO linked_members (entry, subject, signer, at, card)
-             WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
-             SELECT entry, printf('%064d', i), signer, at, card FROM linked_members, n",
-            [LINKED_MEMBERS_MAX as i64],
-        )
-        .unwrap();
+    linked.fill();
     assert_eq!(linked.kept(), LINKED_MEMBERS_MAX as i64);
     let new = linked.card(&founder, &maple, NOW);
     assert!(!linked.takes(&new, NOW));
@@ -274,6 +278,24 @@ fn a_full_list_drops_the_cards_that_ended_and_takes_no_other_new_member() {
     assert!(linked.takes(&new, later));
     assert_eq!(linked.kept(), 2);
     assert!(linked.knows(&cedar, later) && linked.knows(&maple, later));
+}
+
+#[test]
+fn a_full_list_drops_the_cards_of_one_who_signs_no_more() {
+    let mut linked = Linked::new();
+    let (founder, cedar, maple) = (
+        linked.garden.founder.clone(),
+        linked.garden.cedar.clone(),
+        linked.garden.maple.clone(),
+    );
+    linked.admitter(&maple, true);
+    let card = linked.card(&maple, &maple, NOW);
+    assert!(linked.takes(&card, NOW));
+    linked.fill();
+    linked.admitter(&maple, false);
+    let new = linked.card(&founder, &cedar, NOW);
+    assert!(linked.takes(&new, NOW));
+    assert_eq!(linked.kept(), 1);
 }
 
 #[test]

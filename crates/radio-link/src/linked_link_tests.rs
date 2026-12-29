@@ -34,6 +34,11 @@ fn ask() -> LinkAsk {
     sign_ask(body, &founder)
 }
 
+fn card() -> MemberCard {
+    let key = crate::SecretKey::generate();
+    crate::member_card::sign_card("a".repeat(64), key.public().to_string(), 1.0, &key)
+}
+
 #[test]
 fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart() {
     let catch_up = Duration::from_secs(600);
@@ -53,6 +58,12 @@ fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart
             ASKS,
         ),
         (Request::LinkedCopy { copy }, COPIES),
+        (
+            Request::MemberCards {
+                cards: vec![card()],
+            },
+            CARD_PUSHES,
+        ),
         (
             Request::Linked {
                 entry: id,
@@ -140,6 +151,9 @@ fn a_malformed_request_is_not_answered_and_spends_nothing() {
     for _ in 0..=READS.max(ASKS) {
         assert_eq!(sent(network("garden")), None);
         assert_eq!(sent(linked(&"A".repeat(64))), None);
+        assert_eq!(sent(Request::MemberCards { cards: vec![] }), None);
+        let many = vec![card(); CARDS_MAX + 1];
+        assert_eq!(sent(Request::MemberCards { cards: many }), None);
     }
     assert_eq!(sent(Request::Heartbeat {}), None);
     assert!(sent(network(&"a".repeat(64))).is_some_and(|answer| {
@@ -149,4 +163,56 @@ fn a_malformed_request_is_not_answered_and_spends_nothing() {
             }
     }));
     assert_eq!(sent(linked(&"a".repeat(64))), Some(Answer::Ok));
+}
+
+#[test]
+fn each_member_has_cards_signed_only_so_often_and_a_malformed_ask_spends_nothing() {
+    let catch_up = Duration::from_secs(600);
+    let allowances = Allowances::default();
+    let [cedar, maple] = [(); 2].map(|()| crate::SecretKey::generate().public());
+    let key = "a".repeat(64);
+    let signs = |from, keys: &[String]| allowances.signs(&from, catch_up, keys);
+    let malformed = [
+        vec![],
+        vec!["garden".into()],
+        vec![key.clone(), "A".repeat(64)],
+        vec![key.clone(); CARDS_MAX + 1],
+    ];
+    for keys in malformed {
+        for _ in 0..=CARD_ASKS {
+            assert_eq!(signs(cedar, &keys), None);
+        }
+    }
+    let most = vec![key; CARDS_MAX];
+    for _ in 0..CARD_ASKS {
+        assert_eq!(signs(cedar, &most), Some(true));
+    }
+    assert_eq!(signs(cedar, &most), Some(false));
+    assert_eq!(signs(maple, &most), Some(true));
+}
+
+#[test]
+fn a_signers_answer_is_about_the_keys_it_was_asked_for_and_in_its_own_name() {
+    use crate::member_card::sign_card;
+    const NOW: f64 = 1_900_000_000.0;
+    let [cedar, maple, birch] = [(); 3].map(|()| crate::SecretKey::generate());
+    let entry = "a".repeat(64);
+    let card = |subject: &crate::SecretKey, at| {
+        sign_card(entry.clone(), subject.public().to_string(), at, &cedar)
+    };
+    let keys = [&maple, &birch].map(|key| key.public().to_string());
+    let answered =
+        |cards: &[MemberCard], signer: &crate::SecretKey| answers(cards, &signer.public(), &keys);
+    assert!(answered(&[], &cedar));
+    assert!(answered(&[card(&maple, NOW), card(&birch, NOW)], &cedar));
+    assert!(!answered(&[card(&maple, NOW)], &maple));
+    assert!(!answered(&[card(&cedar, NOW)], &cedar), "nobody asked");
+    assert!(!answered(&vec![card(&maple, NOW); 3], &cedar));
+
+    assert!(sound(&card(&maple, NOW), &entry, NOW));
+    assert!(!sound(&card(&maple, NOW), &"b".repeat(64), NOW));
+    assert!(!sound(&card(&maple, NOW - 15.0 * 86_400.0), &entry, NOW));
+    let mut forged = card(&maple, NOW);
+    forged.signature = card(&birch, NOW).signature;
+    assert!(!sound(&forged, &entry, NOW));
 }

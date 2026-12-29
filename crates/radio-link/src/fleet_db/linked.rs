@@ -446,10 +446,12 @@ fn keep(conn: &Connection, copy: &LinkedCopy) -> Result<bool, &'static str> {
 /// Drops what is kept of the networks `record` no longer links with.
 pub(super) fn drop_unlinked(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let links = serde_json::to_string(&record.body.links).map_err(|_| WRITE)?;
-    conn.execute(
-        "DELETE FROM linked_networks WHERE entry NOT IN (SELECT value FROM json_each(?1))",
-        [links],
-    )
-    .map_err(|_| WRITE)?;
+    for table in ["linked_networks", "linked_members"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE entry NOT IN (SELECT value FROM json_each(?1))"),
+            [&links],
+        )
+        .map_err(|_| WRITE)?;
+    }
     Ok(())
 }

@@ -168,6 +168,11 @@ pub enum Event {
         /// Told whether this computer now holds it, or a later one.
         held: tokio::sync::oneshot::Sender<bool>,
     },
+    /// A member asks this computer to sign that `keys` are members; none when it doesn't.
+    MemberCardsFor {
+        keys: Vec<String>,
+        signed: tokio::sync::oneshot::Sender<Option<Vec<crate::member_card::MemberCard>>>,
+    },
     Record {
         from: EndpointId,
         record: SignedRecord,
@@ -1580,7 +1585,8 @@ async fn serve_stream(
             request @ (Request::LinkAsk { .. }
             | Request::LinkAskBack { .. }
             | Request::Linked { .. }
-            | Request::LinkedCopy { .. }) => {
+            | Request::LinkedCopy { .. }
+            | Request::MemberCards { .. }) => {
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
                 }
@@ -1598,7 +1604,36 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
-            Request::MemberCardsFor { .. } | Request::MemberCards { .. } => return Err(UNANSWERED),
+            Request::MemberCardsFor { keys } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                let signs = catch_up.linked.signs(&from, gate.limits.catch_up, &keys);
+                let answer = if signs.ok_or(UNANSWERED)? {
+                    let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
+                    if !gate.serving(&connection) {
+                        drop(permit);
+                        return gate.refuse(&connection);
+                    }
+                    let (signed, cards) = tokio::sync::oneshot::channel();
+                    permit.send(Event::MemberCardsFor { keys, signed });
+                    match cards.await.ok().flatten() {
+                        Some(cards) => Answer::MemberCards { cards },
+                        None => Answer::Refused {
+                            reason: wire::NOT_KEPT.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::BUSY.into(),
+                    }
+                };
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::Computer { record } => {
                 if record.verify().is_err()
                     || !sections_allowed(local.rooms_only, together.as_deref(), &record)
@@ -2443,6 +2478,35 @@ impl Peer {
             Answer::Ok => Ok(Held::Same),
             other => Err(catch_up_refusal(other)),
         }
+    }
+
+    /// Has the other computer sign that `keys`, at most `CARDS_MAX`, are members of this network. The
+    /// cards are for some of those keys alone, and by that computer; they are not checked further.
+    pub async fn member_cards_for(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<crate::member_card::MemberCard>, &'static str> {
+        let request = Request::MemberCardsFor {
+            keys: keys.to_vec(),
+        };
+        match self.request(&request).await? {
+            Answer::MemberCards { cards }
+                if crate::linked_link::answers(&cards, &self.id(), keys) =>
+            {
+                Ok(cards)
+            }
+            other => Err(catch_up_refusal(other)),
+        }
+    }
+
+    /// Hands over at most `CARDS_MAX` cards of a linked network's members: `NOT_KEPT` when the other
+    /// computer refused some.
+    pub async fn send_member_cards(
+        &self,
+        cards: &[crate::member_card::MemberCard],
+    ) -> Result<(), &'static str> {
+        let cards = cards.to_vec();
+        self.kept(&Request::MemberCards { cards }).await
     }
 
     async fn kept(&self, request: &Request) -> Result<(), &'static str> {

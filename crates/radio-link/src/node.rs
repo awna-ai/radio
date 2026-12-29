@@ -498,6 +498,43 @@ impl Node {
         })
     }
 
+    /// Has a card signed for each of `keys`, members of this network, to show a network linked with
+    /// it. Waiting gives those there are.
+    pub fn member_cards(&self, keys: Vec<String>, now: f64) -> Result<PendingCards, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let (link, key, db) = (self.link.clone(), self.key.clone(), self.db.clone());
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.handle().spawn(async move {
+            let _ = sender.send(crate::linked_link::gather(&link, &db, &key, keys, now).await);
+        });
+        Ok(PendingCards { receiver })
+    }
+
+    /// Hands cards of a linked network's members to those of `to` that are members of this one;
+    /// waiting counts the ones that hold them all.
+    pub fn pass_member_cards(
+        &self,
+        cards: Vec<crate::member_card::MemberCard>,
+        to: &[String],
+    ) -> Result<PendingCardsPassed, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let peers = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .network_peers(&self.link.id())?;
+        Ok(PendingCardsPassed {
+            cards: cards.into(),
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            to: ask_order(to, &self.link.id(), &peers),
+        })
+    }
+
     /// Signs, stores and sends this computer's choice. With `asked`, only while those are
     /// exactly the network's members.
     pub fn set_work_together(
@@ -1063,6 +1100,40 @@ impl PendingLinked {
     }
 }
 
+/// Cards being signed; it goes on whether or not anyone waits.
+pub struct PendingCards {
+    receiver: Receiver<Result<Vec<crate::member_card::MemberCard>, &'static str>>,
+}
+
+impl PendingCards {
+    pub fn wait(self) -> Result<Vec<crate::member_card::MemberCard>, &'static str> {
+        wait(self.receiver, WAIT, "still asking the network's admitters")?
+    }
+}
+
+pub struct PendingCardsPassed {
+    cards: Arc<[crate::member_card::MemberCard]>,
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    to: Vec<crate::fleet_db::Recipient>,
+}
+
+impl PendingCardsPassed {
+    pub fn wait(self) -> Result<usize, &'static str> {
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let sent = self.cards;
+            let delivered = tell_each(&self.link, self.to, move |peer| {
+                let cards = sent.clone();
+                async move { crate::linked_link::hand_cards(&peer, &cards).await }
+            })
+            .await;
+            let _ = sender.send(delivered);
+        });
+        wait(receiver, WAIT, STILL_TELLING)
+    }
+}
+
 /// Runs `tell` with each member it can reach, eight at once, and counts those it was true for.
 async fn tell_each<F>(
     link: &Arc<Link>,
@@ -1325,6 +1396,13 @@ async fn drive(
                         .ok()
                         .and_then(|mut db| db.apply_participant(&record, &from).ok());
                     let _ = held.send(applied.is_some());
+                }
+                Some(Event::MemberCardsFor { keys, signed }) => {
+                    let cards = db
+                        .lock()
+                        .ok()
+                        .and_then(|db| db.sign_member_cards(&key, &keys, now()).ok());
+                    let _ = signed.send(cards);
                 }
                 Some(Event::Arrived { from, app, name, size }) => {
                     let key = from.to_string();

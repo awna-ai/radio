@@ -3721,6 +3721,131 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     assert!(!stands(&orchard.member.db.lock().unwrap()));
 }
 
+/// The garden's network, linked with the orchard's, whose founder is on `network`'s cedar computer
+/// too: cedar's is the only computer in both. Birch is in the orchard alone.
+fn linked_with_an_orchard() -> (Moderated, Orchard, [Node; 3]) {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let orchard = Orchard::new(&network);
+    let garden = &network.garden;
+    let first = record(&orchard.db());
+    let linked = garden.db().link_network(&garden.key, &first).unwrap();
+    let signed = orchard
+        .db()
+        .link_network(&orchard.founder, &linked)
+        .unwrap();
+    let birch = orchard.member.db.lock().unwrap().store_record(&signed);
+    birch.unwrap();
+    for member in [&network.cedar, &network.maple] {
+        member.db().store_record(&linked).unwrap();
+        member.db().apply_linked_record(&signed).unwrap();
+    }
+    garden.db().apply_linked_record(&signed).unwrap();
+    let nodes =
+        [garden, &network.cedar, &network.maple].map(|computer| network.starts(computer, ONCE));
+    let shown = orchard.nodes[0].bring_linked(&network.cedar.store.db);
+    // Its founder signed for that record, so only birch had to be shown it.
+    assert!(shown.unwrap().is_none());
+    let other = orchard.db().other_side().unwrap();
+    let copy = garden.db().copy_for(&other).unwrap().unwrap();
+    let told = orchard.nodes[0].pass_linked(copy).unwrap();
+    assert_eq!(told.wait(), Ok(1));
+    (network, orchard, nodes)
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+}
+
+#[test]
+fn a_computer_in_both_networks_shows_one_the_members_of_the_other() {
+    let (network, orchard, [garden_node, cedar_node, _maple_node]) = linked_with_an_orchard();
+    let (garden, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    let entry = record(&garden.db()).body.link_entry();
+    let [garden_key, cedar_key, maple_key] =
+        [garden, cedar, maple].map(|computer| computer.key.public().to_string());
+    let stranger = SecretKey::generate().public().to_string();
+    let asked = vec![
+        cedar_key.clone(),
+        maple_key.clone(),
+        maple_key.clone(),
+        garden_key.clone(),
+        stranger.clone(),
+    ];
+
+    // Cedar signs none itself: the garden's founder does.
+    let cards = cedar_node
+        .member_cards(asked.clone(), now())
+        .unwrap()
+        .wait()
+        .unwrap();
+    let mut subjects: Vec<_> = cards.iter().map(|card| &card.body.subject).collect();
+    subjects.sort();
+    let mut members = vec![&cedar_key, &maple_key];
+    members.sort();
+    assert_eq!(subjects, members);
+    assert!(cards.iter().all(|card| card.body.signer == garden_key));
+    let own = garden_node.member_cards(asked, now()).unwrap().wait();
+    assert_eq!(own.unwrap().len(), 2, "the founder signs them on its own");
+
+    let birch_knows = |key: &str| {
+        let db = orchard.member.db.lock().unwrap();
+        db.linked_member(&entry, key, now()).unwrap()
+    };
+    assert!(!birch_knows(&maple_key));
+    let [_, birch] = orchard.nodes.each_ref().map(|node| node.link().id());
+    let to = [birch.to_string(), stranger.clone()];
+    let nobody = orchard.nodes[0].pass_member_cards(cards.clone(), &[]);
+    assert_eq!(nobody.unwrap().wait(), Ok(0));
+    assert!(!birch_knows(&maple_key));
+    let passed = orchard.nodes[0].pass_member_cards(cards, &to).unwrap();
+    assert_eq!(passed.wait(), Ok(1));
+    assert!(birch_knows(&maple_key) && birch_knows(&cedar_key));
+    assert!(birch_knows(&garden_key), "the record names the founder");
+    assert!(!birch_knows(&stranger));
+}
+
+#[test]
+fn an_admitter_signs_while_the_founder_is_off() {
+    let (network, _orchard, nodes) = linked_with_an_orchard();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    let keys = [cedar, maple].map(|computer| computer.key.public().to_string());
+    let [garden_node, cedar_node, maple_node] = nodes;
+    network.changes(Role::Admitter, maple, true, &[cedar, maple]);
+    drop(garden_node);
+    let cards = cedar_node.member_cards(keys.to_vec(), now()).unwrap();
+    let cards = cards.wait().unwrap();
+    assert_eq!(cards.len(), 2);
+    assert!(cards.iter().all(|card| card.body.signer == keys[1]));
+    drop(maple_node);
+    let none = cedar_node.member_cards(keys.to_vec(), now()).unwrap();
+    assert_eq!(none.wait(), Ok(vec![]));
+}
+
+#[test]
+fn a_plain_member_signs_no_card_and_keeps_none_of_a_network_that_is_not_linked() {
+    use radio_link::{member_card::sign_card, wire::NOT_KEPT};
+    let (network, copy) = linked_garden();
+    network.cedar_hears_of_maple();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    maple.db().apply_linked(&copy).unwrap();
+    assert!(stands(&maple.db()));
+    let _node = network.starts(maple, ONCE);
+    let link = network.dials(cedar);
+    network.waits(async {
+        let peer = link.peer(maple.key.public(), &[]).await.unwrap();
+        let key = cedar.key.public().to_string();
+        let signed = peer.member_cards_for(std::slice::from_ref(&key)).await;
+        assert_eq!(signed, Err("the computer did not answer"));
+        let strange = sign_card("a".repeat(64), key, now(), &cedar.key);
+        assert_eq!(peer.send_member_cards(&[strange]).await, Err(NOT_KEPT));
+        link.close().await;
+    });
+}
+
 /// The garden's network, linked with one it has no record of yet anywhere, and that one's copy.
 fn linked_garden() -> (Moderated, radio_link::link_ask::LinkedCopy) {
     let network = Moderated::new();
@@ -3866,6 +3991,7 @@ fn personal_links_reset_every_request_about_linked_networks() {
         record: own,
         ended: None,
     };
+    let key = founder.public().to_string();
     runtime.block_on(async {
         let left_book = common::Book::new();
         let right_book = common::Book::new();
@@ -3884,6 +4010,9 @@ fn personal_links_reset_every_request_about_linked_networks() {
             bounded(peer.ask_linked(&copy.entry(), None)).await,
             Err(reset)
         );
+        let card = radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &founder);
+        assert_eq!(bounded(peer.member_cards_for(&[key])).await, Err(reset));
+        assert_eq!(bounded(peer.send_member_cards(&[card])).await, Err(reset));
         left.close().await;
         right.close().await;
     });
