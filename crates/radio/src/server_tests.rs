@@ -5323,6 +5323,34 @@ fn orphan_cleanup_removes_only_unindexed_network_files() {
     assert_eq!(db.networks().unwrap().len(), 1);
 }
 
+/// A store that closes deletes its own `-wal` and `-shm` files, so a leftover can go between the
+/// listing and its turn. Two cleanups at once take each other's files the same way.
+#[test]
+fn orphan_cleanup_passes_over_files_that_are_already_gone() {
+    let fixture = Fixture::new();
+    let link = fixture.0.join("link");
+    let index = fixture.0.join("fleet.db");
+    let folder = fixture.0.join("networks");
+    fs::create_dir_all(link.join("networks")).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    for number in 0..200 {
+        for suffix in [".db", ".db-wal", ".db-shm"] {
+            fs::write(folder.join(format!("{number:064x}{suffix}")), b"orphan").unwrap();
+        }
+    }
+    let start = std::sync::Barrier::new(2);
+    let clean = || {
+        start.wait();
+        remove_orphan_network_files(&link, &index, &[], &[])
+    };
+    let answers = std::thread::scope(|scope| {
+        let other = scope.spawn(clean);
+        [clean(), other.join().unwrap()]
+    });
+    assert_eq!(answers, [Ok(()), Ok(())]);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
 #[test]
 fn orphan_cleanup_never_traverses_symlinked_folders() {
     for parent_link in [false, true] {

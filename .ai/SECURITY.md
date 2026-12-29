@@ -1320,7 +1320,8 @@ ownership and path checks and never deletes outside its own folders. The id of a
 marked external stays as its mark (N15), as do the delivery records and members' bindings that name any
 forgotten network. Forget answers success but
 leaves the files when a networks folder or the link folder is a link, another user's or not a folder,
-when a file is another user's, or when a matching entry is a folder.
+when a file is another user's, or when a matching entry is a folder. A file that is gone by its turn
+counts as deleted, since a store that closes deletes its own sidecars.
 A failure after deleting the row is repaired by the next scoped init. A local leave or forget stops
 its network link at once; a removal of this computer that arrives over the link ends that link.
 After an arriving removal, the index row stays `member` until the person leaves or forgets it.

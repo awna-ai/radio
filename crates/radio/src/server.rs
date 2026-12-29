@@ -4713,15 +4713,26 @@ fn remove_orphan_network_files(
             if let Some(id) = id
                 && !networks.iter().any(|network| network.id == id)
                 && !later.iter().any(|network| network.id == id)
-                && !entry.file_type().map_err(|_| FOLDER)?.is_dir()
-                && fs::symlink_metadata(entry.path())
-                    .map_err(|_| FOLDER)?
-                    .uid()
-                    == uid
             {
-                fs::remove_file(entry.path()).map_err(|_| FOLDER)?;
+                match remove_own_file(&entry, uid) {
+                    // A store that closes deletes its own `-wal` and `-shm` files, so one
+                    // listed above can be gone by now.
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(FOLDER);
+                    }
+                    _ => {}
+                }
             }
         }
+    }
+    Ok(())
+}
+
+/// Deletes `entry` when it is `uid`'s and not a folder.
+fn remove_own_file(entry: &fs::DirEntry, uid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if !entry.file_type()?.is_dir() && fs::symlink_metadata(entry.path())?.uid() == uid {
+        fs::remove_file(entry.path())?;
     }
     Ok(())
 }
