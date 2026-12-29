@@ -1,6 +1,7 @@
 //! The personal network's catch-up over the link. About once a minute a computer sends one topic
 //! neighbour the digest of what it holds, lists the buckets that differ, and pulls the signed
-//! records it lacks. See `crate::catch_up` for what is compared and checked.
+//! records it lacks. See `crate::catch_up` for what is compared and checked. Before that it takes
+//! the network's own record from the neighbour, when that one is newer.
 use crate::{
     EndpointId,
     admit::Admission,
@@ -163,6 +164,9 @@ async fn round(
 ) -> Result<(), &'static str> {
     // A pooled connection would hold one of the neighbour's inbound places between rounds.
     let peer = link.dial(id, addrs).await?;
+    // First, since who may remove a computer is the record's to say. A computer whose Radio is too old
+    // to answer still has the rest.
+    let _ = newer_record(link, db, &peer).await;
     let result = exchange(link, db, &peer).await;
     peer.connection().close(IDLE.into(), &[]);
     result
@@ -190,6 +194,19 @@ fn neighbour(
     }
     let at = (random % found.len() as u64) as usize;
     Ok(found.swap_remove(at))
+}
+
+/// Takes the neighbour's record of the network when it is newer. Any member may hand it on: its
+/// founder signed it, and may be off.
+async fn newer_record(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
+    let held = db.lock().map_err(|_| BUSY)?.fleet()?;
+    let body = held.ok_or("not in a fleet")?.body;
+    if let Some(record) = peer.ask_network_version(&body.id, body.version).await?
+        && crate::node::store_network_record(db, &record)
+    {
+        link.refresh_membership(db);
+    }
+    Ok(())
 }
 
 async fn exchange(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {

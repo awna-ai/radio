@@ -615,6 +615,10 @@ section per app.
   and checks each one before it keeps it. Protocol minor 50 signs them; `network_moderate`
   says what each does. A room's home also sends its participants a secret for the room, which the records are made
   with, so that members outside the room can't tell which room or message one is about.
+- Link minor 21 carries a changed record of your personal network to your other computers: its
+  founder hands it to those it can reach, and each catch-up round asks the other computer for a
+  newer one. Any of your computers may pass it on, since its founder signed it. An older computer
+  resets both requests and keeps the record it joined with.
 
 ### Sending files
 

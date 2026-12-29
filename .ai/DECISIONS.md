@@ -2,6 +2,17 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-28: D72. The personal network's changed record goes from neighbour to neighbour, and a link in it keeps nobody out
+
+The personal network can link with another only when its record can change (D55 left both parts open): the change has to reach the person's other computers, and a computer with an older Radio still has to be able to join. Nothing signs such a change yet.
+
+- **Whoever has it hands it on.** In other networks a member asks the founder, then the admitters. The personal network has no admitters, and its founder may be a laptop that is off. The founder's signature is what counts, so any of the person's computers may pass it on.
+- **Asked for in the round there is.** About once a minute a computer already compares what it holds with one neighbour. It now asks that one for a newer record first, since the record says who may remove a computer. The founder also hands a change at once to those it can reach.
+- **A newcomer is given the newest record that names no link.** A Radio up to v0.4.0 joins no personal network whose record names one, and an inviter can't tell: the first thing a newcomer says is its ask to join. One with a newer Radio hears the newest record in its first rounds. An older one keeps what it was given, and misses only what it couldn't use.
+- **Never one from before a recovery.** It would name a founder who was replaced. So after a recovery found a link, an older Radio can't join until the new founder signs a record of its own, which drops the links.
+- **The links stay in the record.** A document of their own would need a version of its own, and an old one could be played back (D55).
+- **A personal record that names an admitter or a moderator is refused** when it arrives, as it is at a join: no computer could join a network that has one.
+
 ## 2026-12-29: D72. A linked network's members are known by signed cards
 
 A room two linked networks share needs each Radio to check an author against the other network's members (SECURITY N7, on D55

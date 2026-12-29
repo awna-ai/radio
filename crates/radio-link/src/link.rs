@@ -1377,7 +1377,7 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::Network { record } => {
-                if matches!(reach, Reach::Personal(_)) || record.verify().is_err() {
+                if record.verify().is_err() {
                     return Err(UNANSWERED);
                 }
                 let permit = events.reserve().await.map_err(|_| UNANSWERED)?;
@@ -1396,17 +1396,20 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::NetworkVersion { network, version } => {
-                if matches!(reach, Reach::Personal(_)) {
-                    return Err(UNANSWERED);
-                }
                 if !wire::hex64(&network) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
                 }
+                // The personal network's rounds come about once a minute, the others' more rarely.
+                let window = if matches!(reach, Reach::Personal(_)) {
+                    crate::catch_up_link::window(gate.limits.topic_catch_up)
+                } else {
+                    gate.limits.catch_up
+                };
                 // One answer per member key per window, an up-to-date one included.
-                let answer = if !catch_up.take(from, Instant::now(), gate.limits.catch_up) {
+                let answer = if !catch_up.take(from, Instant::now(), window) {
                     Answer::Refused {
                         reason: wire::BUSY.into(),
                     }

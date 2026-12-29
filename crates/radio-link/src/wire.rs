@@ -61,6 +61,9 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 21 adds `Request::MemberCardsFor` and `Request::MemberCards` on network links: a member has
 /// its founder or an admitter sign who is a member, and members of a linked network are handed that.
 /// Neither is sent to a computer whose hello says an older minor.
+/// Minor 21 takes `Request::Network` and `Request::NetworkVersion` on the personal link too: whoever
+/// has a newer record of the personal network hands it on. An older computer resets either, and keeps
+/// the record it joined with.
 pub const LINK_MINOR: u32 = 21;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;

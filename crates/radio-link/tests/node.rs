@@ -1525,3 +1525,94 @@ fn a_computer_answers_one_digest_a_window_and_only_that_rounds_requests() {
             common::closed(peer.connection(), REFUSED).await;
         });
 }
+
+/// Signs the personal record's next version with `links`, as its founder, and stores it in `db`.
+fn next_record(
+    db: &Mutex<FleetDb>,
+    founder: &SecretKey,
+    links: &[String],
+) -> radio_link::fleet::FleetRecord {
+    use radio_link::fleet::{Signer, sign};
+    let mut db = db.lock().unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.version += 1;
+    body.links = links.to_vec();
+    let record = sign(body, Signer::Founder, founder);
+    db.store_record(&record).unwrap();
+    record
+}
+
+fn holds(computer: &Computer, record: &radio_link::fleet::FleetRecord) -> bool {
+    computer.db.lock().unwrap().fleet().unwrap().as_ref() == Some(record)
+}
+
+#[test]
+fn a_changed_personal_record_is_handed_to_the_computers_that_are_on() {
+    let (a, b) = joined();
+    let record = next_record(&a.db, &a.key, &["e".repeat(64)]);
+    let told = a.node.push_network_record(record.clone()).unwrap().wait();
+    assert_eq!(told, Ok(1));
+    assert!(holds(&b, &record));
+}
+
+#[test]
+fn a_changed_personal_record_reaches_every_computer_while_its_founder_is_off() {
+    let start = |name| {
+        let handlers = Arc::new(radio_link::handler::NoHandlers);
+        Computer::with_limits(name, handlers, catching_up())
+    };
+    let (a, b, c) = (start("garden"), start("birch"), start("cedar"));
+    a.found();
+    assert_eq!(b.node.join(a.code(), now()), Ok(()));
+    let founder = a.sleep();
+    let first = b.db.lock().unwrap().fleet().unwrap().unwrap();
+    // As if it had come from the founder just before that one went off.
+    let linked = next_record(&b.db, &founder.key, &["e".repeat(64)]);
+    // A newcomer is given the record from before the link, then hears the newest from its neighbour.
+    let code = b.code();
+    assert_eq!(c.node.join(code, now()), Ok(()));
+    let wait = Duration::from_secs(60);
+    within(wait, "the link never came", || holds(&c, &linked));
+    // And the next one soon after.
+    let unlinked = next_record(&b.db, &founder.key, &[]);
+    within(wait, "the end of the link never came", || {
+        holds(&c, &unlinked)
+    });
+    assert_eq!(unlinked.body.version, first.body.version + 2);
+}
+
+/// One with an older Radio resets the ask for a newer record; one that is busy refuses it.
+#[test]
+fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
+    let (a, b) = joined();
+    let b = b.sleep();
+    let inviter = &inviters(&[&a.db, &b.db], &[&a.dir, &b.dir], 1)[0];
+    let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap().body.id;
+    let member = SecretKey::generate();
+    let record = introduction(&fleet, inviter, 1, &member, "cedar");
+    let mut held = a.db.lock().unwrap();
+    held.apply(&a.node.id(), "garden", &record, now()).unwrap();
+    drop(held);
+    let handlers = Arc::new(radio_link::handler::NoHandlers);
+    let limits = Limits {
+        topic_catch_up: Duration::from_secs(4),
+        ..Limits::default()
+    };
+    let b = b.wake("birch", handlers, limits);
+    // This spends the ask that `a` answers in half a minute, before the first round makes its own.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let asked = runtime.block_on(async {
+        let addrs = a.node.addrs();
+        let peer = bounded(b.node.link().dial(a.node.id(), &addrs)).await?;
+        bounded(peer.ask_network_version(&fleet, 0)).await
+    });
+    // Busy when a slow start let the first round in before it.
+    assert!(matches!(asked, Ok(Some(_)) | Err("busy")), "{asked:?}");
+    within(Duration::from_secs(20), "never caught up", || {
+        let db = b.db.lock().unwrap();
+        db.computer(&member.public().to_string()).is_ok()
+    });
+}

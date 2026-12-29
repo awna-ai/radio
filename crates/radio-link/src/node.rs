@@ -334,6 +334,8 @@ impl Node {
         })
     }
 
+    /// Hands a changed record of this network, the personal one too, to every member it can reach.
+    /// One that is off asks for it later, in a catch-up round.
     pub fn push_network_record(
         &self,
         record: crate::fleet::FleetRecord,
@@ -345,7 +347,7 @@ impl Node {
             .db
             .lock()
             .map_err(|_| "fleet.db could not be read")?
-            .network_peers(&self.link.id())?;
+            .peers(&self.link.id())?;
         Ok(PendingNetworkRecord {
             record,
             runtime: self.runtime.handle().clone(),
@@ -1437,7 +1439,10 @@ async fn drive(
 }
 
 /// Stores a network record another member sent, when `fleet::accept` takes it.
-fn store_network_record(db: &Mutex<FleetDb>, record: &crate::fleet::FleetRecord) -> bool {
+pub(crate) fn store_network_record(
+    db: &Mutex<FleetDb>,
+    record: &crate::fleet::FleetRecord,
+) -> bool {
     let Ok(mut db) = db.lock() else {
         return false;
     };

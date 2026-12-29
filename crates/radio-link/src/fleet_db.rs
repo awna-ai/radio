@@ -2297,6 +2297,16 @@ impl FleetDb {
         Ok(true)
     }
 
+    /// The accepted members other than this computer: in the personal network those with an address
+    /// here, in any other all of them, without one.
+    pub(crate) fn peers(&self, own: &iroh::EndpointId) -> Result<Vec<Recipient>, &'static str> {
+        if network_store(&self.conn)? {
+            self.network_peers(own)
+        } else {
+            recipients(&self.conn, own)
+        }
+    }
+
     /// Lists accepted network members other than self, without addresses.
     pub fn network_peers(&self, own: &iroh::EndpointId) -> Result<Vec<Recipient>, &'static str> {
         if !network_store(&self.conn)? {
@@ -2903,6 +2913,7 @@ impl FleetDb {
             keep_record(&tx, &introduction, false)?;
             Some(introduction)
         };
+        let fleet = newcomers_record(&tx, fleet)?;
         let answer = join_view(&tx, fleet, &own, own_name, own_addrs, &key)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok((answer, introduction))
@@ -3016,12 +3027,7 @@ impl FleetDb {
             return Err("already in a fleet");
         }
         check_record_relays(&tx, &answer.fleet, false)?;
-        if !answer.fleet.body.admitters.is_empty()
-            || !answer.fleet.body.moderators.is_empty()
-            || !answer.fleet.body.links.is_empty()
-        {
-            return Err("not a fleet record");
-        }
+        check_no_roles(&answer.fleet)?;
         fleet::accept(None, &answer.fleet).map_err(|_| INVALID)?;
         if answer.fleet.body.id != code.fleet || answer.chunks != 0 {
             return Err(INVALID);
@@ -3501,6 +3507,9 @@ impl FleetDb {
             }
         })?;
         check_record_relays(&tx, record, false)?;
+        if !network_store(&tx)? {
+            check_no_roles(record)?;
+        }
         write_fleet_record(&tx, record)?;
         tx.commit().map_err(|_| WRITE)
     }
@@ -4475,11 +4484,18 @@ fn relay_out_hash(out: &[String], epoch: u64, record: u64) -> Result<String, &'s
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let old = load_fleet(conn)?.ok_or(READ)?;
     let was_founder = is_founder_store(conn)?;
+    let network = network_store(conn)?;
+    if !network {
+        // Radio before this one kept no personal record until a member's change named it.
+        keep_personal_record(conn)?;
+    }
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     conn.execute("UPDATE fleet SET record = ?1 WHERE one = 1", [text])
         .map_err(|_| WRITE)?;
-    if network_store(conn)? {
+    if network {
         keep_fleet_record(conn, record)?;
+    } else {
+        keep_personal_record(conn)?;
     }
     linked::drop_unlinked(conn, record)?;
     link_asks::drop_stale(conn, record)?;
@@ -4510,6 +4526,16 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
     Ok(())
 }
 
+/// Keeps the personal network's current record beside the ones before it, once.
+fn keep_personal_record(conn: &Connection) -> Result<(), &'static str> {
+    conn.execute(
+        "INSERT OR IGNORE INTO fleet_records (epoch, version, record) SELECT json_extract(record, '$.body.epoch'), json_extract(record, '$.body.version'), record FROM fleet",
+        [],
+    )
+    .map(drop)
+    .map_err(|_| WRITE)
+}
+
 fn keep_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     conn.execute(
         "INSERT INTO fleet_records (epoch, version, record) VALUES (?1, ?2, ?3)",
@@ -4521,6 +4547,39 @@ fn keep_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'st
     )
     .map_err(|_| WRITE)?;
     Ok(())
+}
+
+/// The personal network has no admitters or moderators, and no computer joins one that names any.
+fn check_no_roles(record: &FleetRecord) -> Result<(), &'static str> {
+    if !record.body.admitters.is_empty() || !record.body.moderators.is_empty() {
+        return Err("not a fleet record");
+    }
+    Ok(())
+}
+
+/// The record a newcomer to the personal network is given: the newest of this epoch that links with
+/// no other network. A Radio up to v0.4.0 joins none that names a link, and a newcomer doesn't say
+/// its version before it is in. It hears the newest one in its first catch-up rounds. With none such,
+/// as after a recovery that found a link, it is `current`: one of an earlier epoch would name a
+/// founder that was replaced.
+fn newcomers_record(conn: &Connection, current: FleetRecord) -> Result<FleetRecord, &'static str> {
+    if current.body.links.is_empty() {
+        return Ok(current);
+    }
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT record FROM fleet_records WHERE epoch = ?1 AND json_array_length(record, '$.body.links') IS NOT TRUE ORDER BY version DESC LIMIT 1",
+            [i64::try_from(current.body.epoch).map_err(|_| READ)?],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| READ)?;
+    let Some(text) = text else {
+        return Ok(current);
+    };
+    let record: FleetRecord = serde_json::from_str(&text).map_err(|_| READ)?;
+    record.verify().map_err(|_| READ)?;
+    Ok(record)
 }
 
 fn check_record_relays(
@@ -4837,13 +4896,8 @@ fn keep_record(
     held: bool,
 ) -> Result<(), &'static str> {
     if !network_store(tx)? {
-        // Only a network store keeps every fleet record as it changes. A personal store keeps
-        // the current one here, for the record below to name.
-        tx.execute(
-            "INSERT OR IGNORE INTO fleet_records (epoch, version, record) SELECT json_extract(record, '$.body.epoch'), json_extract(record, '$.body.version'), record FROM fleet",
-            [],
-        )
-        .map_err(|_| WRITE)?;
+        // A personal store may not hold its first record yet, for the record below to name.
+        keep_personal_record(tx)?;
         // A computer that left and joined again starts its counter over. What it signs now
         // matters more than a kept record with the same counter, and must not fail on it.
         tx.execute(
@@ -5174,6 +5228,10 @@ mod tests {
 
     mod short_name_tests {
         include!("fleet_db_short_name_tests.rs");
+    }
+
+    mod personal_record_tests {
+        include!("fleet_db_personal_record_tests.rs");
     }
 }
 

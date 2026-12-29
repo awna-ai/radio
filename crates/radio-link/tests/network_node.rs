@@ -1868,7 +1868,7 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
 }
 
 #[test]
-fn personal_links_refuse_network_records_without_queuing_them() {
+fn a_personal_link_takes_a_network_record_once_it_is_held() {
     use radio_link::admit::Standing;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1886,7 +1886,27 @@ fn personal_links_refuse_network_records_without_queuing_them() {
             .unwrap();
         while right_events.try_recv().is_ok() {}
         let (record, _) = radio_link::fleet::found(&SecretKey::generate(), "garden").unwrap();
-        assert!(bounded(peer.send_network(&record)).await.is_err());
+        for kept in [true, false] {
+            let (sent, ()) = bounded(async {
+                tokio::join!(peer.send_network(&record), async {
+                    let Some(radio_link::link::Event::Network {
+                        from,
+                        record: got,
+                        held,
+                    }) = right_events.recv().await
+                    else {
+                        panic!("no network record arrived");
+                    };
+                    assert_eq!((from, &got), (left.id(), &record));
+                    held.send(kept).unwrap();
+                })
+            })
+            .await;
+            assert_eq!(sent.is_ok(), kept);
+        }
+        let mut forged = record.clone();
+        forged.body.name = "orchard".into();
+        assert!(bounded(peer.send_network(&forged)).await.is_err());
         common::empty(&mut right_events).await;
         left.close().await;
         right.close().await;
@@ -2234,7 +2254,7 @@ fn a_choice_signed_while_the_node_was_stopped_reaches_the_member_when_it_starts(
 }
 
 #[test]
-fn personal_links_reset_a_network_version_ask() {
+fn a_personal_link_answers_a_network_version_ask_once_a_window() {
     use radio_link::admit::Standing;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -2252,8 +2272,17 @@ fn personal_links_reset_a_network_version_ask() {
             .unwrap();
         while right_events.try_recv().is_ok() {}
         assert_eq!(
-            bounded(peer.ask_network_version(common::FLEET, 0)).await,
+            bounded(peer.ask_network_version("not an id", 0)).await,
             Err("the computer did not answer")
+        );
+        // The other computer has no record to give, and says so once in a window.
+        assert_eq!(
+            bounded(peer.ask_network_version(common::FLEET, 0)).await,
+            Ok(None)
+        );
+        assert_eq!(
+            bounded(peer.ask_network_version(common::FLEET, 0)).await,
+            Err("busy")
         );
         common::empty(&mut right_events).await;
         left.close().await;

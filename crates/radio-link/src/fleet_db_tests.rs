@@ -4839,15 +4839,15 @@ fn networks_database_caps_personal_and_fleet_changes_roll_back_together() {
 fn joining_personal_network_refuses_record_lists_without_writes() {
     let inviter = iroh::SecretKey::generate();
     let node = iroh::SecretKey::generate();
-    for field in 0..3 {
+    for admitter in [true, false] {
         let temp = Temp::new();
         let mut db = temp.open();
         let (code, mut answer) = answer(&inviter);
         let entry = iroh::SecretKey::generate().public().to_string();
-        match field {
-            0 => answer.fleet.body.admitters.push(entry),
-            1 => answer.fleet.body.moderators.push(entry),
-            _ => answer.fleet.body.links.push("ab".repeat(32)),
+        if admitter {
+            answer.fleet.body.admitters.push(entry);
+        } else {
+            answer.fleet.body.moderators.push(entry);
         }
         answer.fleet = fleet::sign(answer.fleet.body, fleet::Signer::Founder, &inviter);
         answer.fleet.verify().unwrap();
