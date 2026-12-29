@@ -12,7 +12,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, sync_channel},
     },
@@ -260,7 +260,7 @@ impl Node {
     pub fn linking(&self) -> Linking {
         Linking {
             runtime: self.runtime.handle().clone(),
-            link: self.link.clone(),
+            link: Arc::downgrade(&self.link),
             db: self.db.clone(),
             ended: self.ended.clone(),
         }
@@ -688,11 +688,12 @@ impl Node {
 }
 
 /// The parts of a node that a network's links go over: its record, the asks and the records of the
-/// networks linked with it. Call from outside the runtime, without holding the fleet store's lock.
+/// networks linked with it. Call from outside the runtime, without holding the fleet store's lock. It
+/// keeps no link open: a node that starts again in place of a stopped one takes the same port.
 #[derive(Clone)]
 pub struct Linking {
     runtime: tokio::runtime::Handle,
-    link: Arc<Link>,
+    link: Weak<Link>,
     db: Arc<Mutex<FleetDb>>,
     ended: Arc<AtomicBool>,
 }
@@ -700,7 +701,7 @@ pub struct Linking {
 impl Linking {
     /// Whether the node runs, and in the network `id`.
     pub fn runs(&self, id: &str) -> bool {
-        self.running()
+        self.link().is_ok()
             && self
                 .db
                 .lock()
@@ -709,8 +710,10 @@ impl Linking {
                 .is_some_and(|record| record.body.id == id)
     }
 
-    fn running(&self) -> bool {
-        !self.ended.load(Ordering::Acquire)
+    fn link(&self) -> Result<Arc<Link>, &'static str> {
+        let link = self.link.upgrade();
+        link.filter(|_| !self.ended.load(Ordering::Acquire))
+            .ok_or("the link stopped")
     }
 
     /// Hands a changed record of this network, the personal one too, to every member it can reach.
@@ -719,18 +722,16 @@ impl Linking {
         &self,
         record: crate::fleet::FleetRecord,
     ) -> Result<PendingNetworkRecord, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
+        let link = self.link()?;
         let to = self
             .db
             .lock()
             .map_err(|_| "fleet.db could not be read")?
-            .peers(&self.link.id())?;
+            .peers(&link.id())?;
         Ok(PendingNetworkRecord {
             record,
             runtime: self.runtime.clone(),
-            link: self.link.clone(),
+            link,
             to,
         })
     }
@@ -760,19 +761,16 @@ impl Linking {
         F: Future<Output = Result<(), &'static str>> + Send,
     {
         const NO_FOUNDER: &str = "the network's founder isn't a computer this one can ask";
-        if !self.running() {
-            return Err("the link stopped");
-        }
+        let link = self.link()?;
         let (key, addrs) = {
             let db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
             let body = db.fleet()?.ok_or("not in a fleet")?.body;
-            let peers = db.peers(&self.link.id())?;
-            ask_order([&body.founder], &self.link.id(), &peers)
+            let peers = db.peers(&link.id())?;
+            ask_order([&body.founder], &link.id(), &peers)
                 .pop()
                 .ok_or(NO_FOUNDER)?
         };
         let (sender, receiver) = sync_channel(1);
-        let link = self.link.clone();
         self.runtime.spawn(async move {
             let told = async { tell(link.peer(key, &addrs).await?).await }.await;
             let _ = sender.send(told);
@@ -787,9 +785,7 @@ impl Linking {
         &self,
         from: &Mutex<FleetDb>,
     ) -> Result<Option<PendingLinked>, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
+        self.link()?;
         crate::linked_link::bring(from, &self.db)?
             .map(|copy| self.pass_linked(copy))
             .transpose()
@@ -800,18 +796,16 @@ impl Linking {
         &self,
         copy: crate::link_ask::LinkedCopy,
     ) -> Result<PendingLinked, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
+        let link = self.link()?;
         let to = self
             .db
             .lock()
             .map_err(|_| "fleet.db could not be read")?
-            .peers(&self.link.id())?;
+            .peers(&link.id())?;
         Ok(PendingLinked {
             copy: Arc::new(copy),
             runtime: self.runtime.clone(),
-            link: self.link.clone(),
+            link,
             to,
         })
     }

@@ -1756,3 +1756,19 @@ fn a_computer_that_was_off_learns_of_the_linked_record_in_its_catch_up_and_is_to
     wait(|| record(&beta) == mine && agreed(&beta));
     assert_eq!(beta.heard.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn what_passes_links_on_keeps_no_stopped_link_open() {
+    let computer = Computer::new("garden");
+    computer.found();
+    let id = record(&computer).body.id;
+    let linking = computer.node.linking();
+    assert!(linking.runs(&id));
+    assert!(!linking.runs(&"b".repeat(64)));
+    let addrs = computer.node.addrs();
+    let again = computer.restart("garden", Arc::new(radio_link::handler::NoHandlers));
+    assert_eq!(again.node.addrs(), addrs);
+    assert!(!linking.runs(&id));
+    let told = linking.take_back_link_ask(&"b".repeat(64));
+    assert_eq!(told.err(), Some("the link stopped"));
+}
