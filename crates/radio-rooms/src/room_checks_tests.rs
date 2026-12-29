@@ -262,8 +262,8 @@ fn a_store_from_before_checks_keeps_its_copy_and_secret() {
     let copy = copies(&fixture);
     copy.conn
         .execute_batch(&format!(
-            "ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes; DROP TABLE room_checks; UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 4,
+            "DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes; DROP TABLE room_checks; UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 5,
         ))
         .unwrap();
     drop(copy);

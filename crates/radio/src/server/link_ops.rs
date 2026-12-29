@@ -9,7 +9,7 @@ use network_links::{NetworkLinks, NetworkSync, start_network_push};
 use radio_client::{NetworkLink, NetworkLinkAsk};
 use radio_link::{
     fleet::FleetBody,
-    fleet_db::{FleetDb, Scope, network_store_path},
+    fleet_db::{FleetDb, LinkedNetwork, Scope, network_store_path},
     link_ask::LinkAsk,
 };
 
@@ -21,13 +21,17 @@ const LINKED: &str = "those networks are linked already";
 const NOT_ASKED: &str = "that network didn't ask to link";
 const NOT_LINKED: &str = "the network isn't linked with that one, and hasn't asked it";
 const NO_RECORD: &str = "this computer has no record of that network under that founder";
+const NOTHING_LINKED: &str = "those two networks aren't linked";
+const LOCAL_ROOM: &str = "a room of this computer alone is shared with no network";
+const HERE_ALREADY: &str = "that is this computer, which is in the room already";
+const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
 const FOUNDER_ONLY: &str = "only the network's founder links it with another";
 /// How often the background round runs when nothing starts it sooner.
 pub(super) const LINK_ROUND: Duration = Duration::from_secs(600);
 
 /// Why a link doesn't count on this computer, or an ask can't be agreed to here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WhyNot {
+pub(super) enum WhyNot {
     Shared,
     NotAgreed,
     NoMark,
@@ -130,6 +134,30 @@ impl Marks<'_> {
             None if self.member(other)?.is_none() => Some(WhyNot::NoMark),
             why => why,
         })
+    }
+
+    /// Whether both sides say that `link`, one of `network`'s, stands, and why it doesn't count on this
+    /// computer. `own` is `network`'s own entry. A store that can't be read counts for nothing.
+    fn standing(
+        &self,
+        network: &str,
+        own: Option<&str>,
+        link: &LinkedNetwork,
+    ) -> Result<(bool, Option<WhyNot>), &'static str> {
+        let body = link.record.as_ref().map(|record| &record.body);
+        let ended = match (body, own) {
+            (Some(body), Some(own)) if link.agreed => self.ended(body, own),
+            _ => Ok(true),
+        };
+        let agreed = !matches!(ended, Ok(true));
+        let why = match (body, ended) {
+            _ if self.index.shared_computer()? => Some(WhyNot::Shared),
+            (Some(body), Ok(false)) => self.shown_why(network, &body.id, &link.entry),
+            // It may have ended, so it counts for nothing, whatever a second look would find.
+            (Some(_), Err(_)) => Some(WhyNot::NoMark),
+            _ => Some(WhyNot::NotAgreed),
+        };
+        Ok((agreed, why))
     }
 
     /// `why_not` for a list. A network whose store can't be read has no mark to go by: it counts for
@@ -428,6 +456,87 @@ impl Server {
         }
     }
 
+    /// The entry of the link between `network` and `other` while it counts on this computer, by its
+    /// own marks and what its stores say now; else why it doesn't.
+    pub(super) fn counting_link(
+        &mut self,
+        network: &str,
+        other: &str,
+    ) -> Result<Result<String, WhyNot>, String> {
+        let db = self.network_store(network)?;
+        let path = self.index_file()?;
+        let index = self.fleet_db()?;
+        let marks = Marks {
+            index: &index,
+            index_path: &path,
+        };
+        let own = db.fleet()?.map(|record| record.body.link_entry());
+        let mut reason = WhyNot::NotAgreed;
+        for link in db.linked_networks()? {
+            let record = link.record.as_ref();
+            if record.is_none_or(|record| record.body.id != other) {
+                continue;
+            }
+            let (_, why) = marks.standing(network, own.as_deref(), &link)?;
+            match why {
+                None => return Ok(Ok(link.entry)),
+                Some(why) => reason = why,
+            }
+        }
+        Ok(Err(reason))
+    }
+
+    /// Refuses a room of `network` shared with `other` unless this computer is in both and their link
+    /// counts here (SECURITY N7), and answers that link's entry.
+    pub(super) fn require_shared_link(
+        &mut self,
+        network: &str,
+        other: &str,
+    ) -> Result<String, String> {
+        if network == "local" {
+            return Err(LOCAL_ROOM.into());
+        }
+        if !radio_rooms::is_network_id(other) {
+            return Err("not a network".into());
+        }
+        for id in [network, other] {
+            self.require_room_network(id)?;
+            self.linking_network(id)?;
+        }
+        self.counting_link(network, other)?.map_err(|why| {
+            match why {
+                WhyNot::NotAgreed => NOTHING_LINKED,
+                why => why.refusal(),
+            }
+            .into()
+        })
+    }
+
+    /// Refuses `computer` in a room of `network` shared with `other` unless it is a member of `other`
+    /// by a card that counts now, which every Radio in the room can check for itself (D72).
+    pub(super) fn require_linked_member(
+        &mut self,
+        network: &str,
+        other: &str,
+        computer: &radio_link::EndpointId,
+    ) -> Result<(), String> {
+        let entry = self.require_shared_link(network, other)?;
+        let (theirs, own) = self.network_store_and_key(other)?;
+        if own.public() == *computer {
+            return Err(HERE_ALREADY.into());
+        }
+        // A card outlasts a removal; what this computer knows of one counts at once.
+        if theirs.standing(computer)? == radio_link::admit::Standing::Refused {
+            return Err(NOT_NETWORK_MEMBER.into());
+        }
+        let members = self.network_store(network)?;
+        if members.linked_member(&entry, &computer.to_string(), now()?)? {
+            Ok(())
+        } else {
+            Err(NO_CARD.into())
+        }
+    }
+
     pub(super) fn index_file(&self) -> Result<PathBuf, String> {
         Ok(self.fleet_db_path.clone().ok_or("the link is not set up")?)
     }
@@ -459,21 +568,10 @@ impl Server {
         let own = db.fleet()?.map(|record| record.body.link_entry());
         let mut network_links = vec![];
         for link in db.linked_networks()? {
-            let body = link.record.map(|record| record.body);
-            let ended = match (&body, &own) {
-                (Some(body), Some(own)) if link.agreed => marks.ended(body, own),
-                _ => Ok(true),
-            };
-            let agreed = !matches!(ended, Ok(true));
-            let why = match (&body, ended) {
-                _ if marks.index.shared_computer()? => Some(WhyNot::Shared),
-                (Some(body), Ok(false)) => marks.shown_why(id, &body.id, &link.entry),
-                // It may have ended, so it counts for nothing, whatever a second look would find.
-                (Some(_), Err(_)) => Some(WhyNot::NoMark),
-                _ => Some(WhyNot::NotAgreed),
-            };
-            let (network, name, founder) = body
-                .map(|body| (body.id, body.name, body.founder))
+            let (agreed, why) = marks.standing(id, own.as_deref(), &link)?;
+            let (network, name, founder) = link
+                .record
+                .map(|record| (record.body.id, record.body.name, record.body.founder))
                 .map_or((None, None, None), |(id, name, founder)| {
                     (Some(id), Some(name), Some(founder))
                 });

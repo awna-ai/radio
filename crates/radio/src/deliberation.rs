@@ -74,6 +74,9 @@ struct Boxed {
 struct Seat {
     kind: String,
     name: String,
+    /// The linked network it is bound to, in a room shared with that one; absent for the room's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<String>,
 }
 
 impl Record {
@@ -93,6 +96,7 @@ impl Record {
             .map(|seat| Seat {
                 kind: seat.kind,
                 name: seat.name,
+                network: None,
             })
             .collect();
         let crew = seats.iter().map(|seat| seat.name.clone()).collect();
@@ -110,6 +114,19 @@ impl Record {
             expired: false,
             turns: Vec::new(),
         })
+    }
+
+    /// Names the network of each seat of a linked one's, in the seats' order.
+    pub(crate) fn seated_from(mut self, networks: Vec<Option<String>>) -> Self {
+        for (seat, network) in self.seats.iter_mut().zip(networks) {
+            seat.network = network;
+        }
+        self
+    }
+
+    /// Each seat with the linked network it is from, if it isn't the room's own.
+    pub(crate) fn seats_from(&self) -> impl Iterator<Item = (Member, Option<&str>)> {
+        (self.seats.iter()).map(|seat| (seat.member(), seat.network.as_deref()))
     }
 
     /// Sets the time box asked at convene, counted from `now`.
@@ -177,22 +194,25 @@ impl Record {
         serde_json::to_string(self).map_err(|_| UNREADABLE.into())
     }
 
+    fn require_seat(&self, author: &Author) -> Result<(), String> {
+        let sits = |seat: &Seat| (&seat.kind, &seat.name) == (&author.kind, &author.name);
+        if self.seats.iter().any(sits) {
+            Ok(())
+        } else {
+            Err(NOT_SEAT.into())
+        }
+    }
+
     /// Takes a seat's turn; answers whether it stepped the round. Nothing changes on an error.
     pub(crate) fn turn(&mut self, author: &Author, body: &str) -> Result<bool, String> {
-        let seat = Seat {
-            kind: author.kind.clone(),
-            name: author.name.clone(),
-        };
-        if !self.seats.contains(&seat) {
-            return Err(NOT_SEAT.into());
-        }
+        self.require_seat(author)?;
         if self.state.closed.is_some() || self.expired {
             return Err(CLOSED.into());
         }
         if self.state.round_no >= ROUNDS_MAX {
             return Err(ROUND_LIMIT.into());
         }
-        if self.pending.contains_key(&seat.name) {
+        if self.pending.contains_key(&author.name) {
             return Err(POSTED.into());
         }
         let known: BTreeSet<String> = self.state.drafts.keys().cloned().collect();
@@ -201,14 +221,14 @@ impl Record {
             self.state.kind,
             self.state.n,
             self.state.round_no + 1,
-            &seat.name,
+            &author.name,
             &self.state.crew,
             &known,
         )
         .ok_or(NOT_BLOCK)?;
         let block = clean_block(block)?;
         let mut next = self.clone();
-        next.pending.insert(seat.name, block);
+        next.pending.insert(author.name.clone(), block);
         if next.pending.len() < next.seats.len() {
             *self = next;
             return Ok(false);
@@ -223,13 +243,7 @@ impl Record {
     /// Steps with the seats that posted; a silent seat carries its earlier block, if any.
     /// Nothing changes on an error.
     pub(crate) fn step(&mut self, author: &Author) -> Result<(), String> {
-        let seat = Seat {
-            kind: author.kind.clone(),
-            name: author.name.clone(),
-        };
-        if !self.seats.contains(&seat) {
-            return Err(NOT_SEAT.into());
-        }
+        self.require_seat(author)?;
         if self.state.closed.is_some() || self.expired {
             return Err(CLOSED.into());
         }

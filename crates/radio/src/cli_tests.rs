@@ -38,6 +38,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["room", "create", "--garden", "--title", "Garden"],
             Request::CreateRoom {
+                shared_with: None,
                 network: None,
                 room: "--garden".into(),
                 title: "Garden".into(),
@@ -103,6 +104,7 @@ fn valid_commands_preserve_requests_and_body_sources() {
         (
             vec!["room", "create", "garden", "--title", "Garden"],
             Request::CreateRoom {
+                shared_with: None,
                 network: None,
                 room: "garden".into(),
                 title: "Garden".into(),
@@ -777,7 +779,7 @@ fn fleet_fixture(stem: &str) -> serde_json::Value {
 
 #[test]
 fn fleet_contract_requests_are_supported() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
     let response = serde_json::json!({"ok":true,"fleet":{"id":"garden","name":"garden","version":1,"founder":"orchard"},"recovery_file":"/recovery.key","code":"hidden","code_id":"garden","expires_at":1800.0,"codes":[{"id":"garden","created":1.0,"expires_at":1800.0,"uses":1}]});
     let typed: radio_client::Response = serde_json::from_value(response.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), response);
@@ -1460,6 +1462,7 @@ fn deliberation_commands_build_their_requests() {
         convene,
         Command {
             request: Request::DeliberationConvene {
+                shared_with: None,
                 network: None,
                 room: "council".into(),
                 title: "Council".into(),

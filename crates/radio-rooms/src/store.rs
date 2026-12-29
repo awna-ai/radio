@@ -318,6 +318,18 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
 ",
     quotes::SHARED,
+    // The linked network a room is shared with, fixed as its own network is. A held room says it before
+    // there is a room.
+    "
+    ALTER TABLE rooms ADD COLUMN shared_with TEXT
+        CHECK (shared_with IS NULL OR (length(shared_with) = 64 AND shared_with NOT GLOB '*[^0-9a-f]*'
+            AND network <> 'local' AND shared_with <> network));
+    CREATE TRIGGER room_share_immutable BEFORE UPDATE OF shared_with ON rooms
+        BEGIN SELECT RAISE(ABORT, 'the network a room is shared with cannot change'); END;
+    ALTER TABLE held ADD COLUMN shared_with TEXT
+        CHECK (shared_with IS NULL OR (length(shared_with) = 64 AND shared_with NOT GLOB '*[^0-9a-f]*'
+            AND room IS NULL AND network <> 'local' AND shared_with <> network));
+",
 ];
 
 /// The most participants one room keeps.
@@ -425,6 +437,31 @@ pub struct Message {
     pub delivered_at: Option<f64>,
 }
 
+/// Where a room belongs: one network, and the linked one it is shared with, if any. Both are fixed
+/// when it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Belongs<'a> {
+    /// The room's own network, or `local`.
+    pub network: &'a str,
+    /// The linked network whose members may be in the room too.
+    pub shared_with: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for Belongs<'a> {
+    fn from(network: &'a str) -> Self {
+        Self {
+            network,
+            shared_with: None,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for Belongs<'a> {
+    fn from(network: &'a String) -> Self {
+        network.as_str().into()
+    }
+}
+
 /// A room and its latest message sequence number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomRow {
@@ -432,6 +469,8 @@ pub struct RoomRow {
     pub id: String,
     /// The network fixed when this room was opened.
     pub network: String,
+    /// The linked network it is shared with, fixed then too.
+    pub shared_with: Option<String>,
     /// The host where the room is homed.
     pub home: String,
     /// The room title.
@@ -440,6 +479,16 @@ pub struct RoomRow {
     pub created: f64,
     /// The latest message sequence number, or zero for an empty room.
     pub last_seq: u64,
+}
+
+impl RoomRow {
+    /// Where the room belongs.
+    pub fn belongs(&self) -> Belongs<'_> {
+        Belongs {
+            network: &self.network,
+            shared_with: self.shared_with.as_deref(),
+        }
+    }
 }
 
 /// A room status line and its owner and expiry.
@@ -634,23 +683,16 @@ impl RoomStore {
     }
 
     /// Creates a room; an existing identifier is an error.
-    pub fn create_room(
+    pub fn create_room<'a>(
         &mut self,
         id: &str,
         home: &str,
         title: &str,
         now: f64,
-        network: &str,
+        belongs: impl Into<Belongs<'a>>,
     ) -> Result<(), String> {
-        self.insert_room(
-            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
-            id,
-            home,
-            title,
-            now,
-            network,
-        )
-        .map(|_| ())
+        let (home, title, now) = clean_room(id, home, title, now)?;
+        insert_new_room(&self.conn, id, &home, &title, now, belongs.into())
     }
 
     /// Creates a missing room and returns whether it was inserted, leaving an existing room unchanged.
@@ -661,14 +703,14 @@ impl RoomStore {
         title: &str,
         now: f64,
     ) -> Result<bool, String> {
-        self.insert_room(
-            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO NOTHING",
-            id,
-            home,
-            title,
-            now,
-            "local",
-        )
+        let (home, title, now) = clean_room(id, home, title, now)?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO rooms (id, home, title, created) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING",
+            )
+            .and_then(|mut stmt| stmt.execute(params![id, home, title, now]))
+            .map(|inserted| inserted == 1)
+            .map_err(|_| UNWRITABLE.into())
     }
 
     /// Makes `host`, this computer's name now, the home of every room of a network kept here: what
@@ -707,30 +749,6 @@ impl RoomStore {
             .prepare_cached(&format!("SELECT id {OWN_ROOMS}"))
             .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
             .map_err(|_| UNREADABLE.into())
-    }
-
-    fn insert_room(
-        &mut self,
-        sql: &str,
-        id: &str,
-        home: &str,
-        title: &str,
-        now: f64,
-        network: &str,
-    ) -> Result<bool, String> {
-        let (home, title, now) = clean_room(id, home, title, now)?;
-        self.conn
-            .prepare_cached(sql)
-            .and_then(|mut stmt| stmt.execute(params![id, home, title, now, network]))
-            .map(|inserted| inserted == 1)
-            .map_err(|error| match error {
-                rusqlite::Error::SqliteFailure(code, _)
-                    if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
-                {
-                    "the room already exists".to_owned()
-                }
-                _ => UNWRITABLE.to_owned(),
-            })
     }
 
     /// Appends a cleaned message and returns its sequence number.
@@ -1008,32 +1026,22 @@ impl RoomStore {
     }
 
     /// Opens a room homed here together with its deliberation record, in one transaction.
-    pub fn create_deliberation(
+    pub fn create_deliberation<'a>(
         &mut self,
         id: &str,
         home: &str,
         title: &str,
         record: &str,
         now: f64,
-        network: &str,
+        belongs: impl Into<Belongs<'a>>,
     ) -> Result<(), String> {
         let (home, title, now) = clean_room(id, home, title, now)?;
+        let belongs = belongs.into();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        tx.prepare_cached(
-            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .and_then(|mut stmt| stmt.execute(params![id, home, title, now, network]))
-        .map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(code, _)
-                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
-            {
-                "the room already exists".to_owned()
-            }
-            _ => UNWRITABLE.to_owned(),
-        })?;
+        insert_new_room(&tx, id, &home, &title, now, belongs)?;
         tx.prepare_cached("INSERT INTO deliberations (room, record) VALUES (?1, ?2)")
             .and_then(|mut stmt| stmt.execute(params![id, record]))
             .map_err(|_| UNWRITABLE)?;
@@ -1196,7 +1204,7 @@ impl RoomStore {
 
     /// Lists rooms after `after` in identifier order, capped at `READ_MAX`.
     pub fn rooms(&self, after: Option<&str>, limit: usize) -> Result<Vec<RoomRow>, String> {
-        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network FROM rooms WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2")
+        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network, shared_with FROM rooms WHERE (?1 IS NULL OR id > ?1) ORDER BY id LIMIT ?2")
             .map_err(|_| UNREADABLE)?;
         stmt.query_map(params![after, limit.min(READ_MAX) as i64], room_row)
             .and_then(|rows| rows.collect())
@@ -1205,7 +1213,7 @@ impl RoomStore {
 
     /// Returns a room by identifier, or none when it is missing.
     pub fn room(&self, id: &str) -> Result<Option<RoomRow>, String> {
-        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network FROM rooms WHERE id = ?1")
+        let mut stmt = self.conn.prepare_cached("SELECT id, home, title, created, COALESCE((SELECT MAX(seq) FROM messages WHERE messages.room = rooms.id), 0), network, shared_with FROM rooms WHERE id = ?1")
             .map_err(|_| UNREADABLE)?;
         let mut rows = stmt.query_map([id], room_row).map_err(|_| UNREADABLE)?;
         rows.next().transpose().map_err(|_| UNREADABLE.to_owned())
@@ -1630,10 +1638,40 @@ pub fn clean_author(author: &Author) -> Result<Author, String> {
     Ok(Author::member(&author.kind, name(&author.name)?))
 }
 
+/// Opens a room inside the caller's transaction; an existing identifier is an error.
+fn insert_new_room(
+    conn: &Connection,
+    id: &str,
+    home: &str,
+    title: &str,
+    now: f64,
+    belongs: Belongs,
+) -> Result<(), String> {
+    let Belongs {
+        network,
+        shared_with,
+    } = belongs;
+    conn.prepare_cached(
+        "INSERT INTO rooms (id, home, title, created, network, shared_with) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .and_then(|mut stmt| stmt.execute(params![id, home, title, now, network, shared_with]))
+    .map(|_| ())
+    .map_err(|error| match error {
+        rusqlite::Error::SqliteFailure(code, _)
+            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
+        {
+            "the room already exists".to_owned()
+        }
+        _ => UNWRITABLE.to_owned(),
+    })
+}
+
+/// A room's id, home, title, opening time, last number, network and the network it is shared with.
 fn room_row(row: &Row) -> rusqlite::Result<RoomRow> {
     Ok(RoomRow {
         id: row.get(0)?,
         network: row.get(5)?,
+        shared_with: row.get(6)?,
         home: row.get(1)?,
         title: row.get(2)?,
         created: row.get(3)?,

@@ -1,0 +1,494 @@
+//! Rooms shared with a linked network: who may open one, what a list says of it, who may be in it,
+//! and which members write there.
+use super::link_ops_tests::{both, entry, founded, key, linked, mark};
+use super::*;
+
+const NOTHING_LINKED: &str = "those two networks aren't linked";
+const NO_ROOMS: &str = "a shared computer holds no rooms of its own";
+const NOT_MEMBER: &str = "that computer is not a member of the network";
+const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
+const ELSEWHERE: &str = "the member is bound to another network";
+const OPENS: [&str; 2] = ["create_room", "deliberation_convene"];
+
+/// The person opening `room` of `network`, shared with `other`.
+fn open(op: &str, room: &str, network: &str, other: &str) -> serde_json::Value {
+    let mut value = room_network_open(op, room, network);
+    value["shared_with"] = other.into();
+    value
+}
+
+fn helper(name: &str) -> serde_json::Value {
+    serde_json::json!({"kind":"helper","name":name})
+}
+
+/// The rooms a list answers, each with the network it says it is shared with.
+fn listed(server: &mut Server, networks: bool) -> Vec<(String, Option<String>)> {
+    let rooms = server
+        .dispatch(serde_json::json!({"v":1,"op":"list_rooms","networks":networks}))
+        .unwrap()
+        .rooms
+        .unwrap();
+    rooms
+        .into_iter()
+        .filter(|room| room.id != "test-host")
+        .map(|room| (room.id, room.shared_with))
+        .collect()
+}
+
+/// The linked garden and library, with the garden's room `porch` shared with the library, and three
+/// helpers: `maple` of the garden, `juniper` of the library and `wren`, bound to neither.
+fn porch() -> (Fixture, Server, String, String) {
+    let (fixture, mut server, garden, library) = linked();
+    written(&mut server, open("create_room", "porch", &garden, &library)).unwrap();
+    register(&mut server, &garden, &library);
+    (fixture, server, garden, library)
+}
+
+fn register(server: &mut Server, garden: &str, library: &str) {
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"register","app":"lantern","app_version":"1.0","members":[
+                {"kind":"helper","name":"maple","network":garden},
+                {"kind":"helper","name":"juniper","network":library},
+                {"kind":"helper","name":"wren"}
+            ]
+        }))
+        .unwrap();
+}
+
+fn post(room: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v":1,"op":"post","room":room,"networks":true,"author":helper(name),"body":"Hello"
+    })
+}
+
+fn invite(server: &mut Server, room: &str, computer: &str) -> Result<Vec<String>, String> {
+    room_invite(server, room, computer, true)
+}
+
+/// A computer the person accepted into `network`.
+fn accepted(server: &mut Server, network: &str, name: &str) -> String {
+    let computer = network_waiter(server, network, name).public().to_string();
+    server
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_computer_accept","network":network,"computer":computer
+        }))
+        .unwrap();
+    computer
+}
+
+/// Hands `to` a card from the founder of `from` for its member `computer`.
+fn show_card(server: &mut Server, from: &str, to: &str, computer: &str) {
+    let (theirs, founder) = server.network_store_and_key(from).unwrap();
+    let at = now().unwrap();
+    let cards = theirs
+        .sign_member_cards(&founder, &[computer.to_owned()], at)
+        .unwrap();
+    assert_eq!(cards.len(), 1);
+    let mut store = server.network_store(to).unwrap();
+    assert_eq!(store.apply_member_cards(&cards, at), Ok(true));
+}
+
+/// Registers an alert that keeps what it says and confirms it.
+fn alerts(server: &mut Server) -> Arc<Mutex<Vec<Ask>>> {
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    asked
+}
+
+#[test]
+fn a_room_opens_shared_with_a_linked_network_and_every_read_says_so() {
+    let (_fixture, mut server, garden, library) = linked();
+    for (op, room) in OPENS.into_iter().zip(["porch", "jury"]) {
+        written(&mut server, open(op, room, &garden, &library)).unwrap();
+        let row = server.store.room(room).unwrap().unwrap();
+        assert_eq!(row.network, garden);
+        assert_eq!(row.shared_with.as_ref(), Some(&library), "{op}");
+    }
+    written(
+        &mut server,
+        room_network_open("create_room", "shed", &garden),
+    )
+    .unwrap();
+    let with = |other: Option<&String>| {
+        [("jury", other), ("porch", other), ("shed", None)]
+            .map(|(room, other)| (room.to_owned(), other.cloned()))
+    };
+    assert_eq!(listed(&mut server, true), with(Some(&library)));
+    assert_eq!(listed(&mut server, false), [], "an older app sees neither");
+
+    for op in ["read", "status"] {
+        let read = |server: &mut Server, room: &str| {
+            let request = serde_json::json!({"v":1,"op":op,"room":room,"networks":true});
+            let answer = server.dispatch(request).unwrap();
+            (answer.room_network, answer.room_shared_with)
+        };
+        let shared = (Some(garden.clone()), Some(library.clone()));
+        assert_eq!(read(&mut server, "porch"), shared, "{op}");
+        assert_eq!(read(&mut server, "shed"), (Some(garden.clone()), None));
+    }
+}
+
+#[test]
+fn a_room_is_shared_only_over_a_link_that_counts_here_now() {
+    let id = "ab".repeat(32);
+    let refused = |server: &mut Server, network: &str, other: &str, error: &str| {
+        for op in OPENS {
+            let answer = written(server, open(op, "porch", network, other));
+            assert_eq!(answer.unwrap_err(), error, "{op} {network} {other}");
+        }
+        assert_eq!(listed(server, true), []);
+        assert!(held_list(server).is_empty());
+    };
+    {
+        let (_fixture, mut server, garden, library) = both();
+        refused(&mut server, &garden, &library, NOTHING_LINKED);
+    }
+
+    let (_fixture, mut server, garden, library) = linked();
+    let orchard = founded(&mut server, "orchard", "internal");
+    let local = "a room of this computer alone is shared with no network";
+    refused(&mut server, "local", &library, local);
+    refused(&mut server, &garden, "library", "not a network");
+    refused(&mut server, &garden, "local", "not a network");
+    refused(&mut server, &garden, &id, "no such network");
+    refused(&mut server, &garden, &garden, NOTHING_LINKED);
+    refused(&mut server, &garden, &orchard, NOTHING_LINKED);
+    refused(&mut server, &orchard, &library, NOTHING_LINKED);
+
+    mark(&mut server, &library, "external");
+    let apart = "an internal and an external network never link";
+    refused(&mut server, &garden, &library, apart);
+    refused(&mut server, &library, &garden, apart);
+    mark(&mut server, &garden, "external");
+    written(&mut server, open("create_room", "porch", &garden, &library)).unwrap();
+    written(&mut server, open("create_room", "study", &library, &garden)).unwrap();
+
+    let leave = serde_json::json!({"v":1,"op":"network_leave","network":library});
+    server.dispatch(leave).unwrap();
+    let left = written(&mut server, open("create_room", "shed", &garden, &library));
+    assert_eq!(left.unwrap_err(), "that network was left");
+    let rooms: Vec<_> = listed(&mut server, true);
+    let kept = [("porch", library), ("study", garden)];
+    assert_eq!(rooms, kept.map(|(room, other)| (room.into(), Some(other))));
+}
+
+#[test]
+fn a_shared_computer_and_a_personal_network_share_no_room() {
+    let (_fixture, mut server, garden, library) = linked();
+    let personal = room_post_network(&mut server);
+    for (network, other) in [(&personal, &library), (&garden, &personal)] {
+        for op in OPENS {
+            let answer = written(&mut server, open(op, "porch", network, other));
+            assert!(answer.is_err(), "{op}: {answer:?}");
+        }
+    }
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let answer = written(&mut server, open("create_room", "porch", &garden, &library));
+    assert_eq!(answer.unwrap_err(), NO_ROOMS);
+    let refused = server.require_shared_link(&garden, &library);
+    assert_eq!(
+        refused.unwrap_err(),
+        "a shared computer never links networks"
+    );
+}
+
+#[test]
+fn a_member_of_either_network_is_invited_the_linked_ones_by_a_card() {
+    let (_fixture, mut server, garden, library) = porch();
+    let shed = room_network_open("create_room", "shed", &garden);
+    written(&mut server, shed).unwrap();
+    let own = key(&server, &garden);
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let birch = accepted(&mut server, &library, "birch");
+    let stranger = radio_link::SecretKey::generate().public().to_string();
+
+    let mut inside = vec![own, cedar.clone()];
+    assert_eq!(invite(&mut server, "porch", &cedar), Ok(inside.clone()));
+    for computer in [&birch, &stranger] {
+        assert_eq!(invite(&mut server, "porch", computer), Err(NO_CARD.into()));
+    }
+    let here = key(&server, &library);
+    let already = "that is this computer, which is in the room already";
+    assert_eq!(invite(&mut server, "porch", &here), Err(already.into()));
+
+    show_card(&mut server, &library, &garden, &birch);
+    assert_eq!(invite(&mut server, "shed", &birch), Err(NOT_MEMBER.into()));
+    inside.push(birch.clone());
+    assert_eq!(invite(&mut server, "porch", &birch), Ok(inside));
+}
+
+#[test]
+fn a_card_lets_no_one_in_once_the_link_or_their_membership_ended() {
+    let (_fixture, mut server, garden, library) = porch();
+    let birch = accepted(&mut server, &library, "birch");
+    show_card(&mut server, &library, &garden, &birch);
+    mark(&mut server, &library, "external");
+    let apart = "an internal and an external network never link";
+    assert_eq!(invite(&mut server, "porch", &birch), Err(apart.into()));
+    mark(&mut server, &library, "internal");
+
+    // Its card would count for a day yet.
+    let remove = |server: &mut Server, network: &str, computer: &str| {
+        let (mut store, founder) = server.network_store_and_key(network).unwrap();
+        store.remove(&founder, computer, now().unwrap()).unwrap();
+    };
+    let rowan = accepted(&mut server, &library, "rowan");
+    show_card(&mut server, &library, &garden, &rowan);
+    remove(&mut server, &library, &rowan);
+    assert_eq!(invite(&mut server, "porch", &rowan), Err(NOT_MEMBER.into()));
+
+    // One the garden removed comes in by no card of the library's.
+    let hazel = network_waiter(&mut server, &garden, "hazel");
+    let computer = hazel.public().to_string();
+    let accept = serde_json::json!({
+        "v":1,"op":"network_computer_accept","network":garden,"computer":computer
+    });
+    server.dispatch(accept).unwrap();
+    remove(&mut server, &garden, &computer);
+    let (_, founder) = server.network_store_and_key(&library).unwrap();
+    let card = radio_link::member_card::sign_card(
+        entry(&server, &library),
+        computer.clone(),
+        now().unwrap(),
+        &founder,
+    );
+    let mut store = server.network_store(&garden).unwrap();
+    assert_eq!(store.apply_member_cards(&[card], now().unwrap()), Ok(true));
+    drop(store);
+    assert_eq!(
+        invite(&mut server, "porch", &computer),
+        Err(NOT_MEMBER.into())
+    );
+    assert!(invite(&mut server, "porch", &birch).is_ok());
+}
+
+#[test]
+fn a_member_bound_to_either_network_writes_and_an_unbound_one_is_held() {
+    let (_fixture, mut server, garden, library) = porch();
+    for network in [&garden, &library] {
+        mark(&mut server, network, "external");
+    }
+    for name in ["maple", "juniper"] {
+        let answer = server.dispatch(post("porch", name)).unwrap();
+        assert!(answer.seq.is_some(), "{name}: {answer:?}");
+        assert_eq!(answer.held, None);
+    }
+    let held = held_id(server.dispatch(post("porch", "wren")).unwrap());
+    let waits = held_list(&mut server);
+    assert_eq!(waits[0]["id"], held);
+    assert_eq!(waits[0]["shared_with"], library);
+    assert_eq!(messages(&server, "porch").len(), 2);
+
+    let shed = room_network_open("create_room", "shed", &garden);
+    written(&mut server, shed).unwrap();
+    let elsewhere = server.dispatch(post("shed", "juniper"));
+    assert_eq!(elsewhere.unwrap_err(), ELSEWHERE);
+}
+
+#[test]
+fn a_member_of_the_linked_network_writes_only_while_the_link_counts() {
+    let (_fixture, mut server, _garden, library) = porch();
+    server.dispatch(post("porch", "juniper")).unwrap();
+    mark(&mut server, &library, "external");
+    let write = [
+        post("porch", "juniper"),
+        serde_json::json!({
+            "v":1,"op":"status_set","room":"porch","networks":true,"author":helper("juniper"),
+            "key":"work","line":"Digging"
+        }),
+    ];
+    for request in &write {
+        let answer = server.dispatch(request.clone());
+        assert_eq!(answer.unwrap_err(), ELSEWHERE, "{request}");
+    }
+    assert!(
+        server
+            .dispatch(post("porch", "maple"))
+            .unwrap()
+            .seq
+            .is_some()
+    );
+    mark(&mut server, &library, "internal");
+    for request in write {
+        assert!(server.dispatch(request).unwrap().ok);
+    }
+}
+
+#[test]
+fn a_member_bound_to_both_networks_writes_in_no_room() {
+    let (_fixture, mut server, _garden, library) = porch();
+    let second = serde_json::json!({
+        "v":1,"op":"register","app":"notes","app_version":"1.0","members":[
+            {"kind":"helper","name":"maple","network":library}
+        ]
+    });
+    server.dispatch(second).unwrap();
+    let answer = server.dispatch(post("porch", "maple"));
+    assert_eq!(answer.unwrap_err(), ELSEWHERE);
+}
+
+#[test]
+fn a_member_opens_a_shared_room_as_either_networks() {
+    let (_fixture, mut server, garden, library) = porch();
+    for (name, room) in [("maple", "shed"), ("juniper", "study")] {
+        let mut request = open("create_room", room, &garden, &library);
+        request["author"] = helper(name);
+        let answer = server.dispatch(request).unwrap();
+        assert_eq!((answer.held, answer.confirming), (None, None), "{name}");
+        let row = server.store.room(room).unwrap().unwrap();
+        assert_eq!(row.shared_with.as_ref(), Some(&library));
+        let mut own = room_network_open("create_room", "alone", &garden);
+        own["author"] = helper(name);
+        if name == "juniper" {
+            assert_eq!(server.dispatch(own).unwrap_err(), ELSEWHERE);
+        }
+    }
+}
+
+#[test]
+fn a_held_room_opens_shared_as_it_was_asked_and_only_while_the_link_counts() {
+    let (_fixture, mut server, garden, library) = porch();
+    for network in [&garden, &library] {
+        mark(&mut server, network, "external");
+    }
+    for (op, room) in OPENS.into_iter().zip(["shed", "jury"]) {
+        let mut request = open(op, room, &garden, &library);
+        request["author"] = helper("wren");
+        let id = held_id(server.dispatch(request).unwrap());
+        let waits = held_list(&mut server);
+        assert_eq!(waits[0]["shared_with"], library, "{op}");
+        assert_eq!(server.store.room(room).unwrap(), None);
+
+        let approve = serde_json::json!({"v":1,"op":"outbox_approve","id":id});
+        mark(&mut server, &library, "internal");
+        let apart = "an internal and an external network never link";
+        let answer = marked(&mut server, approve.clone());
+        assert_eq!(answer.unwrap_err(), apart, "{op}");
+        assert_eq!(server.store.room(room).unwrap(), None);
+
+        mark(&mut server, &library, "external");
+        let asked = alerts(&mut server);
+        marked(&mut server, approve).unwrap();
+        let line = format!("Shared with: network {library} (library)");
+        let asked = asked.lock().unwrap().pop().unwrap().message;
+        assert!(asked.lines().any(|said| said == line), "{asked}");
+        let row = server.store.room(room).unwrap().unwrap();
+        assert_eq!(row.shared_with.as_ref(), Some(&library));
+        assert!(held_list(&mut server).is_empty());
+    }
+}
+
+#[test]
+fn a_held_post_goes_in_as_a_member_of_either_network() {
+    let (_fixture, mut server, garden, library) = porch();
+    for network in [&garden, &library] {
+        mark(&mut server, network, "external");
+    }
+    let approve = |server: &mut Server, name: &str| {
+        let id = held_id(server.dispatch(post("porch", "wren")).unwrap());
+        marked(
+            server,
+            serde_json::json!({"v":1,"op":"outbox_approve","id":id,"as":helper(name)}),
+        )
+    };
+    for name in ["maple", "juniper"] {
+        approve(&mut server, name).unwrap();
+        let last = messages(&server, "porch").pop().unwrap();
+        assert_eq!(last.author.name, name);
+    }
+    let refused = approve(&mut server, "wren").unwrap_err();
+    mark(&mut server, &library, "internal");
+    assert_eq!(approve(&mut server, "juniper").unwrap_err(), refused);
+}
+
+#[test]
+fn the_persons_alert_names_the_linked_network_and_the_link_is_checked_again() {
+    let (_fixture, mut server, garden, library) = linked();
+    let line = format!("Shared with: network {library} (library)");
+    let asked = alerts(&mut server);
+    for (op, room) in OPENS.into_iter().zip(["porch", "jury"]) {
+        confirmed(&mut server, open(op, room, &garden, &library)).unwrap();
+    }
+    let mut write = post("porch", "ash");
+    write["author"] = serde_json::json!({"kind":"human","name":"ash"});
+    confirmed(&mut server, write).unwrap();
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        for alert in asked.iter() {
+            let said = &alert.message;
+            assert!(said.lines().any(|said| said == line), "{said}");
+        }
+    }
+    let shed = server.dispatch(open("create_room", "shed", &garden, &library));
+    assert_eq!(shed.unwrap().confirming, Some(true));
+    server
+        .fleet_db()
+        .unwrap()
+        .set_network_scope(&library, radio_link::fleet_db::Scope::External)
+        .unwrap();
+    let answers = server.settle_confirmations();
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].is_err(), "{answers:?}");
+    assert_eq!(server.store.room("shed").unwrap(), None);
+}
+
+#[test]
+fn a_deliberation_seats_members_of_both_and_its_result_says_which_is_whose() {
+    let (_fixture, mut server, garden, library) = porch();
+    let mut request = open("deliberation_convene", "jury", &garden, &library);
+    request["author"] = helper("juniper");
+    request["seats"] = serde_json::json!([helper("maple"), helper("juniper")]);
+    let mut alone = request.clone();
+    alone.as_object_mut().unwrap().remove("shared_with");
+    alone["author"] = helper("maple");
+    assert_eq!(server.dispatch(alone).unwrap_err(), ELSEWHERE);
+    server.dispatch(request).unwrap();
+    for name in ["maple", "juniper"] {
+        let turn = serde_json::json!({
+            "v":1,"op":"deliberation_turn","room":"jury","networks":true,"author":helper(name),
+            "body":"Mine\n```deliberation\nposition: propose\ndraft: \"Plant oaks\"\n```"
+        });
+        server.dispatch(turn).unwrap();
+    }
+    let result = serde_json::json!({
+        "v":1,"op":"deliberation_result","room":"jury","networks":true
+    });
+    let authors = server.dispatch(result).unwrap().result.unwrap().authors;
+    let from: Vec<_> = authors
+        .iter()
+        .map(|author| (author.name.as_str(), &author.network))
+        .collect();
+    assert_eq!(from, [("maple", &garden), ("juniper", &library)]);
+}
+
+/// No Radio checks yet who of the linked network may be in a room, so nothing of it is sent.
+#[test]
+fn nothing_of_a_shared_room_is_owed_to_anyone_in_it() {
+    let (_fixture, mut server, garden, library) = porch();
+    let shed = room_network_open("create_room", "shed", &garden);
+    written(&mut server, shed).unwrap();
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let birch = accepted(&mut server, &library, "birch");
+    show_card(&mut server, &library, &garden, &birch);
+    for (room, computer) in [("porch", &cedar), ("porch", &birch), ("shed", &cedar)] {
+        invite(&mut server, room, computer).unwrap();
+        server.dispatch(post(room, "maple")).unwrap();
+    }
+    let (host, at) = (server.host.clone(), now().unwrap());
+    let own = key(&server, &garden);
+    let store = &server.store;
+    let owed = store.owed_participants(&garden, &host, &own, at).unwrap();
+    assert_eq!(owed, [cedar.clone()], "for the shed alone");
+    let batch = |computer: &str| {
+        let next = store.participant_batch(computer, &garden, &host, at, 100, "");
+        next.unwrap().map(|sent| sent.batch.room)
+    };
+    assert_eq!(batch(&birch), None);
+    assert_eq!(batch(&cedar).as_deref(), Some("shed"));
+}

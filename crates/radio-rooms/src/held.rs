@@ -96,8 +96,8 @@ pub struct HeldWrite<'a> {
 pub struct HeldRoom<'a> {
     /// The room id it would open.
     pub room: &'a str,
-    /// The network the room would belong to.
-    pub network: &'a str,
+    /// Where the room would belong.
+    pub belongs: Belongs<'a>,
     /// The room's title, or the deliberation's question.
     pub title: &'a str,
     /// A deliberation's terms as its caller keeps them, or `None` for a plain room.
@@ -117,6 +117,8 @@ pub struct Held {
     pub room: String,
     /// The room's network.
     pub network: String,
+    /// The linked network the room is or would be shared with.
+    pub shared_with: Option<String>,
     /// The write's kind.
     pub kind: HeldKind,
     /// The writing member.
@@ -139,8 +141,18 @@ pub struct Held {
     pub terms: Option<String>,
 }
 
+impl Held {
+    /// Where its room belongs, or would.
+    pub fn belongs(&self) -> Belongs<'_> {
+        Belongs {
+            network: &self.network,
+            shared_with: self.shared_with.as_deref(),
+        }
+    }
+}
+
 // A held room has no room row yet: it names the room it opens and its network itself.
-const HELD_COLUMNS: &str = "h.id, COALESCE(h.room, h.opens), COALESCE(r.network, h.network), h.kind, h.author_kind, h.author, h.author_host, h.body, h.status_key, h.expires_at, h.drafted_from, h.leak_check, h.held_at, h.terms";
+const HELD_COLUMNS: &str = "h.id, COALESCE(h.room, h.opens), COALESCE(r.network, h.network), h.kind, h.author_kind, h.author, h.author_host, h.body, h.status_key, h.expires_at, h.drafted_from, h.leak_check, h.held_at, h.terms, COALESCE(r.shared_with, h.shared_with)";
 const HELD_FROM: &str = "held h LEFT JOIN rooms r ON r.id = h.room";
 
 impl RoomStore {
@@ -213,7 +225,13 @@ impl RoomStore {
         if !is_post_id(id) {
             return Err("not a held post id".into());
         }
-        if write.network != "local" && !is_network_id(write.network) {
+        let Belongs {
+            network,
+            shared_with,
+        } = write.belongs;
+        if network != "local" && !is_network_id(network)
+            || shared_with.is_some_and(|id| !is_network_id(id))
+        {
             return Err("not a network".into());
         }
         if write
@@ -240,9 +258,9 @@ impl RoomStore {
         if exists {
             return Err("the room already exists".into());
         }
-        require_room_for_held(&tx, write.network)?;
-        tx.prepare_cached("INSERT INTO held (id, opens, network, author_host, author_kind, author, body, kind, terms, drafted_from, leak_check, held_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)")
-            .and_then(|mut stmt| stmt.execute(params![id, write.room, write.network, author_host, author.kind, author.name, title, kind.word(), write.terms, write.drafted_from, write.leak_check.word(), now]))
+        require_room_for_held(&tx, network)?;
+        tx.prepare_cached("INSERT INTO held (id, opens, network, author_host, author_kind, author, body, kind, terms, drafted_from, leak_check, held_at, shared_with) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)")
+            .and_then(|mut stmt| stmt.execute(params![id, write.room, network, author_host, author.kind, author.name, title, kind.word(), write.terms, write.drafted_from, write.leak_check.word(), now, shared_with]))
             .map_err(|_| UNWRITABLE)?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(())
@@ -354,34 +372,27 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        let held: Option<(String, String, bool)> = tx
+        let held: Option<(String, String, bool, Option<String>)> = tx
             .prepare_cached(
-                "SELECT opens, network, terms IS NOT NULL FROM held WHERE id = ?1 AND room IS NULL",
+                "SELECT opens, network, terms IS NOT NULL, shared_with FROM held WHERE id = ?1 AND room IS NULL",
             )
             .and_then(|mut stmt| {
-                stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                     .next()
                     .transpose()
             })
             .map_err(|_| UNREADABLE)?;
-        let (room, network, convene) = held.ok_or(NO_SUCH_HELD)?;
+        let (room, network, convene, shared_with) = held.ok_or(NO_SUCH_HELD)?;
         if convene != record.is_some() {
             return Err("not a deliberation".into());
         }
         let (home, title, now) = clean_room(&room, home, title, now)?;
         release(&tx, id)?;
-        tx.prepare_cached(
-            "INSERT INTO rooms (id, home, title, created, network) VALUES (?1, ?2, ?3, ?4, ?5)",
-        )
-        .and_then(|mut stmt| stmt.execute(params![room, home, title, now, network]))
-        .map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(code, _)
-                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY =>
-            {
-                "the room already exists".to_owned()
-            }
-            _ => UNWRITABLE.to_owned(),
-        })?;
+        let belongs = Belongs {
+            network: &network,
+            shared_with: shared_with.as_deref(),
+        };
+        insert_new_room(&tx, &room, &home, &title, now, belongs)?;
         if let Some(record) = record {
             tx.prepare_cached("INSERT INTO deliberations (room, record) VALUES (?1, ?2)")
                 .and_then(|mut stmt| stmt.execute(params![room, record]))
@@ -614,6 +625,7 @@ fn held(row: &Row<'_>) -> rusqlite::Result<Held> {
         leak_check: LeakCheck::from_word(&check).ok_or_else(|| bad(11, check.clone()))?,
         held_at: row.get(12)?,
         terms: row.get(13)?,
+        shared_with: row.get(14)?,
     })
 }
 

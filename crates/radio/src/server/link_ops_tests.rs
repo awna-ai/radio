@@ -74,7 +74,7 @@ fn told(server: &Server, network: &str) -> bool {
     links.unwrap()[0].agreed
 }
 
-fn founded(server: &mut Server, name: &str, scope: &str) -> String {
+pub(super) fn founded(server: &mut Server, name: &str, scope: &str) -> String {
     server
         .dispatch(serde_json::json!({"v":1,"op":"network_init","name":name,"scope":scope}))
         .unwrap()
@@ -83,17 +83,17 @@ fn founded(server: &mut Server, name: &str, scope: &str) -> String {
         .id
 }
 
-fn entry(server: &Server, network: &str) -> String {
+pub(super) fn entry(server: &Server, network: &str) -> String {
     let record = server.network_store(network).unwrap().fleet().unwrap();
     record.unwrap().body.link_entry()
 }
 
-fn key(server: &Server, network: &str) -> String {
+pub(super) fn key(server: &Server, network: &str) -> String {
     let (_, key) = server.network_store_and_key(network).unwrap();
     key.public().to_string()
 }
 
-fn mark(server: &mut Server, network: &str, scope: &str) {
+pub(super) fn mark(server: &mut Server, network: &str, scope: &str) {
     marked(
         server,
         serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":scope}),
@@ -113,7 +113,7 @@ fn round(server: &mut Server) {
 }
 
 /// A computer that founded two networks, `garden` and `library`, and marks both internal.
-fn both() -> (Fixture, Server, String, String) {
+pub(super) fn both() -> (Fixture, Server, String, String) {
     let fixture = Fixture::new();
     let mut server = room_network_server(&fixture);
     let garden = founded(&mut server, "garden", "internal");
@@ -123,7 +123,7 @@ fn both() -> (Fixture, Server, String, String) {
 }
 
 /// Garden and library, linked on both sides.
-fn linked() -> (Fixture, Server, String, String) {
+pub(super) fn linked() -> (Fixture, Server, String, String) {
     let (fixture, mut server, garden, library) = both();
     request(&mut server, &garden, &library).unwrap();
     round(&mut server);

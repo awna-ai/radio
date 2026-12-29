@@ -243,7 +243,7 @@ fn a_store_from_before_the_hold_gains_an_empty_held_table() {
              DROP TABLE held;
              DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 14
+            MIGRATIONS.len() - 15
         ))
         .unwrap();
     drop(store);
@@ -493,7 +493,7 @@ fn releasing_into_a_cached_room_queues_it_and_removes_the_row() {
 fn porch(terms: Option<&'static str>) -> HeldRoom<'static> {
     HeldRoom {
         room: "porch",
-        network: OUTSIDE,
+        belongs: OUTSIDE.into(),
         title: "Porch\0",
         terms,
         drafted_from: None,
@@ -560,7 +560,7 @@ fn hold_room_refuses_bad_rooms_and_writes_nothing() {
     let mut untitled = porch(None);
     untitled.title = " \0";
     let mut bad_network = porch(None);
-    bad_network.network = "nearby";
+    bad_network.belongs = "nearby".into();
     let mut bad_draft = porch(None);
     bad_draft.drafted_from = Some("nearby");
     for (write, phrase) in [
@@ -656,7 +656,7 @@ fn forgetting_a_network_removes_its_held_rooms() {
         .hold_room(&id(1), "member-computer", &helper(), porch(None), NOW)
         .unwrap();
     let mut other = porch(None);
-    other.network = OTHER;
+    other.belongs = OTHER.into();
     other.room = "shed";
     store
         .hold_room(&id(2), "member-computer", &helper(), other, NOW)
@@ -678,7 +678,7 @@ fn a_store_with_held_posts_keeps_them_when_rooms_can_be_held() {
     let fixture = Store::new("held-room-pre");
     let mut store = fixture.open();
     rooms(&mut store);
-    let last = MIGRATIONS.len() - 13;
+    let last = MIGRATIONS.len() - 14;
     store
         .conn()
         .execute_batch(&format!(
@@ -828,6 +828,7 @@ fn only_waiting_writes_by_members_not_bound_to_the_network_are_held() {
                 id: id(3),
                 room: "square".into(),
                 network: OUTSIDE.into(),
+                shared_with: None,
                 kind: HeldKind::Post,
                 author: helper(),
                 author_host: "member-computer".into(),
@@ -907,4 +908,61 @@ fn a_write_held_on_its_way_is_held_no_longer_once_its_home_numbers_it() {
     let held = store.held_list(None).unwrap();
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].id, id(2));
+}
+
+#[test]
+fn a_held_room_opens_shared_with_the_network_it_was_asked_for() {
+    let fixture = Store::new("held-room-shared");
+    let mut store = fixture.open();
+    let mut write = porch(None);
+    write.belongs.shared_with = Some(OTHER);
+    let belongs = write.belongs;
+    store
+        .hold_room(&id(1), "member-computer", &helper(), write, NOW)
+        .unwrap();
+    let held = store.held_list(None).unwrap().pop().unwrap();
+    assert_eq!(held.belongs(), belongs);
+    for (network, other, phrase) in [
+        (OUTSIDE, "nearby", "not a network"),
+        (OUTSIDE, OUTSIDE, "the room store could not be written"),
+        ("local", OTHER, "the room store could not be written"),
+    ] {
+        let mut write = porch(None);
+        write.room = "shed";
+        write.belongs = Belongs {
+            network,
+            shared_with: Some(other),
+        };
+        let held = store.hold_room(&id(2), "member-computer", &helper(), write, NOW);
+        assert_eq!(held, Err(phrase.into()), "{network} {other}");
+    }
+    let opened = store.release_room(&id(1), "node-a", "Porch", None, NOW + 1.0);
+    opened.unwrap();
+    assert_eq!(store.room("porch").unwrap().unwrap().belongs(), belongs);
+}
+
+#[test]
+fn a_held_post_says_which_network_its_room_is_shared_with() {
+    let fixture = Store::new("held-post-shared");
+    let mut store = fixture.open();
+    let shared = Belongs {
+        network: OUTSIDE,
+        shared_with: Some(OTHER),
+    };
+    store
+        .create_room("porch", "node-a", "Porch", NOW, shared)
+        .unwrap();
+    store
+        .hold(
+            &id(1),
+            "porch",
+            "member-computer",
+            &helper(),
+            "A post",
+            post(),
+            NOW,
+        )
+        .unwrap();
+    let held = store.held_list(None).unwrap().pop().unwrap();
+    assert_eq!(held.belongs(), shared);
 }

@@ -77,14 +77,16 @@ impl Incoming<'_> {
 
 /// Every participant of the rooms homed at `?2` on network `?1`, with what each already holds. `start` is
 /// the first message young enough to cache, where a participant that holds none begins. A removed
-/// participant is owed nothing, but its place still counts, so its messages keep their author.
+/// participant is owed nothing, but its place still counts, so its messages keep their author. Nor is
+/// anyone in a room shared with a linked network: no Radio checks yet who of the other one may be in it.
 const HOLDINGS: &str = "
     WITH shared AS MATERIALIZED (
-        SELECT r.id, r.home, r.title, r.created, r.network,
+        SELECT r.id, r.home, r.title, r.created, r.network, r.shared_with,
             COALESCE((SELECT MAX(seq) FROM messages WHERE room = r.id), 0) AS last_seq,
             (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id) AS people,
             (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) AS start
         FROM rooms r WHERE r.network = ?1 AND r.home = ?2 AND r.network <> 'local'
+            AND r.shared_with IS NULL
             AND EXISTS(SELECT 1 FROM room_participants WHERE room = r.id)
             AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
     ), holdings AS (
@@ -136,7 +138,7 @@ impl RoomStore {
         let row = self
             .conn
             .prepare_cached(&format!(
-                "{HOLDINGS} SELECT id, home, title, created, last_seq, network, people, through, held, start
+                "{HOLDINGS} SELECT id, home, title, created, last_seq, network, shared_with, people, through, held, start
                 FROM owed WHERE member = ?4 AND id > ?5 ORDER BY id LIMIT 1"
             ))
             .and_then(|mut stmt| {
@@ -149,10 +151,10 @@ impl RoomStore {
                         };
                         Ok((
                             room_row(row)?,
-                            count(6)?,
                             count(7)?,
                             count(8)?,
-                            row.get::<_, Option<i64>>(9)?,
+                            count(9)?,
+                            row.get::<_, Option<i64>>(10)?,
                         ))
                     },
                 )?

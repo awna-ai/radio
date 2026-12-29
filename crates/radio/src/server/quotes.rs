@@ -250,6 +250,8 @@ impl Server {
             format!("Into: network {network}{name}, {}", target.scope),
             format!("Into: room {room}"),
         ];
+        let shared_with = target.row.shared_with.as_deref();
+        lines.extend(shared_with.map(|other| self.shared_line(other)));
         if target.cached {
             lines.push(KEPT_ELSEWHERE.into());
         }

@@ -32,8 +32,8 @@ fn contract_minor_matches_the_crate() {
 
 #[test]
 fn cached_rooms_are_available_in_protocol_minor() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
-    assert_eq!(contract_number("Protocol minor"), 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
+    assert_eq!(contract_number("Protocol minor"), 68);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn file_ops_and_protocol_minor_are_available() {
     ] {
         assert!(radio_client::OPS.contains(&op), "{op}");
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn delivery_type_round_trips_and_accepts_future_fields() {
 fn deliberation_contract_round_trips() {
     use radio_client::{Request, Response};
     use serde_json::json;
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
     assert_eq!(
         &radio_client::OPS[33..39],
         &[
@@ -169,7 +169,7 @@ fn setting_a_deliberations_time_box_is_an_additive_request() {
     let mut wrong_type = value;
     wrong_type["time_box"] = json!(15);
     assert!(serde_json::from_value::<Request>(wrong_type).is_err());
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
     assert_eq!(radio_client::OPS.get(37), Some(&"deliberation_time_box"));
 }
 
@@ -181,7 +181,7 @@ fn stepping_an_open_round_round_trips() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "{request:?}");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
     assert_eq!(radio_client::OPS.get(38), Some(&"deliberation_step"));
 }
 
@@ -265,7 +265,7 @@ fn network_forget_is_an_additive_strict_request() {
     ] {
         assert!(serde_json::from_value::<Request>(invalid).is_err());
     }
-    assert_eq!(radio_client::PROTOCOL_MINOR, 67);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 68);
     let leave = radio_client::OPS
         .iter()
         .position(|op| *op == "network_leave")
@@ -379,4 +379,45 @@ fn network_direct_port_is_optional_in_both_directions() {
         let answer: Response = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(answer).unwrap(), value);
     }
+}
+
+#[test]
+fn a_room_names_the_linked_network_it_is_shared_with() {
+    use radio_client::{HeldPost, Request, Response, Room};
+    use serde_json::json;
+    let other = "cd".repeat(32);
+    for mut value in [
+        json!({"op":"create_room","room":"porch","title":"Porch","network":"ab".repeat(32)}),
+        json!({
+            "op":"deliberation_convene","room":"jury","title":"Jury","network":"ab".repeat(32),
+            "author":{"kind":"human","name":"sam"},"kind":"text","n":null,"seats":[]
+        }),
+    ] {
+        let alone = serde_json::from_value::<Request>(value.clone()).unwrap();
+        let written = serde_json::to_value(alone).unwrap();
+        assert!(written.get("shared_with").is_none(), "{written}");
+        value["shared_with"] = json!(other);
+        let shared = serde_json::from_value::<Request>(value).unwrap();
+        assert_eq!(serde_json::to_value(shared).unwrap()["shared_with"], other);
+    }
+
+    // An answer from before minor 68 says nothing of it, and neither does one about any other room.
+    let mut room = json!({"id":"porch","home":"node-a","title":"Porch","created":1.0,"last_seq":0});
+    let alone = serde_json::from_value::<Room>(room.clone()).unwrap();
+    assert_eq!(alone.shared_with, None);
+    assert_eq!(serde_json::to_value(alone).unwrap(), room);
+    room["shared_with"] = json!(other);
+    let shared = serde_json::from_value::<Room>(room.clone()).unwrap();
+    assert_eq!(shared.shared_with.as_ref(), Some(&other));
+    assert_eq!(serde_json::to_value(shared).unwrap(), room);
+
+    let read = json!({"ok":true,"room_shared_with":other});
+    let answer = serde_json::from_value::<Response>(read).unwrap();
+    assert_eq!(answer.room_shared_with.as_ref(), Some(&other));
+    let held = json!({
+        "id":"a","room":"porch","network":"ab","shared_with":other,"kind":"post",
+        "author":{"kind":"helper","name":"wren"},"body":"Hello","leak_check":"not_run","held_at":1.0
+    });
+    let held = serde_json::from_value::<HeldPost>(held).unwrap();
+    assert_eq!(held.shared_with, Some(other));
 }

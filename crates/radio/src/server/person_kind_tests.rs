@@ -110,8 +110,8 @@ fn a_person_registered_in_an_earlier_version_writes_nowhere() {
         .unwrap()
         .execute_batch(&format!(
             "INSERT INTO members (app, kind, name, network) VALUES ('lantern', 'person', 'ash', '{outside}');
-             ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;
-             UPDATE schema_version SET version = version - 3;"
+             DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;
+             UPDATE schema_version SET version = version - 4;"
         ))
         .unwrap();
     let mut server =

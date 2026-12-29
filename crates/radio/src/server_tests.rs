@@ -48,6 +48,8 @@ mod own_name_tests;
 mod person_kind_tests;
 #[path = "server/rate_tests.rs"]
 mod rate_tests;
+#[path = "server/shared_room_tests.rs"]
+mod shared_room_tests;
 #[path = "server/write_network_tests.rs"]
 mod write_network_tests;
 
@@ -102,6 +104,7 @@ fn start(mut server: Server, connections: usize) -> JoinHandle<()> {
 
 fn create() -> Request {
     Request::CreateRoom {
+        shared_with: None,
         network: None,
         room: "garden".into(),
         title: "Garden".into(),
@@ -419,6 +422,7 @@ fn request_size_limit_includes_the_newline() {
     let fixture = Fixture::new();
     let worker = start(fixture.bind(), 2);
     let mut request = Request::CreateRoom {
+        shared_with: None,
         network: None,
         room: "garden".into(),
         title: String::new(),
@@ -12337,6 +12341,7 @@ fn the_home_pushes_rooms_and_recovers_a_dropped_member_cache() {
     )
     .unwrap();
     home.apply(Request::CreateRoom {
+        shared_with: None,
         room: "private".into(),
         title: "Private".into(),
         network: None,
@@ -12689,6 +12694,7 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
     assert_eq!(
         server
             .apply(Request::CreateRoom {
+                shared_with: None,
                 room: "garden".into(),
                 title: "Garden".into(),
                 network: Some(network.clone()),
@@ -12703,6 +12709,7 @@ fn a_shared_computer_keeps_a_personal_room_cache() {
     assert_eq!(
         server
             .apply(Request::CreateRoom {
+                shared_with: None,
                 room: "another-room".into(),
                 title: "Another room".into(),
                 network: None,

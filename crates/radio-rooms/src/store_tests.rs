@@ -921,6 +921,7 @@ fn ensure_room_creates_once_and_rooms_list_with_their_last_number() {
         [
             RoomRow {
                 network: "local".into(),
+                shared_with: None,
                 id: "room".into(),
                 home: "node-b".into(),
                 title: "Room".into(),
@@ -929,6 +930,7 @@ fn ensure_room_creates_once_and_rooms_list_with_their_last_number() {
             },
             RoomRow {
                 network: "local".into(),
+                shared_with: None,
                 id: "z-node-a".into(),
                 home: "node-a".into(),
                 title: "Room room on node-a".into(),
@@ -1035,6 +1037,7 @@ fn check_earlier(version: usize) {
         store.rooms(None, READ_MAX).unwrap(),
         [RoomRow {
             network: "local".into(),
+            shared_with: None,
             id: "room".into(),
             home: "node-a".into(),
             title: "Room".into(),
@@ -1816,6 +1819,7 @@ fn imports_rooms_messages_and_status_into_an_empty_store() {
         [
             RoomRow {
                 network: "local".into(),
+                shared_with: None,
                 id: "porch".into(),
                 home: "node-b".into(),
                 title: "Porch".into(),
@@ -1824,6 +1828,7 @@ fn imports_rooms_messages_and_status_into_an_empty_store() {
             },
             RoomRow {
                 network: "local".into(),
+                shared_with: None,
                 id: "yard".into(),
                 home: "node-c".into(),
                 title: "Yard".into(),
@@ -3756,7 +3761,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
              INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
              INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
-            MIGRATIONS.len() - 15
+            MIGRATIONS.len() - 16
         ))
         .unwrap();
     drop(store);
@@ -3919,7 +3924,7 @@ fn a_store_from_before_participants_gains_an_empty_participant_table() {
              ALTER TABLE room_pushes DROP COLUMN participants;
              DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 12
+            MIGRATIONS.len() - 13
         ))
         .unwrap();
     drop(store);
@@ -3976,4 +3981,85 @@ fn rooms_are_counted_by_network_and_the_oldest_are_named() {
         Ok(vec!["First".into(), "Second".into()])
     );
     assert_eq!(store.titles_in(&"ef".repeat(32), 2), Ok(vec![]));
+}
+
+const SHARED: Belongs = Belongs {
+    network: NET_A,
+    shared_with: Some(NET_B),
+};
+
+#[test]
+fn a_room_keeps_the_network_it_is_shared_with_for_good() {
+    let fixture = Store::new("shared-room");
+    let mut store = fixture.open();
+    store
+        .create_room("porch", "node-a", "Porch", 1.0, SHARED)
+        .unwrap();
+    store
+        .create_deliberation("jury", "node-a", "Jury", "{}", 1.0, SHARED)
+        .unwrap();
+    store
+        .create_room("shed", "node-a", "Shed", 1.0, NET_A)
+        .unwrap();
+    for room in ["porch", "jury"] {
+        let row = store.room(room).unwrap().unwrap();
+        assert_eq!(row.belongs(), SHARED);
+    }
+    let rows = store.rooms(None, READ_MAX).unwrap();
+    let shared: Vec<_> = rows.iter().map(|row| row.shared_with.as_deref()).collect();
+    assert_eq!(shared, [Some(NET_B), Some(NET_B), None]);
+    for change in [
+        "UPDATE rooms SET shared_with = NULL WHERE id = 'porch'".to_owned(),
+        format!("UPDATE rooms SET shared_with = '{NET_B}' WHERE id = 'shed'"),
+    ] {
+        let refused = store.conn().execute_batch(&change).unwrap_err();
+        let fixed = "the network a room is shared with cannot change";
+        assert!(refused.to_string().contains(fixed), "{refused}");
+    }
+}
+
+#[test]
+fn a_room_is_never_shared_with_itself_or_from_this_computer_alone() {
+    let fixture = Store::new("shared-room-refused");
+    let mut store = fixture.open();
+    for (network, other) in [
+        ("local", NET_B),
+        (NET_A, NET_A),
+        (NET_A, "local"),
+        (NET_A, "nearby"),
+        (NET_A, &NET_B.to_uppercase()),
+    ] {
+        let belongs = Belongs {
+            network,
+            shared_with: Some(other),
+        };
+        let made = store.create_room("porch", "node-a", "Porch", 1.0, belongs);
+        assert_eq!(made, Err(UNWRITABLE.into()), "{network} {other}");
+    }
+    assert_eq!(store.room("porch"), Ok(None));
+}
+
+#[test]
+fn a_store_from_before_shared_rooms_keeps_its_rooms_shared_with_none() {
+    let fixture = Store::new("shared-room-pre");
+    let mut store = fixture.open();
+    store
+        .create_room("porch", "node-a", "Porch", 1.0, NET_A)
+        .unwrap();
+    store
+        .conn()
+        .execute_batch(&format!(
+            "DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with;
+             ALTER TABLE held DROP COLUMN shared_with; UPDATE schema_version SET version = {};",
+            MIGRATIONS.len() - 1
+        ))
+        .unwrap();
+    drop(store);
+    let mut store = fixture.open();
+    assert_eq!(schema_version(store.conn()), Ok(MIGRATIONS.len()));
+    let kept = store.room("porch").unwrap().unwrap();
+    assert_eq!(kept.belongs(), NET_A.into());
+    store
+        .create_room("shed", "node-a", "Shed", 1.0, SHARED)
+        .unwrap();
 }

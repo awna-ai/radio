@@ -302,6 +302,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             time_box: seen.get("--time-box").map(|value| (*value).into()),
             drafted_from: None,
             leak_check: None,
+            shared_with: None,
         },
         "deliberation_turn" => {
             body = Some(match (seen.get("--body"), seen.get("--body-file")) {
@@ -692,6 +693,7 @@ pub fn parse(args: &[String]) -> Result<Command, ()> {
             author: None,
             drafted_from: None,
             leak_check: None,
+            shared_with: None,
         },
         "rooms" => Request::ListRooms {
             networks: false,

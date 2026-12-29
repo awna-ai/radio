@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D74. A shared room names the linked network when it opens
+
+`create_room` and `deliberation_convene` take `shared_with`, the network linked with the room's own (SECURITY N1, N4, N5, N7
+and N8, on D68 and D72). It says who may be in the room and who writes there; nothing of the room is sent yet.
+
+- **One other network, fixed when it opens**, as the room's own is, by the store itself. Whoever wrote in the room knew who could be in it.
+- **The network's id, not the link's entry.** A new founder ends the link until the two sign again. Then the room goes on under the new one, where an entry would leave it shut for good.
+- **Opened only on a computer in both networks, while the link counts there.** That computer can check members of each by its own stores. In only one it would go by what others say of the second.
+- **Whether the link counts is asked at each opening, approval, invitation and write, never kept.** The person can mark a network anew at any time.
+- **One of the linked network comes in by its card, even where this computer knows it is a member.** Every other computer in the room goes by the card, and would refuse an author without one. What this computer knows of a removal counts at once, card or not.
+- **One the room's own network removed comes in by no card of the other's.** A moderator's removal would else be undone by a second membership.
+- **A member bound to the linked network is refused once the link stops counting, not held.** It is then what N5 calls another network's. Making the whole room read only is a later step, with ending a link.
+- **Left out of what a home sends, until each Radio checks authors by card.** An older one would take the room for its own network's alone.
+- **No option in the command line.** `radio room create` opens rooms of this computer only.
+
 ## 2026-12-28: D73. The personal network's changed record goes from neighbour to neighbour, and a link in it keeps nobody out
 
 The personal network can link with another only when its record can change (D55 left both parts open): the change has to reach the person's other computers, and a computer with an older Radio still has to be able to join. Nothing signs such a change yet.

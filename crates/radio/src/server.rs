@@ -27,7 +27,7 @@ use radio_client::{
 use radio_link::fleet_db::Role;
 use radio_panels::TimeBox;
 use radio_rooms::{
-    Author, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore,
+    Author, Belongs, Counted, HeldKind, HeldRoom, HeldWrite, LeakCheck, OWNED, READ_MAX, RoomStore,
 };
 use relay_ops::WaitingRelay;
 use std::{
@@ -912,7 +912,7 @@ impl Server {
             {
                 if let Some(row) = self.store.room(room)? {
                     let scope = self.room_scope(&row.network)?;
-                    Some((row.network, scope))
+                    Some((row.network, scope, row.shared_with))
                 } else {
                     None
                 }
@@ -924,7 +924,7 @@ impl Server {
             } => match self.store.room(room)? {
                 Some(row) if row.network != "local" => {
                     let scope = self.room_scope(&row.network)?;
-                    Some((row.network, scope))
+                    Some((row.network, scope, row.shared_with))
                 }
                 _ => None,
             },
@@ -1485,6 +1485,7 @@ impl Server {
                             last_seq: row.last_seq,
                             network: networks.then_some(row.network),
                             scope,
+                            shared_with: row.shared_with.filter(|_| networks),
                         });
                         if rooms.len() == limit {
                             break;
@@ -1632,6 +1633,7 @@ impl Server {
                 author,
                 drafted_from,
                 leak_check,
+                shared_with,
             } => {
                 if self.store.is_cached(&room)? {
                     return Err(ROOM_EXISTS.into());
@@ -1640,28 +1642,28 @@ impl Server {
                     return Err(SHARED_NO_ROOMS.into());
                 }
                 let network = network.as_deref().unwrap_or("local");
-                self.require_room_network(network)?;
+                let belongs = self.require_openable(network, shared_with.as_deref())?;
                 let held = held_write(HeldKind::Room, drafted_from.as_deref(), leak_check)?;
                 // No author is the person, as before minor 35; a named one is checked as a member.
                 let author = author.map(|author| self.member(author)).transpose()?;
                 if let Some(author) = &author {
-                    self.require_bound_to(author, network)?;
+                    self.require_bound_to(author, belongs)?;
                 }
                 match author {
                     Some(author) if self.must_hold_in(network, &author, &held)? => {
-                        let write = held_room(&room, network, &title, None, &held);
+                        let write = held_room(&room, belongs, &title, None, &held);
                         self.hold_room(&author, write, now, &mut response)?;
                     }
                     author
                         if author.as_ref().is_none_or(Author::is_human)
                             && self.others(network)? =>
                     {
-                        self.ask_human_room(network, room, &title, None, now)?;
+                        self.ask_human_room(belongs, room, &title, None, now)?;
                         response.confirming = Some(true);
                     }
                     _ => self
                         .store
-                        .create_room(&room, &self.host, &title, now, network)?,
+                        .create_room(&room, &self.host, &title, now, belongs)?,
                 }
             }
             Request::Post {
@@ -1777,31 +1779,32 @@ impl Server {
                 network,
                 drafted_from,
                 leak_check,
+                shared_with,
             } => {
                 if self.shared_computer()? {
                     return Err(SHARED_NO_MEMBERS.into());
                 }
                 let network = network.as_deref().unwrap_or("local");
-                self.require_room_network(network)?;
+                let belongs = self.require_openable(network, shared_with.as_deref())?;
                 let held = held_write(HeldKind::Convene, drafted_from.as_deref(), leak_check)?;
                 let author = self.member(author)?;
-                self.require_bound_to(&author, network)?;
+                self.require_bound_to(&author, belongs)?;
                 let terms = HeldConvene {
                     kind,
                     n,
                     seats,
                     time_box,
                 };
-                let record = self.convene(&terms, network, now)?;
+                let record = self.convene(&terms, belongs, now)?;
                 if self.must_hold_in(network, &author, &held)? {
                     // The seats and the time box are taken again at approval; nothing is kept now.
                     let terms = serde_json::to_string(&terms)
                         .map_err(|_| "the room store could not be written")?;
-                    let write = held_room(&room, network, &title, Some(&terms), &held);
+                    let write = held_room(&room, belongs, &title, Some(&terms), &held);
                     self.hold_room(&author, write, now, &mut response)?;
                 } else if author.is_human() && self.others(network)? {
                     // As above: the seats and the time box are taken again when it is confirmed.
-                    self.ask_human_room(network, room, &title, Some(terms), now)?;
+                    self.ask_human_room(belongs, room, &title, Some(terms), now)?;
                     response.confirming = Some(true);
                 } else {
                     self.store.create_deliberation(
@@ -1810,7 +1813,7 @@ impl Server {
                         &title,
                         &record.to_json()?,
                         now,
-                        network,
+                        belongs,
                     )?;
                 }
             }
@@ -2028,9 +2031,10 @@ impl Server {
             self.wake_rooms();
         }
         // The label was read before the write, so its lookup cannot fail after it.
-        if let Some((network, scope)) = label {
+        if let Some((network, scope, shared_with)) = label {
             response.room_network = Some(network);
             response.room_scope = Some(scope);
+            response.room_shared_with = shared_with;
         }
         Ok(response)
     }
@@ -3515,8 +3519,25 @@ impl Server {
         random_id()
     }
 
-    /// Adds an accepted member of a room's network to the room's participants, the room's
-    /// opener first, and answers them all. Personal and local rooms take no invitations.
+    /// Checks where a room to be opened would belong: a network this computer is in, or none, and
+    /// the linked one it is shared with.
+    fn require_openable<'a>(
+        &mut self,
+        network: &'a str,
+        shared_with: Option<&'a str>,
+    ) -> Result<Belongs<'a>, String> {
+        self.require_room_network(network)?;
+        if let Some(other) = shared_with {
+            self.require_shared_link(network, other)?;
+        }
+        Ok(Belongs {
+            network,
+            shared_with,
+        })
+    }
+
+    /// Adds an accepted member of a room's network, or in a shared room of the linked one, to the
+    /// room's participants, the room's opener first, and answers them all. Personal and local rooms take no invitations.
     fn room_invite(
         &mut self,
         room: &str,
@@ -3528,8 +3549,17 @@ impl Server {
         let (db, own) = self.network_store_and_key(&network)?;
         let opener = own.public().to_string();
         // This computer's own key has no accepted row in its own network store.
-        if computer != opener && db.standing(&key)? != radio_link::admit::Standing::Accepted {
-            return Err(NOT_NETWORK_MEMBER.into());
+        let standing = db.standing(&key)?;
+        drop(db);
+        if computer != opener && standing != radio_link::admit::Standing::Accepted {
+            let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
+            // One that the room's own network removed comes in by no card of the other's.
+            let Some(other) =
+                shared_with.filter(|_| standing != radio_link::admit::Standing::Refused)
+            else {
+                return Err(NOT_NETWORK_MEMBER.into());
+            };
+            self.require_linked_member(&network, &other, &key)?;
         }
         // The person confirms their write for those in the room when they were asked; the store
         // refuses the same way while a held write waits.
@@ -3600,22 +3630,31 @@ impl Server {
         }
     }
 
-    /// Refuses a member that registered apps bind to a network other than `network`. A member
-    /// with two bindings matches no room, and a bound member writes in no local room.
-    fn require_bound_to(&self, author: &Author, network: &str) -> Result<(), String> {
+    /// Refuses a member that registered apps bind to another network than the room's, or than the
+    /// linked one it is shared with while their link counts here. A member with two bindings matches
+    /// no room, and a bound member writes in no local room.
+    fn require_bound_to(&mut self, author: &Author, belongs: Belongs) -> Result<(), String> {
         let bindings = self.store.bindings(author)?;
-        if bindings.iter().any(|bound| bound != network) {
-            Err(BOUND_ELSEWHERE.into())
-        } else {
+        let here = match (bindings.as_slice(), belongs.shared_with) {
+            ([], _) => true,
+            ([bound], _) if bound == belongs.network => true,
+            ([bound], Some(other)) if bound == other => {
+                self.counting_link(belongs.network, other)?.is_ok()
+            }
+            _ => false,
+        };
+        if here {
             Ok(())
+        } else {
+            Err(BOUND_ELSEWHERE.into())
         }
     }
 
     /// [`Self::require_bound_to`] for an existing room, checked after the room's own lookup
     /// so a hidden room still answers as a missing one.
-    fn require_bound_here(&self, room: &str, author: &Author) -> Result<(), String> {
+    fn require_bound_here(&mut self, room: &str, author: &Author) -> Result<(), String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
-        self.require_bound_to(author, &row.network)
+        self.require_bound_to(author, row.belongs())
     }
 
     /// Whether a member's write into `room` waits for the person (SECURITY N4), asked after the
@@ -3720,7 +3759,8 @@ impl Server {
         let row = self.store.room(&room)?.ok_or("no such room")?;
         let author = member(author);
         let sent_as = one_line_member(&author);
-        let mut lines = vec![self.network_line(&row.network), format!("Room: {room}")];
+        let mut lines = self.belongs_lines(row.belongs());
+        lines.push(format!("Room: {room}"));
         // Whoever that computer lets in later is sent this too.
         if self.store.is_cached(&room)? {
             lines.push(KEPT_ELSEWHERE.into());
@@ -3866,7 +3906,7 @@ impl Server {
     /// network; nothing is opened now, and the room's id stays free.
     fn ask_human_room(
         &mut self,
-        network: &str,
+        belongs: Belongs,
         room: String,
         title: &str,
         terms: Option<HeldConvene>,
@@ -3882,12 +3922,12 @@ impl Server {
         } else {
             ("room", "Open this room as you?")
         };
-        let mut lines = vec![
-            self.network_line(network),
+        let mut lines = self.belongs_lines(belongs);
+        lines.extend([
             format!("Room: {room}"),
             format!("Kind: {kind}"),
             "Opened by: this computer".into(),
-        ];
+        ]);
         if let Some(terms) = &terms {
             push_terms(&mut lines, terms);
         }
@@ -3902,7 +3942,8 @@ impl Server {
                     message: lines.join("\n"),
                 },
                 kind: StepKind::Open(HumanRoom {
-                    network: network.to_owned(),
+                    network: belongs.network.to_owned(),
+                    shared_with: belongs.shared_with.map(str::to_owned),
                     room,
                     title,
                     terms,
@@ -3918,18 +3959,18 @@ impl Server {
         if self.shared_computer()? {
             return Err(SHARED_NO_ROOMS.into());
         }
-        self.require_room_network(&open.network)?;
+        let belongs = self.require_openable(&open.network, open.shared_with.as_deref())?;
         let now = now()?;
-        let (room, title, network) = (&open.room, &open.title, &open.network);
+        let (room, title) = (&open.room, &open.title);
         match &open.terms {
             Some(terms) => {
-                let record = self.convene(terms, network, now)?.to_json()?;
+                let record = self.convene(terms, belongs, now)?.to_json()?;
                 self.store
-                    .create_deliberation(room, &self.host, title, &record, now, network)
+                    .create_deliberation(room, &self.host, title, &record, now, belongs)
             }
             None => self
                 .store
-                .create_room(room, &self.host, title, now, network),
+                .create_room(room, &self.host, title, now, belongs),
         }
     }
 
@@ -4093,26 +4134,51 @@ impl Server {
     }
 
     /// A deliberation's record from its terms: each seat a registered member bound to no network
-    /// but `network`, and the time box counted from `now`.
-    fn convene(&mut self, terms: &HeldConvene, network: &str, now: f64) -> Result<Record, String> {
+    /// but the room's or the linked one it is shared with, and the time box counted from `now`.
+    fn convene(
+        &mut self,
+        terms: &HeldConvene,
+        belongs: Belongs,
+        now: f64,
+    ) -> Result<Record, String> {
         let seats = terms
             .seats
             .iter()
             .map(|seat| self.seat(seat.clone()))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut from = Vec::with_capacity(seats.len());
         for seat in &seats {
-            self.require_bound_to(seat, network)?;
+            self.require_bound_to(seat, belongs)?;
+            let bound = self.store.bindings(seat)?.pop();
+            from.push(bound.filter(|bound| bound != belongs.network));
         }
-        Record::convene(&terms.kind, terms.n, seats)?.time_boxed(terms.time_box.as_deref(), now)
+        Record::convene(&terms.kind, terms.n, seats)?
+            .seated_from(from)
+            .time_boxed(terms.time_box.as_deref(), now)
     }
 
     /// The alert's line for a network. The name is shown only when it reads cleanly; the id
     /// alone never fails the ask.
     fn network_line(&mut self, network: &str) -> String {
-        self.network_name(network).map_or_else(
-            || format!("Network: {network}"),
-            |name| format!("Network: {network} ({name})"),
-        )
+        format!("Network: {}", self.named_network(network))
+    }
+
+    /// The alert's lines for where a room belongs: whoever is in the linked network it is shared with
+    /// may be in the room too.
+    fn belongs_lines(&mut self, belongs: Belongs) -> Vec<String> {
+        let mut lines = vec![self.network_line(belongs.network)];
+        lines.extend(belongs.shared_with.map(|other| self.shared_line(other)));
+        lines
+    }
+
+    fn shared_line(&mut self, other: &str) -> String {
+        format!("Shared with: network {}", self.named_network(other))
+    }
+
+    /// A network's id, with its name when that reads cleanly.
+    fn named_network(&mut self, network: &str) -> String {
+        self.network_name(network)
+            .map_or_else(|| network.into(), |name| format!("{network} ({name})"))
     }
 
     /// The name of a network this computer is in, when it reads cleanly.
@@ -4130,10 +4196,8 @@ impl Server {
         held: &radio_rooms::Held,
         approve: Option<(Option<&str>, Option<&Member>)>,
     ) -> Ask {
-        let mut lines = vec![
-            self.network_line(&held.network),
-            format!("Room: {}", held.room),
-        ];
+        let mut lines = self.belongs_lines(held.belongs());
+        lines.push(format!("Room: {}", held.room));
         // A room kept elsewhere: whoever its home lets in later is sent this too. No write into a
         // room of the person's own computers is held, so this is always another network's.
         if self.store.is_cached(&held.room).unwrap_or(true) {
@@ -4321,12 +4385,12 @@ impl Server {
         if self.shared_computer()? {
             return Err(SHARED_NO_ROOMS.into());
         }
-        self.require_room_network(&held.network)?;
+        let belongs = self.require_openable(&held.network, held.shared_with.as_deref())?;
         let record = match &held.terms {
             Some(terms) => {
                 let terms: HeldConvene =
                     serde_json::from_str(terms).map_err(|_| "the room store could not be read")?;
-                Some(self.convene(&terms, &held.network, now)?.to_json()?)
+                Some(self.convene(&terms, belongs, now)?.to_json()?)
             }
             None => None,
         };
@@ -4365,9 +4429,14 @@ impl Server {
             (_, Some(member)) if member.kind == radio_rooms::HUMAN => author(member),
             (_, Some(member)) => {
                 let member = self.member(member)?;
-                if self.store.bindings(&member)? != [held.network.as_str()] {
+                if self.store.bindings(&member)?.is_empty() {
                     return Err(NOT_BOUND_THERE.into());
                 }
+                self.require_bound_to(&member, held.belongs())
+                    .map_err(|error| match error.as_str() {
+                        BOUND_ELSEWHERE => NOT_BOUND_THERE.into(),
+                        _ => error,
+                    })?;
                 member
             }
         };
@@ -4489,8 +4558,8 @@ impl Server {
         Ok(record)
     }
 
-    /// The result of `room`'s deliberation and its markdown, each seat labelled with the room's
-    /// network. Refused before the first round and while a moderator's hide may stand on a turn.
+    /// The result of `room`'s deliberation and its markdown, each seat labelled with its
+    /// network, the room's or the linked one it is bound to. Refused before the first round and while a moderator's hide may stand on a turn.
     fn deliberation_result(
         &mut self,
         room: &str,
@@ -4502,13 +4571,11 @@ impl Server {
         }
         let network = self.store.room(room)?.ok_or("no such room")?.network;
         result.authors = record
-            .view()
-            .seats
-            .into_iter()
-            .map(|seat| radio_client::ResultAuthor {
+            .seats_from()
+            .map(|(seat, from)| radio_client::ResultAuthor {
                 kind: seat.kind,
                 name: seat.name,
-                network: network.clone(),
+                network: from.unwrap_or(&network).to_owned(),
             })
             .collect();
         Ok((result, markdown))
@@ -5087,6 +5154,7 @@ fn held_post(held: radio_rooms::Held) -> radio_client::HeldPost {
         id: held.id,
         room: held.room,
         network: held.network,
+        shared_with: held.shared_with,
         kind: held.kind.word().into(),
         author: member(held.author),
         body: held.body,
@@ -5104,14 +5172,14 @@ fn held_post(held: radio_rooms::Held) -> radio_client::HeldPost {
 /// A room creation to hold, with the `drafted_from` and `leak_check` [`held_write`] checked.
 fn held_room<'a>(
     room: &'a str,
-    network: &'a str,
+    belongs: Belongs<'a>,
     title: &'a str,
     terms: Option<&'a str>,
     held: &HeldWrite<'a>,
 ) -> HeldRoom<'a> {
     HeldRoom {
         room,
-        network,
+        belongs,
         title,
         terms,
         drafted_from: held.drafted_from,

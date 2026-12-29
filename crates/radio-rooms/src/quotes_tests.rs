@@ -341,9 +341,9 @@ fn a_quote_takes_the_space_it_fills() {
         .execute_batch(&format!(
             "DROP TRIGGER quote_added; DROP TRIGGER quote_removed;
              UPDATE rooms SET size = size - 20480 WHERE id = 'garden';
-             ALTER TABLE outbox DROP COLUMN quote;
+             DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);

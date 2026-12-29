@@ -1,0 +1,15 @@
+{
+  "request": {
+    "v": 1,
+    "op": "create_room",
+    "room": "porch",
+    "title": "Porch",
+    "network": "abababababababababababababababababababababababababababababababab",
+    "shared_with": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  "response": {
+    "ok": false,
+    "error": "no such network"
+  },
+  "exact": true
+}

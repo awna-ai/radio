@@ -137,6 +137,7 @@ pub(crate) enum HumanText {
 /// A room the person opens, or a deliberation with its terms. Its id is not kept for it.
 pub(crate) struct HumanRoom {
     pub(crate) network: String,
+    pub(crate) shared_with: Option<String>,
     pub(crate) room: String,
     pub(crate) title: String,
     pub(crate) terms: Option<HeldConvene>,
