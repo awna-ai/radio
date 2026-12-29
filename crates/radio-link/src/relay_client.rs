@@ -38,6 +38,8 @@ pub enum PutAnswer {
     Taken,
     NotNewer,
     NotRegistered,
+    /// The relay has no place for the new founder: a membership record may free one.
+    Full,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +179,7 @@ pub fn put_record(
         update_request(transport, url, record, recovery).map_err(|_| Fail::Unreachable)?;
     match status {
         400 => Ok(PutAnswer::NotNewer),
+        403 => Ok(PutAnswer::Full),
         404 => Ok(PutAnswer::NotRegistered),
         200 if body.len() <= RELAY_ANSWER_MAX => {
             let answer: Registration =

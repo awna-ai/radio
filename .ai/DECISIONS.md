@@ -8,12 +8,14 @@ D76 left this for a step of its own. The founder's computer sent a relay its new
 the recovery was signed refused that and each record after it, and nobody sent it the recovery. So it went on by the replaced
 founder's record: who may connect, who signs the list of who is out, and which relays the network has.
 
-- **A relay that refuses the newest record is sent the recovery that began its epoch, then the record again.** It is what a member gets that doesn't take a record (D76). Radio doesn't read why a relay refuses, so one that refuses for another reason is sent the recovery for nothing. That happens only in a network that has had one.
+- **A relay that refuses the newest record is sent the recovery that began its epoch and, once it has taken that, the record again.** It is what a member gets that doesn't take a record (D76). Radio doesn't read why a relay refuses, so one that refuses for another reason is sent the recovery for nothing. That happens only in a network that has had one. A relay that refuses the recovery too is not asked again until the founder signs another record.
 - **The same when the founder removes a relay.** One that missed the recovery refused its removal too, and went on carrying the network.
 - **A recovery that names a relay this computer hadn't heard of is sent there.** The founder registers a relay with the record that adds it, so a relay new in a record needs nothing sent. But a recovery registers nothing, and whoever signs it may know of a relay the new founder's computer had missed.
 - **An answer counts for the epoch it was about.** A recovery may have the same version as the record before it, so a late answer about that record counted as the relay having the recovery.
-- **A recovery that names other relays only makes this one drop the network,** as any record does that doesn't name it. A later record that names it again doesn't bring it back: the founder registers there anew. That is better than a relay that goes by a thief's record.
-- **It still refuses a new founder whose computer the thief had removed there, or when the thief filled the network's places.** Only whoever runs the relay can help then (SECURITY N13).
+- **A recovery that names other relays only makes this one drop the network,** as any record does that doesn't name it. A later record that names it again doesn't bring it back: the founder removes it from the record and adds it with a new token. That is better than a relay that goes by a thief's record.
+- **A full relay that has no place for the new founder's computer gets the membership records first.** One of them may free a place, and then it takes the recovery. The record stays due until it does.
+- **It still refuses a new founder whose computer the thief had removed there, or had kept out by filling the network's places.** Only whoever runs the relay can help then (SECURITY N13).
+- **A removal may take three requests, so the client waits 120 seconds for it,** and not 60.
 - **An older relay keeps the old rule** and takes only a recovery that matches its record in everything but the founder and the release key. No link minor changes: a relay takes the same request as before.
 
 ## 2026-12-29: D78. The person confirms a link, and says what a first join is

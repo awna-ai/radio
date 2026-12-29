@@ -66,9 +66,7 @@ fn answer_wait(request: &Request) -> Duration {
     match request {
         // The daemon answers a send within 135 s.
         Request::Send { .. } => Duration::from_secs(150),
-        Request::Message { .. }
-        | Request::NetworkRelayAdd { .. }
-        | Request::NetworkRelayRemove { .. } => Duration::from_secs(60),
+        Request::Message { .. } | Request::NetworkRelayAdd { .. } => Duration::from_secs(60),
         Request::Join { .. }
         | Request::ComputerRemove { .. }
         | Request::Leave {}
@@ -77,7 +75,9 @@ fn answer_wait(request: &Request) -> Duration {
         | Request::NetworkScopeSet { .. }
         | Request::NetworkWorkTogetherSet { .. }
         | Request::NetworkComputerAccept { .. }
-        | Request::NetworkLeave { .. } => Duration::from_secs(120),
+        | Request::NetworkLeave { .. }
+        // Up to three requests to the relay, 30 s each.
+        | Request::NetworkRelayRemove { .. } => Duration::from_secs(120),
         _ => TIMEOUT,
     }
 }

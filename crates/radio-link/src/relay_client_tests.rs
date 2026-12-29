@@ -718,9 +718,11 @@ fn push_put_maps_version_and_registration_answers() {
     }
 }
 
+type Says = Result<(u16, Vec<u8>), &'static str>;
+
 /// Answers each request with the next of `answers`, and keeps the records it was sent.
 struct Script {
-    answers: Mutex<Vec<Result<(u16, Vec<u8>), &'static str>>>,
+    answers: Mutex<Vec<Says>>,
     sent: Mutex<Vec<fleet::FleetRecord>>,
 }
 impl RelayTransport for Script {
@@ -779,7 +781,7 @@ fn a_relay_that_refuses_a_record_is_sent_the_recovery_first() {
         (
             vec![says(403, "the network is full")],
             vec![&record],
-            Err(Fail::Unreachable),
+            Ok(PutAnswer::Full),
             Err(REFUSED),
         ),
         (
@@ -820,6 +822,12 @@ fn a_relay_that_refuses_a_record_is_sent_the_recovery_first() {
         ),
         (
             vec![refuses(), says(403, "the network is full")],
+            both.clone(),
+            Ok(PutAnswer::Full),
+            Err(REFUSED),
+        ),
+        (
+            vec![refuses(), says(201, r#"{"registered":true}"#)],
             both.clone(),
             Err(Fail::Unreachable),
             Err(REFUSED),

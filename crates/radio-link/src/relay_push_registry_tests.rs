@@ -71,6 +71,7 @@ impl RelayTransport for LocalRelay {
             {
                 Ok((registered, _)) => serde_json::json!({"registered":registered}),
                 Err(Refusal::BadRequest(phrase)) => return Ok((400, phrase.into())),
+                Err(Refusal::Forbidden(phrase)) => return Ok((403, phrase.into())),
                 Err(error) => panic!("the relay must not answer {error:?}"),
             }
         };
@@ -316,6 +317,24 @@ fn joined(temp: &Temp, db: &mut FleetDb, founder: &SecretKey, key: &SecretKey) -
     joined
 }
 
+/// Names `new` the founder with the recovery key.
+fn recover(temp: &Temp, db: &mut FleetDb, new: &SecretKey) {
+    let recovery: SecretKey = std::fs::read_to_string(temp.0.join("recovery.key"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.founder = new.public().to_string();
+    db.store_record(&crate::fleet::sign(
+        body,
+        crate::fleet::Signer::Recovery,
+        &recovery,
+    ))
+    .unwrap();
+}
+
 #[test]
 fn a_relay_that_missed_the_recovery_gets_it_and_goes_by_the_new_founder() {
     let temp = Temp::new();
@@ -327,21 +346,7 @@ fn a_relay_that_missed_the_recovery_gets_it_and_goes_by_the_new_founder() {
     let mut db_new = joined(&temp, &mut db, &old, &new);
     push(&mut db, &index, &transport, 100.0);
     assert!(transport.registry.allows(&new.public()));
-    let recovery: SecretKey = std::fs::read_to_string(temp.0.join("recovery.key"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let mut body = db_new.fleet().unwrap().unwrap().body;
-    body.epoch += 1;
-    body.founder = new.public().to_string();
-    db_new
-        .store_record(&crate::fleet::sign(
-            body,
-            crate::fleet::Signer::Recovery,
-            &recovery,
-        ))
-        .unwrap();
+    recover(&temp, &mut db_new, &new);
     // The relay is off, and the new founder signs more meanwhile.
     let newest = db_new.bumped_record(&new, 1).unwrap();
     db_new.store_record(&newest).unwrap();
@@ -366,4 +371,42 @@ fn a_relay_that_missed_the_recovery_gets_it_and_goes_by_the_new_founder() {
             .update_record(RELAY, &transport.network, &newest, 103),
         Err(Refusal::BadRequest("the fleet record is not newer"))
     );
+}
+
+#[test]
+fn a_full_relay_gets_the_removal_that_frees_a_place_and_then_the_recovery() {
+    let temp = Temp::new();
+    let (mut db, old) = store(&temp);
+    let mut index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+    index.mark_relay(RELAY, 10.0).unwrap();
+    let oak = SecretKey::generate();
+    admit(&mut db, &old, &oak, "oak");
+    let transport = transport(&temp, &mut db, &old, 2);
+    assert!(transport.registry.allows(&oak.public()));
+    // The relay is off from here on, and full.
+    let new = SecretKey::generate();
+    let mut db_new = joined(&temp, &mut db, &old, &new);
+    let removal = membership::sign(
+        RecordBody::Removal {
+            fleet: transport.network.clone(),
+            signer: old.public().to_string(),
+            counter: 100,
+            subject: oak.public().to_string(),
+        },
+        &old,
+    );
+    db_new
+        .apply(&new.public(), "cedar", &removal, 100.0)
+        .unwrap();
+    recover(&temp, &mut db_new, &new);
+    let newest = db_new.bumped_record(&new, 1).unwrap();
+    db_new.store_record(&newest).unwrap();
+    push(&mut db_new, &index, &transport, 102.0);
+    assert!(!transport.registry.allows(&oak.public()));
+    assert_eq!(
+        db_new.relay_push_due(102.0).unwrap()[0].record,
+        Some(newest)
+    );
+    push(&mut db_new, &index, &transport, 102.0);
+    assert!(transport.registry.allows(&new.public()));
 }

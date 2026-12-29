@@ -556,7 +556,7 @@ fn a_recovery_is_queued_for_a_relay_this_store_had_not_heard_of() {
     let mut before = db.fleet().unwrap().unwrap();
     before.body.recovery = body.recovery.clone();
     set_network_record(
-        &mut db,
+        &db,
         &fleet::sign(before.body, fleet::Signer::Founder, &founder),
     );
     body.relays = vec![RELAY.into(), OTHER.into()];
