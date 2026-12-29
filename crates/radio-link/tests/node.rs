@@ -1786,7 +1786,7 @@ fn what_passes_links_on_keeps_no_stopped_link_open() {
 }
 
 #[test]
-fn a_shared_computer_of_the_personal_network_is_told_of_no_linked_network() {
+fn a_shared_computer_of_the_personal_network_takes_nothing_of_a_linked_one() {
     let (alpha, beta, cedar) = (
         quick("garden", false),
         quick("birch", true),
@@ -1805,6 +1805,8 @@ fn a_shared_computer_of_the_personal_network_is_told_of_no_linked_network() {
     };
     library.link_network(&founder, &mine).unwrap();
     // Both have the network's own record, which names the link.
+    let pushed = alpha.node.linking().push_network_record(mine.clone());
+    pushed.unwrap().wait().unwrap();
     wait(|| record(&beta) == mine && record(&cedar) == mine);
     let shown = alpha.node.linking().bring_linked(&Mutex::new(library));
     assert_eq!(shown.unwrap().unwrap().wait(), Ok(1));
