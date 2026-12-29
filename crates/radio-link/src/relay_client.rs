@@ -38,7 +38,7 @@ pub enum PutAnswer {
     Taken,
     NotNewer,
     NotRegistered,
-    /// The relay has no place for the new founder: a membership record may free one.
+    /// Refused, as by a relay with no place for a new founder: a removal may free one.
     Full,
 }
 

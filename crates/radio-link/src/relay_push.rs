@@ -1,6 +1,7 @@
 use crate::{
     fleet_db::{FleetDb, RelayBackoff},
-    relay_client::{self, Fail, PushOutcome, RelayTransport},
+    membership::{RecordBody, SignedRecord},
+    relay_client::{self, Fail, PushOutcome, PutAnswer, RelayTransport},
 };
 
 pub struct PushPass {
@@ -100,7 +101,7 @@ fn pass(
         unregistered: 0,
         held: 0,
     };
-    for sent in store.relay_push_due(now)? {
+    for mut sent in store.relay_push_due(now)? {
         if recovery
             && gate.is_none_or(|(index, _)| {
                 index.relay_gate(std::slice::from_ref(&sent.relay)).is_err()
@@ -121,6 +122,13 @@ fn pass(
                 record,
                 recovery.as_ref(),
             ));
+        }
+        // A newcomer in the batch would take the place that a removal in it frees for the founder.
+        let removes = |record: &SignedRecord| matches!(record.body, RecordBody::Removal { .. });
+        if matches!(outcome.put, Some(Ok(PutAnswer::Full)))
+            && sent.records.iter().any(|(_, record)| removes(record))
+        {
+            sent.records.retain(|(_, record)| removes(record));
         }
         if !sent.records.is_empty() && !matches!(outcome.put, Some(Err(Fail::Unreachable))) {
             let records: Vec<_> = sent
