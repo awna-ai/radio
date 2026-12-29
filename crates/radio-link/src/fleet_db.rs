@@ -39,6 +39,7 @@ mod linked;
 mod linked_members;
 mod moderation;
 mod participants;
+mod unsaid_scopes;
 
 pub use blocks::BLOCKED_PARTICIPANTS_MAX;
 pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
@@ -48,7 +49,7 @@ pub use linked_members::LINKED_MEMBERS_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -1643,8 +1644,8 @@ impl FleetDb {
         Ok(network)
     }
 
-    /// Removes a left network from the index. One marked external leaves its id behind, so that
-    /// `add_network` brings it back external.
+    /// Removes a left network from the index. One the person marked external leaves its id behind, so
+    /// that `add_network` brings it back external.
     pub fn forget_network(&mut self, id: &str) -> Result<Network, &'static str> {
         let tx = self
             .conn
@@ -1657,13 +1658,14 @@ impl FleetDb {
         if network.state != "left" {
             return Err("leave the network first");
         }
-        if network.scope == Scope::External {
+        if network.scope == Scope::External && !unsaid_scopes::unsaid(&tx, id)? {
             tx.execute(
                 "INSERT OR IGNORE INTO forgotten_external (id) VALUES (?1)",
                 [id],
             )
             .map_err(|_| WRITE)?;
         }
+        unsaid_scopes::settle(&tx, id)?;
         tx.execute("DELETE FROM networks WHERE id = ?1", [id])
             .map_err(|_| WRITE)?;
         tx.commit().map_err(|_| WRITE)?;
@@ -1677,6 +1679,7 @@ impl FleetDb {
         ).optional().map_err(|_| READ)
     }
 
+    /// Sets the scope the person said, which may be the one the network has already.
     pub fn set_network_scope(&mut self, id: &str, scope: Scope) -> Result<Network, &'static str> {
         if scope == Scope::Personal {
             return Err("a network's scope is internal or external");
@@ -1700,6 +1703,7 @@ impl FleetDb {
                 network.direct_port = None;
             }
         }
+        unsaid_scopes::settle(&tx, id)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(network)
     }
@@ -1711,6 +1715,27 @@ impl FleetDb {
         id: &str,
         name: &str,
         scope: Scope,
+    ) -> Result<Network, &'static str> {
+        self.add(id, name, scope, true)
+    }
+
+    /// `add_network` for one this computer joined: `scope` holds until the person says which it is
+    /// (`scope_unsaid`), unless they marked the network external already.
+    pub fn add_joined_network(
+        &mut self,
+        id: &str,
+        name: &str,
+        scope: Scope,
+    ) -> Result<Network, &'static str> {
+        self.add(id, name, scope, false)
+    }
+
+    fn add(
+        &mut self,
+        id: &str,
+        name: &str,
+        scope: Scope,
+        said: bool,
     ) -> Result<Network, &'static str> {
         if scope == Scope::Personal {
             return Err("the personal network follows the fleet");
@@ -1754,6 +1779,7 @@ impl FleetDb {
         if count >= NETWORKS_OTHER_MAX as i64 {
             return Err("too many networks; at most 8 besides the personal one");
         }
+        let said = said || marked_external(&tx, id)?;
         let was_external = tx
             .execute("DELETE FROM forgotten_external WHERE id = ?1", [id])
             .map_err(|_| WRITE)?
@@ -1761,6 +1787,9 @@ impl FleetDb {
         let scope = if was_external { Scope::External } else { scope };
         insert_network(&tx, id, name, scope)?;
         link_marks::joined(&tx, id)?;
+        if !said {
+            unsaid_scopes::wait(&tx, id)?;
+        }
         let network = load_network(&tx, id)?.ok_or(READ)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(network)
@@ -5085,7 +5114,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=38 => {}
+        3..=39 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5214,6 +5243,10 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 39 {
         tx.execute_batch(linked_members::SCHEMA_39)
+            .map_err(|_| WRITE)?;
+    }
+    if version < 40 {
+        tx.execute_batch(unsaid_scopes::SCHEMA_40)
             .map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)

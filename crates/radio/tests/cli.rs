@@ -1183,6 +1183,7 @@ fn a_mark_changes_at_the_command_line_only_while_radio_is_stopped() {
     assert!(output.status.success(), "{output:?}");
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     let network = answer["network"]["id"].as_str().unwrap().to_owned();
+    let founder = &answer["network"]["founder"].as_str().unwrap()[..16];
     let home = daemon.stop();
     let scope = ["network", "scope", &network, "external"];
     let relay = ["network", "relay", "known", "https://relay.example"];
@@ -1195,7 +1196,7 @@ fn a_mark_changes_at_the_command_line_only_while_radio_is_stopped() {
         let said = String::from_utf8(output.stderr).unwrap();
         assert!(
             said.contains(&format!(
-                "Change a network's scope?\n\nNetwork: {network} (orchard)\nMark: scope\nNow: internal\nNew: external\n"
+                "Change a network's scope?\n\nNetwork: {network} (orchard)\nIts founder, by fingerprint: {founder}\nMark: scope\nNow: internal\nNew: external\n"
             )),
             "{said}"
         );

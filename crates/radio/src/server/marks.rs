@@ -107,7 +107,7 @@ impl Server {
     }
 
     /// Asks the person whether a network just joined, external until they say so, is internal. True when
-    /// Radio's alert asks. Where it can't, they mark the network later, as any other.
+    /// Radio's alert asks, for this join or still for an earlier one. Where it can't, they mark the network later, as any other.
     pub(super) fn ask_joined_scope(&mut self, network: &str) -> bool {
         let request = Request::NetworkScopeSet {
             network: network.into(),
@@ -122,7 +122,24 @@ impl Server {
             members: None,
         };
         self.ask_confirmation(Step { about, kind, ask }, MARK_ASKED)
-            .is_ok()
+            .map_or_else(|refused| refused == MARK_ASKED, |()| true)
+    }
+
+    /// None for a network whose store can't be read, which never fails the ask.
+    fn founder_line(&self, network: &str) -> Option<String> {
+        self.network_store_file(network).ok()?;
+        let record = self.network_store(network).ok()?.fleet().ok()??;
+        let founder = radio_link::participant::fingerprint(&record.body.founder);
+        Some(format!("Its founder, by fingerprint: {founder}"))
+    }
+
+    /// A network's `scope` as a question shows it. One the person hasn't said is Radio's choice.
+    pub(super) fn scope_now(&mut self, network: &str, scope: &str) -> Result<String, String> {
+        Ok(if self.fleet_db()?.scope_unsaid(network)? {
+            format!("{scope}, until you say which it is")
+        } else {
+            scope.into()
+        })
     }
 
     /// Whether there is no index yet: then there is no network and no relay marked, and asking makes
@@ -177,11 +194,15 @@ impl Server {
                         new.push_str("\nThis also turns the direct connection off.");
                     }
                 }
+                let mut lines = vec![self.network_line(network)];
+                // Anyone can found another network under this id, and a rejoin may be of that one.
+                lines.extend(self.founder_line(network));
+                lines.push("Mark: scope".into());
                 (
                     format!("scope {network}"),
                     "Change a network's scope?",
-                    vec![self.network_line(network), "Mark: scope".into()],
-                    info.scope,
+                    lines,
+                    self.scope_now(network, &info.scope)?,
                     new,
                 )
             }
@@ -339,7 +360,7 @@ impl Server {
                 scope,
             } => self.link_mark(&network, &entry, &scope),
             Request::NetworkLinkRequest { network, other } => {
-                self.network_link_request(&network, &other)
+                self.network_link_request(&network, &other, ask)
             }
             Request::NetworkLinkAccept {
                 network,

@@ -37,6 +37,25 @@ pub const OPEN_LINK_ASKS_MAX: usize = 8;
 const NOT_ASKED: &str = "that network didn't ask to link";
 
 impl FleetDb {
+    /// Checks what `ask_to_link` would refuse, signing nothing.
+    pub fn check_ask_to_link(
+        &self,
+        key: &iroh::SecretKey,
+        other: &FleetRecord,
+    ) -> Result<(), &'static str> {
+        may_ask(&self.conn, key, other).map(drop)
+    }
+
+    /// Checks what `agree_to_link` would refuse of an `ask` that waits here, signing nothing.
+    pub fn check_agree_to_link(
+        &self,
+        key: &iroh::SecretKey,
+        ask: &LinkAsk,
+    ) -> Result<(), &'static str> {
+        let current = founded(&self.conn, key)?;
+        replaced(&self.conn, &current, &ask.body.record).map(drop)
+    }
+
     /// Signs an ask to link this network with `other`, which this computer is a member of under the
     /// key `member`, and keeps it open. Asking again replaces the ask. After a recovery the founder
     /// signs a record of its own first: the other side takes none signed by the recovery key.
@@ -47,19 +66,7 @@ impl FleetDb {
         other: &FleetRecord,
     ) -> Result<LinkAsk, &'static str> {
         let tx = write(&mut self.conn)?;
-        let current = founded(&tx, key)?;
-        other.verify()?;
-        replaced(&tx, &current, other)?;
-        let open: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM open_link_asks WHERE network <> ?1",
-                [&other.body.id],
-                |row| row.get(0),
-            )
-            .map_err(|_| READ)?;
-        if open >= OPEN_LINK_ASKS_MAX as i64 {
-            return Err("too many asks to link are open; at most 8");
-        }
+        let current = may_ask(&tx, key, other)?;
         let record = if current.signer == fleet::Signer::Founder {
             current
         } else {
@@ -239,6 +246,28 @@ impl FleetDb {
     ) -> Result<bool, &'static str> {
         drop_ask(&self.conn, &from.to_string(), network)
     }
+}
+
+/// This network's record, when its founder may ask `other` to link.
+fn may_ask(
+    conn: &Connection,
+    key: &iroh::SecretKey,
+    other: &FleetRecord,
+) -> Result<FleetRecord, &'static str> {
+    let current = founded(conn, key)?;
+    other.verify()?;
+    replaced(conn, &current, other)?;
+    let open: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM open_link_asks WHERE network <> ?1",
+            [&other.body.id],
+            |row| row.get(0),
+        )
+        .map_err(|_| READ)?;
+    if open >= OPEN_LINK_ASKS_MAX as i64 {
+        return Err("too many asks to link are open; at most 8");
+    }
+    Ok(current)
 }
 
 /// Asks are few and small, so each answer reads them all.

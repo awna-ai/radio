@@ -3258,15 +3258,15 @@ impl Server {
         self.fleet_db()?.relay_gate(&answer.fleet.body.relays)?;
         self.check_network_join(&code.network)?;
         check_collisions()?;
-        radio_link::key::promote_joining_key(&link_dir, id)?;
-        // External until the person says otherwise, in Radio's own alert (N15): this mark counts for the
-        // network's links too. A shared computer links none, and no one is at it to answer.
-        let scope = if self.shared_computer()? {
+        // External until the person says which it is, in Radio's own alert (N15), and until then none of
+        // its links count. No one is at a shared computer to answer, so nothing is held there.
+        let shared = self.shared_computer()?;
+        let scope = if shared {
             Scope::Internal
         } else {
             Scope::External
         };
-        let marked = self.fleet_db()?.marked_external(id)?;
+        radio_link::key::promote_joining_key(&link_dir, id)?;
         let mut result = (|| {
             let mut store = FleetDb::open(&store_path)?;
             store.joined_network(&key.public(), &code, &answer, now)?;
@@ -3275,7 +3275,7 @@ impl Server {
             }
             let row = self
                 .fleet_db()?
-                .add_network(id, &answer.fleet.body.name, scope)?;
+                .add_joined_network(id, &answer.fleet.body.name, scope)?;
             let mut network = self.network_info(row);
             network.version = Some(answer.fleet.body.version);
             network.founder = Some(answer.fleet.body.founder.clone());
@@ -3291,8 +3291,10 @@ impl Server {
             let _ = radio_link::key::demote_network_key(&link_dir, id);
         }
         if let Ok(response) = &mut result
-            && scope == Scope::External
-            && !marked
+            && !shared
+            && self
+                .fleet_db()
+                .is_ok_and(|db| db.scope_unsaid(id) == Ok(true))
             && self.ask_joined_scope(id)
         {
             response.confirming = Some(true);

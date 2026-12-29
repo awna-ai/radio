@@ -21,6 +21,7 @@ const SHARED: &str = "a shared computer never links networks";
 const PERSONAL: &str = "the personal network shares no rooms yet";
 const NO_MARK: &str = "this computer isn't in that network, so it has no mark for it";
 const OTHER_SCOPE: &str = "an internal and an external network never link";
+const UNSAID: &str = "say whether the network this computer joined is internal or external first";
 const LINKED: &str = "those networks are linked already";
 const NOT_ASKED: &str = "that network didn't ask to link";
 const NOT_LINKED: &str = "the network isn't linked with that one, and hasn't asked it";
@@ -42,6 +43,8 @@ pub(super) enum WhyNot {
     Shared,
     NotAgreed,
     NoMark,
+    /// This computer joined one of them, and the person hasn't said its scope.
+    Unsaid,
     OtherScope,
 }
 
@@ -50,7 +53,7 @@ impl WhyNot {
         match self {
             Self::Shared => "shared",
             Self::NotAgreed => "not_agreed",
-            Self::NoMark => "no_mark",
+            Self::NoMark | Self::Unsaid => "no_mark",
             Self::OtherScope => "other_scope",
         }
         .into()
@@ -61,6 +64,7 @@ impl WhyNot {
             Self::Shared => SHARED,
             Self::NotAgreed => NOT_LINKED,
             Self::NoMark => NO_MARK,
+            Self::Unsaid => UNSAID,
             Self::OtherScope => OTHER_SCOPE,
         }
     }
@@ -127,7 +131,11 @@ impl Marks<'_> {
         let Some((own, _)) = self.member(network)? else {
             return Ok(Some(WhyNot::NoMark));
         };
-        Ok(match self.of(other, entry)? {
+        let theirs = self.of(other, entry)?;
+        if self.index.scope_unsaid(network)? || self.index.scope_unsaid(other)? {
+            return Ok(Some(WhyNot::Unsaid));
+        }
+        Ok(match theirs {
             None => Some(WhyNot::NoMark),
             Some(theirs) if own != theirs => Some(WhyNot::OtherScope),
             Some(_) => None,
@@ -262,6 +270,7 @@ impl Server {
         if linked.iter().any(|link| link.agreed && link.entry == entry) {
             return Err(LINKED.into());
         }
+        db.check_ask_to_link(&key, &theirs)?;
         Ok(ToSign {
             db,
             key,
@@ -281,11 +290,13 @@ impl Server {
         let (db, key) = self.linking_founder(id)?;
         let ask = waiting(&db, computer, entry)?;
         self.require_same_mark(id, &ask.body.record.body.id, entry)?;
+        let guard = self.relay_guard(id, false)?;
+        db.check_agree_to_link(&key, &ask)?;
         Ok(ToSign {
             db,
             key,
             with: ask,
-            _guard: self.relay_guard(id, false)?,
+            _guard: guard,
         })
     }
 
@@ -321,8 +332,9 @@ impl Server {
         lines.extend(other_lines(&other));
         lines.extend([
             does,
-            "The members of each are then shown the other's name, founder and relays, and a computer \
-             in both can open rooms the two share."
+            "The members of each are then shown the other's name, founder and relays, and its admitters, \
+             moderators and links as codes that name no one. A computer in both can open rooms the two \
+             share, though not yet with your personal network."
                 .into(),
         ]);
         Ok(MarkAsk {
@@ -337,11 +349,13 @@ impl Server {
         })
     }
 
-    /// Asks once the person confirmed it (`link_ask`).
+    /// Asks once the person confirmed `asked` (`link_ask`), and only for the entry it showed them: the
+    /// other network's record can change right up to here.
     pub(super) fn network_link_request(
         &mut self,
         id: &str,
         other: &str,
+        asked: &Ask,
     ) -> Result<Response, String> {
         let ToSign {
             mut db,
@@ -349,6 +363,10 @@ impl Server {
             with: theirs,
             _guard,
         } = self.link_to_ask(id, other)?;
+        let line = link_line(&theirs.body);
+        if !asked.message.lines().any(|shown| shown == line) {
+            return Err(LINK_MOVED.into());
+        }
         let member = self.linking_key(other)?.public();
         let before = db.fleet()?.map(|record| record.body.version);
         let ask = db.ask_to_link(&key, &member, &theirs)?;
@@ -549,9 +567,10 @@ impl Server {
 
     /// This computer's own mark of the network `id`, in a question about a link.
     fn own_mark_line(&mut self, id: &str) -> Result<String, String> {
-        let own = match self.fleet_db()?.network(id)?.scope {
-            Scope::Personal => "personal, which counts as internal",
-            own => own.as_str(),
+        let scope = self.fleet_db()?.network(id)?.scope;
+        let own = match scope {
+            Scope::Personal => "personal, which counts as internal".into(),
+            own => self.scope_now(id, own.as_str())?,
         };
         Ok(format!("Your mark of it: {own}"))
     }
@@ -818,8 +837,12 @@ fn other_lines(other: &FleetBody) -> [String; 4] {
             "Its founder, by fingerprint: {}",
             radio_link::participant::fingerprint(&other.founder)
         ),
-        format!("Link: {}", other.link_entry()),
+        link_line(other),
     ]
+}
+
+fn link_line(other: &FleetBody) -> String {
+    format!("Link: {}", other.link_entry())
 }
 
 /// The ask the founder was shown; another in its place isn't it.

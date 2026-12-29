@@ -168,8 +168,9 @@ this section is how to use it.
 To join another network, send its `rn1.` code to `network_join` after marking its relays with
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
-A network joined for the first time is external until the person says it is internal (protocol minor 71). With
-`confirming: true` in the answer, Radio's own alert is asking them now; without it, send `network_scope_set` when they want it internal.
+A network joined for the first time is external until the person says it is internal (protocol minor 71), but on a shared
+computer, where it starts internal. With `confirming: true` in the answer, Radio's own alert is asking them now; without it, send
+`network_scope_set` with what they say it is. None of the network's links counts on this computer before they have said.
 A shared computer joins each later personal network with `radio network join --shared --port <port>` (the code on standard input), using its own fixed port, never 7341 or a port another membership holds; it holds at most 8 later personal networks.
 
 For a cached room, send `post`, `status_set` or `status_clear` with `networks: true` (an author name there may be at most 64 bytes,
@@ -476,7 +477,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
-| **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. The network joined is external until the person says it is internal, in Radio's own alert when the answer says `confirming` (protocol minor 71). |
+| **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. The network an `rn1.` code joins is external until the person says it is internal, in Radio's own alert when the answer says `confirming`; on a shared computer it starts internal (protocol minor 71). |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |

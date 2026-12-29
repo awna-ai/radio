@@ -8,13 +8,14 @@ Radio's own alert now asks before a founder's computer signs for a link, and ask
 (SECURITY N7 and N15, on D30, D68 and D71). Both had to come before a shared room is sent to anyone. Until now any process of the
 person's could link two networks, or join one as internal and so have a link count.
 
-- **A first join is external until the person says internal.** D30 had a new network start internal. With no answer, the network now has the mark that shows it less: what an unbound assistant writes there is held, and no link with an internal network counts. A network created here still starts as whoever creates it says.
+- **A first join is external until the person says internal.** D30 had a new network start internal. With no answer, the network now has the mark that shows it less: what an unbound assistant writes there is held. A network created here still starts as whoever creates it says.
+- **Until they say either, none of its links counts.** External is only Radio's choice so far, and two external networks may link, so without this a link would count with nobody asked. The index notes the network until the person says internal or external (`fleet.db` version 40), and one forgotten before that leaves no external mark behind, since nobody made one.
 - **The join itself doesn't wait.** It needs a code and somebody who lets this computer in, perhaps days later, when nobody is at the alert. So the network is there at once, and only its mark waits. That also keeps joining possible where Radio can show no alert.
 - **It is the same step as any other change of scope.** Cancel, a timeout or a full queue leave the network external, and the person can mark it any time later.
 - **A mark the person made before is not asked about again when it was external.** It was left and forgotten as external, or marked so from outside. An internal mark from outside is asked about: as a member more follows from it, since assistants then post there unheld.
 - **A personal code can't take that mark off either.** The personal network links as an internal one (D75), so an `rj1.` code under the id of a network marked external from outside is refused, as for a forgotten one.
 - **Asking and agreeing both wait, ending doesn't.** Either signs this person's side of a link. Declining and unlinking only take away, and must work where no alert can be shown.
-- **What the alert named is what is signed.** The question is worked out again as it is applied, and any new line in it refuses the step. The `entry` holds the other network's id, epoch, founder and recovery key; its name and both marks are lines of their own.
+- **What the alert named is what is signed.** The question is worked out again as it is applied, and any new line in it refuses the step. The `entry` holds the other network's id, epoch, founder and recovery key; its name and this computer's mark of its own network are lines of their own, and the question about a scope names the founder. What would refuse a link refuses it before the alert, and again at the signature.
 - **Not at the command line.** The other marks change there while Radio is stopped, but an ask is handed over only by the Radio that made it (D68). So a founder whose computer can show no alert links nothing for now.
 - **A shared computer's networks start internal, as before.** It links none, and nobody is there to answer.
 

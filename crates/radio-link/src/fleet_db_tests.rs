@@ -7047,6 +7047,77 @@ fn a_network_marked_external_from_outside_never_comes_in_as_personal() {
     db.joined(&node, &code, &answer, 10.0).unwrap();
 }
 
+#[test]
+fn a_joined_networks_scope_is_unsaid_until_the_person_says_one() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    for (id, scope) in [("a", Scope::External), ("b", Scope::Internal)] {
+        let id = id.repeat(64);
+        db.add_joined_network(&id, "orchard", scope).unwrap();
+        assert_eq!(db.network(&id).unwrap().scope, scope);
+        assert_eq!(db.scope_unsaid(&id), Ok(true));
+        // Saying the one it has already is an answer too.
+        db.set_network_scope(&id, scope).unwrap();
+        assert_eq!(db.scope_unsaid(&id), Ok(false));
+    }
+    let created = "c".repeat(64);
+    db.add_network(&created, "orchard", Scope::External)
+        .unwrap();
+    assert_eq!(db.scope_unsaid(&created), Ok(false));
+}
+
+/// Nobody marked it external, so nothing says so once it is forgotten.
+#[test]
+fn a_network_forgotten_with_its_scope_unsaid_leaves_no_mark() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "a".repeat(64);
+    let forget = |db: &mut FleetDb| {
+        db.leave_network(&id).unwrap();
+        db.forget_network(&id).unwrap();
+    };
+    db.add_joined_network(&id, "orchard", Scope::External)
+        .unwrap();
+    forget(&mut db);
+    assert_eq!(tables_holding(&db, &id), [""; 0]);
+    assert_eq!(db.marked_external(&id), Ok(false));
+
+    db.add_joined_network(&id, "orchard", Scope::External)
+        .unwrap();
+    db.set_network_scope(&id, Scope::External).unwrap();
+    forget(&mut db);
+    assert_eq!(db.marked_external(&id), Ok(true));
+    // They said it, so it isn't asked again.
+    db.add_joined_network(&id, "orchard", Scope::External)
+        .unwrap();
+    assert_eq!(db.scope_unsaid(&id), Ok(false));
+
+    // Nor when they said it from outside.
+    let id = "b".repeat(64);
+    db.set_link_mark(&id, &"c".repeat(64), Scope::External)
+        .unwrap();
+    db.add_joined_network(&id, "orchard", Scope::External)
+        .unwrap();
+    assert_eq!(db.scope_unsaid(&id), Ok(false));
+}
+
+/// Nothing in an older store says which networks the person never marked, so none is asked about.
+#[test]
+fn a_network_joined_before_schema_forty_keeps_its_scope_as_said() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let id = "a".repeat(64);
+    db.add_network(&id, "orchard", Scope::Internal).unwrap();
+    db.conn
+        .execute_batch("DROP TABLE unsaid_scopes; PRAGMA user_version = 39;")
+        .unwrap();
+    drop(db);
+    let db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    assert_eq!(db.scope_unsaid(&id), Ok(false));
+    assert_eq!(db.network(&id).unwrap().scope, Scope::Internal);
+}
+
 /// A first record under `id` with keys of its own, and what its founder answers a join with.
 fn answer_under(id: &str, founder: &iroh::SecretKey) -> (JoinCode, JoinAnswer) {
     let (_, mut answer) = answer(founder);

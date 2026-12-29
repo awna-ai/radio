@@ -9,6 +9,8 @@ use radio_link::{
 
 const OTHER_SCOPE: &str = "an internal and an external network never link";
 const NO_MARK: &str = "this computer isn't in that network, so it has no mark for it";
+const UNSAID: &str = "say whether the network this computer joined is internal or external first";
+const LINK_MOVED: &str = "the networks changed while you were asked; ask again";
 const SHARED: &str = "a shared computer never links networks";
 const NOT_ASKED: &str = "that network didn't ask to link";
 const NOT_LINKED: &str = "the network isn't linked with that one, and hasn't asked it";
@@ -1234,8 +1236,9 @@ fn a_founder_asks_and_agrees_only_in_radios_own_alert() {
         record.unwrap().body.version
     };
     let nothing = (vec![], vec![]);
-    let effect = "The members of each are then shown the other's name, founder and relays, and a \
-                  computer in both can open rooms the two share.";
+    let effect = "The members of each are then shown the other's name, founder and relays, and its \
+                  admitters, moderators and links as codes that name no one. A computer in both can \
+                  open rooms the two share, though not yet with your personal network.";
     let before = (version(&server, &garden), version(&server, &library));
 
     let request = link_request(&garden, &library);
@@ -1355,14 +1358,91 @@ fn a_link_confirmed_after_the_networks_changed_is_not_signed() {
         remark(&mut server, network, Scope::External);
     }
     let refused = server.settle_confirmations().remove(0).unwrap_err();
-    assert_eq!(
-        refused,
-        "the networks changed while you were asked; ask again"
-    );
+    assert_eq!(refused, LINK_MOVED);
     assert_eq!(list(&mut server, &garden), (vec![], vec![]));
 }
 
 /// Signing needs the links of a running Radio, so there is no other way in.
+/// As if this computer had joined `network` and the person had not said its scope.
+fn unsaid(server: &Server, network: &str) {
+    let conn = rusqlite::Connection::open(server.fleet_db_path.as_ref().unwrap()).unwrap();
+    conn.execute("INSERT INTO unsaid_scopes (id) VALUES (?1)", [network])
+        .unwrap();
+}
+
+/// External is what a joined network is by default, so two of them would link with nobody asked.
+#[test]
+fn a_link_of_a_network_whose_scope_the_person_has_not_said_does_not_count() {
+    for which in 0..2 {
+        let (_fixture, mut server, garden, library) = linked();
+        for network in [&garden, &library] {
+            mark(&mut server, network, "external");
+        }
+        assert_eq!(one(&mut server, &garden), (true, true, None));
+        let joined = [&garden, &library][which];
+        unsaid(&server, joined);
+        let waits = (true, false, Some("no_mark".into()));
+        assert_eq!(one(&mut server, &garden), waits);
+        assert_eq!(one(&mut server, &library), waits);
+        let refused = server.require_shared_link(&garden, &library);
+        assert_eq!(refused.unwrap_err(), UNSAID);
+        let refused = server.dispatch(link_request(&garden, &library));
+        assert_eq!(refused.unwrap_err(), UNSAID);
+        // Saying external, which it is already, is enough.
+        mark(&mut server, joined, "external");
+        assert_eq!(one(&mut server, &garden), (true, true, None));
+    }
+}
+
+/// The alert is never shown for a link that can't be signed.
+#[test]
+fn what_refuses_a_link_refuses_it_before_the_alert() {
+    let (_fixture, mut server, garden, _) = both();
+    let first = orchard(&mut server, &garden);
+    marked(&mut server, link_mark(&garden, &first.entry, "internal")).unwrap();
+    answer(&mut server, "accept", &garden, &first.cedar, &first.entry).unwrap();
+    let (birch, ask) = stranger(&mut server, &garden, &"ab".repeat(32));
+    let second = ask.body.record.body.link_entry();
+    marked(&mut server, link_mark(&garden, &second, "internal")).unwrap();
+    let path = network_store_path(&server.index_file().unwrap(), &garden).unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute("DELETE FROM linked_networks", []).unwrap();
+    drop(conn);
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    for (request, refused) in [
+        (
+            link_request(&garden, &garden),
+            "a network can't be linked with itself",
+        ),
+        (
+            link_accept(&garden, &birch, &second),
+            "a network linked before isn't known on this computer; unlink it first",
+        ),
+    ] {
+        assert_eq!(server.dispatch(request).unwrap_err(), refused);
+    }
+    assert!(server.settle_confirmations().is_empty());
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// The other network's record may change between the last look at the question and the signature.
+#[test]
+fn an_ask_is_signed_only_for_the_entry_the_person_was_shown() {
+    let (_fixture, mut server, garden, library) = both();
+    let shown = |entry: &str| Ask {
+        confirm_label: "Link".into(),
+        header: "Link your network with another?".into(),
+        message: format!("Network: {garden}\nLink: {entry}"),
+    };
+    let refused = server.network_link_request(&garden, &library, &shown(&"ab".repeat(32)));
+    assert_eq!(refused.unwrap_err(), LINK_MOVED);
+    assert_eq!(list(&mut server, &garden).1, [], "nothing is signed");
+    let now = shown(&entry(&server, &library));
+    let asked = server.network_link_request(&garden, &library, &now);
+    assert_eq!(asked.unwrap().network_link_asks.unwrap().len(), 1);
+}
+
 #[test]
 fn a_link_is_not_signed_at_the_command_line() {
     let (request, accept) = (

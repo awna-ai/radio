@@ -195,6 +195,8 @@ fn a_marks_alert_names_the_network_and_the_old_and_new_value() {
     server.settle_confirmations();
     let asked = asked.lock().unwrap();
     let named = format!("Network: {network} (orchard)");
+    let (_, own) = server.network_store_and_key(&network).unwrap();
+    let founder = &own.public().to_string()[..16];
     let expected = [
         (
             "Change working together?",
@@ -212,7 +214,7 @@ fn a_marks_alert_names_the_network_and_the_old_and_new_value() {
         (
             "Change a network's scope?",
             format!(
-                "{named}\nMark: scope\nNow: internal\nNew: external\n\
+                "{named}\nIts founder, by fingerprint: {founder}\nMark: scope\nNow: internal\nNew: external\n\
                  This also turns working together off.\n\
                  This also turns the direct connection off."
             ),
@@ -944,6 +946,8 @@ fn a_network_joined_first_is_external_until_the_person_says_internal() {
         let fixture = Fixture::new();
         let mut server = source.joiner(&fixture);
         let network = source.code.network.clone();
+        let key = source.key.public().to_string();
+        let founder = radio_link::participant::fingerprint(&key);
         let (confirm, asked) = answering(answer);
         server.confirm = Some(confirm);
         let joined = joined_and_asked(&source, &mut server);
@@ -953,11 +957,14 @@ fn a_network_joined_first_is_external_until_the_person_says_internal() {
         assert_eq!(settled.len(), usize::from(answer == Answer::Confirmed));
         assert!(settled.iter().all(Result::is_ok), "{settled:?}");
         assert_eq!(scope_of(&mut server, &network), then, "{answer:?}");
+        let unsaid = server.fleet_db().unwrap().scope_unsaid(&network);
+        assert_eq!(unsaid, Ok(answer != Answer::Confirmed), "{answer:?}");
         let ask = Ask {
             confirm_label: "Change".into(),
             header: "Change a network's scope?".into(),
             message: format!(
-                "Network: {network} (garden)\nMark: scope\nNow: external\nNew: internal\n\
+                "Network: {network} (garden)\nIts founder, by fingerprint: {founder}\nMark: scope\n\
+                 Now: external, until you say which it is\nNew: internal\n\
                  This computer just joined it. It stays external unless you change it."
             ),
         };
@@ -995,6 +1002,12 @@ fn a_shared_computer_joins_as_internal_and_asks_no_one() {
     assert_eq!(answer.network.unwrap().scope, "internal");
     assert_eq!(answer.confirming, None);
     assert!(asked.lock().unwrap().is_empty());
+    // Should it stop being shared, no one has said yet what the network is.
+    let unsaid = server
+        .fleet_db()
+        .unwrap()
+        .scope_unsaid(&source.code.network);
+    assert_eq!(unsaid, Ok(true));
 }
 
 /// The person has said already what it is to them.
@@ -1052,12 +1065,49 @@ fn an_internal_network_left_forgotten_and_rejoined_is_asked_about_again() {
     let source = NetworkJoinFixture::new();
     let fixture = Fixture::new();
     let mut server = source.joiner(&fixture);
+    let network = source.code.network.clone();
     joined(&source, &mut server);
-    assert_eq!(rejoined(&source, &mut server).scope, "external");
     server.settle_confirmations().remove(0).unwrap();
-    assert_eq!(scope_of(&mut server, &source.code.network), "internal");
+    assert_eq!(scope_of(&mut server, &network), "internal");
+    assert_eq!(rejoined(&source, &mut server).scope, "external");
+    assert_eq!(scope_of(&mut server, &network), "external", "not yet");
+    server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(scope_of(&mut server, &network), "internal");
     let answer = unbound_post(&mut server, &source.code.network);
     assert_eq!((answer.queued, answer.held), (Some(true), None));
+}
+
+/// It was external by default, so forgetting it leaves no mark that would keep the person unasked.
+#[test]
+fn a_network_forgotten_before_the_person_answered_is_asked_about_again() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    let network = source.code.network.clone();
+    server.confirm = Some(answering(Answer::Cancelled).0);
+    joined(&source, &mut server);
+    assert!(server.settle_confirmations().is_empty());
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    rejoined(&source, &mut server);
+    server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(scope_of(&mut server, &network), "internal");
+}
+
+/// The alert of the join before is still up, and what the person says there counts for this one.
+#[test]
+fn a_rejoin_says_that_an_earlier_alert_still_asks() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    let network = source.code.network.clone();
+    joined(&source, &mut server);
+    assert!(server.ask_joined_scope(&network), "it waits already");
+    server.confirm = None;
+    assert!(!server.ask_joined_scope(&network), "no alert");
+    assert_eq!(server.settle_confirmations().len(), 1);
 }
 
 #[test]

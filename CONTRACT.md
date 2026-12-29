@@ -222,10 +222,14 @@ or drops it with `outbox_decline`.
   `that change already waits for confirmation`. Read `network_list`, or
   `network_relay_known` with no `url`, to see when a change was made.
   - **A network joined for the first time** (minor 71). It is `external` until the person says it is internal. `network_join`
-    answers with the network and `confirming: true` when Radio's alert asks them, and Change makes it internal. Without
-    `confirming` nobody was asked: Radio can't show an alert, too many steps wait, or the person had marked the network
-    external already (left and forgotten so, or with `network_link_mark`). It stays external until `network_scope_set` is confirmed, or
-    until `radio network scope` marks it while Radio is stopped. A shared computer's networks start internal, since it links none.
+    answers with the network and `confirming: true` when Radio's alert asks them, or still asks since an earlier join of it, and
+    Change makes it internal. Without `confirming` nobody is being asked: Radio can't show an alert, too many steps wait, or the
+    person had marked the network external already (forgotten so, or with `network_link_mark`). It stays external until
+    `network_scope_set` is confirmed, or until `radio network scope` marks it while Radio is stopped. **Until the person says one
+    of the two, no link of that network counts here**, one with an external network neither (`no_mark`): external is only Radio's
+    choice so far. Cancel says nothing, so to have it external and its links count, confirm `network_scope_set` with `external`.
+    A network forgotten before they said leaves no mark, and is asked about again when it is joined again. A shared computer's
+    networks start internal, since it links none; should it stop being shared, their links wait for the person in the same way.
   - **A founder's side of a link** (minor 71). `network_link_request` and `network_link_accept` wait in the same way, with Link
     in place of Change. The alert names both networks, this computer's mark of its own one, the other founder's fingerprint, the `entry`
     and what the link does. When either network changed meanwhile it is refused with `the networks changed while you were
@@ -236,7 +240,8 @@ or drops it with `outbox_decline`.
     `network_forget` keeps its id for that, with no time limit, and `network_join` answers `scope: "external"`.
     To have it internal, join it and change the mark, or delete what is left of it (below). `join` and `network_join` refuse an `rj1.` code that names
     a kept id, before anything is dialed: `that network was external here; it can't be a personal network`. From minor 71 they
-    refuse the id of a network the person marked external with `network_link_mark` too, until they mark it internal.
+    refuse the id of a network the person marked external with `network_link_mark` too, until they mark it internal. That
+    takes a link or an ask that still names it; without one, join it with an `rn1.` code, mark it internal, and leave and forget it.
   - **A left personal network.** A personal network's rooms stay on this computer when it leaves or is removed, and
     anyone can sign a record under the network's id. So Radio keeps the id with its founder and recovery keys, with
     no time limit, unless its store could not be read as it left. An `rj1.` code naming that id joins only the
@@ -561,12 +566,13 @@ that; an ask waits on the founder's computer alone, so only that one marks the n
 | --- | --- |
 | `shared` | This is a shared computer, which never links networks |
 | `not_agreed` | The other network's record held here does not name this one |
-| `no_mark` | This computer isn't in the other network and the person has not marked it, or it knows that id under another founder; or it can't read what it keeps of that network. In an ask this computer made, that it left the network it asked |
+| `no_mark` | This computer isn't in the other network and the person has not marked it, or it knows that id under another founder; or it joined either of the two (from minor 71) and the person has not said that one's scope yet; or it can't read what it keeps of that network. In an ask this computer made, that it left the network it asked |
 | `other_scope` | One is internal here and the other external |
 
 A later minor may add a word; an app treats one it doesn't know as *doesn't count*. `network_link_request` and
 `network_link_accept` refuse for the same reasons, with `a shared computer never links networks`,
-`this computer isn't in that network, so it has no mark for it` and `an internal and an external network never link`.
+`this computer isn't in that network, so it has no mark for it`, `say whether the network this computer joined is internal or
+external first` (minor 71) and `an internal and an external network never link`.
 So a founder who isn't in the asking network marks it first (minor 67), and then agrees. `network_link_decline` and
 `network_link_unlink` work whatever the marks say, on a shared computer too, which then tells the other network nothing.
 
@@ -1041,7 +1047,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 68 lets a room be shared with the network linked with its own: `create_room` and `deliberation_convene` take `shared_with`, `room_invite` takes a member of either network, and one bound to either writes there without being held (§ *Links between networks*). `list_rooms` entries and `held_posts` add `shared_with`, and existing-room answers `room_shared_with`. Nothing of such a room is sent to anyone yet. A Radio before this minor refuses a request with `shared_with` whole, so it never opens the room as one that isn't shared. In `radio-client`, `Request::CreateRoom`, `Request::DeliberationConvene`, `Room` and `HeldPost` gain `shared_with` and `Response` gains `room_shared_with`, each an `Option`, so a Rust app that builds one by hand adds `None`.
 - Minor 69 lets the personal network link with an internal one: the six `network_link_` ops take its id as `network`, and `network_link_request` as `other` (§ *Links between networks*). In a list it counts as internal, so a link with a network marked external has `why_not: other_scope`. Radio's alert for `network_link_mark` says so. No room is shared with it yet: `create_room` and `deliberation_convene` refuse that with `the personal network shares no rooms yet`, where they said `the personal network can't be linked yet`. The members of the linked network are shown the personal network's name and its founder's key, which is that computer's own, until the two are unlinked, whatever a mark says later. No op or field is new, nor anything in `radio-client`.
 - Minor 70 lets `room_invite` take any member of the linked network into a shared room, where before only its founder came in (§ *Links between networks*). Radio signs the card that shows it is a member there when this computer founded that network or admits to it, and else has it asked for. New refusal: `the linked network was asked to show that the computer is its member; invite it again in a minute`. Nothing of the room is sent to anyone yet. No op or field is new, nor anything in `radio-client`.
-- Minor 71 has the person confirm a link and the scope of a first join, in Radio's own alert (*Changing a mark*). `network_link_request` and `network_link_accept` change nothing when asked and answer `confirming: true`, with no `network_links` or `network_link_asks`: read `network_link_list` for them. A network joined for the first time is `external` where it used to be `internal`, and `network_join` adds `confirming: true` when Radio asks whether it is internal; a shared computer's stay internal. Networks joined before keep their mark. An `rj1.` code for a network the person marked external with `network_link_mark` is refused with `that network was external here; it can't be a personal network`. New refusal, in Radio's log alone: `the networks changed while you were asked; ask again`. No op or field is new, nor anything in `radio-client`.
+- Minor 71 has the person confirm a link and the scope of a first join, in Radio's own alert (*Changing a mark*). `network_link_request` and `network_link_accept` change nothing when asked and answer `confirming: true`, with no `network_links` or `network_link_asks`: read `network_link_list` for them. A network joined for the first time is `external` where it used to be `internal`, and `network_join` adds `confirming: true` when Radio asks whether it is internal; a shared computer's stay internal. None of its links counts until the person has said its scope (`no_mark`). Networks joined before keep their mark. An `rj1.` code for a network the person marked external with `network_link_mark` is refused with `that network was external here; it can't be a personal network`. New refusals: `say whether the network this computer joined is internal or external first` and, in Radio's log alone, `the networks changed while you were asked; ask again`. The question about a scope names the network's founder by fingerprint. No op or field is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
