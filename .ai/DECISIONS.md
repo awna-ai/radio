@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D72. A linked network's members are known by signed cards
+
+A room two linked networks share needs each Radio to check an author against the other network's members (SECURITY N7, on D55
+and D59). `radio-link` signs, keeps and passes on a card for each member; no room uses one yet.
+
+- **A card, because most members can't prove who else is one.** A computer that joined was given the earlier members' names with no signature, and an introduction by an admitter who lost the role proves nothing later.
+- **The founder or an admitter signs, never whoever hands it over.** The other network already holds the record that names both, so it needs no other key. A moderator isn't enough: it lets nobody in.
+- **It says "a member at this time", and counts for 14 days.** A list of members signed as a whole would show each network everybody in the other. A card without an end would outlast a removal for as long as whoever hands cards over kept that back.
+- **Asked for again after 7 days**, so a founder who is off for a week ends nobody's part in a room.
+- **It ends at once with the signer's role, the founder or the link.** All three are read when a card is, never stored with it. The card names the link's entry, which holds the founder and the recovery key, so a new founder starts with none.
+- **Only for keys somebody asks about, and only while a link stands.** Nothing sends a network's members to another by itself.
+- **The founder needs none; an admitter does.** The founder is in the network for as long as the record names it. An admitter may have left while the record still names it.
+- **At most 4,096 for one link.** Those that ended make room first, then a new member is refused and one held is still renewed.
+
 ## 2026-12-28: D71. The person marks a linked network they are not in
 
 `network_link_mark` marks, in Radio's own alert, a network this computer isn't in (SECURITY N7 and N15, on D68). Without it only
