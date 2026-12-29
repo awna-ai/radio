@@ -290,11 +290,25 @@ it.each([
   ['a block that does not parse', `Same here.\n${block('position: agree', 'items: ["Chard"')}`],
   ['a key Radio does not know', `Same here.\n${block('position: agree', 'items: ["Chard"]', 'note: "read me"')}`],
   ['a block with nothing to draw', block('position: object')],
-  ['a block with only empty parts', block('position: object', 'items: []', 'draft: ""', 'objections: "\\u200b"', 'ratings: {}')],
+  ['a seat rated twice', `Fine.\n${block('position: agree', 'ratings: {"fern": "read me", "fern": 9}')}`],
+  ['a rating with digits a number drops', `Fine.\n${block('position: agree', 'ratings: {"fern": 9.00000000000000000000073}')}`],
+  ['an objection of hidden characters only', `Fine.\n${block('position: agree', 'objections: "\\udb40\\udc69\\udb40\\udc67"')}`],
+  ['an agreement it objects to', block('position: object', 'agree_with: "fern.r1"')],
+  ['an empty item', `Fine.\n${block('position: agree', 'items: ["Chard", "\\u200b"]')}`],
+  ['more items than Radio takes', block('position: agree', `items: ${JSON.stringify(Array(13).fill('Chard'))}`)],
+  ['a block with only empty parts', block('position: object', 'items: []', 'draft: ""', 'objections: ""', 'ratings: {}')],
 ])('shows a quoted turn with %s as it was written', async (_, body) => {
   const said = (await shown(turns(body))).findAll('blockquote')[0]!
   expect(said.findAll(':scope > *')).toHaveLength(2)
   expect(said.get(':scope > p').element.textContent).toBe(body)
+})
+it('draws a turn with an empty objection, no ratings or as many items as Radio takes', async () => {
+  const items = Array.from({ length: 12 }, (_, index) => `Row ${index}`)
+  const [some, many] = (await shown(turns(
+    `Fine.\n${block('position: agree', 'agree_with: "fern.r1"', 'objections: ""', 'ratings: { }')}`, block('position: agree', `items: ${JSON.stringify(items)}`),
+  ))).findAll('blockquote')
+  expect(drawn(some!)).toEqual(['Fine.', 'Agrees with “fern.r1”'])
+  expect(many!.findAll('li').map(item => item.text())).toEqual(items)
 })
 it('leaves the block of a message that is no result’s turn as it was written', async () => {
   const body = `Same here.\n${block('position: agree', 'items: ["Chard"]')}`

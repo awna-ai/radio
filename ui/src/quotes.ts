@@ -60,10 +60,13 @@ function readQuotedResult(value: unknown): QuotedResult | null {
   return { outcome: value.outcome, rounds: value.rounds, holdouts, seats, ...(answer === undefined ? {} : { answer }) }
 }
 
-/** A quoted turn by its parts, or null when its block doesn't read or leaves nothing to show. */
+/** A quoted turn by its parts, or null when its block doesn't read, or when its parts would show less than it says or nothing at all. */
 function readTurn(body: string): Turn | null {
   const turn = parseTurn(body)
-  return turn && (turn.text || turn.items?.some(item => item) || turn.draft || turn.agreeWith || turn.ratings?.length || turn.objections || turn.after) ? turn : null
+  if (!turn || turn.partial) return null
+  // Radio takes no empty item and at most 12, so a longer list can't push the writer's name out of view.
+  if (turn.items && (turn.items.length > 12 || turn.items.includes(''))) return null
+  return turn.text || turn.items?.length || turn.draft || turn.agreeWith || turn.ratings?.length || turn.objections || turn.after ? turn : null
 }
 
 /** Somebody else's name or title among this screen's own words: in quotes it can't close. */

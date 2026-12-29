@@ -31,7 +31,7 @@ it('takes a block with an unknown or a repeated key as no block, as Radio does',
   for (const extra of ['note: "read me"', 'position: agree', 'items: ["ash"]']) expect(parseTurn(block(`position: propose\nitems: ["oak"]\n${extra}`)), extra).toBeNull()
 })
 it('keeps what a turn says beside the parts of its block', () => {
-  const turn = parseTurn(`First.\n${block('position: agree\nagree_with: "\\u202ejuniper.r1"\nratings: {"moss": 10, "\\u202efern": 0}')}\nLast.\n\`\`\`deliberation\nunfinished`)
+  const turn = parseTurn(`First.\n${block('position: agree\nagree_with: "\\u202ejuniper.r1"\nratings: {"moss": 10, "fern\u202e": 0}')}\nLast.\n\`\`\`deliberation\nunfinished`)
   expect(turn).toEqual({ text: 'First.', position: 'agree', agreeWith: 'juniper.r1', ratings: [['moss', 10], ['fern', 0]], after: 'Last.\n```deliberation\nunfinished' })
   expect(parseTurn(`${body}\n \n`)).not.toHaveProperty('after')
   for (const ratings of ['7', '[7]', '{"fern": "7"}', '{"fern": 1.5}', '{"fern": 11}', '{"fern": -1}']) expect(parseTurn(block(`position: agree\nratings: ${ratings}`)), ratings).toBeNull()

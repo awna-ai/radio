@@ -10,6 +10,8 @@ export interface Turn {
   objections?: string
   /** What the seat wrote after its block. */
   after?: string
+  /** The block says something these parts don't: a seat rated twice, or a value of hidden characters only. */
+  partial?: true
 }
 export interface RoundEntry { kind: 'turn' | 'interjection' | 'note'; message: Message; turn?: Turn }
 export interface RoundGroup { number: number; entries: RoundEntry[]; label: string }
@@ -48,6 +50,7 @@ export function parseTurn(body: string): Turn | null {
   const found = block(body)
   if (!found) return null
   const fields = new Map<string, unknown>()
+  let rated = ''
   for (const line of found.body.split('\n')) {
     if (!line.trim()) continue
     const colon = line.indexOf(':')
@@ -55,6 +58,7 @@ export function parseTurn(body: string): Turn | null {
     const key = line.slice(0, colon).trim()
     if (!keys.includes(key) || fields.has(key)) return null
     const value = line.slice(colon + 1).trim()
+    if (key === 'ratings') rated = value
     let parsed: unknown = value
     try { if (/^["[{]/u.test(value)) parsed = JSON.parse(value) } catch { return null }
     fields.set(key, parsed)
@@ -72,7 +76,9 @@ export function parseTurn(body: string): Turn | null {
     const value = fields.get(key)
     if (typeof value !== 'string') return null
     turn[property] = clean(value)
+    if (value.trim() && !turn[property]) turn.partial = true
   }
+  if (turn.agreeWith !== undefined && position !== 'agree') return null
   if (fields.has('ratings')) {
     const ratings = fields.get('ratings')
     if (ratings === null || typeof ratings !== 'object' || Array.isArray(ratings)) return null
@@ -81,6 +87,8 @@ export function parseTurn(body: string): Turn | null {
       if (!Number.isInteger(rating) || rating < 0 || rating > 10) return null
       turn.ratings.push([clean(seat), rating])
     }
+    // JSON.parse keeps the last of two equal keys and rounds a long number, so compare what it kept with what was written.
+    if (JSON.stringify(ratings).replace(/\s/gu, '') !== rated.replace(/\s/gu, '')) turn.partial = true
   }
   const after = body.slice(found.end).trim()
   if (after) turn.after = after
