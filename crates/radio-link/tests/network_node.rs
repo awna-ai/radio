@@ -2721,7 +2721,6 @@ fn recovery_key(network: &Moderated) -> SecretKey {
     SecretKey::from_bytes(&bytes.unwrap().try_into().unwrap())
 }
 
-/// The founder is the only one it knows to ask, and that computer is gone for good.
 /// Cedar has a recovery that maple missed, and the first record of the founder it names.
 fn recovered(network: &Moderated) -> radio_link::fleet::FleetRecord {
     use radio_link::fleet::{Signer, sign};
@@ -2751,6 +2750,7 @@ fn until_maple_has(network: &Moderated, newest: &radio_link::fleet::FleetRecord)
     }
 }
 
+/// The founder is the only one it knows to ask, and that computer is gone for good.
 #[test]
 fn a_member_that_missed_a_recovery_hears_of_it_from_any_other() {
     let network = Moderated::new();
