@@ -325,6 +325,11 @@ fn joined(temp: &Temp, db: &mut FleetDb, founder: &SecretKey, key: &SecretKey) -
 
 /// Names `new` the founder with the recovery key.
 fn recover(temp: &Temp, db: &mut FleetDb, new: &SecretKey) {
+    let admitters = db.fleet().unwrap().unwrap().body.admitters;
+    recover_with(temp, db, new, admitters);
+}
+
+fn recover_with(temp: &Temp, db: &mut FleetDb, new: &SecretKey, admitters: Vec<String>) {
     let recovery: SecretKey = std::fs::read_to_string(temp.0.join("recovery.key"))
         .unwrap()
         .trim()
@@ -333,6 +338,7 @@ fn recover(temp: &Temp, db: &mut FleetDb, new: &SecretKey) {
     let mut body = db.fleet().unwrap().unwrap().body;
     body.epoch += 1;
     body.founder = new.public().to_string();
+    body.admitters = admitters;
     db.store_record(&crate::fleet::sign(
         body,
         crate::fleet::Signer::Recovery,
@@ -558,11 +564,28 @@ fn whom_an_admitter_let_in_before_leaving_gets_in_before_the_recovery() {
         introduction(&id, &oak, 1, &pine),
         removal(&id, &oak, 2, &oak),
     ]);
-    missed.recover();
+    // The new record names no admitter, so after it the relay would refuse what oak signed.
+    recover_with(&missed.temp, &mut missed.db, &missed.new, vec![]);
     missed.push_all(102.0);
     assert!(missed.settled());
     assert!(missed.allows(&missed.new) && missed.allows(&pine));
     assert!(!missed.allows(&oak));
+}
+
+#[test]
+fn the_replaced_founders_own_leave_does_not_give_their_place_away() {
+    let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
+    let mut missed = Missed::new(&[&oak], 2);
+    let id = missed.transport.network.clone();
+    missed.hears(&[
+        removal(&id, &missed.old, 100, &missed.old),
+        introduction(&id, &oak, 1, &pine),
+    ]);
+    missed.recover();
+    missed.push_all(102.0);
+    assert!(missed.settled());
+    assert!(missed.allows(&missed.new) && missed.allows(&oak));
+    assert!(!missed.allows(&missed.old) && !missed.allows(&pine));
 }
 
 #[test]

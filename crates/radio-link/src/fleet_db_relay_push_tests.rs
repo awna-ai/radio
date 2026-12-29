@@ -630,6 +630,45 @@ fn recovery_new_founder_queues_existing_membership_for_every_relay() {
 }
 
 #[test]
+fn the_newest_records_from_before_a_recovery_go_first_and_no_more_than_the_most() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let most = BEFORE_RECOVERY_MAX as u64;
+    let gone = iroh::SecretKey::generate().public();
+    let before: Vec<_> = (1..=most + 4)
+        .map(|counter| removal(&db, &founder, &gone, counter))
+        .collect();
+    let tx = db.conn.transaction().unwrap();
+    for record in &before {
+        keep_record(&tx, record, false).unwrap();
+    }
+    tx.commit().unwrap();
+    let recovery = recovery_for_push(&db, &founder, &member);
+    db.store_record(&recovery).unwrap();
+    db.remove(&member, &founder.public().to_string(), 14.0)
+        .unwrap();
+    let mut asked = Vec::new();
+    loop {
+        let sent = db.relay_push_due(20.0).unwrap().remove(0);
+        if !sent.earlier {
+            // What is left out goes after it, with what the new founder signed.
+            assert_eq!(sent.record, Some(recovery));
+            assert_eq!(sent.records.len(), 256);
+            break;
+        }
+        assert!(sent.record.is_none());
+        asked.extend(sent.records.iter().map(|(_, record)| record.counter()));
+        let outcome = PushOutcome {
+            put: None,
+            post: Some(Ok(vec![RecordAnswer::Refused; sent.records.len()])),
+        };
+        finish(&mut db, &sent, outcome, 20.0);
+    }
+    assert_eq!(asked, (5..=most + 4).collect::<Vec<_>>());
+}
+
+#[test]
 fn recovery_old_founder_does_not_queue_the_record() {
     let temp = Temp::new();
     let (mut db, founder) = network_store(&temp);

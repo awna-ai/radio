@@ -491,6 +491,10 @@ pub const EXTERNAL_DIRECT: &str = "an external network is never direct";
 pub const DIRECT_PORT_RANGE: &str = "a network's link port is 1024 to 65535";
 pub const DIRECT_PORT_TAKEN: &str = "another network holds that port";
 
+/// How many membership records from before a recovery a relay is asked about ahead of it, the newest.
+/// Whoever stole the replaced founder's key chose how many there are.
+const BEFORE_RECOVERY_MAX: i64 = 4_096;
+
 #[derive(Debug, Clone)]
 pub struct RelayPush {
     pub relay: String,
@@ -1276,8 +1280,9 @@ impl FleetDb {
         Ok(pushes)
     }
 
-    /// The first records that wait for a relay, by sequence. With `before`, only those kept under a
-    /// record of an earlier epoch that the relay has not answered about.
+    /// The first records that wait for a relay, by sequence. With `before`, only the newest of those
+    /// kept under a record of an earlier epoch, where the relay has not answered about them. The
+    /// replaced founder's own leave waits: a full relay gives their place to the new founder.
     fn relay_waiting(
         &self,
         relay: &str,
@@ -1286,10 +1291,13 @@ impl FleetDb {
         let before = before.map(i64::try_from).transpose().map_err(|_| READ)?;
         let mut stmt = self.conn.prepare(
             "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq JOIN fleet_records f ON f.seq = m.under
-             WHERE o.relay = ?1 AND (?2 IS NULL OR (f.epoch < ?2 AND o.answered = 0)) ORDER BY o.answered, o.seq LIMIT 256",
+             WHERE o.relay = ?1 AND (?2 IS NULL OR (f.epoch < ?2 AND o.answered = 0 AND m.subject != json_extract(f.record, '$.body.founder')
+                 AND m.seq > COALESCE((SELECT e.seq FROM membership_records e JOIN fleet_records g ON g.seq = e.under
+                     WHERE g.epoch < ?2 ORDER BY e.seq DESC LIMIT 1 OFFSET ?3), 0)))
+             ORDER BY o.answered, o.seq LIMIT 256",
         ).map_err(|_| READ)?;
         let rows = stmt
-            .query_map(params![relay, before], |row| {
+            .query_map(params![relay, before, BEFORE_RECOVERY_MAX], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|_| READ)?;
