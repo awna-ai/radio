@@ -485,16 +485,19 @@ fn a_computer_in_one_network_takes_a_shared_room_only_when_each_key_is_shown() {
 #[test]
 fn a_home_tells_nobody_that_it_has_a_shared_room() {
     let linked = Linked::new();
-    let (library, links) = (&linked.library, linked.links());
-    let birch = linked.member(library, "birch").to_string();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
     let rooms = linked.porch(&[]);
-    let own = library.own().to_string();
-    let members = Mutex::new(linked.store(library));
-    for scope in [Scope::Internal, Scope::External] {
-        linked.mark(library, scope);
-        let asked = ("porch", Some(1));
-        let answer = links.require_held(&rooms, &members, &library.id, (&own, &birch), asked);
-        assert_eq!(answer, Ok(()));
+    for side in [garden, library] {
+        let someone = linked.member(side, "someone").to_string();
+        let own = side.own().to_string();
+        let members = Mutex::new(linked.store(side));
+        for scope in [Scope::Internal, Scope::External] {
+            linked.mark(library, scope);
+            let asked = ("porch", Some(1));
+            let answer = links.require_held(&rooms, &members, &side.id, (&own, &someone), asked);
+            assert_eq!(answer, Ok(()));
+        }
+        linked.mark(library, Scope::Internal);
     }
 }
 
