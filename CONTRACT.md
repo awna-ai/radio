@@ -585,9 +585,9 @@ Asked again when a room that waited is approved or confirmed.
   only comes in while the link counts, and when this computer holds a card that shows it is a member there: one its founder or an
   admitter signed. The founder needs none. When this computer founded that network or admits to it, it signs the card at once (minor 70). Else, for one it
   knows as a member there, Radio asks that network's founder and admitters in the background, and answers
-  `the linked network was asked to show that the computer is its member; invite it again in a minute`. It asks again every ten minutes until one of them answers or Radio restarts, so
-  the same request later adds the computer. For any other it answers `that computer is not a member of the network, and no card shows it is one of the linked network`.
-  Radio renews the cards of those in the room, of both networks, after a week; one counts for two. A computer that
+  `the linked network was asked to show that the computer is its member; invite it again in a minute`. It asks again every ten minutes until the card is here, the link stops counting, that
+  computer is no member there any more as far as this one knows, or Radio restarts. The same request adds the computer once the card is here. For any other it answers `that computer is not a member of the network, and no card shows it is one of the linked network`.
+  Radio renews the cards of those in the room, of both networks, after a week, but for this computer's own; one counts for two. A computer that
   either network removed, as far as this one knows, answers `that computer is not a member of the network`, card or not. That goes by
   the id asked for: a computer has another in each network, and Radio can't tell that the two are one. Also refused is
   this computer's own id in the linked network: `that is this computer, which is in the room already`.

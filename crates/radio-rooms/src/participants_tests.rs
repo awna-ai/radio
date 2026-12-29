@@ -1370,6 +1370,26 @@ fn a_home_lists_who_is_in_the_rooms_it_shares() {
             .remove_participant(room, &network(), "maple", &home_key(), &key('d'))
             .unwrap();
     }
+    // A copy of another home's room, whose name is this home's too.
+    store
+        .create_room(
+            "copy",
+            "maple",
+            "Copy",
+            NOW,
+            Belongs {
+                network: &other,
+                shared_with: Some(&network()),
+            },
+        )
+        .unwrap();
+    store
+        .add_participant("copy", &other, "maple", &home_key(), &key('b'))
+        .unwrap();
+    store
+        .conn
+        .execute("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES ('copy', ?1, 1, ?2)", params![key('a'), NOW])
+        .unwrap();
     let mut inside = [home_key(), key('b')];
     inside.sort();
     assert_eq!(

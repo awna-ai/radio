@@ -286,6 +286,43 @@ fn a_round_shows_each_network_who_the_other_has_in_the_rooms_shared_here() {
     assert_eq!(old, (true, false), "in no room");
 }
 
+#[test]
+fn a_computer_that_can_not_be_shown_any_more_is_not_asked_for_again() {
+    let (_fixture, mut server, garden, library) = porch();
+    let birch = accepted(&mut server, &library, "birch");
+    let stranger = radio_link::SecretKey::generate().public().to_string();
+    let pair = (library.clone(), garden.clone());
+    let want = |server: &Server| {
+        let keys = [birch.clone(), stranger.clone()].into();
+        let mut links = server.network_links_for_test();
+        links.wanted.insert(pair.clone(), keys);
+    };
+    want(&server);
+    mark(&mut server, &library, "external");
+    round(&mut server);
+    assert!(server.network_links_for_test().wanted.is_empty());
+    mark(&mut server, &library, "internal");
+    assert_eq!(shown(&server, &library, &garden, &birch), (false, false));
+    want(&server);
+    round(&mut server);
+    assert!(server.network_links_for_test().wanted.is_empty());
+    assert_eq!(shown(&server, &library, &garden, &birch), (true, true));
+    assert_eq!(shown(&server, &library, &garden, &stranger), (false, false));
+}
+
+#[test]
+fn only_somebody_new_in_a_shared_room_starts_a_round() {
+    let (_fixture, mut server, garden, _library) = porch();
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let asked = |server: &mut Server| {
+        server.network_links_for_test().linking = Some(false);
+        invite(server, "porch", &cedar).unwrap();
+        server.network_links_for_test().linking == Some(true)
+    };
+    assert!(asked(&mut server));
+    assert!(!asked(&mut server));
+}
+
 /// Asking may wait for a computer that is off; what another round has to pass on may not. That round
 /// goes on after the two this one was at.
 #[test]
@@ -357,6 +394,15 @@ fn a_card_this_computer_may_not_sign_is_asked_for_over_the_link() {
     let wren = key(&fixture.founder, &orchard);
     invite(&mut fixture.member, "porch", &wren).unwrap();
     fixture.wait_for(|| shown(&fixture.member, &orchard, &network, &wren).0);
+
+    // Nobody signs one for the home itself, a plain member of this room's network.
+    fixture.wait_for(|| settled(&fixture));
+    let step = open("create_room", "step", &network, &orchard);
+    written(&mut fixture.member, step).unwrap();
+    invite(&mut fixture.member, "step", &hazel).unwrap();
+    fixture.wait_for(|| settled(&fixture));
+    let home = key(&fixture.member, &network);
+    assert!(!shown(&fixture.member, &network, &orchard, &home).0);
 }
 
 #[test]

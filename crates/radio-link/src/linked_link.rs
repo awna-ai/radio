@@ -41,6 +41,10 @@ pub const CARD_ASKS: usize = 16;
 pub const CARD_PUSHES: usize = 20;
 /// The longest one member is asked in a round, so a slow one can't hold up the others for long.
 const ROUND_MAX: Duration = Duration::from_secs(60);
+/// The longest all of them are asked for cards. Whoever waits for the cards waits longer, so that those
+/// signed by then are not lost.
+const GATHER_MAX: Duration = Duration::from_secs(100);
+const _: () = assert!(GATHER_MAX.as_secs() < crate::node::WAIT.as_secs());
 /// How many others a member asks while the founder is off.
 const IN_THE_FOUNDERS_PLACE: usize = 2;
 const BUSY: &str = "the fleet store is busy";
@@ -287,15 +291,17 @@ pub(crate) async fn gather(
         cards.extend(signed.unwrap_or_default());
         tokio::task::yield_now().await;
     }
+    let ends = Instant::now() + GATHER_MAX;
     for (signer, addrs) in order {
         let signed: HashSet<&String> = cards.iter().map(|card| &card.body.subject).collect();
         keys.retain(|key| !signed.contains(key));
-        if keys.is_empty() {
+        if keys.is_empty() || Instant::now() >= ends {
             break;
         }
         let mut got = Vec::new();
         let asked = ask_each(link, signer, &addrs, &keys, &mut got);
-        let _ = tokio::time::timeout(ROUND_MAX, asked).await;
+        let until = ends.min(Instant::now() + ROUND_MAX);
+        let _ = tokio::time::timeout_at(until, asked).await;
         got.retain(|card| sound(card, &entry, now));
         cards.extend(got);
     }

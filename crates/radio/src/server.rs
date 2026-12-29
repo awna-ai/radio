@@ -3574,12 +3574,10 @@ impl Server {
             };
             self.require_linked_member(&network, other, &key)?;
         }
+        let joins = computer != opener && !self.store.is_participant(room, computer)?;
         // The person confirms their write for those in the room when they were asked; the store
         // refuses the same way while a held write waits.
-        if computer != opener
-            && confirm::lock(&self.confirmations).writes_into(room)
-            && !self.store.is_participant(room, computer)?
-        {
+        if joins && confirm::lock(&self.confirmations).writes_into(room) {
             return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
         }
         let participants = self
@@ -3587,7 +3585,10 @@ impl Server {
             .add_participant(room, &network, &self.host, &opener, computer)?;
         // The other network is to know who joined. The invitation stands without it: a later round
         // does the same.
-        if let Some(sync) = shared_with.and_then(|_| self.network_sync().ok()) {
+        if joins
+            && shared_with.is_some()
+            && let Ok(sync) = self.network_sync()
+        {
             sync.start_link_round();
         }
         Ok(participants)
