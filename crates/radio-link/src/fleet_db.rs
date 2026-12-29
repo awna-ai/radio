@@ -410,8 +410,9 @@ CREATE TABLE IF NOT EXISTS forgotten_external (
 ) STRICT, WITHOUT ROWID;
 ";
 
-/// Refused for a personal network that takes the id of one forgotten while it was external: nothing
-/// in a personal network is held for the person, so it would take the mark off without asking.
+/// Refused for a personal network that takes the id of one forgotten while it was external, or marked
+/// external from outside it: nothing in a personal network is held for the person, and it links as an
+/// internal one, so it would take the mark off without asking.
 pub const WAS_EXTERNAL: &str = "that network was external here; it can't be a personal network";
 
 /// The personal networks this computer is no longer in, by id, with the keys their record named. Their
@@ -1430,6 +1431,12 @@ impl FleetDb {
         was_external(&self.conn, id)
     }
 
+    /// Whether the person marked the network `id` external, and this computer isn't in it: it was
+    /// forgotten so, or it is a linked network they marked from outside.
+    pub fn marked_external(&self, id: &str) -> Result<bool, &'static str> {
+        marked_external(&self.conn, id)
+    }
+
     /// The keys of a personal network that was left here, by its id.
     pub fn left_personal(&self, id: &str) -> Result<Option<LeftPersonal>, &'static str> {
         left_personal(&self.conn, id)
@@ -1528,7 +1535,7 @@ impl FleetDb {
         if joined {
             return Err("already in that personal network");
         }
-        if was_external(&tx, id)? {
+        if marked_external(&tx, id)? {
             return Err(WAS_EXTERNAL);
         }
         let held: i64 = tx
@@ -3035,7 +3042,7 @@ impl FleetDb {
         if load_network(&tx, &code.fleet)?.is_some() {
             return Err("already in that network");
         }
-        if was_external(&tx, &code.fleet)? {
+        if marked_external(&tx, &code.fleet)? {
             return Err(WAS_EXTERNAL);
         }
         if left_personal(&tx, &code.fleet)?.is_some_and(|left| !left.is_of(&answer.fleet)) {
@@ -3969,6 +3976,10 @@ fn was_external(conn: &Connection, id: &str) -> Result<bool, &'static str> {
         |row| row.get(0),
     )
     .map_err(|_| READ)
+}
+
+fn marked_external(conn: &Connection, id: &str) -> Result<bool, &'static str> {
+    Ok(was_external(conn, id)? || link_marks::external(conn, id)?)
 }
 
 fn left_personal(conn: &Connection, id: &str) -> Result<Option<LeftPersonal>, &'static str> {

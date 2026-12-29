@@ -19,6 +19,7 @@ mod room_push;
 use crate::confirm::{self, Ask, HumanRoom, HumanText, HumanWrite, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::log::{Field, Log};
+use marks::asks_person;
 pub use marks::{Stopped, changes_mark};
 use radio_client::{
     Computer, Delivery, Fleet, HeldConvene, JoinCodeInfo, Member, Message, OPS, PROTOCOL_MAJOR,
@@ -944,7 +945,7 @@ impl Server {
         };
         let mut response = success();
         match request {
-            request if changes_mark(&request) => {
+            request if asks_person(&request) => {
                 return self
                     .ask_mark(request)
                     .map_err(|error| network_phrase(&error).to_owned());
@@ -1031,8 +1032,6 @@ impl Server {
             | Request::NetworkVouchRemove { .. }
             | Request::NetworkParticipantList { .. }
             | Request::NetworkLeftList { .. }
-            | Request::NetworkLinkRequest { .. }
-            | Request::NetworkLinkAccept { .. }
             | Request::NetworkLinkDecline { .. }
             | Request::NetworkLinkUnlink { .. }
             | Request::NetworkLinkList { .. }
@@ -1093,6 +1092,8 @@ impl Server {
             | Request::NetworkWorkTogetherSet { .. }
             | Request::NetworkDirectSet { .. }
             | Request::NetworkLinkMark { .. }
+            | Request::NetworkLinkRequest { .. }
+            | Request::NetworkLinkAccept { .. }
             | Request::NetworkLeftDelete { .. } => unreachable!("the person is asked above"),
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
@@ -2477,16 +2478,6 @@ impl Server {
             Request::NetworkVouchRemove { network, computer } => {
                 return self.network_vouch(&network, &computer, None, now);
             }
-            Request::NetworkLinkRequest { network, other } => {
-                return self.network_link_request(&network, &other);
-            }
-            Request::NetworkLinkAccept {
-                network,
-                computer,
-                entry,
-            } => {
-                return self.network_link_accept(&network, &computer, &entry);
-            }
             Request::NetworkLinkDecline {
                 network,
                 computer,
@@ -2797,7 +2788,7 @@ impl Server {
             (
                 db.later_personals()?.iter().any(|row| row.id == id),
                 db.networks()?.into_iter().find(|row| row.id == id),
-                db.was_external(id)?,
+                db.marked_external(id)?,
                 db.left_personal(id)?.is_some(),
             )
         };
@@ -3268,7 +3259,15 @@ impl Server {
         self.check_network_join(&code.network)?;
         check_collisions()?;
         radio_link::key::promote_joining_key(&link_dir, id)?;
-        let result = (|| {
+        // External until the person says otherwise, in Radio's own alert (N15): this mark counts for the
+        // network's links too. A shared computer links none, and no one is at it to answer.
+        let scope = if self.shared_computer()? {
+            Scope::Internal
+        } else {
+            Scope::External
+        };
+        let marked = self.fleet_db()?.marked_external(id)?;
+        let mut result = (|| {
             let mut store = FleetDb::open(&store_path)?;
             store.joined_network(&key.public(), &code, &answer, now)?;
             if let Some(chosen) = chosen {
@@ -3276,7 +3275,7 @@ impl Server {
             }
             let row = self
                 .fleet_db()?
-                .add_network(id, &answer.fleet.body.name, Scope::Internal)?;
+                .add_network(id, &answer.fleet.body.name, scope)?;
             let mut network = self.network_info(row);
             network.version = Some(answer.fleet.body.version);
             network.founder = Some(answer.fleet.body.founder.clone());
@@ -3290,6 +3289,13 @@ impl Server {
                 let _ = fs::remove_file(path);
             }
             let _ = radio_link::key::demote_network_key(&link_dir, id);
+        }
+        if let Ok(response) = &mut result
+            && scope == Scope::External
+            && !marked
+            && self.ask_joined_scope(id)
+        {
+            response.confirming = Some(true);
         }
         result
     }
@@ -4364,11 +4370,12 @@ impl Server {
                 response.declined = Some(true);
             }
             StepKind::Mark { request, members } => {
-                // Neither is about a network whose link runs.
-                let unlinked = matches!(
-                    request,
-                    Request::NetworkRelayKnown { .. } | Request::NetworkLeftDelete { .. }
-                );
+                // None of these changes which links run.
+                let unlinked = marks::signs_link(&request)
+                    || matches!(
+                        request,
+                        Request::NetworkRelayKnown { .. } | Request::NetworkLeftDelete { .. }
+                    );
                 response = self
                     .change_mark(request, &step.ask, members.as_deref(), now()?)
                     .map_err(|error| network_phrase(&error).to_owned())?;

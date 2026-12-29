@@ -8882,7 +8882,7 @@ impl NetworkJoinFixture {
 }
 
 #[test]
-fn network_join_waits_with_one_key_then_stores_an_internal_membership() {
+fn network_join_waits_with_one_key_then_stores_a_membership() {
     let source = NetworkJoinFixture::new();
     let fixture = Fixture::new();
     let mut joiner = source.joiner(&fixture);
@@ -8911,7 +8911,7 @@ fn network_join_waits_with_one_key_then_stores_an_internal_membership() {
     let expected = source.db.lock().unwrap().fleet().unwrap().unwrap();
     let response = source.ask(&mut joiner).unwrap().network.unwrap();
     assert_eq!(response.id, *id);
-    assert_eq!(response.scope, "internal");
+    assert_eq!(response.scope, "external");
     assert_eq!(response.state, "member");
     assert_eq!(response.version, Some(expected.body.version));
     assert_eq!(response.founder, Some(expected.body.founder.clone()));

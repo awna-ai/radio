@@ -80,7 +80,7 @@ pub(crate) enum StepKind {
     },
     Decline,
     /// A change to one of the person's marks, with the members an agreement to work together
-    /// covers, or deleting what is left of a network.
+    /// covers, deleting what is left of a network, or a founder's side of a link.
     Mark {
         request: Request,
         members: Option<Vec<String>>,
@@ -155,6 +155,8 @@ impl StepKind {
                 Request::NetworkDirectSet { .. } => "network_direct_set",
                 Request::NetworkLeftDelete { .. } => "network_left_delete",
                 Request::NetworkLinkMark { .. } => "network_link_mark",
+                Request::NetworkLinkRequest { .. } => "network_link_request",
+                Request::NetworkLinkAccept { .. } => "network_link_accept",
                 _ => "network_relay_known",
             },
             Self::Write(write) => match write.text {

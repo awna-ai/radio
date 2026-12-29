@@ -17,9 +17,10 @@ const FOUNDER_ONLY: &str = "only the network's founder links it with another";
 
 type Answered = Result<(Vec<NetworkLink>, Vec<NetworkLinkAsk>), String>;
 
+/// Sends `request`, and has the person say yes where it asks them.
 fn send(server: &mut Server, mut request: serde_json::Value) -> Answered {
     request["v"] = 1.into();
-    let answer = server.dispatch(request)?;
+    let answer = written(server, request)?;
     assert!(answer.ok);
     Ok((
         answer.network_links.unwrap(),
@@ -610,6 +611,7 @@ fn member_and_founder() -> (NetworkJoinFixture, Fixture, Server, String, String)
     assert_eq!(source.ask(&mut server).unwrap().waiting, Some(true));
     source.accept();
     let joined = source.ask(&mut server).unwrap().network.unwrap().id;
+    server.settle_confirmations().remove(0).unwrap();
     let orchard = founded(&mut server, "orchard", "internal");
     wait_for_record_push(|| server.network_links_for_test().linking.is_none());
     quiet(&server);
@@ -1210,6 +1212,168 @@ fn asked_why(server: &mut Server, network: &str) -> Option<String> {
     let (_, asks) = list(server, network);
     assert_eq!(asks.len(), 1, "{asks:?}");
     asks[0].why_not.clone()
+}
+
+fn link_request(network: &str, other: &str) -> serde_json::Value {
+    serde_json::json!({"v":1,"op":"network_link_request","network":network,"other":other})
+}
+
+fn link_accept(network: &str, computer: &str, entry: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v":1,"op":"network_link_accept","network":network,"computer":computer,"entry":entry
+    })
+}
+
+#[test]
+fn a_founder_asks_and_agrees_only_in_radios_own_alert() {
+    let (_fixture, mut server, garden, library) = both();
+    let (asker, asks) = (key(&server, &library), entry(&server, &garden));
+    let asked_entry = entry(&server, &library);
+    let version = |server: &Server, network: &str| {
+        let record = server.network_store(network).unwrap().fleet().unwrap();
+        record.unwrap().body.version
+    };
+    let nothing = (vec![], vec![]);
+    let effect = "The members of each are then shown the other's name, founder and relays, and a \
+                  computer in both can open rooms the two share.";
+    let before = (version(&server, &garden), version(&server, &library));
+
+    let request = link_request(&garden, &library);
+    let lines = question(&mut server, request.clone());
+    let garden_founder = key(&server, &garden);
+    assert_eq!(
+        lines,
+        [
+            format!("Network: {garden} (garden)"),
+            "Your mark of it: internal".into(),
+            format!("Other network: {library}"),
+            "Its name for itself: “library”".into(),
+            format!("Its founder, by fingerprint: {}", &asker[..16]),
+            format!("Link: {asked_entry}"),
+            "Your network asks that one's founder to link the two. They are linked once its founder \
+             has said yes."
+                .into(),
+            effect.into(),
+        ]
+    );
+    assert_eq!(list(&mut server, &garden), nothing, "the person said no");
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    let answer = server.dispatch(request.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap(),
+        serde_json::json!({"ok":true,"confirming":true})
+    );
+    let again = server.dispatch(request).unwrap_err();
+    assert_eq!(again, "that change already waits for confirmation");
+    assert_eq!(list(&mut server, &garden), nothing, "not applied yet");
+    let applied = server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(applied.network_link_asks.unwrap().len(), 1);
+    let ask = asked.lock().unwrap().remove(0);
+    assert_eq!(ask.header, "Link your network with another?");
+    assert_eq!(ask.confirm_label, "Link");
+    round(&mut server);
+
+    let accept = link_accept(&library, &asker, &asks);
+    let lines = question(&mut server, accept.clone());
+    assert_eq!(
+        lines,
+        [
+            format!("Network: {library} (library)"),
+            "Your mark of it: internal".into(),
+            format!("Other network: {garden}"),
+            "Its name for itself: “garden”".into(),
+            format!("Its founder, by fingerprint: {}", &garden_founder[..16]),
+            format!("Link: {asks}"),
+            format!(
+                "It asked to link, from the computer {}. Your yes links the two.",
+                &asker[..16]
+            ),
+            effect.into(),
+        ]
+    );
+    round(&mut server);
+    assert_eq!(list(&mut server, &library).0, [], "the person said no");
+    let after = (version(&server, &garden), version(&server, &library));
+    assert_eq!(after, before, "nobody signed a record");
+    marked(&mut server, accept).unwrap();
+    assert_eq!(list(&mut server, &library).0.len(), 1);
+}
+
+#[test]
+fn without_an_alert_nothing_is_linked_and_a_link_can_still_end() {
+    let (_fixture, mut server, garden, library) = both();
+    request(&mut server, &garden, &library).unwrap();
+    round(&mut server);
+    let (asker, asks) = (key(&server, &library), entry(&server, &garden));
+    server.confirm = None;
+    let accept = link_accept(&library, &asker, &asks);
+    assert_eq!(server.dispatch(accept).unwrap_err(), NO_CONFIRM);
+    let request = link_request(&library, &garden);
+    assert_eq!(server.dispatch(request).unwrap_err(), NO_CONFIRM);
+    assert_eq!(list(&mut server, &library).0, []);
+
+    // No alert is asked for these two: they only take away.
+    answer(&mut server, "accept", &library, &asker, &asks).unwrap();
+    round(&mut server);
+    server.confirm = None;
+    let unlink = serde_json::json!({
+        "v":1,"op":"network_link_unlink","network":library,"entry":asks
+    });
+    let ended = server.dispatch(unlink).unwrap();
+    assert_eq!(
+        (ended.confirming, ended.network_links),
+        (None, Some(vec![]))
+    );
+    let (cedar, ask) = stranger(&mut server, &garden, &"ab".repeat(32));
+    let decline = serde_json::json!({
+        "v":1,"op":"network_link_decline","network":garden,"computer":cedar,
+        "entry":ask.body.record.body.link_entry()
+    });
+    let declined = server.dispatch(decline).unwrap();
+    assert_eq!(declined.confirming, None);
+    assert_eq!(declined.network_link_asks, Some(vec![]));
+}
+
+/// The person answered another question than the one Radio would ask now.
+#[test]
+fn a_link_confirmed_after_the_networks_changed_is_not_signed() {
+    let (_fixture, mut server, garden, library) = both();
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    let remark = |server: &mut Server, network: &str, scope| {
+        let mut index = server.fleet_db().unwrap();
+        index.set_network_scope(network, scope).unwrap();
+    };
+    server.dispatch(link_request(&garden, &library)).unwrap();
+    remark(&mut server, &library, Scope::External);
+    let refused = server.settle_confirmations().remove(0).unwrap_err();
+    assert_eq!(refused, OTHER_SCOPE);
+
+    remark(&mut server, &library, Scope::Internal);
+    server.dispatch(link_request(&garden, &library)).unwrap();
+    for network in [&garden, &library] {
+        remark(&mut server, network, Scope::External);
+    }
+    let refused = server.settle_confirmations().remove(0).unwrap_err();
+    assert_eq!(
+        refused,
+        "the networks changed while you were asked; ask again"
+    );
+    assert_eq!(list(&mut server, &garden), (vec![], vec![]));
+}
+
+/// Signing needs the links of a running Radio, so there is no other way in.
+#[test]
+fn a_link_is_not_signed_at_the_command_line() {
+    let (request, accept) = (
+        serde_json::json!({"op":"network_link_request","network":"garden","other":"orchard"}),
+        serde_json::json!({"op":"network_link_accept","network":"garden","computer":"cedar","entry":"ab"}),
+    );
+    for op in [request, accept] {
+        let op: Request = serde_json::from_value(op).unwrap();
+        assert!(!marks::changes_mark(&op));
+        assert!(marks::asks_person(&op));
+    }
 }
 
 #[test]

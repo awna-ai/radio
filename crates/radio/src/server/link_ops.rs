@@ -9,7 +9,7 @@ use network_links::{NetworkLinks, NetworkSync, start_network_push};
 use radio_client::{NetworkLink, NetworkLinkAsk};
 use radio_link::{
     admit::Standing,
-    fleet::FleetBody,
+    fleet::{FleetBody, FleetRecord},
     fleet_db::{FleetDb, LinkedNetwork, Network, Scope, network_store_path},
     link_ask::LinkAsk,
     member_card::CARDS_MAX,
@@ -32,6 +32,7 @@ const HERE_ALREADY: &str = "that is this computer, which is in the room already"
 const CARD_ASKED: &str = "the linked network was asked to show that the computer is its member; invite it again in a minute";
 const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
 const FOUNDER_ONLY: &str = "only the network's founder links it with another";
+const LINK_MOVED: &str = "the networks changed while you were asked; ask again";
 /// How often the background round runs when nothing starts it sooner.
 pub(super) const LINK_ROUND: Duration = Duration::from_secs(600);
 
@@ -70,6 +71,15 @@ impl WhyNot {
 pub(super) struct Handing {
     signature: String,
     pub(super) delivered: Option<bool>,
+}
+
+/// What a founder's computer signs a side of a link with: its own store and key, what it signs for, and
+/// the guard that keeps any other record from being signed meanwhile.
+struct ToSign<T> {
+    db: FleetDb,
+    key: radio_link::SecretKey,
+    with: T,
+    _guard: relay_ops::RelayGuard,
 }
 
 /// The networks of an ask: the one that asks, then the one it asks.
@@ -240,21 +250,105 @@ fn own_key(link_dir: &Path, row: &Network) -> Result<radio_link::SecretKey, &'st
 }
 
 impl Server {
+    /// What a founder needs to ask `other` to link with `id`, with every check of the ask made.
+    fn link_to_ask(&mut self, id: &str, other: &str) -> Result<ToSign<FleetRecord>, String> {
+        let (db, key) = self.linking_founder(id)?;
+        let theirs = self.linking_store(other)?.fleet()?;
+        let theirs = theirs.ok_or("no such network")?;
+        let entry = theirs.body.link_entry();
+        self.require_same_mark(id, other, &entry)?;
+        let guard = self.relay_guard(id, false)?;
+        let linked = db.linked_networks()?;
+        if linked.iter().any(|link| link.agreed && link.entry == entry) {
+            return Err(LINKED.into());
+        }
+        Ok(ToSign {
+            db,
+            key,
+            with: theirs,
+            _guard: guard,
+        })
+    }
+
+    /// What a founder needs to agree to the ask that `computer` made with `entry`, with every check
+    /// of the answer made.
+    fn link_to_accept(
+        &mut self,
+        id: &str,
+        computer: &str,
+        entry: &str,
+    ) -> Result<ToSign<LinkAsk>, String> {
+        let (db, key) = self.linking_founder(id)?;
+        let ask = waiting(&db, computer, entry)?;
+        self.require_same_mark(id, &ask.body.record.body.id, entry)?;
+        Ok(ToSign {
+            db,
+            key,
+            with: ask,
+            _guard: self.relay_guard(id, false)?,
+        })
+    }
+
+    /// The question before a founder's computer signs for a link: an ask to `other`, or the yes to one.
+    /// What it names of the other network is in the record its founder signed.
+    pub(super) fn link_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
+        let (id, other, does) = match request {
+            Request::NetworkLinkRequest { network, other } => {
+                let theirs = self.link_to_ask(network, other)?.with.body;
+                (
+                    network,
+                    theirs,
+                    "Your network asks that one's founder to link the two. They are linked once its \
+                     founder has said yes."
+                        .to_owned(),
+                )
+            }
+            Request::NetworkLinkAccept {
+                network,
+                computer,
+                entry,
+            } => {
+                let ask = self.link_to_accept(network, computer, entry)?.with.body;
+                let does = format!(
+                    "It asked to link, from the computer {}. Your yes links the two.",
+                    radio_link::participant::fingerprint(&ask.from)
+                );
+                (network, ask.record.body, does)
+            }
+            _ => unreachable!("not a link to sign"),
+        };
+        let mut lines = vec![self.network_line(id), self.own_mark_line(id)?];
+        lines.extend(other_lines(&other));
+        lines.extend([
+            does,
+            "The members of each are then shown the other's name, founder and relays, and a computer \
+             in both can open rooms the two share."
+                .into(),
+        ]);
+        Ok(MarkAsk {
+            about: format!("link {id} {}", other.id),
+            ask: Ask {
+                confirm_label: "Link".into(),
+                header: "Link your network with another?".into(),
+                message: lines.join("\n"),
+            },
+            members: None,
+            moved: LINK_MOVED,
+        })
+    }
+
+    /// Asks once the person confirmed it (`link_ask`).
     pub(super) fn network_link_request(
         &mut self,
         id: &str,
         other: &str,
     ) -> Result<Response, String> {
-        let (mut db, key) = self.linking_founder(id)?;
-        let theirs = self.linking_store(other)?.fleet()?;
-        let theirs = theirs.ok_or("no such network")?;
-        let entry = theirs.body.link_entry();
-        self.require_same_mark(id, other, &entry)?;
-        let _guard = self.relay_guard(id, false)?;
-        let linked = db.linked_networks()?;
-        if linked.iter().any(|link| link.agreed && link.entry == entry) {
-            return Err(LINKED.into());
-        }
+        let ToSign {
+            mut db,
+            key,
+            with: theirs,
+            _guard,
+        } = self.link_to_ask(id, other)?;
         let member = self.linking_key(other)?.public();
         let before = db.fleet()?.map(|record| record.body.version);
         let ask = db.ask_to_link(&key, &member, &theirs)?;
@@ -275,16 +369,20 @@ impl Server {
         self.links_answer(id)
     }
 
+    /// Agrees once the person confirmed it (`link_ask`).
     pub(super) fn network_link_accept(
         &mut self,
         id: &str,
         computer: &str,
         entry: &str,
     ) -> Result<Response, String> {
-        let (mut db, key) = self.linking_founder(id)?;
-        let other = waiting(&db, computer, entry)?.body.record.body.id;
-        self.require_same_mark(id, &other, entry)?;
-        let _guard = self.relay_guard(id, false)?;
+        let ToSign {
+            mut db,
+            key,
+            with: ask,
+            _guard,
+        } = self.link_to_accept(id, computer, entry)?;
+        let other = ask.body.record.body.id;
         let mut own = db.open_link_asks()?.into_iter();
         let own = own.find(|(network, _)| *network == other);
         let record = db.agree_to_link(&key, computer, entry)?;
@@ -382,10 +480,6 @@ impl Server {
         });
         let index = self.fleet_db()?;
         let now = index.check_link_mark(&other.id, entry, scope)?;
-        let own = match index.network(id)?.scope {
-            Scope::Personal => "personal, which counts as internal",
-            own => own.as_str(),
-        };
         let rows = index.networks()?;
         let personal = scope == Scope::Internal
             && rows
@@ -409,16 +503,9 @@ impl Server {
                 now.as_str()
             ),
         };
-        let mut lines = vec![
-            self.network_line(id),
-            format!("Your mark of it: {own}"),
-            format!("Other network: {}", other.id),
-            format!("Its name for itself: {}", in_quotes(&other.name)),
-            format!(
-                "Its founder, by fingerprint: {}",
-                radio_link::participant::fingerprint(&other.founder)
-            ),
-            format!("Link: {entry}"),
+        let mut lines = vec![self.network_line(id), self.own_mark_line(id)?];
+        lines.extend(other_lines(&other));
+        lines.extend([
             "Mark: the other network, which this computer isn't in".into(),
             format!("Now: {now}"),
             format!("New: {}", scope.as_str()),
@@ -431,7 +518,7 @@ impl Server {
                     ""
                 }
             ),
-        ];
+        ]);
         if was_external {
             lines.push("It was marked external while this computer was in it.".into());
         }
@@ -460,6 +547,15 @@ impl Server {
         })
     }
 
+    /// This computer's own mark of the network `id`, in a question about a link.
+    fn own_mark_line(&mut self, id: &str) -> Result<String, String> {
+        let own = match self.fleet_db()?.network(id)?.scope {
+            Scope::Personal => "personal, which counts as internal",
+            own => own.as_str(),
+        };
+        Ok(format!("Your mark of it: {own}"))
+    }
+
     /// Makes the mark the person confirmed. Nothing in the background waits for one.
     pub(super) fn link_mark(
         &mut self,
@@ -475,11 +571,7 @@ impl Server {
 
     /// Hands a record the founder signed to the network's members, and has the background round show
     /// it to the other network.
-    fn link_signed(
-        &mut self,
-        id: &str,
-        record: &radio_link::fleet::FleetRecord,
-    ) -> Result<(), String> {
+    fn link_signed(&mut self, id: &str, record: &FleetRecord) -> Result<(), String> {
         let sync = self.network_sync()?;
         start_network_push(&sync, id, record);
         sync.start_link_round();
@@ -715,6 +807,19 @@ impl Server {
             sync.start_link_round();
         }
     }
+}
+
+/// A question's lines for the other network of a link, as its own founder signed it.
+fn other_lines(other: &FleetBody) -> [String; 4] {
+    [
+        format!("Other network: {}", other.id),
+        format!("Its name for itself: {}", in_quotes(&other.name)),
+        format!(
+            "Its founder, by fingerprint: {}",
+            radio_link::participant::fingerprint(&other.founder)
+        ),
+        format!("Link: {}", other.link_entry()),
+    ]
 }
 
 /// The ask the founder was shown; another in its place isn't it.

@@ -3,6 +3,7 @@
 //! person confirms it in Radio's own alert; with Radio stopped, `radio` asks at its command line.
 //! `link_ops` has the mark of a linked network this computer isn't in.
 //! Deleting what is left of a network (`left_networks`) drops marks for good, and is asked the same way.
+//! So is what a founder signs for a link (`link_ops`), but only while Radio runs: signing needs its links.
 use super::*;
 use radio_link::fleet_db::Scope;
 
@@ -15,6 +16,8 @@ const NOT_CHANGED: &str = "nothing was changed";
 /// Refused at the command line: only a Radio that starts upgrades the stores an older one keeps.
 const OLDER_STORES: &str =
     "Radio has not started since it was upgraded; start it once, then ask again";
+/// What the alert adds when it asks for the scope of a first join.
+const JUST_JOINED: &str = "\nThis computer just joined it. It stays external unless you change it.";
 /// The most members an alert names; it counts the rest.
 const NAMED_MAX: usize = 20;
 
@@ -59,8 +62,21 @@ pub fn changes_mark(request: &Request) -> bool {
     }
 }
 
+/// Whether only the person's confirmation in Radio's own alert takes the step: a changed mark, or a
+/// founder's side of a link. Declining one and ending it need none.
+pub(super) fn asks_person(request: &Request) -> bool {
+    changes_mark(request) || signs_link(request)
+}
+
+pub(super) fn signs_link(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::NetworkLinkRequest { .. } | Request::NetworkLinkAccept { .. }
+    )
+}
+
 impl Server {
-    /// Checks what can be checked with no change, then asks the person to confirm the mark.
+    /// Checks what can be checked with no change, then asks the person to confirm the step.
     pub(super) fn ask_mark(&mut self, request: Request) -> Result<Response, String> {
         let shared = if matches!(request, Request::NetworkLeftDelete { .. }) {
             SHARED_LEFT
@@ -90,6 +106,25 @@ impl Server {
         })
     }
 
+    /// Asks the person whether a network just joined, external until they say so, is internal. True when
+    /// Radio's alert asks. Where it can't, they mark the network later, as any other.
+    pub(super) fn ask_joined_scope(&mut self, network: &str) -> bool {
+        let request = Request::NetworkScopeSet {
+            network: network.into(),
+            scope: Scope::Internal.as_str().into(),
+        };
+        let Ok(MarkAsk { about, mut ask, .. }) = self.mark_ask(&request) else {
+            return false;
+        };
+        ask.message.push_str(JUST_JOINED);
+        let kind = StepKind::Mark {
+            request,
+            members: None,
+        };
+        self.ask_confirmation(Step { about, kind, ask }, MARK_ASKED)
+            .is_ok()
+    }
+
     /// Whether there is no index yet: then there is no network and no relay marked, and asking makes
     /// none.
     pub(super) fn no_index(&self) -> bool {
@@ -103,6 +138,9 @@ impl Server {
     fn mark_ask(&mut self, request: &Request) -> Result<MarkAsk, String> {
         if let Request::NetworkLeftDelete { network } = request {
             return self.left_ask(network);
+        }
+        if signs_link(request) {
+            return self.link_ask(request);
         }
         let no_index = self.no_index();
         if no_index && !matches!(request, Request::NetworkRelayKnown { .. }) {
@@ -300,6 +338,14 @@ impl Server {
                 entry,
                 scope,
             } => self.link_mark(&network, &entry, &scope),
+            Request::NetworkLinkRequest { network, other } => {
+                self.network_link_request(&network, &other)
+            }
+            Request::NetworkLinkAccept {
+                network,
+                computer,
+                entry,
+            } => self.network_link_accept(&network, &computer, &entry),
             _ => unreachable!("not a mark"),
         }
     }

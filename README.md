@@ -168,6 +168,8 @@ this section is how to use it.
 To join another network, send its `rn1.` code to `network_join` after marking its relays with
 `network_relay_known`. An `ok` answer with `waiting: true` means to ask again later with the same
 code; this computer keeps its joining key until admission and then answers with the joined `network`.
+A network joined for the first time is external until the person says it is internal (protocol minor 71). With
+`confirming: true` in the answer, Radio's own alert is asking them now; without it, send `network_scope_set` when they want it internal.
 A shared computer joins each later personal network with `radio network join --shared --port <port>` (the code on standard input), using its own fixed port, never 7341 or a port another membership holds; it holds at most 8 later personal networks.
 
 For a cached room, send `post`, `status_set` or `status_clear` with `networks: true` (an author name there may be at most 64 bytes,
@@ -474,12 +476,12 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
-| **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. |
+| **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. The network joined is external until the person says it is internal, in Radio's own alert when the answer says `confirming` (protocol minor 71). |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
 | **`network_left_list`**, **`network_left_delete`** | What this computer still keeps of networks that are gone from `network_list`: a left personal network's rooms and keys, and the id of one forgotten while it was `external` (protocol minor 59). Either can get a code refused for a network that is really yours. `network_left_delete` deletes all of it for one network once you press Delete in Radio's own alert; the rooms can't be brought back. |
-| **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`**, **`_mark`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). Your personal network links too, as an internal one (protocol minor 69). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. `network_link_mark` (protocol minor 67) marks the other network when this computer isn't in it, once the person confirms it. A shared computer never links networks. A room can be opened as shared by the two (`shared_with`, protocol minor 68), but not yet with the personal network; nothing of it is sent yet. |
+| **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`**, **`_mark`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). Your personal network links too, as an internal one (protocol minor 69). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. Asking and agreeing wait for the person to say yes in Radio's own alert, so both answer `confirming` (protocol minor 71); on a computer that can't show one, both are refused. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. `network_link_mark` (protocol minor 67) marks the other network when this computer isn't in it, once the person confirms it. A shared computer never links networks. A room can be opened as shared by the two (`shared_with`, protocol minor 68), but not yet with the personal network; nothing of it is sent yet. |
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks
@@ -1046,8 +1048,8 @@ UTF-8, and Radio applies its own 4 KiB limit.
 | `radio network left list [--after <network>] [--limit <n>]` | `network_left_list` (protocol minor 59) |
 | `radio network left delete <network>` | `network_left_delete` (protocol minor 59) |
 | `radio network link list <network>` | `network_link_list` (protocol minor 64) |
-| `radio network link request <network> <other>` | `network_link_request` (protocol minor 64); `<other>` is asked |
-| `radio network link accept <network> <computer> <entry>` | `network_link_accept` (protocol minor 64) |
+| `radio network link request <network> <other>` | `network_link_request` (protocol minor 64); `<other>` is asked once you confirm it in Radio's alert |
+| `radio network link accept <network> <computer> <entry>` | `network_link_accept` (protocol minor 64), once you confirm it in Radio's alert |
 | `radio network link decline <network> <computer> <entry>` | `network_link_decline` (protocol minor 64) |
 | `radio network link unlink <network> <entry>` | `network_link_unlink` (protocol minor 64) |
 | `radio network link mark <network> <entry> <internal\|external>` | `network_link_mark` (protocol minor 67) |
@@ -1188,7 +1190,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
 | Bringing messages of another network's room, or its deliberation's result, into a room of this computer, the personal network or an internal one as a quote (`quote_post`) | built |
-| Linking two networks (`network_link_*`) | built: asking, agreeing and ending a link, with your personal network too, marking the other network from a computer that isn't in it, and opening a room the two share on a computer in both; not yet sending that room to anyone |
+| Linking two networks (`network_link_*`) | built: asking and agreeing, each once you confirm it, and ending a link, with your personal network too, marking the other network from a computer that isn't in it, and opening a room the two share on a computer in both; not yet sending that room to anyone |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

@@ -74,6 +74,11 @@ pub(super) fn joined(tx: &Transaction<'_>, id: &str) -> Result<(), &'static str>
         .map_err(|_| WRITE)
 }
 
+/// Whether the person marked the network `id` external from outside it, under whichever founder.
+pub(super) fn external(conn: &Connection, id: &str) -> Result<bool, &'static str> {
+    Ok(load(conn, id)?.is_some_and(|(_, scope)| scope == Scope::External))
+}
+
 fn check(conn: &Connection, id: &str, entry: &str, scope: Scope) -> Result<(), &'static str> {
     if scope == Scope::Personal {
         return Err("a network's scope is internal or external");

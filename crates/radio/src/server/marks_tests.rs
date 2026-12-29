@@ -842,7 +842,9 @@ fn an_external_network_left_forgotten_and_rejoined_over_the_socket_is_still_exte
     let network = source.code.network.clone();
     let scope =
         |scope| serde_json::json!({"v":1,"op":"network_scope_set","network":network,"scope":scope});
-    assert_eq!(joined(&source, &mut server).scope, "internal");
+    joined(&source, &mut server);
+    server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(server.require_network(&network).unwrap().scope, "internal");
     marked(&mut server, scope("external")).unwrap();
 
     // From here the person confirms nothing.
@@ -859,7 +861,7 @@ fn an_external_network_left_forgotten_and_rejoined_over_the_socket_is_still_exte
     assert!(server.dispatch(scope("internal")).is_err());
     assert_eq!(server.require_network(&network).unwrap().scope, "external");
     marked(&mut server, scope("internal")).unwrap();
-    assert_eq!(rejoined(&source, &mut server).scope, "internal");
+    assert_eq!(server.require_network(&network).unwrap().scope, "internal");
 }
 
 #[test]
@@ -919,13 +921,141 @@ fn a_personal_code_for_a_forgotten_external_network_is_refused_before_anything_i
     }
 }
 
+/// Whether the answer to a join says that Radio's alert asks for the network's scope.
+fn joined_and_asked(source: &NetworkJoinFixture, server: &mut Server) -> (String, Option<bool>) {
+    assert_eq!(source.ask(server).unwrap().waiting, Some(true));
+    source.accept();
+    let answer = source.ask(server).unwrap();
+    (answer.network.unwrap().scope, answer.confirming)
+}
+
+fn scope_of(server: &mut Server, network: &str) -> String {
+    server.require_network(network).unwrap().scope
+}
+
 #[test]
-fn an_internal_network_left_forgotten_and_rejoined_is_internal() {
+fn a_network_joined_first_is_external_until_the_person_says_internal() {
+    for (answer, then) in [
+        (Answer::Confirmed, "internal"),
+        (Answer::Cancelled, "external"),
+        (Answer::TimedOut, "external"),
+    ] {
+        let source = NetworkJoinFixture::new();
+        let fixture = Fixture::new();
+        let mut server = source.joiner(&fixture);
+        let network = source.code.network.clone();
+        let (confirm, asked) = answering(answer);
+        server.confirm = Some(confirm);
+        let joined = joined_and_asked(&source, &mut server);
+        assert_eq!(joined, ("external".into(), Some(true)));
+        assert_eq!(scope_of(&mut server, &network), "external", "not yet");
+        let settled = server.settle_confirmations();
+        assert_eq!(settled.len(), usize::from(answer == Answer::Confirmed));
+        assert!(settled.iter().all(Result::is_ok), "{settled:?}");
+        assert_eq!(scope_of(&mut server, &network), then, "{answer:?}");
+        let ask = Ask {
+            confirm_label: "Change".into(),
+            header: "Change a network's scope?".into(),
+            message: format!(
+                "Network: {network} (garden)\nMark: scope\nNow: external\nNew: internal\n\
+                 This computer just joined it. It stays external unless you change it."
+            ),
+        };
+        assert_eq!(*asked.lock().unwrap(), [ask]);
+    }
+}
+
+#[test]
+fn without_an_alert_a_network_joined_first_stays_external() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    server.confirm = None;
+    let joined = joined_and_asked(&source, &mut server);
+    assert_eq!(joined, ("external".into(), None));
+    held_id(unbound_post(&mut server, &source.code.network));
+}
+
+/// It links no networks, and no one is at it to answer.
+#[test]
+fn a_shared_computer_joins_as_internal_and_asks_no_one() {
+    let source = NetworkJoinFixture::new();
+    let fixture = Fixture::new();
+    let mut server = source.joiner(&fixture);
+    let (confirm, asked) = answering(Answer::Confirmed);
+    server.confirm = Some(confirm);
+    let mut join = || {
+        let code = source.code.encode();
+        let join = serde_json::json!({"v":1,"op":"network_join","code":code,"shared":true});
+        server.dispatch(join).unwrap()
+    };
+    assert_eq!(join().waiting, Some(true));
+    source.accept();
+    let answer = join();
+    assert_eq!(answer.network.unwrap().scope, "internal");
+    assert_eq!(answer.confirming, None);
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// The person has said already what it is to them.
+#[test]
+fn joining_a_network_marked_external_from_outside_asks_nothing() {
+    use radio_link::fleet_db::Scope;
+    for (mark, asks) in [(Scope::External, None), (Scope::Internal, Some(true))] {
+        let source = NetworkJoinFixture::new();
+        let fixture = Fixture::new();
+        let mut server = source.joiner(&fixture);
+        let record = source.db.lock().unwrap().fleet().unwrap().unwrap();
+        server
+            .fleet_db()
+            .unwrap()
+            .set_link_mark(&source.code.network, &record.body.link_entry(), mark)
+            .unwrap();
+        let joined = joined_and_asked(&source, &mut server);
+        assert_eq!(joined, ("external".into(), asks), "{mark:?}");
+    }
+}
+
+/// The personal network links as an internal one, so its code can't take the mark off either.
+#[test]
+fn a_personal_code_for_a_network_marked_external_from_outside_is_refused() {
+    use radio_link::fleet_db::Scope;
+    for op in ["join", "network_join"] {
+        let fixture = Fixture::new();
+        let mut server = room_network_server(&fixture);
+        let network = "ab".repeat(32);
+        let mut index = server.fleet_db().unwrap();
+        index
+            .set_link_mark(&network, &"cd".repeat(32), Scope::External)
+            .unwrap();
+        drop(index);
+        let code = radio_link::code::JoinCode::new(
+            network,
+            radio_link::SecretKey::generate().public(),
+            radio_link::code::Hints {
+                direct: vec!["127.0.0.1:9".parse().unwrap()],
+            },
+        );
+        let code = code.unwrap().encode();
+        let refused = server.dispatch(serde_json::json!({"v":1,"op":op,"code":code}));
+        assert_eq!(
+            refused.unwrap_err(),
+            radio_link::fleet_db::WAS_EXTERNAL,
+            "{op}"
+        );
+        assert!(server.link.is_none(), "{op}: nothing was dialed");
+    }
+}
+
+#[test]
+fn an_internal_network_left_forgotten_and_rejoined_is_asked_about_again() {
     let source = NetworkJoinFixture::new();
     let fixture = Fixture::new();
     let mut server = source.joiner(&fixture);
     joined(&source, &mut server);
-    assert_eq!(rejoined(&source, &mut server).scope, "internal");
+    assert_eq!(rejoined(&source, &mut server).scope, "external");
+    server.settle_confirmations().remove(0).unwrap();
+    assert_eq!(scope_of(&mut server, &source.code.network), "internal");
     let answer = unbound_post(&mut server, &source.code.network);
     assert_eq!((answer.queued, answer.held), (Some(true), None));
 }

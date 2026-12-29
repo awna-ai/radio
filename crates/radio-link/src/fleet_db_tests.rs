@@ -7022,6 +7022,31 @@ fn a_forgotten_external_network_never_comes_back_personal() {
     assert_eq!(row.scope, Scope::External);
 }
 
+#[test]
+fn a_network_marked_external_from_outside_never_comes_in_as_personal() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let inviter = iroh::SecretKey::generate();
+    let node = iroh::SecretKey::generate().public();
+    let (code, answer) = answer(&inviter);
+    let (id, entry) = (code.fleet.clone(), "a".repeat(64));
+    db.set_link_mark(&id, &entry, Scope::External).unwrap();
+    assert_eq!(db.marked_external(&id), Ok(true));
+    assert_eq!(db.was_external(&id), Ok(false));
+    assert_eq!(
+        db.joined(&node, &code, &answer, 10.0),
+        Err(WAS_EXTERNAL)
+    );
+    assert_eq!(
+        db.add_later_personal(&id, "orchard", 7400),
+        Err(WAS_EXTERNAL)
+    );
+    // The person marks it internal instead, and nothing stands in the way.
+    db.set_link_mark(&id, &entry, Scope::Internal).unwrap();
+    assert_eq!(db.marked_external(&id), Ok(false));
+    db.joined(&node, &code, &answer, 10.0).unwrap();
+}
+
 /// A first record under `id` with keys of its own, and what its founder answers a join with.
 fn answer_under(id: &str, founder: &iroh::SecretKey) -> (JoinCode, JoinAnswer) {
     let (_, mut answer) = answer(founder);
