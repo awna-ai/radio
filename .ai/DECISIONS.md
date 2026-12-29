@@ -2,7 +2,7 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
-## 2026-12-28: D72. The personal network's changed record goes from neighbour to neighbour, and a link in it keeps nobody out
+## 2026-12-28: D73. The personal network's changed record goes from neighbour to neighbour, and a link in it keeps nobody out
 
 The personal network can link with another only when its record can change (D55 left both parts open): the change has to reach the person's other computers, and a computer with an older Radio still has to be able to join. Nothing signs such a change yet.
 
