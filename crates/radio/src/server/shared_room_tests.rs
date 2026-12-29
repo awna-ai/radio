@@ -507,33 +507,40 @@ fn nothing_of_a_shared_room_is_owed_to_anyone_in_it() {
 
 #[test]
 fn a_seat_of_the_linked_network_does_nothing_more_once_either_founder_unlinks() {
-    let (_fixture, mut server, garden, library) = porch();
-    let mut convene = open("deliberation_convene", "jury", &garden, &library);
-    convene["author"] = helper("maple");
-    convene["seats"] = serde_json::json!([helper("maple"), helper("juniper")]);
-    server.dispatch(convene).unwrap();
-    let unlink = serde_json::json!({
-        "v":1,"op":"network_link_unlink","network":garden,"entry":entry(&server, &library)
-    });
-    server.dispatch(unlink).unwrap();
-    for (op, field, value) in [
-        (
-            "deliberation_turn",
-            "body",
-            "Mine\n```deliberation\nposition: propose\ndraft: \"Oaks\"\n```",
-        ),
-        ("deliberation_time_box", "time_box", "15m"),
-        ("deliberation_step", "room", "jury"),
-        ("post", "body", "Hello"),
-    ] {
-        let mut request = serde_json::json!({
-            "v":1,"op":op,"room":"jury","networks":true,"author":helper("juniper")
+    for by_the_linked_one in [false, true] {
+        let (_fixture, mut server, garden, library) = porch();
+        let (by, with) = if by_the_linked_one {
+            (&library, &garden)
+        } else {
+            (&garden, &library)
+        };
+        let mut convene = open("deliberation_convene", "jury", &garden, &library);
+        convene["author"] = helper("maple");
+        convene["seats"] = serde_json::json!([helper("maple"), helper("juniper")]);
+        server.dispatch(convene).unwrap();
+        let unlink = serde_json::json!({
+            "v":1,"op":"network_link_unlink","network":by,"entry":entry(&server, with)
         });
-        request[field] = value.into();
-        assert_eq!(server.dispatch(request).unwrap_err(), ELSEWHERE, "{op}");
+        server.dispatch(unlink).unwrap();
+        for (op, field, value) in [
+            (
+                "deliberation_turn",
+                "body",
+                "Mine\n```deliberation\nposition: propose\ndraft: \"Oaks\"\n```",
+            ),
+            ("deliberation_time_box", "time_box", "15m"),
+            ("deliberation_step", "room", "jury"),
+            ("post", "body", "Hello"),
+        ] {
+            let mut request = serde_json::json!({
+                "v":1,"op":op,"room":"jury","networks":true,"author":helper("juniper")
+            });
+            request[field] = value.into();
+            assert_eq!(server.dispatch(request).unwrap_err(), ELSEWHERE, "{op}");
+        }
+        let shed = written(&mut server, open("create_room", "shed", &garden, &library));
+        assert_eq!(shed.unwrap_err(), NOTHING_LINKED);
     }
-    let shed = written(&mut server, open("create_room", "shed", &garden, &library));
-    assert_eq!(shed.unwrap_err(), NOTHING_LINKED);
 }
 
 /// The id of a network is its founder's to choose, so another one can be linked under this one's.

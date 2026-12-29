@@ -507,8 +507,8 @@ impl Server {
         self.counting_link(network, other)?.map_err(|why| {
             match why {
                 WhyNot::NotAgreed => NOTHING_LINKED,
-                // This computer is in both: the link is with another founder's record under that id,
-                // or what is kept of it can't be read.
+                // This computer is in both: the link is with that id under another founder or
+                // recovery key, or what is kept of it can't be read.
                 WhyNot::NoMark => NOT_THAT_RECORD,
                 why => why.refusal(),
             }

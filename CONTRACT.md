@@ -577,7 +577,7 @@ there. Refused after the checks of `network`: `a room of this computer alone is 
 `not a network`, `no such network`, `that network was left` and `this computer was removed from that network` for the other
 one, `the personal network can't be linked yet`, `those two networks aren't linked` until both founders have signed, and
 `an internal and an external network never link` when this computer marks the two apart, and `the link is not with that network as this computer knows it`
-when the link names that id under another founder, or what this computer keeps of it can't be read. A shared computer opens no room.
+when the link names that id under another founder or recovery key, or what this computer keeps of it can't be read. A shared computer opens no room.
 Asked again when a room that waited is approved or confirmed.
 
 - **Who may be in it.** `room_invite` takes an accepted computer of the room's own network as before. One of the linked network
@@ -591,7 +591,7 @@ Asked again when a room that waited is approved or confirmed.
   Once the link stops counting here, one bound to the linked network answers `the member is bound to another network`.
 - **Nothing of it goes over a link yet**, to or from participants of either network. The room is read and written on the computer that
   opened it, and `network_moderate` answers `a room shared with a linked network can't be moderated yet` to a hide or a mute there. Only what the person quotes
-  elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows.
+  elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.
 
 Every op but `network_link_list` and `network_link_mark` answers `only the network's founder links it with another` to anyone else, and all but
 `network_link_list`, `network_link_mark` and `network_link_decline` answer `a relay change for this network is still running` while one is.
@@ -707,7 +707,7 @@ The moderator ops refuse in the same order: `no such network`, `the personal net
 `only the founder changes the network's record`, `not a computer key`, `the founder already moderates`,
 `already a moderator`, `too many moderators; at most 64` and `not a moderator`.
 `network_moderate` and `network_moderate_undo` refuse with `no such network`, `the personal network has no moderators`,
-`not a computer key`, `no such room` (this computer holds no room of that id on that network),
+`not a computer key`, `no such room` (this computer holds no room of that id on that network), `a room shared with a linked network can't be moderated yet` (minor 68),
 `the room's home has not sent this computer the room's secret yet` (it comes soon after the room, while the two are connected; a home older than
 Radio's link minor 16 sends none), `no such message` (a hide of a message it does not hold), `this computer only has that message as hidden` (a hide of one its room's home sent as hidden), `only a moderator does that`, `the founder can't be moderated`,
 `only the founder does that to a moderator`, `too many moderation records from that computer` and
