@@ -50,6 +50,15 @@ impl Computer {
         handlers: Arc<dyn radio_link::handler::Handlers>,
         limits: Limits,
     ) -> Self {
+        Self::start(name, handlers, limits, false)
+    }
+
+    fn start(
+        name: &str,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+        limits: Limits,
+        rooms_only: bool,
+    ) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "radio-node-{}-{}",
@@ -66,7 +75,7 @@ impl Computer {
             Local {
                 rooms: None,
                 room_cache: None,
-                rooms_only: false,
+                rooms_only,
                 shared: Arc::default(),
                 deliveries: None,
                 name: name.into(),
@@ -1730,16 +1739,19 @@ fn the_personal_link_carries_an_ask_to_the_founder_and_the_linked_record_to_the_
     assert!(agreed(&alpha) && agreed(&beta));
 }
 
+/// A computer whose catch-up rounds come quickly. A shared one is `rooms_only`.
+fn quick(name: &str, rooms_only: bool) -> Computer {
+    let limits = Limits {
+        topic_catch_up: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let handlers = Arc::new(radio_link::handler::NoHandlers);
+    Computer::start(name, handlers, limits, rooms_only)
+}
+
 #[test]
 fn a_computer_that_was_off_learns_of_the_linked_record_in_its_catch_up_and_is_told_of_its_own() {
-    let quick = |name| {
-        let limits = Limits {
-            topic_catch_up: Duration::from_millis(200),
-            ..Limits::default()
-        };
-        Computer::with_limits(name, Arc::new(radio_link::handler::NoHandlers), limits)
-    };
-    let (alpha, beta) = (quick("garden"), quick("birch"));
+    let (alpha, beta) = (quick("garden", false), quick("birch", false));
     alpha.found();
     beta.node.join(alpha.code(), now()).unwrap();
     assert_eq!(beta.heard.load(Ordering::Relaxed), 0);
@@ -1771,4 +1783,36 @@ fn what_passes_links_on_keeps_no_stopped_link_open() {
     assert!(!linking.runs(&id));
     let told = linking.take_back_link_ask(&"b".repeat(64));
     assert_eq!(told.err(), Some("the link stopped"));
+}
+
+#[test]
+fn a_shared_computer_of_the_personal_network_is_told_of_no_linked_network() {
+    let (alpha, beta, cedar) = (
+        quick("garden", false),
+        quick("birch", true),
+        quick("cedar", false),
+    );
+    alpha.found();
+    beta.node.join(alpha.code(), now()).unwrap();
+    cedar.node.join(alpha.code(), now()).unwrap();
+    wait(|| alpha.state(&beta) == Some(State::Accepted));
+    wait(|| alpha.state(&cedar) == Some(State::Accepted));
+    let (mut library, founder) = library(&alpha);
+    let mine = {
+        let mut db = alpha.db.lock().unwrap();
+        db.link_network(&alpha.key, &library.fleet().unwrap().unwrap())
+            .unwrap()
+    };
+    library.link_network(&founder, &mine).unwrap();
+    // Both have the network's own record, which names the link.
+    wait(|| record(&beta) == mine && record(&cedar) == mine);
+    let shown = alpha.node.linking().bring_linked(&Mutex::new(library));
+    assert_eq!(shown.unwrap().unwrap().wait(), Ok(1));
+    assert!(agreed(&cedar));
+
+    // The shared one's rounds go on, and leave it as it was.
+    let rounds = beta.node.link().catch_up_rounds();
+    wait(|| beta.node.link().catch_up_rounds() > rounds + 2);
+    let entry = &mine.body.links[0];
+    assert_eq!(beta.db.lock().unwrap().linked_copy(entry), Ok(None));
 }

@@ -5,7 +5,8 @@
 //! be asked, and hands over what they lack. Such a computer also has the founder or an admitter of
 //! one network sign who its members are, and hands that to members of the other. What is kept is the
 //! store's to decide: see `FleetDb::take_link_ask`, `FleetDb::apply_linked` and
-//! `FleetDb::apply_member_cards`.
+//! `FleetDb::apply_member_cards`. In the personal network, where a computer has no cards, each compares
+//! with the neighbour of its catch-up round instead (`crate::catch_up_link`).
 use crate::{
     EndpointId,
     admit::Admission,
@@ -31,7 +32,8 @@ pub(crate) const ASK_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// The most copies one member may hand over in `COPY_WINDOW`. Refused and known ones count.
 pub const COPIES: usize = 60;
 pub(crate) const COPY_WINDOW: Duration = Duration::from_secs(60);
-/// The most copies one member may ask about in one `Limits::catch_up`: a round's, twice.
+/// The most copies one member may ask about in one `Limits::catch_up`, or half a catch-up round on the
+/// personal link: a round's, twice.
 pub const READS: usize = 16;
 /// The most times one member may have cards signed in one `Limits::catch_up`: two thousand members.
 pub const CARD_ASKS: usize = 16;

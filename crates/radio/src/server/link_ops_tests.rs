@@ -559,6 +559,11 @@ fn the_personal_networks_founder_agrees_over_its_link() {
         home_entry_and_key(&mut member, &home).0,
     );
 
+    let sync = member.network_sync().unwrap();
+    assert!(sync.linking(&home).is_some());
+    let none = sync.linking(&garden).is_none();
+    assert!(none, "the garden has no relay, and nothing of it goes home");
+
     let (_, asks) = request(&mut member, &garden, &home).unwrap();
     assert_eq!(asks[0].why_not, None);
     let index = |files: &Fixture| FleetDb::open_existing(&files.0.join("fleet.db")).unwrap();
@@ -592,6 +597,9 @@ fn the_personal_networks_founder_agrees_over_its_link() {
 
     unlink(&mut member, &garden, &asked).unwrap();
     wait_for_record_push(|| !agreed(index(&home_files)));
+    unlink(&mut founder, &home, &asking).unwrap();
+    let links = || index(&other_files).linked_networks().unwrap();
+    wait_for_record_push(|| links().is_empty());
 }
 
 /// A computer that founded `orchard` and is a member, not the founder, of another network.

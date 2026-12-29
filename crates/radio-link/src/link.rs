@@ -1591,8 +1591,9 @@ async fn serve_stream(
             | Request::LinkedCopy { .. }
             | Request::MemberCards { .. }) => {
                 let personal = matches!(reach, Reach::Personal(_));
-                // Nobody signs who the person's own computers are.
-                if personal && matches!(request, Request::MemberCards { .. }) {
+                // Nobody signs who the person's own computers are, and a shared one is told of no link.
+                if personal && (local.rooms_only || matches!(request, Request::MemberCards { .. }))
+                {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {

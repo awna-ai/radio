@@ -735,8 +735,7 @@ impl Server {
 /// Start a push on the current link and defer its rebind until the wait ends. While a push for
 /// the network is in flight, only mark it as owing one: the push that ends sends the newest record.
 pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRecord) {
-    let personal = link_ops::links(sync).personal.clone();
-    if let Some(linking) = personal.filter(|linking| linking.runs(id)) {
+    if let Some(linking) = sync.personal_linking(id) {
         push_personal(sync, linking, record);
         return;
     }

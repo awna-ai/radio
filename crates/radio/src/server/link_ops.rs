@@ -709,7 +709,7 @@ fn linked_or_asking(db: &FleetDb, entry: &str) -> Result<FleetBody, String> {
         .ok_or_else(|| if unlinked { NOT_LINKED } else { NO_RECORD }.into())
 }
 
-pub(super) fn links(sync: &NetworkSync) -> std::sync::MutexGuard<'_, NetworkLinks> {
+fn links(sync: &NetworkSync) -> std::sync::MutexGuard<'_, NetworkLinks> {
     sync.links
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -919,14 +919,17 @@ impl NetworkSync {
         linking.ask_to_link(ask)?.wait()
     }
 
-    /// What the links of the network `id` go over here, when its own link is up. Not with the links
-    /// locked: the personal network's store is the index, and work that holds it may wait for them.
-    fn linking(&self, id: &str) -> Option<Linking> {
-        let links = links(self);
-        let of_its_own = links.node(id).map(|node| node.linking());
-        let personal = links.personal.clone();
-        drop(links);
-        of_its_own.or_else(|| personal.filter(|linking| linking.runs(id)))
+    /// What the links of the network `id` go over here, when its own link is up.
+    pub(super) fn linking(&self, id: &str) -> Option<Linking> {
+        let of_its_own = links(self).node(id).map(|node| node.linking());
+        of_its_own.or_else(|| self.personal_linking(id))
+    }
+
+    /// The same, only when `id` is the personal network. It is asked for with the links not locked:
+    /// that network's store is the index, and work that holds it may wait for them.
+    pub(super) fn personal_linking(&self, id: &str) -> Option<Linking> {
+        let personal = links(self).personal.clone();
+        personal.filter(|linking| linking.runs(id))
     }
 
     /// Tells the other founder that an ask is taken back. It is closed here already, so nothing

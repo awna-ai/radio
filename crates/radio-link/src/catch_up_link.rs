@@ -2,7 +2,7 @@
 //! neighbour the digest of what it holds, lists the buckets that differ, and pulls the signed
 //! records it lacks. See `crate::catch_up` for what is compared and checked. Before that it takes
 //! the network's own record from the neighbour, when that one is newer, and after it the two compare
-//! the records of the networks this one links with.
+//! the records of the networks this one links with, unless this is a shared computer.
 use crate::{
     EndpointId,
     admit::Admission,
@@ -179,7 +179,7 @@ async fn round(
         hook();
     }
     let mut result = exchange(link, db, &peer).await;
-    if result.is_ok() {
+    if result.is_ok() && !link.rooms_only() {
         result = crate::linked_link::compare_each(db, &peer).await;
     }
     peer.connection().close(IDLE.into(), &[]);
