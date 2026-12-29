@@ -723,3 +723,32 @@ fn a_full_relay_without_the_replaced_founder_gets_the_removal_that_frees_a_place
     assert!(missed.settled());
     assert!(missed.allows(&missed.new) && !missed.allows(&fir) && !missed.allows(&pine));
 }
+
+#[test]
+fn a_refused_introduction_behind_300_others_gets_in_once_a_place_is_free() {
+    let (oak, elm, pine) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let mut missed = Missed::new(&[&oak, &elm], 3);
+    let id = missed.transport.network.clone();
+    // The full relay refuses these, and then for good: the new founder replaced who signed them.
+    let refused: Vec<_> = (100..400)
+        .map(|counter| introduction(&id, &missed.old, counter, &SecretKey::generate()))
+        .collect();
+    missed.hears(&refused);
+    missed.recover();
+    missed.push_all(102.0);
+    assert!(missed.settled());
+    missed.hears(&[introduction(&id, &oak, 1, &pine)]);
+    missed.push_all(1000.0);
+    assert!(!missed.allows(&pine), "the relay is full");
+    missed
+        .db
+        .remove(&missed.new, &elm.public().to_string(), 1001.0)
+        .unwrap();
+    missed.push_all(2000.0);
+    assert!(!missed.allows(&elm));
+    assert!(missed.allows(&pine));
+}

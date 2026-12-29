@@ -12,7 +12,7 @@ fn attach(db: &mut FleetDb, founder: &iroh::SecretKey, relays: &[&str]) {
 }
 
 fn count(db: &FleetDb, table: &str) -> i64 {
-    assert!(["relay_outbox", "relay_push"].contains(&table));
+    assert!(["relay_outbox", "relay_push", "relay_turns"].contains(&table));
     db.conn
         .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
         .unwrap()
@@ -675,6 +675,136 @@ fn the_newest_records_from_before_a_recovery_go_first_and_no_more_than_the_most(
     let new = member.public().to_string();
     assert!(old(1..=600).iter().all(|record| after.contains(record)));
     assert!(after.iter().any(|(signer, _)| *signer == new));
+}
+
+/// A founder's store with two relays, and `count` removals waiting for each.
+fn with_removals(temp: &Temp, count: u64) -> (FleetDb, iroh::SecretKey) {
+    let (mut db, founder) = network_store(temp);
+    attach(&mut db, &founder, &[RELAY, OTHER]);
+    keep_removals(&mut db, &founder, 1..=count);
+    (db, founder)
+}
+
+fn keep_removals(
+    db: &mut FleetDb,
+    founder: &iroh::SecretKey,
+    counters: std::ops::RangeInclusive<u64>,
+) {
+    let gone = iroh::SecretKey::generate().public();
+    let records: Vec<_> = counters
+        .map(|counter| removal(db, founder, &gone, counter))
+        .collect();
+    let tx = db.conn.transaction().unwrap();
+    for record in &records {
+        keep_record(&tx, record, false).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// One try at a relay, which answers `answer` about every record; the counters it was asked about.
+fn ask(db: &mut FleetDb, relay: &str, now: f64, answer: Result<RecordAnswer, Fail>) -> Vec<u64> {
+    let mut due = db.relay_push_due(now).unwrap();
+    due.retain(|push| push.relay == relay);
+    let sent = due.remove(0);
+    let asked = sent.records.iter().map(|(_, r)| r.counter()).collect();
+    let outcome = PushOutcome {
+        put: None,
+        post: Some(answer.map(|answer| vec![answer; sent.records.len()])),
+    };
+    finish(db, &sent, outcome, now);
+    asked
+}
+
+#[test]
+fn a_relay_is_asked_about_its_refused_records_in_turn() {
+    let temp = Temp::new();
+    let (mut db, founder) = with_removals(&temp, 600);
+    let refused = Ok(RecordAnswer::Refused);
+    let mut now = 1000.0;
+    let mut next = |db: &mut FleetDb, answer| {
+        now += 1000.0;
+        ask(db, RELAY, now, answer)
+    };
+    let one = |range: std::ops::RangeInclusive<u64>| range.collect::<Vec<_>>();
+    let two = |first: std::ops::RangeInclusive<u64>, second| first.chain(second).collect::<Vec<_>>();
+    assert_eq!(next(&mut db, refused), one(1..=256));
+    assert_eq!(next(&mut db, refused), one(257..=512));
+    // What it hasn't answered about goes first, and the refused ones fill the request.
+    assert_eq!(next(&mut db, refused), two(1..=168, 513..=600));
+    assert_eq!(next(&mut db, refused), one(169..=424));
+    // A try that got no answer doesn't take their turn, and neither does a restart.
+    let unreachable = Err(Fail::Unreachable);
+    assert_eq!(next(&mut db, unreachable), two(1..=80, 425..=600));
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(next(&mut db, refused), two(1..=80, 425..=600));
+    assert_eq!(next(&mut db, refused), one(81..=336));
+    keep_removals(&mut db, &founder, 601..=602);
+    assert_eq!(next(&mut db, refused), two(337..=590, 601..=602));
+    let applied = Ok(RecordAnswer::Applied);
+    assert_eq!(next(&mut db, applied), two(1..=244, 591..=602));
+    assert_eq!(next(&mut db, refused), one(245..=500));
+    // A whole request of new ones leaves the turn where it was.
+    keep_removals(&mut db, &founder, 603..=858);
+    assert_eq!(next(&mut db, refused), one(603..=858));
+    assert_eq!(next(&mut db, refused), two(501..=590, 603..=768));
+    // Asked about everything anew, it is in the order they were kept.
+    db.conn
+        .execute("UPDATE relay_outbox SET answered = 0", [])
+        .unwrap();
+    assert_eq!(next(&mut db, refused), one(245..=500));
+}
+
+#[test]
+fn each_relay_has_turns_of_its_own() {
+    let temp = Temp::new();
+    let (mut db, _) = with_removals(&temp, 300);
+    let refused = Ok(RecordAnswer::Refused);
+    for relay in [RELAY, OTHER] {
+        assert_eq!(ask(&mut db, relay, 1000.0, refused).len(), 256);
+        let mut asked = ask(&mut db, relay, 2000.0, refused);
+        assert_eq!(asked.remove(0), 1);
+        assert_eq!(asked.last(), Some(&300));
+        assert_eq!(asked[210..212], [212, 257], "{relay}");
+    }
+}
+
+#[test]
+fn a_removed_relay_and_a_forgotten_network_leave_no_turn_behind() {
+    for forgotten in [true, false] {
+        let temp = Temp::new();
+        let (mut db, founder) = with_removals(&temp, 1);
+        for now in [1000.0, 2000.0] {
+            ask(&mut db, RELAY, now, Ok(RecordAnswer::Refused));
+        }
+        assert_eq!(count(&db, "relay_turns"), 1);
+        if forgotten {
+            db.forget().unwrap();
+        } else {
+            attach(&mut db, &founder, &[OTHER]);
+        }
+        assert_eq!(count(&db, "relay_turns"), 0, "forgotten: {forgotten}");
+    }
+}
+
+#[test]
+fn version_forty_one_keeps_what_waits_for_a_relay() {
+    let temp = Temp::new();
+    let (mut db, _) = with_removals(&temp, 300);
+    for now in [1000.0, 2000.0] {
+        ask(&mut db, RELAY, now, Ok(RecordAnswer::Refused));
+    }
+    db.conn
+        .execute_batch("DROP TABLE relay_turns; PRAGMA user_version = 40;")
+        .unwrap();
+    drop(db);
+    let mut db = temp.open();
+    assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+    let mut asked = ask(&mut db, RELAY, 4000.0, Ok(RecordAnswer::Refused));
+    asked.extend(ask(&mut db, RELAY, 6000.0, Ok(RecordAnswer::Refused)));
+    asked.sort_unstable();
+    asked.dedup();
+    assert_eq!(asked, (1..=300).collect::<Vec<_>>());
 }
 
 #[test]

@@ -2,6 +2,17 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D82. A relay is asked again about its refused records in turn
+
+A founder's computer asks a relay about at most 256 membership records in a request. Those it refused filled what was left, always the
+oldest first. So once a relay had refused 256 for good, a newer one was never asked about again: an introduction refused because the network
+was full stayed out after a place came free.
+
+- **The refused records take turns.** Each try goes on after the last one asked about again, and starts over at the end. Radio keeps how far it has come for each relay (`fleet.db` version 41), so a restart doesn't begin again. A try without an answer takes nobody's turn. When a full relay is sent only the removals (D79), that try passes over the refused introductions until the next time round: the relay has no place for them yet.
+- **None is dropped.** The relay's answer doesn't say whether a later try could help, and a record dropped wrongly would keep a member out until somebody signs a new introduction.
+- **What the relay hasn't answered about still goes first,** in the order it was kept, and so does what D80 sends before a recovery.
+- **The wait grows with the refused records.** Tries back off to one in 10 minutes, and each takes at most 256. Something the relay takes starts them quickly again. We expect an ordinary network to have fewer than 256. Whoever stole a founder's key can sign thousands, and so can an admitter in a few hours, on a full relay. A refused removal waits its turn too, and until then the relay goes on carrying the computer it removes.
+
 ## 2026-12-29: D81. A shared room's home sends it to both sides
 
 A room shared with a linked network stayed on the computer that opened it (D74). That computer is in both networks, and the

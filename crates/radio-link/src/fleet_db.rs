@@ -49,7 +49,7 @@ pub use linked_members::LINKED_MEMBERS_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -439,6 +439,15 @@ DELETE FROM computer_records
 WHERE json_extract(record, '$.body.name') IS NOT 'm-' || substr(key, 1, 30);
 ";
 
+/// How far each relay's turns through the records it refused have come: the last one asked about
+/// again. It only says where the next turn begins, so a wrong one delays a record and loses none.
+const SCHEMA_41: &str = "
+CREATE TABLE IF NOT EXISTS relay_turns (
+    relay TEXT PRIMARY KEY,
+    through INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 /// Refused for a join whose record is under a left personal network's id and not that network's.
 pub const OTHER_KEYS: &str =
     "that network has the id of a personal network this computer left, but other keys";
@@ -495,6 +504,10 @@ pub const DIRECT_PORT_TAKEN: &str = "another network holds that port";
 /// Whoever stole the replaced founder's key chose how many there are.
 const BEFORE_RECOVERY_MAX: i64 = 4_096;
 
+/// The records that wait for a relay, by sequence, and where the turn of the refused ones ends. That
+/// is not the highest of them when the turn has started over.
+type Waiting = (Vec<(i64, SignedRecord)>, Option<i64>);
+
 #[derive(Debug, Clone)]
 pub struct RelayPush {
     pub relay: String,
@@ -502,6 +515,8 @@ pub struct RelayPush {
     pub records: Vec<(i64, SignedRecord)>,
     /// The records are from before a recovery, and the network's record waits for them.
     pub earlier: bool,
+    /// The last of the records whose turn it was to be asked about again.
+    turn: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1259,14 +1274,14 @@ impl FleetDb {
             let Some(record_due) = due else { continue };
             // Once a relay goes by a recovery it refuses what the replaced founder signed. So it is
             // asked once about each record from before the recovery first.
-            let mut records = if record_due {
+            let (mut records, mut turn) = if record_due {
                 self.relay_waiting(relay, Some(record.body.epoch))?
             } else {
-                vec![]
+                (vec![], None)
             };
             let earlier = !records.is_empty();
             if !earlier {
-                records = self.relay_waiting(relay, None)?;
+                (records, turn) = self.relay_waiting(relay, None)?;
             }
             if record_due || !records.is_empty() {
                 pushes.push(RelayPush {
@@ -1274,41 +1289,45 @@ impl FleetDb {
                     record: (record_due && !earlier).then(|| record.clone()),
                     records,
                     earlier,
+                    turn,
                 });
             }
         }
         Ok(pushes)
     }
 
-    /// The first records that wait for a relay, by sequence. With `before`, only the newest of those
-    /// kept under a record of an earlier epoch, where the relay has not answered about them. The
-    /// replaced founder's own leave waits: a full relay gives their place to the new founder.
-    fn relay_waiting(
-        &self,
-        relay: &str,
-        before: Option<u64>,
-    ) -> Result<Vec<(i64, SignedRecord)>, &'static str> {
+    /// The first records that wait for a relay, by sequence: those it hasn't answered about, and then
+    /// the ones it refused, in turn, or 256 that it never takes would keep it from the rest. With
+    /// `before`, only the newest of those kept under a record of an earlier epoch, where the relay has
+    /// not answered about them. The replaced founder's own leave waits: a full relay gives their place
+    /// to the new founder.
+    fn relay_waiting(&self, relay: &str, before: Option<u64>) -> Result<Waiting, &'static str> {
         let before = before.map(i64::try_from).transpose().map_err(|_| READ)?;
         let mut stmt = self.conn.prepare(
-            "SELECT m.seq, m.record FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq JOIN fleet_records f ON f.seq = m.under
+            "SELECT m.seq, m.record, o.answered FROM relay_outbox o JOIN membership_records m ON m.seq = o.seq JOIN fleet_records f ON f.seq = m.under
              WHERE o.relay = ?1 AND (?2 IS NULL OR (f.epoch < ?2 AND o.answered = 0 AND m.subject != json_extract(f.record, '$.body.founder')
                  AND m.seq > COALESCE((SELECT e.seq FROM membership_records e JOIN fleet_records g ON g.seq = e.under
                      WHERE g.epoch < ?2 ORDER BY e.seq DESC LIMIT 1 OFFSET ?3), 0)))
-             ORDER BY o.answered, o.seq LIMIT 256",
+             ORDER BY o.answered, o.answered AND o.seq <= COALESCE((SELECT t.through FROM relay_turns t WHERE t.relay = ?1), 0), o.seq LIMIT 256",
         ).map_err(|_| READ)?;
         let rows = stmt
             .query_map(params![relay, before, BEFORE_RECOVERY_MAX], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
             })
             .map_err(|_| READ)?;
-        let mut records = Vec::new();
+        let (mut records, mut turn) = (Vec::new(), None);
         for row in rows {
-            let (seq, text) = row.map_err(|_| READ)?;
+            let (seq, text, again) = row.map_err(|_| READ)?;
             let signed = serde_json::from_str(&text).map_err(|_| READ)?;
             records.push((seq, signed));
+            turn = again.then_some(seq);
         }
         records.sort_by_key(|(seq, _)| *seq);
-        Ok(records)
+        Ok((records, turn))
     }
 
     /// Defers a relay without changing its queued work or failure count.
@@ -1419,6 +1438,13 @@ impl FleetDb {
                             .map_err(|_| WRITE)?
                             > 0;
                     }
+                }
+                if let Some(turn) = sent.turn {
+                    tx.execute(
+                        "INSERT INTO relay_turns (relay, through) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET through = excluded.through",
+                        params![relay, turn],
+                    )
+                    .map_err(|_| WRITE)?;
                 }
             }
         }
@@ -4620,6 +4646,8 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
                     .map_err(|_| WRITE)?;
                 conn.execute("DELETE FROM relay_push WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
+                conn.execute("DELETE FROM relay_turns WHERE relay = ?1", [relay])
+                    .map_err(|_| WRITE)?;
                 conn.execute("DELETE FROM relay_out WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
             }
@@ -4816,7 +4844,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_names; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_turns; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -5154,7 +5182,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=39 => {}
+        3..=40 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5288,6 +5316,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 40 {
         tx.execute_batch(unsaid_scopes::SCHEMA_40)
             .map_err(|_| WRITE)?;
+    }
+    if version < 41 {
+        tx.execute_batch(SCHEMA_41).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
