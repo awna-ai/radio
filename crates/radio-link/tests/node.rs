@@ -1612,6 +1612,8 @@ fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
         bounded(peer.ask_network_version(&fleet, 0)).await
     });
     assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
+    // What it ran for the dial still holds the port `b` wakes on.
+    drop(runtime);
     let b = b.sleep().wake("birch", handlers, catching_up());
     within(Duration::from_secs(20), "never caught up", || {
         let db = b.db.lock().unwrap();
