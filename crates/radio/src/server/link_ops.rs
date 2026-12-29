@@ -924,8 +924,7 @@ impl NetworkSync {
     }
 
     /// Whose cards may be needed, by the network they are signed in and the one they are shown to.
-    /// Which of a room's two networks somebody is a member of is for `renew` to see. This computer's own
-    /// key gets none: each network knows it by the key it has there.
+    /// Which of a room's two networks somebody is a member of is for `renew` to see.
     fn cards_needed(&self) -> BTreeMap<Pair, BTreeSet<String>> {
         let mut needed: BTreeMap<_, _> = links(self).wanted.clone();
         let Some(path) = &self.rooms else {
@@ -967,6 +966,7 @@ impl NetworkSync {
             let Ok(id) = computer_id(&key) else {
                 continue;
             };
+            // This computer's own key is none here: each network knows it by the key it has there.
             if theirs.standing(&id)? == Standing::Accepted {
                 members.push(key);
             }

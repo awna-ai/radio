@@ -44,7 +44,7 @@ const ROUND_MAX: Duration = Duration::from_secs(60);
 /// The longest all of them are asked for cards. Whoever waits for the cards waits longer, so that those
 /// signed by then are not lost.
 const GATHER_MAX: Duration = Duration::from_secs(100);
-const _: () = assert!(GATHER_MAX.as_secs() < crate::node::WAIT.as_secs());
+const _: () = assert!(GATHER_MAX.as_secs() + 10 <= crate::node::WAIT.as_secs());
 /// How many others a member asks while the founder is off.
 const IN_THE_FOUNDERS_PLACE: usize = 2;
 const BUSY: &str = "the fleet store is busy";
