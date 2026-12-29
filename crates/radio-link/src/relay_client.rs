@@ -166,12 +166,15 @@ pub fn post_records(
         .collect()
 }
 
+/// Sends the network's record, after the `recovery` it follows when the relay missed that one.
 pub fn put_record(
     transport: &dyn RelayTransport,
     url: &str,
     record: &FleetRecord,
+    recovery: Option<&FleetRecord>,
 ) -> Result<PutAnswer, Fail> {
-    let (status, body) = update_request(transport, url, record).map_err(|_| Fail::Unreachable)?;
+    let (status, body) =
+        update_request(transport, url, record, recovery).map_err(|_| Fail::Unreachable)?;
     match status {
         400 => Ok(PutAnswer::NotNewer),
         404 => Ok(PutAnswer::NotRegistered),
@@ -348,7 +351,28 @@ struct Registration {
     registered: bool,
 }
 
+/// A relay that missed the `recovery` takes no record after that one, so one that refuses `record`
+/// is sent the recovery first. Answers what the relay said last.
 fn update_request(
+    transport: &dyn RelayTransport,
+    url: &str,
+    record: &FleetRecord,
+    recovery: Option<&FleetRecord>,
+) -> Result<(u16, Vec<u8>), &'static str> {
+    let answer = send_record(transport, url, record)?;
+    let (400, Some(recovery)) = (answer.0, recovery) else {
+        return Ok(answer);
+    };
+    let (status, body) = send_record(transport, url, recovery)?;
+    let taken = status == 200
+        && serde_json::from_slice(&body).is_ok_and(|answer: Registration| answer.registered);
+    if !taken {
+        return Ok((status, body));
+    }
+    send_record(transport, url, record)
+}
+
+fn send_record(
     transport: &dyn RelayTransport,
     url: &str,
     record: &FleetRecord,
@@ -362,12 +386,14 @@ fn update_request(
     transport.send(RelayMethod::Put, &endpoint, body)
 }
 
+/// Whether the relay still holds the network after `record`, sent as `put_record` sends it.
 pub fn update(
     transport: &dyn RelayTransport,
     url: &str,
     record: &FleetRecord,
+    recovery: Option<&FleetRecord>,
 ) -> Result<bool, &'static str> {
-    let (status, body) = update_request(transport, url, record)?;
+    let (status, body) = update_request(transport, url, record, recovery)?;
     if status == 404 {
         return Ok(false);
     }

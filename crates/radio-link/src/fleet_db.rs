@@ -1350,11 +1350,10 @@ impl FleetDb {
             if matches!(
                 outcome.put,
                 Some(Ok(PutAnswer::Taken | PutAnswer::NotNewer))
-            ) && sent
-                .record
-                .as_ref()
-                .is_some_and(|record| record.body.version == current.body.version)
-            {
+            ) && sent.record.as_ref().is_some_and(|record| {
+                (record.body.epoch, record.body.version)
+                    == (current.body.epoch, current.body.version)
+            }) {
                 progress |= tx
                     .execute(
                         "UPDATE relay_push SET record_due = 0 WHERE relay = ?1 AND record_due = 1",
@@ -4589,7 +4588,10 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
         }
         for relay in &record.body.relays {
             let existing = old.body.relays.contains(relay);
-            conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due, next_at = 0", params![relay, existing]).map_err(|_| WRITE)?;
+            // The founder registers a relay with the record that adds it. A recovery may name one
+            // this store hadn't heard of, and nobody has sent it there.
+            let due = existing || record.signer == fleet::Signer::Recovery;
+            conn.execute("INSERT INTO relay_push (relay, record_due) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET record_due = excluded.record_due, next_at = 0", params![relay, due]).map_err(|_| WRITE)?;
             if !existing || !was_founder {
                 conn.execute("INSERT OR IGNORE INTO relay_outbox (relay, seq) SELECT ?1, seq FROM membership_records WHERE held = 0", [relay]).map_err(|_| WRITE)?;
             }

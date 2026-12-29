@@ -545,6 +545,58 @@ fn recovery_new_founder_queues_the_record_for_every_relay() {
 }
 
 #[test]
+fn a_recovery_is_queued_for_a_relay_this_store_had_not_heard_of() {
+    let temp = Temp::new();
+    let (mut db, member, founder) = joined_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let mut body = recovery_for_push(&db, &founder, &member).body;
+    // The founder had registered another relay, and this member had missed that record.
+    let recovery = iroh::SecretKey::generate();
+    body.recovery = recovery.public().to_string();
+    let mut before = db.fleet().unwrap().unwrap();
+    before.body.recovery = body.recovery.clone();
+    set_network_record(
+        &mut db,
+        &fleet::sign(before.body, fleet::Signer::Founder, &founder),
+    );
+    body.relays = vec![RELAY.into(), OTHER.into()];
+    let record = fleet::sign(body, fleet::Signer::Recovery, &recovery);
+    db.store_record(&record).unwrap();
+    for relay in [RELAY, OTHER] {
+        assert_eq!(schedule(&db, relay), (true, 0, 0.0));
+    }
+    let due = db.relay_push_due(20.0).unwrap();
+    assert_eq!(due.len(), 2);
+    assert!(due.iter().all(|push| push.record.as_ref() == Some(&record)));
+}
+
+#[test]
+fn an_answer_about_an_earlier_epoch_leaves_the_recovery_due() {
+    let temp = Temp::new();
+    let (mut db, founder) = network_store(&temp);
+    attach(&mut db, &founder, &[RELAY]);
+    let interim = iroh::SecretKey::generate();
+    let taken = recovery_for_push(&db, &founder, &interim);
+    db.store_record(&taken).unwrap();
+    let returned = recovery_for_push(&db, &interim, &founder);
+    db.store_record(&returned).unwrap();
+    let sent = db.relay_push_due(20.0).unwrap().remove(0);
+    assert_eq!(sent.record.as_ref(), Some(&returned));
+    // Recovered again before the relay answered: a later epoch under the same version.
+    let again = recovery_for_push(&db, &founder, &founder);
+    assert_eq!(again.body.version, returned.body.version);
+    db.store_record(&again).unwrap();
+    let outcome = crate::relay_client::PushOutcome {
+        put: Some(Ok(crate::relay_client::PutAnswer::Taken)),
+        post: None,
+    };
+    db.relay_push_done(RELAY, &sent, &outcome, 20.0, 0.0, RelayBackoff::default())
+        .unwrap();
+    assert!(schedule(&db, RELAY).0);
+    assert_eq!(db.relay_push_due(30.0).unwrap()[0].record, Some(again));
+}
+
+#[test]
 fn recovery_new_founder_queues_existing_membership_for_every_relay() {
     let temp = Temp::new();
     let (mut db, member, founder) = joined_store(&temp);

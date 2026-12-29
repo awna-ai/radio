@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D79. A recovery reaches a relay that missed it
+
+D76 left this for a step of its own. The founder's computer sent a relay its newest network record alone. A relay that was off when
+the recovery was signed refused that and each record after it, and nobody sent it the recovery. So it went on by the replaced
+founder's record: who may connect, who signs the list of who is out, and which relays the network has.
+
+- **A relay that refuses the newest record is sent the recovery that began its epoch, then the record again.** It is what a member gets that doesn't take a record (D76). Radio doesn't read why a relay refuses, so one that refuses for another reason is sent the recovery for nothing. That happens only in a network that has had one.
+- **The same when the founder removes a relay.** One that missed the recovery refused its removal too, and went on carrying the network.
+- **A recovery that names a relay this computer hadn't heard of is sent there.** The founder registers a relay with the record that adds it, so a relay new in a record needs nothing sent. But a recovery registers nothing, and whoever signs it may know of a relay the new founder's computer had missed.
+- **An answer counts for the epoch it was about.** A recovery may have the same version as the record before it, so a late answer about that record counted as the relay having the recovery.
+- **A recovery that names other relays only makes this one drop the network,** as any record does that doesn't name it. A later record that names it again doesn't bring it back: the founder registers there anew. That is better than a relay that goes by a thief's record.
+- **It still refuses a new founder whose computer the thief had removed there, or when the thief filled the network's places.** Only whoever runs the relay can help then (SECURITY N13).
+- **An older relay keeps the old rule** and takes only a recovery that matches its record in everything but the founder and the release key. No link minor changes: a relay takes the same request as before.
+
 ## 2026-12-29: D78. The person confirms a link, and says what a first join is
 
 Radio's own alert now asks before a founder's computer signs for a link, and asks what a network just joined is to the person
@@ -46,7 +60,7 @@ miss that for good, in three ways (D73, D75). No op signs a recovery yet, so thi
 - **Whoever hands over a new founder's record hands over the recovery too,** to a member that doesn't take the record. That reaches one with an older Radio, which can't say its epoch, when its settings match: it still goes by the old rule.
 - **One epoch has one recovery.** Of two signed for the same epoch, a computer keeps the first it hears, and the other half of the network goes by the other. Signing once more, for a later epoch, settles it. The op has to look for the highest epoch it can hear of first.
 - **A computer that joined after a recovery can't hand it on.** It was given the newest record alone. The others can.
-- **Relays are left for a step of their own.** The founder's computer sends a relay its newest record only, so one that was off for the recovery refuses that.
+- **Relays are left for a step of their own** (D79 is that step). The founder's computer sends a relay its newest record only, so one that was off for the recovery refuses that.
 
 ## 2026-12-29: D75. The personal network links as an internal one
 

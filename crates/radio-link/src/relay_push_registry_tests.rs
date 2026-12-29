@@ -4,7 +4,7 @@ use crate::{
     membership::{self, RecordBody},
     moderation::{self, Act, ModerationBody},
     network_rule::registration_proof,
-    relay::{Limits, RecordOutcome, Registry},
+    relay::{Limits, RecordOutcome, Refusal, Registry},
     relay_client::{OutAnswer, RelayMethod},
     relay_out::OutList,
     relay_test_support::{Temp, URL as RELAY},
@@ -65,11 +65,14 @@ impl RelayTransport for LocalRelay {
         } else {
             assert!(matches!(method, RelayMethod::Put));
             let record = serde_json::from_slice(&body).unwrap();
-            let (registered, _) = self
+            match self
                 .registry
                 .update_record(RELAY, &self.network, &record, 100)
-                .unwrap();
-            serde_json::json!({"registered":registered})
+            {
+                Ok((registered, _)) => serde_json::json!({"registered":registered}),
+                Err(Refusal::BadRequest(phrase)) => return Ok((400, phrase.into())),
+                Err(error) => panic!("the relay must not answer {error:?}"),
+            }
         };
         Ok((200, serde_json::to_vec(&answer).unwrap()))
     }
@@ -287,4 +290,80 @@ fn refused_introduction_precedes_its_dependent_records_on_retry() {
     assert!(db.relay_push_due(103.0).unwrap().is_empty());
     assert!(transport.registry.allows(&willow.public()));
     assert!(!transport.registry.allows(&maple.public()));
+}
+
+/// The network of `store` as a member that joined it keeps it.
+fn joined(temp: &Temp, db: &mut FleetDb, founder: &SecretKey, key: &SecretKey) -> FleetDb {
+    let id = db.fleet().unwrap().unwrap().body.id;
+    let (code, _) = db
+        .create_network_code(founder, None, None, None, 10.0)
+        .unwrap();
+    let consent = membership::consent(key, &id, &founder.public().to_string(), "cedar", &[]);
+    let ask = |db: &mut FleetDb| {
+        db.admit_network(founder, &code, &key.public(), "cedar", &[], &consent, 10.0)
+            .unwrap()
+    };
+    ask(db);
+    db.admit_accept(founder, &key.public().to_string(), 11.0)
+        .unwrap();
+    let membership::NetworkJoinAnswer::Admitted { view } = ask(db) else {
+        panic!("the computer was not admitted");
+    };
+    let mut joined = FleetDb::open(&temp.0.join("joined.db")).unwrap();
+    joined
+        .joined_network(&key.public(), &code, &view, 12.0)
+        .unwrap();
+    joined
+}
+
+#[test]
+fn a_relay_that_missed_the_recovery_gets_it_and_goes_by_the_new_founder() {
+    let temp = Temp::new();
+    let (mut db, old) = store(&temp);
+    let mut index = FleetDb::open(&temp.0.join("index.db")).unwrap();
+    index.mark_relay(RELAY, 10.0).unwrap();
+    let transport = transport(&temp, &mut db, &old, Limits::DEFAULT.members);
+    let new = SecretKey::generate();
+    let mut db_new = joined(&temp, &mut db, &old, &new);
+    push(&mut db, &index, &transport, 100.0);
+    assert!(transport.registry.allows(&new.public()));
+    let recovery: SecretKey = std::fs::read_to_string(temp.0.join("recovery.key"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut body = db_new.fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.founder = new.public().to_string();
+    db_new
+        .store_record(&crate::fleet::sign(
+            body,
+            crate::fleet::Signer::Recovery,
+            &recovery,
+        ))
+        .unwrap();
+    // The relay is off, and the new founder signs more meanwhile.
+    let newest = db_new.bumped_record(&new, 1).unwrap();
+    db_new.store_record(&newest).unwrap();
+    db_new
+        .remove(&new, &old.public().to_string(), 101.0)
+        .unwrap();
+    push(&mut db_new, &index, &transport, 102.0);
+    assert!(transport.registry.allows(&new.public()));
+    assert!(!transport.registry.allows(&old.public()));
+    assert!(db_new.relay_push_due(200.0).unwrap().is_empty());
+    // It holds the newest record, so the replaced founder's next one is refused.
+    let theirs = db.bumped_record(&old, 5).unwrap();
+    assert!(
+        transport
+            .registry
+            .update_record(RELAY, &transport.network, &theirs, 103)
+            .is_err()
+    );
+    assert_eq!(
+        transport
+            .registry
+            .update_record(RELAY, &transport.network, &newest, 103),
+        Err(Refusal::BadRequest("the fleet record is not newer"))
+    );
 }

@@ -229,6 +229,7 @@ impl Server {
             // A registration whose answer was lost may hold the next version already.
             db.bumped_record(&key, 2)?
         };
+        let recovery = db.recovery_before(&record)?;
         let sync = self.network_sync()?;
         db.store_record(&record)?;
         drop(db);
@@ -240,7 +241,7 @@ impl Server {
             transport: self.relay_transport.clone(),
             _guard: guard,
             sync,
-            change: RelayChange::Remove,
+            change: RelayChange::Remove { recovery },
         });
         Ok(success())
     }
@@ -266,7 +267,9 @@ enum RelayChange {
         proof: String,
         path: PathBuf,
     },
-    Remove,
+    Remove {
+        recovery: Option<FleetRecord>,
+    },
 }
 
 pub(super) struct WaitingRelay {
@@ -310,8 +313,13 @@ impl WaitingRelay {
                 }
                 None
             }
-            RelayChange::Remove => Some(matches!(
-                radio_link::relay_client::update(self.transport.as_ref(), &self.url, &self.record),
+            RelayChange::Remove { recovery } => Some(matches!(
+                radio_link::relay_client::update(
+                    self.transport.as_ref(),
+                    &self.url,
+                    &self.record,
+                    recovery.as_ref()
+                ),
                 Ok(false)
             )),
         };

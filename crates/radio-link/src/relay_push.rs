@@ -114,7 +114,13 @@ fn pass(
         }
         let mut outcome = PushOutcome::default();
         if let Some(record) = &sent.record {
-            outcome.put = Some(relay_client::put_record(transport, &sent.relay, record));
+            let recovery = store.recovery_before(record)?;
+            outcome.put = Some(relay_client::put_record(
+                transport,
+                &sent.relay,
+                record,
+                recovery.as_ref(),
+            ));
         }
         if !sent.records.is_empty() && !matches!(outcome.put, Some(Err(Fail::Unreachable))) {
             let records: Vec<_> = sent

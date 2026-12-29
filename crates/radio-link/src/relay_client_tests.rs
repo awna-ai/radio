@@ -128,7 +128,7 @@ fn update_maps_registration_state_without_relay_text() {
         ),
     ] {
         let transport = Answer::new(status, body);
-        assert_eq!(update(&transport, URL, &record), expected);
+        assert_eq!(update(&transport, URL, &record, None), expected);
         let calls = transport.calls.lock().unwrap();
         assert_eq!(
             calls[0].1,
@@ -495,6 +495,40 @@ mod live {
         fixture.server.shutdown().await.unwrap();
     }
     #[tokio::test]
+    async fn a_missed_recovery_goes_to_the_relay_before_the_newest_record() {
+        let fixture = Fixture::new().await;
+        fixture.seed(&fixture.token());
+        let recovery: iroh::SecretKey = fs::read_to_string(fixture._temp.0.join("recovery.key"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let new = iroh::SecretKey::generate();
+        let mut body = fixture.record.body.clone();
+        body.epoch += 1;
+        body.founder = new.public().to_string();
+        let recovered = fleet::sign(body.clone(), fleet::Signer::Recovery, &recovery);
+        body.version += 1;
+        let newest = fleet::sign(body, fleet::Signer::Founder, &new);
+        let addr = fixture.server.http_addr().unwrap();
+        let put = |recovery: Option<FleetRecord>| {
+            let newest = newest.clone();
+            tokio::task::spawn_blocking(move || {
+                put_record(
+                    &LoopbackTransport { addr },
+                    ADDRESS,
+                    &newest,
+                    recovery.as_ref(),
+                )
+            })
+        };
+        assert_eq!(put(None).await.unwrap(), Ok(PutAnswer::NotNewer));
+        assert!(!fixture.registry.allows(&new.public()));
+        assert_eq!(put(Some(recovered)).await.unwrap(), Ok(PutAnswer::Taken));
+        assert!(fixture.registry.allows(&new.public()));
+        fixture.server.shutdown().await.unwrap();
+    }
+    #[tokio::test]
     async fn update_unregisters_and_later_records_get_not_found() {
         let fixture = Fixture::new().await;
         fixture.seed(&fixture.token());
@@ -507,7 +541,8 @@ mod live {
             tokio::task::spawn_blocking(move || update(
                 &LoopbackTransport { addr },
                 ADDRESS,
-                &record
+                &record,
+                None
             ))
             .await
             .unwrap(),
@@ -666,7 +701,7 @@ fn push_put_maps_version_and_registration_answers() {
         ),
     ] {
         let transport = Answer::new(status, body);
-        assert_eq!(put_record(&transport, URL, &record), expected);
+        assert_eq!(put_record(&transport, URL, &record, None), expected);
         let calls = transport.calls.lock().unwrap();
         assert!(matches!(calls[0].0, RelayMethod::Put));
         assert_eq!(
@@ -681,6 +716,161 @@ fn push_put_maps_version_and_registration_answers() {
             record
         );
     }
+}
+
+/// Answers each request with the next of `answers`, and keeps the records it was sent.
+struct Script {
+    answers: Mutex<Vec<Result<(u16, Vec<u8>), &'static str>>>,
+    sent: Mutex<Vec<fleet::FleetRecord>>,
+}
+impl RelayTransport for Script {
+    fn send(
+        &self,
+        method: RelayMethod,
+        url: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>), &'static str> {
+        assert!(matches!(method, RelayMethod::Put));
+        let record: fleet::FleetRecord = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            url,
+            format!(
+                "https://relay.example/base/radio/v1/networks/{}",
+                record.body.id
+            )
+        );
+        self.sent.lock().unwrap().push(record);
+        self.answers.lock().unwrap().remove(0)
+    }
+}
+
+#[test]
+fn a_relay_that_refuses_a_record_is_sent_the_recovery_first() {
+    let founder = iroh::SecretKey::generate();
+    let (founded, recovery_key) =
+        fleet::found_network(&founder, &fleet::new_network_id().unwrap(), "garden").unwrap();
+    let mut body = founded.body;
+    body.epoch += 1;
+    let recovery = fleet::sign(body.clone(), fleet::Signer::Recovery, &recovery_key);
+    body.version += 1;
+    let record = fleet::sign(body, fleet::Signer::Founder, &founder);
+    let says = |status: u16, body: &str| Ok((status, body.as_bytes().to_vec()));
+    let holds = || says(200, r#"{"registered":true}"#);
+    let dropped = || says(200, r#"{"registered":false}"#);
+    let refuses = || says(400, "only the recovery key starts a new epoch");
+    let away = || Err("the relay could not be reached");
+    let both = vec![&record, &recovery];
+    let all = vec![&record, &recovery, &record];
+    const REFUSED: &str = "the relay refused the record";
+    for (answers, sent, put, told) in [
+        (vec![holds()], vec![&record], Ok(PutAnswer::Taken), Ok(true)),
+        (
+            vec![away()],
+            vec![&record],
+            Err(Fail::Unreachable),
+            Err("the relay could not be reached"),
+        ),
+        (
+            vec![says(404, "")],
+            vec![&record],
+            Ok(PutAnswer::NotRegistered),
+            Ok(false),
+        ),
+        (
+            vec![says(403, "the network is full")],
+            vec![&record],
+            Err(Fail::Unreachable),
+            Err(REFUSED),
+        ),
+        (
+            vec![refuses(), holds(), holds()],
+            all.clone(),
+            Ok(PutAnswer::Taken),
+            Ok(true),
+        ),
+        (
+            vec![refuses(), holds(), dropped()],
+            all.clone(),
+            Ok(PutAnswer::NotRegistered),
+            Ok(false),
+        ),
+        (
+            vec![refuses(), holds(), refuses()],
+            all.clone(),
+            Ok(PutAnswer::NotNewer),
+            Err(REFUSED),
+        ),
+        (
+            vec![refuses(), holds(), away()],
+            all,
+            Err(Fail::Unreachable),
+            Err("the relay could not be reached"),
+        ),
+        (
+            vec![refuses(), refuses()],
+            both.clone(),
+            Ok(PutAnswer::NotNewer),
+            Err(REFUSED),
+        ),
+        (
+            vec![refuses(), dropped()],
+            both.clone(),
+            Ok(PutAnswer::NotRegistered),
+            Ok(false),
+        ),
+        (
+            vec![refuses(), says(403, "the network is full")],
+            both.clone(),
+            Err(Fail::Unreachable),
+            Err(REFUSED),
+        ),
+        (
+            vec![refuses(), says(200, "not json")],
+            both.clone(),
+            Err(Fail::Unreachable),
+            Err("the relay's answer is not understood"),
+        ),
+        (
+            vec![refuses(), away()],
+            both,
+            Err(Fail::Unreachable),
+            Err("the relay could not be reached"),
+        ),
+    ] {
+        let script = |answers: &Vec<_>| Script {
+            answers: Mutex::new(answers.clone()),
+            sent: Mutex::new(vec![]),
+        };
+        let transport = script(&answers);
+        assert_eq!(
+            put_record(&transport, URL, &record, Some(&recovery)),
+            put,
+            "{answers:?}"
+        );
+        assert_eq!(
+            transport.sent.lock().unwrap().iter().collect::<Vec<_>>(),
+            sent
+        );
+        let transport = script(&answers);
+        assert_eq!(
+            update(&transport, URL, &record, Some(&recovery)),
+            told,
+            "{answers:?}"
+        );
+        assert_eq!(
+            transport.sent.lock().unwrap().iter().collect::<Vec<_>>(),
+            sent
+        );
+    }
+    // Nothing to hand over: the refusal stands.
+    let transport = Script {
+        answers: Mutex::new(vec![refuses()]),
+        sent: Mutex::new(vec![]),
+    };
+    assert_eq!(
+        put_record(&transport, URL, &record, None),
+        Ok(PutAnswer::NotNewer)
+    );
 }
 
 #[cfg(debug_assertions)]

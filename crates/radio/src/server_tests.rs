@@ -7287,6 +7287,53 @@ fn relay_worker_never_recreates_a_removed_store() {
 }
 
 #[test]
+fn relay_remove_hands_the_recovery_to_a_relay_that_missed_it() {
+    use radio_link::fleet::{FleetRecord, Signer, sign};
+    let (fixture, server, network) = relay_fixture();
+    let (mut db, founder) = server.network_store_and_key(&network).unwrap();
+    let record = db
+        .relay_record(&founder, vec!["https://relay.example/".into()], vec![])
+        .unwrap();
+    db.store_record(&record).unwrap();
+    let recovery: radio_link::SecretKey = fs::read_to_string(
+        server
+            .link_dir
+            .as_ref()
+            .unwrap()
+            .join(format!("networks/{network}.recovery.key")),
+    )
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
+    let mut body = record.body;
+    body.epoch += 1;
+    let recovered = sign(body, Signer::Recovery, &recovery);
+    db.store_record(&recovered).unwrap();
+    drop(db);
+    let fake = Arc::new(RelayFake::default());
+    fake.answers.lock().unwrap().extend([
+        Ok((400, b"only the recovery key starts a new epoch".to_vec())),
+        Ok((200, br#"{"registered":true}"#.to_vec())),
+        Ok((200, br#"{"registered":false}"#.to_vec())),
+    ]);
+    let mut server = server.with_relay_transport(fake.clone());
+    let response = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap();
+    assert_eq!(response.relay_told, Some(true));
+    let stored: FleetRecord = serde_json::from_slice(&relay_stored(&server, &network)).unwrap();
+    assert!(stored.body.relays.is_empty());
+    let sent: Vec<FleetRecord> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, body)| serde_json::from_slice(body).unwrap())
+        .collect();
+    assert_eq!(sent, [stored.clone(), recovered, stored]);
+    drop(fixture);
+}
+
+#[test]
 fn relay_remove_unlisted_url_stores_and_sends_record_two_versions_ahead() {
     for (answer, told) in [
         (Ok((200, br#"{"registered":false}"#.to_vec())), true),
@@ -7425,7 +7472,7 @@ fn relay_remove_recovers_registration_ahead_of_store_after_lost_answer() {
     );
     // The old removal cannot displace the registration's newer record.
     assert_eq!(
-        radio_link::relay_client::update(relay.as_ref(), "https://relay.example/", &current),
+        radio_link::relay_client::update(relay.as_ref(), "https://relay.example/", &current, None),
         Err("the relay refused the record")
     );
     let response = finish_relay(&mut server, serde_json::json!({"v":1,"op":"network_relay_remove","network":network,"url":"https://relay.example/"})).unwrap();
