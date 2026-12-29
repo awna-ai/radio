@@ -1136,10 +1136,15 @@ impl NetworkSync {
                 continue;
             };
             // This computer's own key is none here: each network knows it by the key it has there. One
-            // this computer never heard of may still be shown by a card, and the signer knows more.
+            // this computer never heard of may still be shown by a card, and the signer knows more. Not
+            // so the other network's own members: anyone there may hand over a card that names them, and
+            // asking would tell the signer who of them is in a room.
             if match theirs.standing(&id)? {
                 Standing::Accepted => true,
-                Standing::Unknown => store.linked_member(&entry, &key, now()?)?,
+                Standing::Unknown => {
+                    store.standing(&id)? == Standing::Unknown
+                        && store.linked_member(&entry, &key, now()?)?
+                }
                 Standing::Refused => false,
             } {
                 members.push(key);

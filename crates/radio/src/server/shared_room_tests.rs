@@ -312,6 +312,45 @@ fn a_computer_that_can_not_be_shown_any_more_is_not_asked_for_again() {
     assert_eq!(shown(&server, &library, &garden, &stranger), (false, false));
 }
 
+/// Any member of the library may hand over a card that names another of them as one of the garden's.
+/// Asking for a new one would tell the garden's signers who of the library is in a room.
+#[test]
+fn no_card_is_asked_for_that_says_the_other_networks_own_member_is_one_here() {
+    let (_fixture, mut server, garden, library) = porch();
+    let birch = accepted(&mut server, &library, "birch");
+    let unheard = radio_link::SecretKey::generate().public().to_string();
+    let (_, founder) = server.network_store_and_key(&garden).unwrap();
+    let entry = entry(&server, &garden);
+    let at = now().unwrap();
+    let card = |subject: &String| {
+        let old = at - 8.0 * 86_400.0;
+        radio_link::member_card::sign_card(entry.clone(), subject.clone(), old, &founder)
+    };
+    let cards = [card(&birch), card(&unheard)];
+    let applied = server
+        .network_store(&library)
+        .unwrap()
+        .apply_member_cards(&cards, at);
+    assert_eq!(applied, Ok(true));
+    let pair = (garden.clone(), library.clone());
+    let mut asked = |key: &String| {
+        let keys = [key.clone()].into();
+        server
+            .network_links_for_test()
+            .wanted
+            .insert(pair.clone(), keys);
+        round(&mut server);
+        // What was asked for and not signed stays wanted.
+        let mut links = server.network_links_for_test();
+        links.wanted.remove(&pair).is_some()
+    };
+    assert!(!asked(&birch));
+    assert!(
+        asked(&unheard),
+        "a member of the garden not heard of yet, perhaps"
+    );
+}
+
 #[test]
 fn only_somebody_new_in_a_shared_room_starts_a_round() {
     let (_fixture, mut server, garden, _library) = porch();

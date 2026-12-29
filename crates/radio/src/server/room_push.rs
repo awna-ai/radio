@@ -808,7 +808,7 @@ impl Pusher {
                 }
                 Err(reason) if refuses_room(reason) => {
                     // One that lost its store holds no card any more.
-                    if push.shared.is_some() && reason == BAD_POST {
+                    if push.shared.is_some() {
                         self.carded.remove(&key);
                     }
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());

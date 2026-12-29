@@ -102,8 +102,13 @@ impl NetworkCache {
         room: &str,
         seq: Option<u64>,
     ) -> Result<(), &'static str> {
-        self.links
-            .require_held(store, &self.members, &self.network, from, (room, seq))
+        self.links.require_held(
+            store,
+            &self.members,
+            &self.network,
+            (&self.own.0, from),
+            (room, seq),
+        )
     }
 
     /// The names this computer knows the authors by; the home never says a computer's name.

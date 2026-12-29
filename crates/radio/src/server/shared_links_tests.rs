@@ -415,8 +415,9 @@ fn a_home_that_left_one_of_the_networks_sends_nothing_more() {
 #[test]
 fn asking_whether_a_link_counts_waits_for_nobody_who_writes() {
     let linked = Linked::new();
-    let stores = [&linked.garden, &linked.library]
-        .map(|side| network_store_path(&linked.folder.join("fleet.db"), &side.id).unwrap());
+    let index = linked.folder.join("fleet.db");
+    let store = |side: &Side| network_store_path(&index, &side.id).unwrap();
+    let stores = [store(&linked.garden), store(&linked.library), index.clone()];
     let writers = stores.map(|path| rusqlite::Connection::open(path).unwrap());
     for writer in &writers {
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -479,6 +480,22 @@ fn a_computer_in_one_network_takes_a_shared_room_only_when_each_key_is_shown() {
     assert_eq!(takes(&garden.id, &everyone), Err(BAD_POST));
     alone.mark(&linked, Scope::Internal);
     assert_eq!(takes(&garden.id, &everyone), Ok(vec![]));
+}
+
+#[test]
+fn a_home_tells_nobody_that_it_has_a_shared_room() {
+    let linked = Linked::new();
+    let (library, links) = (&linked.library, linked.links());
+    let birch = linked.member(library, "birch").to_string();
+    let rooms = linked.porch(&[]);
+    let own = library.own().to_string();
+    let members = Mutex::new(linked.store(library));
+    for scope in [Scope::Internal, Scope::External] {
+        linked.mark(library, scope);
+        let asked = ("porch", Some(1));
+        let answer = links.require_held(&rooms, &members, &library.id, (&own, &birch), asked);
+        assert_eq!(answer, Ok(()));
+    }
 }
 
 /// The home may name anyone as ended, so that is believed only of those nothing here shows.
@@ -565,12 +582,21 @@ fn a_rooms_secret_and_lifted_messages_need_the_link_and_a_shown_author() {
         let members = Mutex::new(alone.store());
         alone
             .links()
-            .require_held(&rooms, &members, &library.id, &from, ("porch", seq))
+            .require_held(&rooms, &members, &library.id, (&own, &from), ("porch", seq))
+    };
+    // Whoever is not its home gets the answer of a room that isn't here, whatever is so of it.
+    let stranger = |seq: u64| {
+        let members = Mutex::new(alone.store());
+        let asked = ("porch", Some(seq));
+        alone
+            .links()
+            .require_held(&rooms, &members, &library.id, (&own, &own), asked)
     };
     assert_eq!(held(None), Ok(()));
     assert_eq!(held(Some(1)), Ok(()), "the home's own");
     assert_eq!(held(Some(2)), Ok(()), "a member of the library");
     assert_eq!(held(Some(3)), Err(BAD_POST), "no card shows cedar now");
+    assert_eq!(stranger(3), Ok(()));
     linked.show_at(&mut alone.store(), garden, &cedar);
     assert_eq!(held(Some(3)), Ok(()));
     assert_eq!(held(Some(9)), Ok(()), "the store refuses that itself");
@@ -578,8 +604,9 @@ fn a_rooms_secret_and_lifted_messages_need_the_link_and_a_shown_author() {
     for seq in [None, Some(1), Some(3)] {
         assert_eq!(held(seq), Err(NO_ROOM));
     }
+    assert_eq!(stranger(1), Ok(()));
     let members = Mutex::new(alone.store());
     let links = SharedLinks::none();
-    let other = links.require_held(&rooms, &members, &library.id, &from, ("shed", None));
+    let other = links.require_held(&rooms, &members, &library.id, (&own, &from), ("shed", None));
     assert_eq!(other, Ok(()), "a room that isn't shared, or isn't here");
 }

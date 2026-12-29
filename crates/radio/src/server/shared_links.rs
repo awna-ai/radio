@@ -200,14 +200,14 @@ impl SharedLinks {
     }
 
     /// Refuses what a shared room's home sends for a room held here, or for its message `seq`, unless the
-    /// link counts here and that message's author is still shown. For a message this computer has not
-    /// from `home` it says nothing, so that nobody else learns which rooms are here.
+    /// link counts here and that message's author is still shown. For a message this computer, `own`, has
+    /// not from `home` it says nothing, so that nobody else learns which rooms are here.
     pub(super) fn require_held(
         &self,
         store: &RoomStore,
         members: &Mutex<FleetDb>,
         network: &str,
-        home: &str,
+        (own, home): (&str, &str),
         (room, seq): (&str, Option<u64>),
     ) -> Result<(), &'static str> {
         let other = store.shared_room(network, room).map_err(|_| ROOM_STORE)?;
@@ -216,8 +216,9 @@ impl SharedLinks {
         };
         let author = match seq {
             Some(seq) => {
-                let held = store.numbered(network, home, room, seq);
-                let Some(held) = held.map_err(|_| ROOM_STORE)? else {
+                let held = store.numbered(network, own, room, seq);
+                let held = held.map_err(|_| ROOM_STORE)?;
+                let Some(held) = held.filter(|held| held.home == home) else {
                     return Ok(());
                 };
                 Some(held.author).filter(|author| author != home)

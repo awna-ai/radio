@@ -163,9 +163,9 @@ impl Incoming<'_> {
 
 /// Every participant of the rooms homed at `?2` that go over the link of network `?1` ([`Over`]), with
 /// what each already holds. `?4` is the linked networks. `start` is the first message young enough to
-/// cache, where a participant that holds none begins. A removed participant is owed nothing, but its place still counts, so its messages keep their
-/// author. Who is in a shared room may be of the other network alone: the caller sends each only what
-/// goes over a network they are in.
+/// cache, where a participant that holds none begins. A removed participant is owed nothing, but its
+/// place still counts, so its messages keep their author. Who is in a shared room may be of the other
+/// network alone: the caller sends each only what goes over a network they are in.
 const HOLDINGS: &str = "
     WITH shared AS MATERIALIZED (
         SELECT r.id, r.home, r.title, r.created, r.network, r.shared_with,
