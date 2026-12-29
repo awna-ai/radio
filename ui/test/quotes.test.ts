@@ -293,6 +293,8 @@ it.each([
   ['a seat rated twice', `Fine.\n${block('position: agree', 'ratings: {"fern": "read me", "fern": 9}')}`],
   ['a rating with digits a number drops', `Fine.\n${block('position: agree', 'ratings: {"fern": 9.00000000000000000000073}')}`],
   ['an objection of hidden characters only', `Fine.\n${block('position: agree', 'objections: "\\udb40\\udc69\\udb40\\udc67"')}`],
+  ['a draft of characters a trim takes too', `Fine.\n${block('position: propose', 'draft: "\\ufeff\\u2028\\u000b"')}`],
+  ['a rated seat whose name is hidden', `Fine.\n${block('position: agree', 'ratings: {"\\u0001": 9}')}`],
   ['an agreement it objects to', block('position: object', 'agree_with: "fern.r1"')],
   ['an empty item', `Fine.\n${block('position: agree', 'items: ["Chard", "\\u200b"]')}`],
   ['more items than Radio takes', block('position: agree', `items: ${JSON.stringify(Array(13).fill('Chard'))}`)],
@@ -305,9 +307,10 @@ it.each([
 it('draws a turn with an empty objection, no ratings or as many items as Radio takes', async () => {
   const items = Array.from({ length: 12 }, (_, index) => `Row ${index}`)
   const [some, many] = (await shown(turns(
-    `Fine.\n${block('position: agree', 'agree_with: "fern.r1"', 'objections: ""', 'ratings: { }')}`, block('position: agree', `items: ${JSON.stringify(items)}`),
+    `Fine.\n${block('position: agree', 'agree_with: "fern.r1"', 'objections: ""', 'ratings: { }', 'items: []')}`, block('position: agree', `items: ${JSON.stringify(items)}`),
   ))).findAll('blockquote')
   expect(drawn(some!)).toEqual(['Fine.', 'Agrees with “fern.r1”'])
+  expect(some!.find('ol').exists()).toBe(false)
   expect(many!.findAll('li').map(item => item.text())).toEqual(items)
 })
 it('leaves the block of a message that is no result’s turn as it was written', async () => {

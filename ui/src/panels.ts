@@ -10,7 +10,7 @@ export interface Turn {
   objections?: string
   /** What the seat wrote after its block. */
   after?: string
-  /** The block says something these parts don't: a seat rated twice, or a value of hidden characters only. */
+  /** The block says something these parts don't: a seat rated twice, or a value or a rated name of hidden characters or blanks only. */
   partial?: true
 }
 export interface RoundEntry { kind: 'turn' | 'interjection' | 'note'; message: Message; turn?: Turn }
@@ -76,7 +76,7 @@ export function parseTurn(body: string): Turn | null {
     const value = fields.get(key)
     if (typeof value !== 'string') return null
     turn[property] = clean(value)
-    if (value.trim() && !turn[property]) turn.partial = true
+    if (value && !turn[property]) turn.partial = true
   }
   if (turn.agreeWith !== undefined && position !== 'agree') return null
   if (fields.has('ratings')) {
@@ -85,7 +85,9 @@ export function parseTurn(body: string): Turn | null {
     turn.ratings = []
     for (const [seat, rating] of Object.entries(ratings)) {
       if (!Number.isInteger(rating) || rating < 0 || rating > 10) return null
-      turn.ratings.push([clean(seat), rating])
+      const name = clean(seat)
+      if (!name) turn.partial = true
+      turn.ratings.push([name, rating])
     }
     // JSON.parse keeps the last of two equal keys and rounds a long number, so compare what it kept with what was written.
     if (JSON.stringify(ratings).replace(/\s/gu, '') !== rated.replace(/\s/gu, '')) turn.partial = true
