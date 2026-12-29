@@ -723,13 +723,13 @@ impl Linking {
         record: crate::fleet::FleetRecord,
     ) -> Result<PendingNetworkRecord, &'static str> {
         let link = self.link()?;
-        let to = self
-            .db
-            .lock()
-            .map_err(|_| "fleet.db could not be read")?
-            .peers(&link.id())?;
+        let (to, recovery) = {
+            let db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
+            (db.peers(&link.id())?, db.recovery_before(&record)?)
+        };
         Ok(PendingNetworkRecord {
             record,
+            recovery,
             runtime: self.runtime.clone(),
             link,
             to,
@@ -897,11 +897,15 @@ impl RoomPusher {
         key: EndpointId,
         record: &crate::fleet::FleetRecord,
     ) -> Result<(), &'static str> {
+        let recovery = self
+            .db
+            .lock()
+            .map_err(|_| crate::wire::ROOM_STORE)?
+            .recovery_before(record)?;
         let record = record.clone();
-        self.request(
-            key,
-            move |peer| async move { peer.send_network(&record).await },
-        )
+        self.request(key, move |peer| async move {
+            peer.send_network_after(&record, recovery.as_ref()).await
+        })
     }
 
     /// Dials an accepted computer at its stored addresses and waits, bounded, for one room answer.
@@ -1035,6 +1039,8 @@ impl PendingAccept {
 
 pub struct PendingNetworkRecord {
     record: crate::fleet::FleetRecord,
+    /// The one that began its epoch, for a member that missed it.
+    recovery: Option<crate::fleet::FleetRecord>,
     runtime: tokio::runtime::Handle,
     link: Arc<Link>,
     to: Vec<crate::fleet_db::Recipient>,
@@ -1044,10 +1050,15 @@ impl PendingNetworkRecord {
     pub fn wait(self) -> Result<usize, &'static str> {
         let (sender, receiver) = sync_channel(1);
         self.runtime.spawn(async move {
-            let sent = self.record;
+            let sent = Arc::new((self.record, self.recovery));
             let delivered = tell_each(&self.link, self.to, move |peer| {
-                let record = sent.clone();
-                async move { peer.send_network(&record).await.is_ok() }
+                let sent = sent.clone();
+                async move {
+                    let (record, recovery) = &*sent;
+                    peer.send_network_after(record, recovery.as_ref())
+                        .await
+                        .is_ok()
+                }
             })
             .await;
             let _ = sender.send(delivered);
@@ -1488,6 +1499,30 @@ pub(crate) fn store_network_record(
     true
 }
 
+/// Asks a member for a newer record of the network than the one stored here.
+pub(crate) async fn ask_newer(
+    db: &Mutex<FleetDb>,
+    peer: &crate::link::Peer,
+) -> Result<Option<crate::link::NewerNetwork>, &'static str> {
+    let held = db
+        .lock()
+        .map_err(|_| "fleet.db could not be read")?
+        .fleet()?;
+    let body = held.ok_or("not in a fleet")?.body;
+    peer.ask_network_version(&body.id, body.epoch, body.version)
+        .await
+}
+
+/// Stores what a member answered, a recovery before the record that follows it. Whether either was
+/// kept.
+pub(crate) fn store_newer(db: &Mutex<FleetDb>, newer: &crate::link::NewerNetwork) -> bool {
+    let recovered = newer
+        .recovery
+        .as_ref()
+        .is_some_and(|recovery| store_network_record(db, recovery));
+    store_network_record(db, &newer.record) || recovered
+}
+
 /// Whether `record` is this network's and newer than the one held, or that can't be told.
 fn newer_than_held(db: &Mutex<FleetDb>, record: &crate::fleet::FleetRecord) -> bool {
     let held = db.lock().ok().and_then(|db| db.fleet().ok().flatten());
@@ -1555,60 +1590,75 @@ pub(crate) fn begin_after(order: &mut [crate::fleet_db::Recipient], last: Option
 }
 
 /// Asks the founder, then each admitter, for a network record newer than the stored one, and
-/// stores the first newer answer. Any failure moves on to the next one.
+/// stores the first newer answer. Any failure moves on to the next one. Then it asks one other member,
+/// whatever these said: once the recovery key has replaced the founder this computer knows, that one
+/// may be gone, or a thief who answers that nothing is newer. So a recovery goes from member to member.
 async fn catch_up_round(
     link: &Link,
     db: &Mutex<FleetDb>,
     on_record: Option<&Arc<dyn Fn() + Send + Sync>>,
 ) {
     let own = link.id();
-    let Some((record, order)) = db.lock().ok().and_then(|db| {
-        let record = db.fleet().ok().flatten()?;
-        let peers = db.network_peers(&own).ok()?;
-        let body = &record.body;
+    let Some((order, others)) = db.lock().ok().and_then(|db| {
+        let body = db.fleet().ok().flatten()?.body;
+        let mut others = db.network_peers(&own).ok()?;
         let keys = std::iter::once(&body.founder).chain(&body.admitters);
-        let order = ask_order(keys, &own, &peers);
-        Some((record, order))
+        let order = ask_order(keys, &own, &others);
+        others.retain(|peer| !order.contains(peer));
+        Some((order, others))
     }) else {
         return;
     };
-    let body = &record.body;
-    ask_in_order(
-        order,
-        |key, addrs| async move {
-            // A pooled connection would occupy an answerer's inbound slot between rounds.
-            let peer = link.dial(key, &addrs).await?;
-            let answer = peer.ask_network_version(&body.id, body.version).await;
-            peer.connection().close(crate::link::IDLE.into(), &[]);
-            answer
-        },
-        |newer| {
-            let stored = store_network_record(db, newer);
-            if stored {
-                link.refresh_membership(db);
-            }
-            if stored && let Some(hook) = on_record {
-                hook();
-            }
-            stored
-        },
-    )
-    .await;
+    for order in [order, one_of(others, crate::catch_up_link::random())] {
+        ask_in_order(
+            order,
+            |key, addrs| async move {
+                // A pooled connection would occupy an answerer's inbound slot between rounds.
+                let peer = link.dial(key, &addrs).await?;
+                let answer = ask_newer(db, &peer).await;
+                peer.connection().close(crate::link::IDLE.into(), &[]);
+                answer
+            },
+            |newer| {
+                let stored = store_newer(db, newer);
+                if stored {
+                    link.refresh_membership(db);
+                }
+                if stored && let Some(hook) = on_record {
+                    hook();
+                }
+                stored
+            },
+        )
+        .await;
+    }
 }
 
-async fn ask_in_order<A, F>(
+/// The one of `peers` that `random` falls on, and none of none.
+fn one_of(
+    mut peers: Vec<crate::fleet_db::Recipient>,
+    random: u64,
+) -> Vec<crate::fleet_db::Recipient> {
+    if peers.is_empty() {
+        return peers;
+    }
+    let at = (random % peers.len() as u64) as usize;
+    vec![peers.swap_remove(at)]
+}
+
+async fn ask_in_order<T, A, F>(
     order: Vec<crate::fleet_db::Recipient>,
     mut ask: A,
-    mut store: impl FnMut(&crate::fleet::FleetRecord) -> bool,
+    mut store: impl FnMut(&T) -> bool,
 ) where
     A: FnMut(EndpointId, Vec<SocketAddr>) -> F,
-    F: Future<Output = Result<Option<crate::fleet::FleetRecord>, &'static str>>,
+    F: Future<Output = Result<Option<T>, &'static str>>,
 {
     for (key, addrs) in order {
         match ask(key, addrs).await {
             // An answer this computer cannot store is no answer: ask the next one.
-            Ok(Some(record)) => {
-                if store(&record) {
+            Ok(Some(newer)) => {
+                if store(&newer) {
                     return;
                 }
             }
@@ -1848,6 +1898,17 @@ mod tests {
         .await;
         assert_eq!(asked, &keys[..expected]);
         assert_eq!(stores.len(), 0);
+    }
+
+    #[test]
+    fn one_other_member_is_asked_and_each_has_its_turn() {
+        let peers: Vec<_> = (0..3)
+            .map(|_| (SecretKey::generate().public(), vec![]))
+            .collect();
+        for (random, at) in [(0, 0), (1, 1), (5, 2), (u64::MAX, 0)] {
+            assert_eq!(one_of(peers.clone(), random), [peers[at].clone()]);
+        }
+        assert_eq!(one_of(vec![], 7), []);
     }
 
     #[tokio::test]

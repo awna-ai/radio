@@ -2066,16 +2066,19 @@ fn network_version_window(malformed: bool) {
             .unwrap();
         if malformed {
             assert_eq!(
-                bounded(peer.ask_network_version("not-hex", 1)).await,
+                bounded(peer.ask_network_version("not-hex", 0, 1)).await,
                 Err("the computer did not answer")
             );
         }
         assert_eq!(
-            bounded(peer.ask_network_version(&network, original.body.version)).await,
-            Ok(Some(newer.clone()))
+            bounded(peer.ask_network_version(&network, 0, original.body.version)).await,
+            Ok(Some(radio_link::link::NewerNetwork {
+                recovery: None,
+                record: newer.clone(),
+            }))
         );
         assert_eq!(
-            bounded(peer.ask_network_version(&network, original.body.version)).await,
+            bounded(peer.ask_network_version(&network, 0, original.body.version)).await,
             Err(radio_link::wire::BUSY)
         );
         // The catch-up of signed records is the personal link's alone.
@@ -2085,16 +2088,16 @@ fn network_version_window(malformed: bool) {
         );
         tokio::time::sleep(window + Duration::from_millis(200)).await;
         assert_eq!(
-            bounded(peer.ask_network_version(&network, newer.body.version)).await,
+            bounded(peer.ask_network_version(&network, 0, newer.body.version)).await,
             Ok(None)
         );
         tokio::time::sleep(window + Duration::from_millis(200)).await;
         assert_eq!(
-            bounded(peer.ask_network_version(&"a".repeat(64), 0)).await,
+            bounded(peer.ask_network_version(&"a".repeat(64), 0, 0)).await,
             Ok(None)
         );
         assert_eq!(
-            bounded(peer.ask_network_version(&network, original.body.version)).await,
+            bounded(peer.ask_network_version(&network, 0, original.body.version)).await,
             Err(radio_link::wire::BUSY)
         );
         member_link.close().await;
@@ -2279,16 +2282,16 @@ fn a_personal_link_answers_a_network_version_ask_once_a_window() {
             .unwrap();
         while right_events.try_recv().is_ok() {}
         assert_eq!(
-            bounded(peer.ask_network_version("not an id", 0)).await,
+            bounded(peer.ask_network_version("not an id", 0, 0)).await,
             Err("the computer did not answer")
         );
         // The other computer has no record to give, and says so once in a window.
         assert_eq!(
-            bounded(peer.ask_network_version(common::FLEET, 0)).await,
+            bounded(peer.ask_network_version(common::FLEET, 0, 0)).await,
             Ok(None)
         );
         assert_eq!(
-            bounded(peer.ask_network_version(common::FLEET, 0)).await,
+            bounded(peer.ask_network_version(common::FLEET, 0, 0)).await,
             Err("busy")
         );
         common::empty(&mut right_events).await;
@@ -2707,6 +2710,43 @@ impl Drop for Moderated {
 /// Longer than any test: a node with it catches up once, as it starts.
 const ONCE: Duration = Duration::from_secs(600);
 
+/// The recovery key of a test network, which its first founder keeps.
+fn recovery_key(network: &Moderated) -> SecretKey {
+    let text = fs::read_to_string(network.garden.store.dir.join("recovery.key")).unwrap();
+    let bytes = data_encoding::HEXLOWER.decode(text.trim().as_bytes());
+    SecretKey::from_bytes(&bytes.unwrap().try_into().unwrap())
+}
+
+/// The founder is the only one it knows to ask, and that computer is gone for good.
+#[test]
+fn a_member_that_missed_a_recovery_hears_of_it_from_any_other() {
+    use radio_link::fleet::{Signer, sign};
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let (cedar, maple) = (&network.cedar, &network.maple);
+    let mut body = cedar.db().fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.founder = cedar.key.public().to_string();
+    body.moderators.clear();
+    let recovered = sign(body.clone(), Signer::Recovery, &recovery_key(&network));
+    body.version += 1;
+    let newest = sign(body, Signer::Founder, &cedar.key);
+    for record in [&recovered, &newest] {
+        cedar.db().store_record(record).unwrap();
+    }
+    let cedar_node = network.starts(cedar, ONCE);
+    let maple_node = network.starts(maple, Duration::from_secs(1));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while maple.db().fleet().unwrap().as_ref() != Some(&newest) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the recovery never came"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop((maple_node, cedar_node));
+}
+
 #[test]
 fn a_told_computer_stops_working_together() {
     let network = Moderated::new();
@@ -2908,7 +2948,7 @@ fn an_off_removed_computer_is_told_on_its_next_catch_up() {
             let answer = if let Ok(peer) = maple_link.dial(founder.key.public(), &[]).await {
                 match request {
                     0 => peer
-                        .ask_network_version(&network.network, 0)
+                        .ask_network_version(&network.network, 0, 0)
                         .await
                         .map(|_| ()),
                     1 => peer.moderation_after(0).await.map(|_| ()),
@@ -4096,7 +4136,11 @@ fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
     network.waits(async {
         founder_link.serve(sender);
         let peer = maple_link.dial(founder.key.public(), &[]).await.unwrap();
-        assert!(peer.ask_network_version(&network.network, 0).await.is_ok());
+        assert!(
+            peer.ask_network_version(&network.network, 0, 0)
+                .await
+                .is_ok()
+        );
         let removal = cedar
             .db()
             .moderate(
@@ -4110,7 +4154,11 @@ fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
             .db()
             .apply_moderation(&removal, &cedar.key.public())
             .unwrap();
-        assert!(peer.ask_network_version(&network.network, 0).await.is_err());
+        assert!(
+            peer.ask_network_version(&network.network, 0, 0)
+                .await
+                .is_err()
+        );
         let closed = bounded(peer.connection().closed()).await;
         let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed else {
             panic!("{closed:?}");

@@ -1333,13 +1333,6 @@ fn fleet_accept_keeps_its_promises() {
                 Signer::Recovery => {
                     accepted[1] = true;
                     assert!(new.body.epoch > current.body.epoch);
-                    assert_eq!(new.body.name, current.body.name);
-                    assert_eq!(new.body.relays, current.body.relays);
-                    assert_eq!(new.body.relay_weights, current.body.relay_weights);
-                    assert_eq!(new.body.admitters, current.body.admitters);
-                    assert_eq!(new.body.moderators, current.body.moderators);
-                    assert_eq!(new.body.links, current.body.links);
-                    assert_eq!(new.body.rate, current.body.rate);
                 }
             }
             assert!(fleet::accept(Some(&new), &current).is_err());

@@ -3492,6 +3492,38 @@ impl FleetDb {
         next_founder_record(&self.conn, key, by, |_| Ok(()))
     }
 
+    /// The record with which the recovery key began `epoch`, when this store kept it: one that joined
+    /// later was given only the newest.
+    pub fn recovery_record(&self, epoch: u64) -> Result<Option<FleetRecord>, &'static str> {
+        let Ok(epoch) = i64::try_from(epoch) else {
+            return Ok(None);
+        };
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT record FROM fleet_records WHERE epoch = ?1 ORDER BY seq LIMIT 1",
+                [epoch],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| READ)?;
+        let record: Option<FleetRecord> = text
+            .map(|text| serde_json::from_str(&text).map_err(|_| READ))
+            .transpose()?;
+        Ok(record.filter(|record| record.signer == fleet::Signer::Recovery))
+    }
+
+    /// The recovery a member must hold before it takes `record`, when this store kept that.
+    pub fn recovery_before(
+        &self,
+        record: &FleetRecord,
+    ) -> Result<Option<FleetRecord>, &'static str> {
+        if record.signer == fleet::Signer::Recovery || record.body.epoch == 0 {
+            return Ok(None);
+        }
+        self.recovery_record(record.body.epoch)
+    }
+
     /// Stores a newer record after checking it against the current record atomically.
     pub fn store_record(&mut self, record: &FleetRecord) -> Result<(), &'static str> {
         let tx = self

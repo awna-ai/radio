@@ -82,6 +82,10 @@ pub trait Admission: Send + Sync + 'static {
     fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
         None
     }
+    /// The record with which the recovery key began `epoch`, when this computer kept it.
+    fn recovery_record(&self, _epoch: u64) -> Option<crate::fleet::FleetRecord> {
+        None
+    }
     /// What this computer holds of the personal network, for another computer's catch-up.
     fn catch_up_digest(&self, _own: &EndpointId) -> Option<crate::catch_up::Digest> {
         None
@@ -182,6 +186,10 @@ impl Admission for Mutex<FleetDb> {
 
     fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
         self.lock().ok().and_then(|db| db.fleet().ok().flatten())
+    }
+
+    fn recovery_record(&self, epoch: u64) -> Option<crate::fleet::FleetRecord> {
+        self.lock().ok()?.recovery_record(epoch).ok().flatten()
     }
 
     fn catch_up_digest(&self, own: &EndpointId) -> Option<crate::catch_up::Digest> {

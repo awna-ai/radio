@@ -90,7 +90,10 @@ pub fn frame(data: &[u8]) -> u32 {
         if let Some(answer) = decode!(Answer, framing::RECORD_CAP) {
             checked += u32::from(match answer {
                 Answer::Computer { record } => record.verify().is_ok(),
-                Answer::Network { record } => record.verify().is_ok(),
+                Answer::Network { record, recovery } => {
+                    record.verify().is_ok()
+                        && recovery.is_none_or(|recovery| recovery.verify().is_ok())
+                }
                 Answer::CatchUp { differing } => radio_link::catch_up::valid_differing(&differing),
                 Answer::CatchUpEntries { entries } => {
                     let all: Vec<u8> = (0..radio_link::catch_up::BUCKETS as u8).collect();
@@ -371,6 +374,7 @@ mod tests {
             serde_json::to_vec(&Request::NetworkVersion {
                 network: "ab".repeat(32),
                 version: 1,
+                epoch: Some(1),
             })
             .unwrap(),
             serde_json::to_vec(&Request::RoomStatus {
@@ -539,6 +543,7 @@ mod tests {
             serde_json::to_vec(&Answer::Computer { record: computer() }).unwrap(),
             serde_json::to_vec(&Answer::Network {
                 record: fleet::found(&node(), "garden").unwrap().0,
+                recovery: Some(Box::new(fleet::found(&node(), "garden").unwrap().0)),
             })
             .unwrap(),
             serde_json::to_vec(&JoinRequest {

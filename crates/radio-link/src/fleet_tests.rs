@@ -132,14 +132,6 @@ fn acceptance_checks_identity_version_and_authority() {
         accept(Some(&replaced), &sign(next, Signer::Founder, &replacement)),
         Ok(())
     );
-    let mut next = b.clone();
-    next.version = 2;
-    next.epoch = 1;
-    next.name = "orchard".into();
-    assert_eq!(
-        accept(Some(&current), &sign(next, Signer::Recovery, &recovery)),
-        Err("the recovery key changes only the founding member and the release key")
-    );
     let mut next = b;
     next.version = 2;
     next.recovery = replacement.public().to_string();
@@ -398,8 +390,50 @@ fn founding_network_uses_the_given_id_and_empty_lists() {
     );
 }
 
+/// The computers of a network may hold different records when the recovery key names a new founder:
+/// one missed a change, or a thief with the founder's key told only some of them of one.
 #[test]
-fn only_founder_may_change_network_lists() {
+fn a_recovery_is_taken_whatever_else_the_held_record_says() {
+    let (node, recovery) = keys();
+    let mut plain = body(&node, &recovery);
+    plain.relays = vec!["https://a.example".into(), "https://b.example".into()];
+    let changes: [fn(&mut FleetBody); 7] = [
+        |body| body.name = "orchard".into(),
+        |body| body.relays.truncate(1),
+        |body| body.relay_weights = vec![1, 2],
+        |body| body.admitters.push(body.founder.clone()),
+        |body| body.moderators.push(body.founder.clone()),
+        |body| body.links.push("cd".repeat(32)),
+        |body| body.set_rate(rate(40, 900)),
+    ];
+    let replacement = iroh::SecretKey::generate();
+    for (at, change) in changes.into_iter().enumerate() {
+        let mut changed = plain.clone();
+        change(&mut changed);
+        changed.version = u64::MAX;
+        for (held, found) in [(&plain, &changed), (&changed, &plain)] {
+            let current = sign(held.clone(), Signer::Founder, &node);
+            let mut next = found.clone();
+            next.version = 1;
+            next.epoch += 1;
+            next.founder = replacement.public().to_string();
+            let recovered = sign(next.clone(), Signer::Recovery, &recovery);
+            assert_eq!(accept(Some(&current), &recovered), Ok(()), "change {at}");
+            // The new founder goes on from what the recovery says.
+            next.version = 2;
+            let first = sign(next, Signer::Founder, &replacement);
+            assert_eq!(accept(Some(&recovered), &first), Ok(()), "change {at}");
+            assert_eq!(
+                accept(Some(&recovered), &current),
+                Err("only the recovery key starts a new epoch"),
+                "change {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_founder_changes_network_lists_within_an_epoch() {
     let (node, recovery) = keys();
     let b = body(&node, &recovery);
     let current = sign(b.clone(), Signer::Founder, &node);
@@ -413,32 +447,14 @@ fn only_founder_may_change_network_lists() {
         }
         let founder_record = sign(next.clone(), Signer::Founder, &node);
         assert_eq!(accept(Some(&current), &founder_record), Ok(()));
-        next.epoch += 1;
-        assert_eq!(
-            accept(
-                Some(&current),
-                &sign(next.clone(), Signer::Recovery, &recovery)
-            ),
-            Err("the recovery key changes only the founding member and the release key"),
-            "recovery may not add to list {field}",
-        );
-        let mut removed = b.clone();
-        removed.epoch += 1;
+        next.version += 1;
         assert_eq!(
             accept(
                 Some(&founder_record),
-                &sign(removed, Signer::Recovery, &recovery)
+                &sign(next, Signer::Founder, &recovery)
             ),
-            Err("the recovery key changes only the founding member and the release key"),
-            "recovery may not clear list {field}",
-        );
-        next.founder = iroh::SecretKey::generate().public().to_string();
-        assert_eq!(
-            accept(
-                Some(&founder_record),
-                &sign(next, Signer::Recovery, &recovery)
-            ),
-            Ok(())
+            Err("the fleet record's signature does not verify"),
+            "list {field}",
         );
     }
 }
@@ -511,7 +527,7 @@ fn relay_lists_must_fit_join_code_hints() {
 }
 
 #[test]
-fn recovery_may_keep_relays_unchanged() {
+fn a_recovery_may_keep_the_relays() {
     let (node, recovery) = keys();
     let mut b = body(&node, &recovery);
     b.relays.push("https://relay.example".into());
@@ -542,7 +558,7 @@ fn founder_may_remove_a_relay() {
 }
 
 #[test]
-fn only_the_founder_changes_relays() {
+fn only_the_founder_changes_relays_within_an_epoch() {
     let (node, recovery) = keys();
     let b = body(&node, &recovery);
     let current = sign(b.clone(), Signer::Founder, &node);
@@ -553,10 +569,9 @@ fn only_the_founder_changes_relays() {
         accept(Some(&current), &sign(next.clone(), Signer::Founder, &node)),
         Ok(())
     );
-    next.epoch += 1;
     assert_eq!(
         accept(Some(&current), &sign(next, Signer::Recovery, &recovery)),
-        Err("the recovery key changes only the founding member and the release key")
+        Err("the fleet record is not newer")
     );
 }
 
@@ -609,23 +624,6 @@ invalid_weights!(relay_weights_wrong_length, vec![2]);
 invalid_weights!(relay_weights_zero, vec![0, 2]);
 invalid_weights!(relay_weights_above_max, vec![1, 101]);
 invalid_weights!(relay_weights_all_one, vec![1, 1]);
-
-#[test]
-fn recovery_cannot_change_only_relay_weights() {
-    let (node, recovery) = keys();
-    let mut b = body(&node, &recovery);
-    b.relays = vec!["https://a.example".into(), "https://b.example".into()];
-    b.relay_weights = vec![1, 2];
-    let current = sign(b.clone(), Signer::Founder, &node);
-    b.epoch += 1;
-    b.relay_weights = vec![2, 1];
-    let next = sign(b, Signer::Recovery, &recovery);
-    assert_eq!(next.verify(), Ok(()));
-    assert_eq!(
-        accept(Some(&current), &next),
-        Err("the recovery key changes only the founding member and the release key")
-    );
-}
 
 const fn rate(minute: u32, day: u32) -> Rate {
     Rate { minute, day }
@@ -700,19 +698,6 @@ fn a_rate_that_means_nothing_is_not_a_record() {
             "{now:?} {highest:?}"
         );
     }
-}
-
-#[test]
-fn recovery_cannot_change_only_the_rate() {
-    let (node, recovery) = keys();
-    let mut b = body(&node, &recovery);
-    let current = sign(b.clone(), Signer::Founder, &node);
-    b.epoch += 1;
-    b.set_rate(rate(40, 900));
-    assert_eq!(
-        accept(Some(&current), &sign(b, Signer::Recovery, &recovery)),
-        Err("the recovery key changes only the founding member and the release key")
-    );
 }
 
 /// The entry is signed into records, so its form never changes: SHA-256 of the domain line and the

@@ -69,6 +69,39 @@ fn a_newcomer_is_never_given_a_record_of_a_founder_who_was_replaced() {
 }
 
 #[test]
+fn a_store_gives_the_recovery_that_began_an_epoch_when_it_kept_that() {
+    let temp = Temp::new();
+    let (mut db, founder) = temp.found();
+    let founded = db.fleet().unwrap().unwrap();
+    assert_eq!(db.recovery_record(0), Ok(None));
+    assert_eq!(db.recovery_before(&founded), Ok(None));
+    let text = fs::read_to_string(temp.link().join("recovery.key")).unwrap();
+    let bytes = data_encoding::HEXLOWER.decode(text.trim().as_bytes());
+    let recovery = iroh::SecretKey::from_bytes(&bytes.unwrap().try_into().unwrap());
+    let mut body = founded.body.clone();
+    // The recovery key may name the same founder again, and skip an epoch.
+    body.epoch = 2;
+    let recovered = fleet::sign(body, fleet::Signer::Recovery, &recovery);
+    db.store_record(&recovered).unwrap();
+    assert_eq!(db.recovery_before(&recovered), Ok(None));
+    let newest = change(&mut db, &founder, |body| body.name = "orchard".into());
+    assert_eq!(db.recovery_record(2), Ok(Some(recovered.clone())));
+    assert_eq!(db.recovery_before(&newest), Ok(Some(recovered)));
+    for epoch in [0, 1, 3, u64::MAX] {
+        assert_eq!(db.recovery_record(epoch), Ok(None), "epoch {epoch}");
+    }
+
+    // One that joins now is given the newest record alone.
+    let temp = Temp::new();
+    let mut later = temp.open();
+    let (code, mut view) = answer_under(&newest.body.id, &founder);
+    view.fleet = newest.clone();
+    let node = iroh::SecretKey::generate();
+    later.joined(&node.public(), &code, &view, 10.0).unwrap();
+    assert_eq!(later.recovery_before(&newest), Ok(None));
+}
+
+#[test]
 fn a_computer_joins_a_personal_network_whose_record_names_a_link() {
     let temp = Temp::new();
     let mut db = temp.open();

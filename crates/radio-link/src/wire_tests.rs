@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]
@@ -435,27 +435,35 @@ fn network_record_round_trips_and_refuses_unknown_fields() {
 #[test]
 fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
     let (record, _) = crate::fleet::found(&crate::SecretKey::generate(), "garden").unwrap();
+    // As an older Radio writes and reads them, then with what link minor 24 adds.
     let ask = json!({"type": "network_version", "network": "a".repeat(64), "version": 7});
-    let request = serde_json::from_value::<Request>(ask.clone());
-    assert!(request.is_ok(), "{request:?}");
-    assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), ask);
-    let mut extra = ask;
-    extra["extra"] = json!(true);
-    assert!(serde_json::from_value::<Request>(extra).is_err());
-    let answer = json!({"type": "network", "record": record});
-    let parsed = serde_json::from_value::<Answer>(answer.clone());
-    assert!(parsed.is_ok(), "{parsed:?}");
-    assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), answer);
-    for location in [vec![], vec!["record"], vec!["record", "body"]] {
-        let mut extra = answer.clone();
-        let mut object = &mut extra;
-        for part in location {
-            object = &mut object[part];
-        }
-        object["extra"] = json!(true);
-        assert!(serde_json::from_value::<Answer>(extra).is_err());
+    let mut with_epoch = ask.clone();
+    with_epoch["epoch"] = json!(2);
+    for ask in [ask, with_epoch] {
+        let request = serde_json::from_value::<Request>(ask.clone());
+        assert!(request.is_ok(), "{request:?}");
+        assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), ask);
+        let mut extra = ask;
+        extra["extra"] = json!(true);
+        assert!(serde_json::from_value::<Request>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 23);
+    let answer = json!({"type": "network", "record": record});
+    let mut with_recovery = answer.clone();
+    with_recovery["recovery"] = json!(record);
+    for (answer, places) in [
+        (answer, &["", "/record", "/record/body"][..]),
+        (with_recovery, &["", "/recovery", "/recovery/body"]),
+    ] {
+        let parsed = serde_json::from_value::<Answer>(answer.clone());
+        assert!(parsed.is_ok(), "{parsed:?}");
+        assert_eq!(serde_json::to_value(parsed.unwrap()).unwrap(), answer);
+        for at in places {
+            let mut extra = answer.clone();
+            extra.pointer_mut(at).unwrap()["extra"] = json!(true);
+            assert!(serde_json::from_value::<Answer>(extra).is_err(), "{at}");
+        }
+    }
+    assert_eq!((LINK_MINOR, EPOCHS_SINCE), (24, 24));
 }
 
 #[test]
@@ -981,7 +989,7 @@ fn a_room_secret_round_trips_within_the_link_minor() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]
@@ -1103,7 +1111,7 @@ fn a_lifted_message_round_trips_within_the_link_minor() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -1236,7 +1244,7 @@ fn a_room_check_round_trips_within_the_link_minor() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 23);
+    assert_eq!(LINK_MINOR, 24);
 }
 
 #[test]

@@ -608,7 +608,8 @@ section per app.
 - Link minor 14 lets a member of a network that missed a changed network record ask for it:
   when its network link starts and about every ten minutes after, it asks the founder, then
   each admitter, and keeps a newer record only after checking it. An older computer resets
-  the request, and the member asks the next one.
+  the request, and the member asks the next one. From link minor 24 it asks one other member too,
+  since the founder may have been replaced, and is given the record that replaced it.
 - Link minor 15 lets a computer that was off catch up. About once a minute each computer in your
   personal network compares what it holds with one other at random, and asks for the signed
   introductions, removals and computer records it lacks. It checks each one as if its signer had

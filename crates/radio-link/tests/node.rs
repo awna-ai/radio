@@ -1622,6 +1622,83 @@ fn a_changed_personal_record_reaches_every_computer_while_its_founder_is_off() {
     assert_eq!(kept, 3);
 }
 
+/// Names `founder` with the recovery key `a` was founded with, starting from the record in `db`, and
+/// stores that in `db`. Its version is 1, lower than any `a` holds by then.
+fn recovery(
+    a: &Computer,
+    db: &Mutex<FleetDb>,
+    founder: &SecretKey,
+) -> radio_link::fleet::FleetRecord {
+    use radio_link::fleet::{Signer, sign};
+    let text = fs::read_to_string(a.dir.0.join("link/recovery.key")).unwrap();
+    let bytes = data_encoding::HEXLOWER.decode(text.trim().as_bytes());
+    let key = SecretKey::from_bytes(&bytes.unwrap().try_into().unwrap());
+    let mut db = db.lock().unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    body.version = 1;
+    body.founder = founder.public().to_string();
+    let record = sign(body, Signer::Recovery, &key);
+    db.store_record(&record).unwrap();
+    record
+}
+
+#[test]
+fn a_recovery_reaches_a_computer_that_missed_it_and_heard_of_a_change_no_other_did() {
+    let (a, b) = joined_with(catching_up());
+    let b = b.sleep();
+    // With the old founder's key a thief signs far ahead, for `a` alone.
+    for _ in 0..3 {
+        next_record(&a.db, &a.key, &["d".repeat(64)]);
+    }
+    let recovered = recovery(&a, &b.db, &b.key);
+    let newest = next_record(&b.db, &b.key, &["e".repeat(64)]);
+    assert!(newest.body.version < record(&a).body.version);
+    let heard = a.heard.load(Ordering::Relaxed);
+    let handlers = Arc::new(radio_link::handler::NoHandlers);
+    let b = b.wake("birch", handlers, catching_up());
+    within(
+        Duration::from_secs(60),
+        "the new founder never came",
+        || holds(&a, &newest),
+    );
+    assert!(holds(&b, &newest));
+    within(Duration::from_secs(5), "the daemon never heard", || {
+        a.heard.load(Ordering::Relaxed) > heard
+    });
+    // It keeps the recovery as well, for a computer that lacks it.
+    let kept = rusqlite::Connection::open(a.dir.0.join("fleet.db")).unwrap();
+    let first = "SELECT record FROM fleet_records WHERE epoch = 1 ORDER BY seq";
+    let text: String = kept.query_row(first, [], |row| row.get(0)).unwrap();
+    assert_eq!(text, serde_json::to_string(&recovered).unwrap());
+}
+
+/// Neither computer's own round comes within the test, so what arrives was handed over.
+#[test]
+fn a_new_founders_record_is_handed_over_with_the_recovery_it_follows() {
+    let (a, b) = joined();
+    recovery(&a, &b.db, &b.key);
+    let newest = next_record(&b.db, &b.key, &[]);
+    let told = b
+        .node
+        .linking()
+        .push_network_record(newest.clone())
+        .unwrap()
+        .wait();
+    assert_eq!(told, Ok(1));
+    assert!(holds(&a, &newest));
+}
+
+#[test]
+fn a_room_home_hands_a_new_founders_record_over_with_the_recovery_it_follows() {
+    let (a, b) = joined();
+    recovery(&a, &b.db, &b.key);
+    let newest = next_record(&b.db, &b.key, &[]);
+    let told = b.node.room_pusher().record(a.node.id(), &newest);
+    assert_eq!(told, Ok(()));
+    assert!(holds(&a, &newest));
+}
+
 /// A busy one here. One with an older Radio resets the ask, which fails it the same way.
 #[test]
 fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
@@ -1645,7 +1722,7 @@ fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
     let asked = runtime.block_on(async {
         let addrs = a.node.addrs();
         let peer = bounded(b.node.link().dial(a.node.id(), &addrs)).await?;
-        bounded(peer.ask_network_version(&fleet, 0)).await
+        bounded(peer.ask_network_version(&fleet, 0, 0)).await
     });
     assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
     // What it ran for the dial still holds the port `b` wakes on.

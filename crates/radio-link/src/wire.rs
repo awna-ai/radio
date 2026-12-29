@@ -68,13 +68,19 @@ pub const LINK_MAJOR: u32 = 1;
 /// `Request::LinkedCopy` on the personal link too, since the personal network links as others do. An
 /// older computer resets all four: its founder hears of no ask, and it holds no record of a network
 /// the personal one links with.
-pub const LINK_MINOR: u32 = 23;
+/// Minor 24 adds `epoch` to `Request::NetworkVersion` and `recovery` to its answer: a computer that
+/// missed the record with which the recovery key named a new founder is handed that one too, as it
+/// takes no later record without it. An older computer would refuse the ask, so it is asked without,
+/// and an ask without is answered without.
+pub const LINK_MINOR: u32 = 24;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
 pub const QUOTES_SINCE: u32 = 20;
 /// The first link minor that signs and takes member cards.
 pub const MEMBER_CARDS_SINCE: u32 = 21;
+/// The first link minor that takes an `epoch` in an ask for a newer network record.
+pub const EPOCHS_SINCE: u32 = 24;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -186,6 +192,8 @@ pub enum Request {
     NetworkVersion {
         network: String,
         version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
     CatchUp {
         digest: Box<crate::catch_up::Digest>,
@@ -280,6 +288,9 @@ pub enum Answer {
     },
     Network {
         record: crate::fleet::FleetRecord,
+        /// The record that began this one's epoch, for an asker of an earlier one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<Box<crate::fleet::FleetRecord>>,
     },
     CatchUp {
         differing: Vec<crate::catch_up::Differing>,
@@ -338,6 +349,8 @@ enum AnswerFields {
     },
     Network {
         record: crate::fleet::FleetRecord,
+        #[serde(default)]
+        recovery: Option<Box<crate::fleet::FleetRecord>>,
     },
     CatchUp {
         differing: Vec<crate::catch_up::Differing>,
@@ -380,7 +393,7 @@ impl From<AnswerFields> for Answer {
             AnswerFields::Reply { reply, exit } => Self::Reply { reply, exit },
             AnswerFields::Refused { reason } => Self::Refused { reason },
             AnswerFields::Hello { hello } => Self::Hello { hello },
-            AnswerFields::Network { record } => Self::Network { record },
+            AnswerFields::Network { record, recovery } => Self::Network { record, recovery },
             AnswerFields::CatchUp { differing } => Self::CatchUp { differing },
             AnswerFields::CatchUpEntries { entries } => Self::CatchUpEntries { entries },
             AnswerFields::CatchUpRecords { reply } => Self::CatchUpRecords { reply },

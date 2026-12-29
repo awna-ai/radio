@@ -2,6 +2,22 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D76. A recovery reaches every computer, whatever record it finds there
+
+The recovery key's one job is to replace a founder whose computer is gone or whose key was stolen. As built, a computer could
+miss that for good, in three ways (D73, D75). No op signs a recovery yet, so this is settled before one does.
+
+- **An ask says the epoch, and epochs count first** (link minor 24). A thief with the founder's key can sign the highest version there is, so a recovery often has the lower one.
+- **The recovery goes along with the newest record.** Without it a computer takes nothing the new founder signs. The one that began the newest epoch is enough, since the recovery key may skip epochs. A computer keeps it with its network's other records already.
+- **It is taken whatever else it says.** Before, every other setting had to match the record held, so that whoever has the recovery key changes nothing but the founder. That stopped nobody: whoever has the key can name themselves founder and sign the rest next. But it kept the recovery from any computer that had missed a change, or had heard one from a thief that no other did.
+- **What it says then holds everywhere, older settings too.** Whoever signs one starts from the newest record they have. A change they had not heard of is undone, an admitter who was taken out included, until the new founder signs it again. So the op that signs a recovery has to show what it says.
+- **It still makes no link.** What the recovery key signs in `links` counts on neither side, and the new founder's first record drops it (D55, D57).
+- **In other networks each computer also asks one member at random, every round.** It knows only the founder to ask, and the admitters. The replaced founder is gone, or is the thief, who can answer that nothing is newer or sign something newer each time. The personal network asks a neighbour already.
+- **Whoever hands over a new founder's record hands over the recovery too,** to a member that doesn't take the record. That reaches one with an older Radio, which can't say its epoch, when its settings match: it still goes by the old rule.
+- **One epoch has one recovery.** Of two signed for the same epoch, a computer keeps the first it hears, and the other half of the network goes by the other. Signing once more, for a later epoch, settles it. The op has to look for the highest epoch it can hear of first.
+- **A computer that joined after a recovery can't hand it on.** It was given the newest record alone. The others can.
+- **Relays are left for a step of their own.** The founder's computer sends a relay its newest record only, so one that was off for the recovery refuses that.
+
 ## 2026-12-29: D75. The personal network links as an internal one
 
 The five link ops, `network_link_mark` and the background round take the personal network (SECURITY N7 and N8, on D55, D68 and
@@ -13,7 +29,7 @@ D73).
 - **No member cards.** Its computers are one person's, and nobody signs who they are. So nobody comes into a shared room from it, and no room is shared with it: such a room would also be pushed to every computer of the person's as an ordinary one. Both wait for a step of their own.
 - **The other network sees the personal network's name and `node.key`.** A link shows each founder's key, and the founder here is a computer and not a person's name. Two networks linked with it see the same id, so they can tell it is one person. The founder that is asked also learns which of its members that computer is.
 - **A shared computer in the personal network takes nothing of a linked network.** It asks for no ask or record of one, and refuses each it is sent. The others don't know which of them is shared, so they send it one and answer it if it asks. It can neither link nor share a room, and N8 has its link carry rooms, status lines and deliberations only. It has the network's own record, which names a link by its entry alone.
-- **A recovery that doesn't reach every computer stays open, on purpose** (D73). D73 first asked for it to be settled before a link here. But no op signs a recovery, for this network or any other, so no link can meet one yet, and settling it changes what every network takes as a recovery. It is a step of its own, to come before the op that signs one: the ask for a newer record has to carry the epoch, and the recovery has to be handed on beside the newest record.
+- **A recovery that doesn't reach every computer stays open, on purpose** (D73; D76 settles it). D73 first asked for it to be settled before a link here. But no op signs a recovery, for this network or any other, so no link can meet one yet, and settling it changes what every network takes as a recovery. It is a step of its own, to come before the op that signs one: the ask for a newer record has to carry the epoch, and the recovery has to be handed on beside the newest record.
 - **A stolen founder key can sign the highest version there is,** after which its founder can sign no more, and end no link. Only a recovery could get out of that, so today nothing does, in any network. A limit on how far a version may jump would keep out a computer that was off for long.
 - **An ask waits for a founder that is off only while the asking Radio runs,** as in any network (D68). After a restart the person asks again, and a founder that is a laptop makes that likelier.
 - **The op that signs hands the record on at once,** to the computers that are on, and the round brings it to the rest.
@@ -41,7 +57,7 @@ The personal network can link with another only when its record can change (D55 
 - **Asked for in the round there is.** About once a minute a computer already compares what it holds with one neighbour. It now asks that one for a newer record first, since the record says who may remove a computer. The link can also hand a change at once to those its founder can reach (`push_network_record`); the op that signs one will call it, and nothing does yet.
 - **A newcomer is given the newest record that names no link.** A Radio up to v0.4.0 joins no personal network whose record names one, and an inviter can't tell: the first thing a newcomer says is its ask to join. One with a newer Radio hears the newest record in its first rounds. An older one keeps what it was given: it hears of no later change, a new name or a recovery included, until its Radio is updated.
 - **Never one from before a recovery.** It would name a founder who was replaced. So after a recovery found a link, an older Radio can't join until the new founder signs a record of its own, which drops the links.
-- **What it doesn't carry yet: every recovery.** A neighbour answers with its newest record when that one's version is higher, and says nothing of the epoch. So a recovery at the same version or a lower one isn't handed on, and a computer that missed one, off at the time, refuses what the new founder signs next. No op signs a recovery. This has to be settled before one does; D75 says why a link here doesn't wait for it.
+- **What it doesn't carry yet: every recovery** (it does since D76). A neighbour answers with its newest record when that one's version is higher, and says nothing of the epoch. So a recovery at the same version or a lower one isn't handed on, and a computer that missed one, off at the time, refuses what the new founder signs next. No op signs a recovery. This has to be settled before one does; D75 says why a link here doesn't wait for it.
 - **The links stay in the record.** A document of their own would need a version of its own, and an old one could be played back (D55).
 - **A personal record that names an admitter or a moderator is refused** when it arrives, as it is at a join: no computer could join a network that has one.
 
@@ -274,7 +290,7 @@ made up under the same id, and an id is a random number that proves nothing. So 
 with nothing else to sign, send or keep.
 
 - **The record's form is unchanged.** `links` already took up to 8 values of 64 hex digits, and no release has put one there, so a Radio of v0.4.0 takes a record with a link and keeps it.
-- **A new founder ends the link** until it is signed again. The recovery key may not change `links`, so it can't renew one, and the founder it replaced may be the one whose key was stolen. The other side learns of it from
+- **A new founder ends the link** until it is signed again. What the recovery key signs in `links` never counts, so it can't renew one, and the founder it replaced may be the one whose key was stolen. The other side learns of it from
   the record the recovery key signed, which it can check because it holds the network's earlier record. It keeps that one under the old entry, so nothing the replaced founder signs counts again. A computer with no earlier
   record can't tell, so what passes records on has to bring that one too.
 - **Nothing else the recovery key signs is kept,** or that key could make a link its network's founder never signed. So a new founder signs a record of its own before it is linked again.
@@ -962,7 +978,7 @@ listens.
 id, a name, a version, the founder's and a recovery key's public halves, and no relays yet (D15),
 signed by the founder's link key. A newer record is accepted only from the founder, which may
 change the name and the release key, or from the recovery key, which may name a new founding
-member or re-pin the release key, and nothing else; the recovery key itself never changes. Records
+member or re-pin the release key, and nothing else (D76 lifts that); the recovery key itself never changes. Records
 are ordered by an epoch, then a version: only the recovery key starts a new epoch, so a stolen
 founder key can't sign a version so high that the recovery key could never follow it. The
 recovery key's secret is written once to `~/.config/radio/recovery.key` (0600, left out of Time

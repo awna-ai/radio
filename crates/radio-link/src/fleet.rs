@@ -259,20 +259,11 @@ pub fn accept(current: Option<&FleetRecord>, new: &FleetRecord) -> Result<(), &'
             }
         }
         Signer::Recovery => {
+            // Whatever else it says is taken too. The computers of a network may hold different
+            // records by then, when one missed a change or a thief with the founder's key told only
+            // some, and a recovery that had to match each would replace none everywhere.
             if new.body.epoch <= current.body.epoch {
                 return Err("the fleet record is not newer");
-            }
-            if new.body.name != current.body.name
-                || new.body.relays != current.body.relays
-                || new.body.relay_weights != current.body.relay_weights
-                || new.body.admitters != current.body.admitters
-                || new.body.moderators != current.body.moderators
-                || new.body.links != current.body.links
-                || new.body.rate != current.body.rate
-            {
-                return Err(
-                    "the recovery key changes only the founding member and the release key",
-                );
             }
         }
     }

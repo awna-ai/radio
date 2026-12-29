@@ -84,7 +84,7 @@ fn pause(every: Duration, random: u64) -> Duration {
     every * 3 / 4 + every.mul_f64((random % 1024) as f64 / 2048.0)
 }
 
-fn random() -> u64 {
+pub(crate) fn random() -> u64 {
     let mut bytes = [0; 8];
     // Without it the pause is only less spread out, and the neighbour and bucket are the first.
     let _ = getrandom::fill(&mut bytes);
@@ -213,10 +213,8 @@ fn neighbour(
 /// Takes the neighbour's record of the network when it is newer. Any member may hand it on: its
 /// founder signed it, and may be off. Whether it was.
 async fn newer_record(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<bool, &'static str> {
-    let held = db.lock().map_err(|_| BUSY)?.fleet()?;
-    let body = held.ok_or("not in a fleet")?.body;
-    if let Some(record) = peer.ask_network_version(&body.id, body.version).await?
-        && crate::node::store_network_record(db, &record)
+    if let Some(newer) = crate::node::ask_newer(db, peer).await?
+        && crate::node::store_newer(db, &newer)
     {
         link.refresh_membership(db);
         return Ok(true);

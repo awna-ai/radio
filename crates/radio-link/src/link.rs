@@ -1395,7 +1395,11 @@ async fn serve_stream(
                 frame::write(&mut send, &Answer::Ok, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
-            Request::NetworkVersion { network, version } => {
+            Request::NetworkVersion {
+                network,
+                version,
+                epoch,
+            } => {
                 if !wire::hex64(&network) {
                     return Err(UNANSWERED);
                 }
@@ -1414,14 +1418,7 @@ async fn serve_stream(
                         reason: wire::BUSY.into(),
                     }
                 } else {
-                    match gate.admission.network_record() {
-                        Some(record)
-                            if record.body.id == network && record.body.version > version =>
-                        {
-                            Answer::Network { record }
-                        }
-                        _ => Answer::Ok,
-                    }
+                    newer_network(gate.admission.as_ref(), &network, version, epoch)
                 };
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
@@ -2044,6 +2041,41 @@ async fn refuse_file(send: &mut SendStream, reason: &str) -> Result<(), &'static
     send.finish().map_err(|_| UNANSWERED)
 }
 
+/// A member's newer record of the network, not checked yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerNetwork {
+    /// The one that began its epoch, when the asker's was an earlier one.
+    pub recovery: Option<crate::fleet::FleetRecord>,
+    pub record: crate::fleet::FleetRecord,
+}
+
+/// The answer to a member whose record of `network` has this version and epoch. An ask with no epoch
+/// is from an older Radio.
+fn newer_network(
+    admission: &dyn Admission,
+    network: &str,
+    version: u64,
+    epoch: Option<u64>,
+) -> Answer {
+    let Some(record) = admission
+        .network_record()
+        .filter(|record| record.body.id == network)
+    else {
+        return Answer::Ok;
+    };
+    let held = (record.body.epoch, record.body.version);
+    if held <= (epoch.unwrap_or(held.0), version) {
+        return Answer::Ok;
+    }
+    let missed =
+        epoch.is_some_and(|epoch| epoch < held.0) && record.signer == crate::fleet::Signer::Founder;
+    let recovery = missed
+        .then(|| admission.recovery_record(held.0))
+        .flatten()
+        .map(Box::new);
+    Answer::Network { record, recovery }
+}
+
 pub struct Peer {
     connection: Connection,
     gate: Arc<Gate>,
@@ -2298,20 +2330,42 @@ impl Peer {
         }
     }
 
-    /// Asks for the network record when it is newer than `version`: `None` when this one is current.
+    /// Hands over a network record. A member that missed the `recovery` it follows takes no record
+    /// after that one, so one that doesn't take this is handed the recovery first.
+    pub(crate) async fn send_network_after(
+        &self,
+        record: &crate::fleet::FleetRecord,
+        recovery: Option<&crate::fleet::FleetRecord>,
+    ) -> Result<(), &'static str> {
+        let sent = self.send_network(record).await;
+        let (Err(_), Some(recovery)) = (sent, recovery) else {
+            return sent;
+        };
+        self.send_network(recovery).await?;
+        self.send_network(record).await
+    }
+
+    /// Asks for the network record when it is newer than the one of this `epoch` and `version`:
+    /// `None` when that one is current. A computer with an older Radio compares the version alone.
     pub async fn ask_network_version(
         &self,
         network: &str,
+        epoch: u64,
         version: u64,
-    ) -> Result<Option<crate::fleet::FleetRecord>, &'static str> {
+    ) -> Result<Option<NewerNetwork>, &'static str> {
+        let epoch = self.speaks(wire::EPOCHS_SINCE).await?.then_some(epoch);
         match self
             .request(&Request::NetworkVersion {
                 network: network.into(),
                 version,
+                epoch,
             })
             .await?
         {
-            Answer::Network { record } => Ok(Some(record)),
+            Answer::Network { record, recovery } => Ok(Some(NewerNetwork {
+                recovery: recovery.map(|recovery| *recovery),
+                record,
+            })),
             Answer::Ok => Ok(None),
             Answer::Refused { reason } if reason == wire::BUSY => Err(wire::BUSY),
             _ => Err(UNANSWERED),
@@ -3393,6 +3447,87 @@ mod together_tests {
 mod catch_up_tests {
     use super::*;
     use std::time::Duration;
+
+    /// Holds the network's records from one epoch on, the newest last.
+    struct Holds(Vec<crate::fleet::FleetRecord>);
+
+    impl Admission for Holds {
+        fn standing(&self, _key: &EndpointId) -> crate::admit::Standing {
+            crate::admit::Standing::Refused
+        }
+        fn join_open(&self) -> bool {
+            false
+        }
+        fn fleet(&self) -> Option<String> {
+            None
+        }
+        fn network_record(&self) -> Option<crate::fleet::FleetRecord> {
+            self.0.last().cloned()
+        }
+        fn recovery_record(&self, epoch: u64) -> Option<crate::fleet::FleetRecord> {
+            let mut of = self.0.iter().filter(|record| record.body.epoch == epoch);
+            of.next()
+                .filter(|record| record.signer == crate::fleet::Signer::Recovery)
+                .cloned()
+        }
+    }
+
+    #[test]
+    fn a_newer_network_record_is_told_by_epoch_first_and_brings_the_recovery_an_asker_missed() {
+        use crate::fleet::{Signer, sign};
+        let [old, new] = std::array::from_fn(|_| iroh::SecretKey::generate());
+        let (founded, recovery_key) = crate::fleet::found(&old, "garden").unwrap();
+        let id = founded.body.id.clone();
+        let at = |epoch, version, signer, key: &iroh::SecretKey| {
+            let mut body = founded.body.clone();
+            (body.epoch, body.version) = (epoch, version);
+            body.founder = new.public().to_string();
+            sign(body, signer, key)
+        };
+        let recovered = at(2, 3, Signer::Recovery, &recovery_key);
+        let newest = at(2, 4, Signer::Founder, &new);
+        let answer = |held: &[&crate::fleet::FleetRecord], version, epoch| {
+            let held = Holds(held.iter().map(|record| (*record).clone()).collect());
+            newer_network(&held, &id, version, epoch)
+        };
+        let gives = |record: &crate::fleet::FleetRecord,
+                     recovery: Option<&crate::fleet::FleetRecord>| {
+            Answer::Network {
+                record: record.clone(),
+                recovery: recovery.cloned().map(Box::new),
+            }
+        };
+        let both = [&recovered, &newest];
+        // A thief can sign the highest version there is in the epoch before.
+        for (version, epoch) in [(1, 0), (4, 1), (u64::MAX, 1)] {
+            assert_eq!(
+                answer(&both, version, Some(epoch)),
+                gives(&newest, Some(&recovered))
+            );
+            assert_eq!(
+                answer(&[&recovered], version, Some(epoch)),
+                gives(&recovered, None)
+            );
+            // It joined after the recovery, so it has none to give.
+            assert_eq!(
+                answer(&[&newest], version, Some(epoch)),
+                gives(&newest, None)
+            );
+        }
+        assert_eq!(answer(&both, 3, Some(2)), gives(&newest, None));
+        for (version, epoch) in [(4, 2), (5, 2), (1, 3)] {
+            assert_eq!(answer(&both, version, Some(epoch)), Answer::Ok);
+        }
+        // An older Radio says no epoch, and would refuse an answer that brings a recovery.
+        assert_eq!(answer(&both, 3, None), gives(&newest, None));
+        assert_eq!(answer(&both, 4, None), Answer::Ok);
+        assert_eq!(answer(&[], 0, Some(0)), Answer::Ok);
+        let held = Holds(vec![newest]);
+        assert_eq!(
+            newer_network(&held, &"a".repeat(64), 0, Some(0)),
+            Answer::Ok
+        );
+    }
 
     #[test]
     fn a_member_is_answered_once_per_window() {
