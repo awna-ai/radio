@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { IconAlertTriangle, IconFingerprint, IconUserCheck, IconUserQuestion } from '@tabler/icons-vue'
+import { IconAlertTriangle, IconFingerprint, IconInfoCircle, IconUserCheck, IconUserQuestion } from '@tabler/icons-vue'
 import { inQuotes } from '../quotes'
 import type { Quote, QuotedMessage, QuotedResult } from '../quotes'
 import type { Message } from '../rooms'
@@ -41,7 +41,17 @@ function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
       <div class="subheader mb-1">Each seat's last turn in a finished round</div>
     </template>
     <blockquote v-for="said in message.quote.messages" :key="said.seq" class="blockquote text-break">
-      <p>{{ said.body }}</p>
+      <!-- Paragraphs, since the footer below is drawn up into the last one's margin. -->
+      <template v-if="said.turn">
+        <p v-if="said.turn.text">{{ said.turn.text }}</p>
+        <ol v-if="said.turn.items?.length"><li v-for="(item, index) in said.turn.items" :key="index">{{ item }}</li></ol>
+        <p v-if="said.turn.draft">{{ said.turn.draft }}</p>
+        <p v-if="said.turn.agreeWith" class="text-secondary small">Agrees with <bdi>{{ inQuotes(said.turn.agreeWith) }}</bdi></p>
+        <p v-if="said.turn.ratings?.length" class="text-secondary small">Rates <template v-for="([seat, rating], index) in said.turn.ratings" :key="index">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(seat) }}</bdi> {{ rating }}</template></p>
+        <p v-if="said.turn.objections" class="text-secondary small"><IconInfoCircle class="icon me-1" />Objection: {{ said.turn.objections }}</p>
+        <p v-if="said.turn.after">{{ said.turn.after }}</p>
+      </template>
+      <p v-else>{{ said.body }}</p>
       <footer class="blockquote-footer">
         <bdi>{{ inQuotes(said.author.name) }}</bdi> · {{ writer(message.quote, said) }}, {{ formatWhen(said.sentAt, now) }},
         from <template v-if="!said.participant">a computer that calls itself <bdi>{{ inQuotes(said.authorHost) }}</bdi></template>

@@ -27,6 +27,15 @@ it('cleans escaped hidden characters in decoded values as the room does', () => 
   expect(parseTurn(block('position: propose\ndraft: "a\\nb\\tc"'))?.draft).toBe('a\nb\tc')
   expect(parseTurn(block('position: propose\nitems: ["caf\\u00e9"]'))?.items).toEqual(['café'])
 })
+it('takes a block with an unknown or a repeated key as no block, as Radio does', () => {
+  for (const extra of ['note: "read me"', 'position: agree', 'items: ["ash"]']) expect(parseTurn(block(`position: propose\nitems: ["oak"]\n${extra}`)), extra).toBeNull()
+})
+it('keeps what a turn says beside the parts of its block', () => {
+  const turn = parseTurn(`First.\n${block('position: agree\nagree_with: "\\u202ejuniper.r1"\nratings: {"moss": 10, "\\u202efern": 0}')}\nLast.\n\`\`\`deliberation\nunfinished`)
+  expect(turn).toEqual({ text: 'First.', position: 'agree', agreeWith: 'juniper.r1', ratings: [['moss', 10], ['fern', 0]], after: 'Last.\n```deliberation\nunfinished' })
+  expect(parseTurn(`${body}\n \n`)).not.toHaveProperty('after')
+  for (const ratings of ['7', '[7]', '{"fern": "7"}', '{"fern": 1.5}', '{"fern": 11}', '{"fern": -1}']) expect(parseTurn(block(`position: agree\nratings: ${ratings}`)), ratings).toBeNull()
+})
 it('groups counted turns and puts interjections and notes in their current round', () => {
   const groups = groupRounds([message('juniper', 1), message('sam', 2, { author: { kind: 'human', name: 'sam' } }), message('wren', 3), message('fern', 4, { body: 'no block' }), message('fern', 5), message('juniper', 6), message('fern', 7)], panel({ round: 2, outcome: 'agreed', turns: [{round: 1, seqs: [1, 5]}, {round: 2, seqs: [6, 7]}] }))
   expect(groups.map(g => g.label)).toEqual(['Round 1 · everyone posted', 'Round 2 · everyone posted'])

@@ -1,8 +1,9 @@
+import { parseTurn, type Turn } from './panels'
 import type { Member } from './rooms'
 
 /** What Radio knows of the computer a message came from. Its name is its own word, unless somebody vouches for it. */
 export interface Participant { fingerprint: string; name?: string; vouched: boolean; duplicateName: boolean }
-export interface QuotedMessage { seq: number; authorHost: string; author: Member; participant?: Participant; sentAt: number; body: string }
+export interface QuotedMessage { seq: number; authorHost: string; author: Member; participant?: Participant; sentAt: number; body: string; /** A result's turn by its parts, when its block reads. */ turn?: Turn }
 /** What a deliberation had come to when the person brought in its result. Radio works it out; the answer and the seats' names are other people's words. */
 export interface QuotedResult {
   outcome: string
@@ -59,6 +60,12 @@ function readQuotedResult(value: unknown): QuotedResult | null {
   return { outcome: value.outcome, rounds: value.rounds, holdouts, seats, ...(answer === undefined ? {} : { answer }) }
 }
 
+/** A quoted turn by its parts, or null when its block doesn't read or leaves nothing to show. */
+function readTurn(body: string): Turn | null {
+  const turn = parseTurn(body)
+  return turn && (turn.text || turn.items?.some(item => item) || turn.draft || turn.agreeWith || turn.ratings?.length || turn.objections || turn.after) ? turn : null
+}
+
 /** Somebody else's name or title among this screen's own words: in quotes it can't close. */
 export function inQuotes(text: string): string {
   // Keep the set in sync with DOUBLE_QUOTES in crates/radio/src/server.rs.
@@ -73,6 +80,10 @@ export function readQuote(value: unknown): Quote | null {
   const messages = value.messages.map(readQuoted)
   const result = value.result === undefined ? undefined : readQuotedResult(value.result)
   if (result === null || !messages.every(message => message !== null)) return null
+  if (result) for (const message of messages) {
+    const turn = readTurn(message.body)
+    if (turn) message.turn = turn
+  }
   return { network: value.network, scope: value.scope, room: value.room, title: value.title, messages, leftOut: value.left_out,
     assistantsMayRead: value.assistants_may_read, ...(value.network_name === undefined ? {} : { networkName: value.network_name }),
     ...(result === undefined ? {} : { result }), ...(value.note === undefined ? {} : { note: value.note }) }

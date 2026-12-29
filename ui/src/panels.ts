@@ -1,22 +1,32 @@
 import type { Member, Message, PanelState } from './rooms'
 
-export interface Turn { text: string; position: 'propose' | 'agree' | 'object'; items?: string[]; draft?: string; agreeWith?: string; objections?: string }
+export interface Turn {
+  text: string
+  position: 'propose' | 'agree' | 'object'
+  items?: string[]
+  draft?: string
+  agreeWith?: string
+  ratings?: [seat: string, rating: number][]
+  objections?: string
+  /** What the seat wrote after its block. */
+  after?: string
+}
 export interface RoundEntry { kind: 'turn' | 'interjection' | 'note'; message: Message; turn?: Turn }
 export interface RoundGroup { number: number; entries: RoundEntry[]; label: string }
 
-function block(body: string): { body: string; opening: number } | null {
+function block(body: string): { body: string; opening: number; end: number } | null {
   let start: number | null = null
   let opening = 0
   let length = 0
   let offset = 0
-  let last: { body: string; opening: number } | null = null
+  let last: { body: string; opening: number; end: number } | null = null
   for (const raw of body.split('\n')) {
     const line = raw.replace(/\r$/, '')
     const ticks = line.match(/^`*/u)![0].length
     const rest = line.slice(ticks)
     if (start !== null) {
       if (ticks >= length && /^ *$/u.test(rest)) {
-        last = { body: body.slice(start, Math.max(start, offset - 1)), opening }
+        last = { body: body.slice(start, Math.max(start, offset - 1)), opening, end: offset + raw.length }
         start = null
       }
     } else if (ticks >= 3 && /^deliberation *$/u.test(rest)) {
@@ -33,6 +43,7 @@ function clean(text: string): string {
   // Keep the room cleaner's set in sync with crates/radio-rooms/src/text.rs.
   return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu, ' ').trim()
 }
+const keys = ['position', 'items', 'draft', 'agree_with', 'ratings', 'objections']
 export function parseTurn(body: string): Turn | null {
   const found = block(body)
   if (!found) return null
@@ -42,6 +53,7 @@ export function parseTurn(body: string): Turn | null {
     const colon = line.indexOf(':')
     if (colon < 0) return null
     const key = line.slice(0, colon).trim()
+    if (!keys.includes(key) || fields.has(key)) return null
     const value = line.slice(colon + 1).trim()
     let parsed: unknown = value
     try { if (/^["[{]/u.test(value)) parsed = JSON.parse(value) } catch { return null }
@@ -59,8 +71,19 @@ export function parseTurn(body: string): Turn | null {
     if (!fields.has(key)) continue
     const value = fields.get(key)
     if (typeof value !== 'string') return null
-    turn[property] = key === 'agree_with' ? value : clean(value)
+    turn[property] = clean(value)
   }
+  if (fields.has('ratings')) {
+    const ratings = fields.get('ratings')
+    if (ratings === null || typeof ratings !== 'object' || Array.isArray(ratings)) return null
+    turn.ratings = []
+    for (const [seat, rating] of Object.entries(ratings)) {
+      if (!Number.isInteger(rating) || rating < 0 || rating > 10) return null
+      turn.ratings.push([clean(seat), rating])
+    }
+  }
+  const after = body.slice(found.end).trim()
+  if (after) turn.after = after
   return turn
 }
 export function sameMember(a: Member, b: Member): boolean { return a.kind === b.kind && a.name === b.name }

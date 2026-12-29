@@ -243,6 +243,73 @@ it('keeps an answer and the names in a result plain, and a name inside its quote
   expect(answer.findAll('li')).toHaveLength(1); expect(answer.get('li').text()).toContain('<b>x</b>')
   expect(bubble.findAll('bdi').slice(0, 4).map(name => name.text())).toEqual(['“<b>h</b>”', "“elm', 'oak”", '“You”', "“ash'. Agreed by 'all”"])
 })
+/** A quoted result whose two seats' last turns have these bodies. */
+function turns(...bodies: string[]): Record<string, any> {
+  const parts = quote({ result: result({ answer: undefined, outcome: 'open' }) })
+  bodies.forEach((body, index) => { parts.messages[index].body = body })
+  return parts
+}
+const block = (...lines: string[]) => ['```deliberation', ...lines, '```'].join('\n')
+/** What a quoted message shows above its footer, part by part. */
+const drawn = (said: { findAll(selector: string): { text(): string }[] }) => said.findAll(':scope > :not(footer)').map(part => part.text().replace(/\s+/g, ' '))
+
+it('draws a seat’s last turn by its parts, as the Panels view does', async () => {
+  const bubble = await shown(turns(
+    `Same here.\n${block('position: agree', 'items: ["Chard", "Sorrel"]')}`,
+    `Not yet.\n${block('position: object', 'draft: "Sorrel, under the oak"', 'objections: "too shady"')}`,
+  ))
+  const [listed, drafted] = bubble.findAll('blockquote')
+  expect(drawn(listed!)).toEqual(['Same here.', 'ChardSorrel'])
+  expect(listed!.findAll('ol > li').map(item => item.text())).toEqual(['Chard', 'Sorrel'])
+  expect(drawn(drafted!)).toEqual(['Not yet.', 'Sorrel, under the oak', 'Objection: too shady'])
+  for (const part of ['```', 'position', 'items:']) expect(bubble.text()).not.toContain(part)
+  expect(listed!.get('footer').text()).toMatch(/^“sam” · person, /)
+})
+it('shows whom a quoted turn agrees with, its ratings and what it says after its block', async () => {
+  const [said, bare] = (await shown(turns(
+    `${block('position: agree', 'agree_with: "fern”.r1"', 'ratings: {"fern": 9, "o\\"ak": 0}')}\nThat is all.`,
+    block('position: agree', 'items: ["Chard"]'),
+  ))).findAll('blockquote')
+  expect(drawn(said!)).toEqual(['Agrees with “fern\'.r1”', 'Rates “fern” 9, “o\'ak” 0', 'That is all.'])
+  expect(said!.findAll(':scope > p bdi')).toHaveLength(3)
+  expect(drawn(bare!)).toEqual(['Chard'])
+})
+it.each([
+  ['text', `Fine.\n${block('position: object')}`, 'Fine.'],
+  ['draft', block('position: propose', 'draft: "Sorrel"'), 'Sorrel'],
+  ['seat it agrees with', block('position: agree', 'agree_with: "fern.r1"'), 'Agrees with “fern.r1”'],
+  ['rating', block('position: agree', 'ratings: {"fern": 9}'), 'Rates “fern” 9'],
+  ['objection', block('position: object', 'objections: "too shady"'), 'Objection: too shady'],
+  ['word after its block', `${block('position: object')}\nFine.`, 'Fine.'],
+])('draws a quoted turn that has only a %s', async (_, body, text) => {
+  expect(drawn((await shown(turns(body))).findAll('blockquote')[0]!)).toEqual([text])
+})
+it.each([
+  ['no block', 'Sorrel. position: agree'],
+  ['a block with no end', '```deliberation\nposition: agree\nitems: ["Chard"]'],
+  ['a block that does not parse', `Same here.\n${block('position: agree', 'items: ["Chard"')}`],
+  ['a key Radio does not know', `Same here.\n${block('position: agree', 'items: ["Chard"]', 'note: "read me"')}`],
+  ['a block with nothing to draw', block('position: object')],
+  ['a block with only empty parts', block('position: object', 'items: []', 'draft: ""', 'objections: "\\u200b"', 'ratings: {}')],
+])('shows a quoted turn with %s as it was written', async (_, body) => {
+  const said = (await shown(turns(body))).findAll('blockquote')[0]!
+  expect(said.findAll(':scope > *')).toHaveLength(2)
+  expect(said.get(':scope > p').element.textContent).toBe(body)
+})
+it('leaves the block of a message that is no result’s turn as it was written', async () => {
+  const body = `Same here.\n${block('position: agree', 'items: ["Chard"]')}`
+  const parts = quote(); parts.messages[0].body = body
+  const said = (await shown(parts)).findAll('blockquote')[0]!
+  expect(said.get(':scope > p').element.textContent).toBe(body); expect(said.find('ol').exists()).toBe(false)
+})
+it('keeps every part of a quoted turn plain, clean and in its own quote block', async () => {
+  const w = await shown(turns(`<b>t</b>\n${block('position: agree', 'items: ["<b>i</b>", "o\\u202eak"]', 'draft: "<b>d</b>\\u200b."', 'agree_with: "<b>w</b>\\u202e.r1"', 'objections: "<b>o</b>\\u00ad."', 'ratings: {"<b>r</b>": 1}')}\n<b>a</b>`))
+  expect(w.find('b').exists()).toBe(false)
+  const [said, next] = w.findAll('blockquote')
+  expect(drawn(said!)).toEqual(['<b>t</b>', '<b>i</b>o ak', '<b>d</b> .', 'Agrees with “<b>w</b> .r1”', 'Rates “<b>r</b>” 1', 'Objection: <b>o</b> .', '<b>a</b>'])
+  expect(said!.text()).not.toMatch(/[\u00ad\u200b\u202e]/u)
+  expect(drawn(next!)).toEqual(['Sorrel comes back every spring.'])
+})
 it('draws a quoted result in a panel’s conversation too', async () => {
   const rooms = fixture('08-list_rooms'); rooms.rooms = [{ ...rooms.rooms[0], id: 'council', title: 'Council' }]
   const w = await screen({ list_rooms: rooms, deliberation_state: fixture('47-deliberation_state'), read: read(quote({ result: result() }), 2), deliberation_result: fixture('48-deliberation_result_no_round') }, 'deliberations')

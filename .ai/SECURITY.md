@@ -1650,15 +1650,18 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   many rounds; an outcome the screen does not know reads as nothing agreed. The seats that held out, whom an
   agreement does not count, and the seats with no turn in a finished round are named next, in quotes they can't close, so that
   a long answer can't push them out of view. Then the agreed answer stands in a quote block of its own, an item of a list in its
-  own place, and each seat's last turn follows. A result the screen can't read, or one with an answer nobody agreed on, leaves the quote as its one sentence, never as
+  own place, and each seat's last turn follows. The screen decodes such a turn's block itself, as the Panels view does, and draws its text, items, draft, whom it agrees with,
+  its ratings, its objection and what follows the block, each decoded value cleaned with the room cleaner's set, all as text inside that turn's quote block and every name in
+  quotes it can't close; only the position, one of three fixed words, is left out. A turn whose block doesn't read, one with a key Radio doesn't know or a repeated one, or one with nothing to draw shows as it was written,
+  so nothing a turn says is hidden from the person. A result the screen can't read, or one with an answer nobody agreed on, leaves the quote as its one sentence, never as
   turns with no word of a result. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
   webview's `localStorage` (room ids and numbers only, at most 1,000). Its New room form sends `create_room`
   with only the title the person typed and the room id made from it or typed, with no `author` (the person's room, never held) and no
   `network`.
 - The screen's Panels view renders every displayed string from Radio as text, including turn items,
-  drafts and objections. It cleans each decoded turn value (items, draft, objections) with the room
-  cleaner's set before it shows it.
+  drafts and objections. It cleans each decoded turn value (items, draft, whom it agrees with, objections) with the room
+  cleaner's set before it shows it, and takes a block with an unknown or a repeated key as no block, as Radio does.
   The result's `markdown` is never rendered; Copy as text copies it to the
   clipboard only on a click. The person only interjects, as a plain `post` as `human`, on Interject
   or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step. The list asks a closed panel's state
@@ -2028,3 +2031,4 @@ missing objects, and reads ref names.
 - 2026-12-28: a computer whose name changed goes on sending the rooms it keeps for its networks, and taking posts there (N12): the store looks those rooms up by their home's name, so a start under a new name makes that name their home. A person who gave no name goes as `person` under any name this computer has had that the store keeps a room for; a new gap says when it keeps none. `read` and `quote_post` tell this computer's own messages by its key and those names, and `list_rooms` never answers another computer's room as this one's: that closes the part of the gap on this computer's own name that was about a rename, but for the new gap's names. No protocol minor, no link minor and no schema change.
 - 2026-12-28: the person can mark a linked network this computer isn't in, internal or external, in Radio's own alert (N7, N15, D71, protocol minor 67): `network_link_mark`, for one exact entry, kept in `fleet.db` version 38 (`link_marks`). With it a founder who isn't in the asking network can agree, and a link counts for a person in only one of the two. Opens a gap on a first join's scope. No link minor.
 - 2026-12-28: the screen draws a quoted deliberation's result (N6): that it is a proposal and no decision, how it ended or stood, who held out, who took no turn in a finished round and the agreed answer. Before, the person saw only each seat's last turn, with nothing that said it was a result, while an assistant allowed to read the quote got all of it. No protocol change.
+- 2026-12-28: the screen decodes the block of each turn in a quoted deliberation's result (N6) and draws the turn by its parts, as the Panels view does, in place of the block's own text. Whatever a turn says that the screen can't draw keeps the turn as it was written. No protocol change.
