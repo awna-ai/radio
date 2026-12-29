@@ -1591,7 +1591,7 @@ pub(crate) fn begin_after(order: &mut [crate::fleet_db::Recipient], last: Option
 
 /// Asks the founder, then each admitter, for a network record newer than the stored one, and
 /// stores the first newer answer. Any failure moves on to the next one. Then it asks one other member,
-/// whatever these said: once the recovery key has replaced the founder this computer knows, that one
+/// an admitter too, whatever these said: once the recovery key has replaced the founder this computer knows, that one
 /// may be gone, or a thief who answers that nothing is newer. So a recovery goes from member to member.
 async fn catch_up_round(
     link: &Link,
@@ -1604,7 +1604,8 @@ async fn catch_up_round(
         let mut others = db.network_peers(&own).ok()?;
         let keys = std::iter::once(&body.founder).chain(&body.admitters);
         let order = ask_order(keys, &own, &others);
-        others.retain(|peer| !order.contains(peer));
+        // The first of these is always asked, and may be the last that is.
+        others.retain(|peer| Some(peer) != order.first());
         Some((order, others))
     }) else {
         return;

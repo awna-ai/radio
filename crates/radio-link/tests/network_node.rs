@@ -2294,6 +2294,10 @@ fn a_personal_link_answers_a_network_version_ask_once_a_window() {
             bounded(peer.ask_network_version(common::FLEET, 0, 0)).await,
             Err("busy")
         );
+        // Each ask reads the other's link minor first, and tells it nothing else.
+        while let Ok(event) = right_events.try_recv() {
+            assert!(matches!(event, radio_link::link::Event::Hello { .. }));
+        }
         common::empty(&mut right_events).await;
         left.close().await;
         right.close().await;
@@ -2718,33 +2722,86 @@ fn recovery_key(network: &Moderated) -> SecretKey {
 }
 
 /// The founder is the only one it knows to ask, and that computer is gone for good.
-#[test]
-fn a_member_that_missed_a_recovery_hears_of_it_from_any_other() {
+/// Cedar has a recovery that maple missed, and the first record of the founder it names.
+fn recovered(network: &Moderated) -> radio_link::fleet::FleetRecord {
     use radio_link::fleet::{Signer, sign};
-    let network = Moderated::new();
-    network.cedar_hears_of_maple();
-    let (cedar, maple) = (&network.cedar, &network.maple);
+    let cedar = &network.cedar;
     let mut body = cedar.db().fleet().unwrap().unwrap().body;
     body.epoch += 1;
     body.founder = cedar.key.public().to_string();
+    body.admitters.clear();
     body.moderators.clear();
-    let recovered = sign(body.clone(), Signer::Recovery, &recovery_key(&network));
+    let recovery = sign(body.clone(), Signer::Recovery, &recovery_key(network));
     body.version += 1;
     let newest = sign(body, Signer::Founder, &cedar.key);
-    for record in [&recovered, &newest] {
+    for record in [&recovery, &newest] {
         cedar.db().store_record(record).unwrap();
     }
-    let cedar_node = network.starts(cedar, ONCE);
-    let maple_node = network.starts(maple, Duration::from_secs(1));
+    newest
+}
+
+fn until_maple_has(network: &Moderated, newest: &radio_link::fleet::FleetRecord) {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while maple.db().fleet().unwrap().as_ref() != Some(&newest) {
+    while network.maple.db().fleet().unwrap().as_ref() != Some(newest) {
         assert!(
             std::time::Instant::now() < deadline,
             "the recovery never came"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    drop((maple_node, cedar_node));
+}
+
+#[test]
+fn a_member_that_missed_a_recovery_hears_of_it_from_any_other() {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let newest = recovered(&network);
+    let _cedar = network.starts(&network.cedar, ONCE);
+    let _maple = network.starts(&network.maple, Duration::from_secs(1));
+    until_maple_has(&network, &newest);
+}
+
+/// One with an older Radio would refuse an ask with a field it does not know.
+#[test]
+fn only_a_member_that_knows_of_epochs_is_asked_with_one() {
+    for (minor, said) in [(23, None), (24, Some(0))] {
+        let network = Moderated::new();
+        let asked = answers_at(&network, &network.garden, minor, Duration::ZERO);
+        let _node = network.starts(&network.cedar, ONCE);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let ask = loop {
+            let asked = asked.lock().unwrap().clone();
+            let mut asked = asked.into_iter();
+            if let Some(ask) = asked.find(|asked| asked["type"] == "network_version") {
+                break ask;
+            }
+            assert!(std::time::Instant::now() < deadline, "minor {minor}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let epoch = ask.get("epoch").map(|epoch| epoch.as_u64().unwrap());
+        assert_eq!(epoch, said, "minor {minor}");
+    }
+}
+
+/// A thief with the replaced founder's key answers so.
+#[test]
+fn a_founder_that_says_nothing_is_newer_hides_no_recovery_an_admitter_has() {
+    let network = Moderated::new();
+    network.cedar_hears_of_maple();
+    let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+    network.changes(Role::Admitter, cedar, true, &[cedar, maple]);
+    let newest = recovered(&network);
+    let minor = radio_link::wire::LINK_MINOR;
+    let asked = answers_at(&network, founder, minor, Duration::ZERO);
+    let _cedar = network.starts(cedar, ONCE);
+    let _maple = network.starts(maple, Duration::from_secs(1));
+    until_maple_has(&network, &newest);
+    let asked = asked.lock().unwrap();
+    assert!(
+        asked
+            .iter()
+            .any(|asked| asked["answered"] == "network_version")
+    );
 }
 
 #[test]
@@ -3554,6 +3611,15 @@ fn a_record_refused_before_its_signer_was_known_is_read_again() {
     network.cedar_hears_of_maple();
     cedar.hears_of(&introduction);
     maple.hears_of(&introduction);
+    // Maple has its one answer of cedar's before cedar has a newer record, so it hears of none.
+    let cedar_node = network.starts(cedar, ONCE);
+    let maple_link = network.dials(maple);
+    network.waits(async {
+        let peer = maple_link.dial(cedar.key.public(), &[]).await.unwrap();
+        let asked = peer.ask_network_version(&network.network, 0, u64::MAX);
+        assert_eq!(asked.await, Ok(None));
+        maple_link.close().await;
+    });
     network.changes(Role::Moderator, &birch, true, &[&birch, cedar]);
     // Cedar's own comes first in its list, so maple holding it shows that maple read the list.
     let known = cedar.hides(1);
@@ -3566,7 +3632,7 @@ fn a_record_refused_before_its_signer_was_known_is_read_again() {
         .block(&network.garden.key.public().to_string())
         .unwrap();
     let every = Duration::from_secs(1);
-    let nodes = [cedar, maple].map(|computer| network.starts(computer, every));
+    let nodes = [cedar_node, network.starts(maple, every)];
     network.until_holds(maple, &[&known]);
     std::thread::sleep(every * 3);
     assert_eq!(
@@ -4141,6 +4207,7 @@ fn a_refused_open_stream_is_closed_with_the_record_and_no_answer() {
                 .await
                 .is_ok()
         );
+        while events.try_recv().is_ok() {}
         let removal = cedar
             .db()
             .moderate(
@@ -4765,7 +4832,7 @@ fn personal_links_reset_both_requests_about_names() {
 }
 
 /// Answers as a member's Radio at link minor `minor` would, each time after `wait`, and notes what it
-/// was asked and, as `answered`, what it is about to answer.
+/// was asked, with the number of the connection, and, as `answered`, what it is about to answer.
 fn answers_at(
     network: &Moderated,
     computer: &Computer,
@@ -4790,18 +4857,21 @@ fn answers_at(
             .unwrap();
         serving.online().await;
         started.send(()).unwrap();
+        let mut dialed = 0;
         while let Some(incoming) = serving.accept().await {
             let Ok(connection) = incoming.await else {
                 continue;
             };
+            dialed += 1;
             let (noted, fleet) = (noted.clone(), fleet.clone());
             tokio::spawn(async move {
                 while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                    let Ok(request) =
+                    let Ok(mut request) =
                         frame::read::<serde_json::Value, _>(&mut recv, frame::CONTROL_CAP).await
                     else {
                         continue;
                     };
+                    request["connection"] = dialed.into();
                     let answer = match request["type"].as_str() {
                         Some("hello") => Answer::Hello {
                             hello: Hello {
@@ -5001,9 +5071,9 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
             let of_kind = asked.iter().filter(|request| request["type"] == kind);
             of_kind.cloned().collect::<Vec<_>>()
         };
-        // The push asked once, and the round that ran as the link started once.
+        // The push asked once, and two rounds that ran as the link started once each.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while of("hello").len() < 2 || (sent && of("participants_after").is_empty()) {
+        while of("hello").len() < 3 || (sent && of("participants_after").is_empty()) {
             assert!(std::time::Instant::now() < deadline, "minor {minor}");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -5051,8 +5121,10 @@ fn rounds_that_share_a_turn_never_ask_one_member_at_once() {
     let slow = Duration::from_secs(1);
     let asked = answers_at(&network, &network.garden, 17, slow);
     let _node = network.starts(&network.cedar, ONCE);
-    // The first question of each second round: the names round asks for a hello before anything else.
-    let turns = [("network_version", "linked"), ("moderation_after", "hello")];
+    let turns = [
+        ("network_version", "linked"),
+        ("moderation_after", "participants_after"),
+    ];
     let at = |field: &str, kind: &str| {
         let asked = asked.lock().unwrap();
         asked.iter().position(|request| request[field] == kind)
@@ -5064,9 +5136,16 @@ fn rounds_that_share_a_turn_never_ask_one_member_at_once() {
             std::thread::sleep(Duration::from_millis(20));
         }
         let answered = at("answered", first).unwrap_or(usize::MAX);
+        let asked = asked.lock().unwrap();
+        let of = |kind: &str| asked.iter().find(|request| request["type"] == kind);
+        let connection = &of(second).unwrap()["connection"];
+        // Its connection asks for a hello before anything else.
+        let began = asked
+            .iter()
+            .position(|request| &request["connection"] == connection);
         assert!(
-            answered < at("type", second).unwrap(),
-            "{second} was asked before {first} was answered"
+            answered < began.unwrap(),
+            "the round of {second} began before {first} was answered"
         );
     }
 }

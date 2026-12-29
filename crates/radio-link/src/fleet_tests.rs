@@ -447,13 +447,10 @@ fn the_founder_changes_network_lists_within_an_epoch() {
         }
         let founder_record = sign(next.clone(), Signer::Founder, &node);
         assert_eq!(accept(Some(&current), &founder_record), Ok(()));
-        next.version += 1;
+        next.epoch += 1;
         assert_eq!(
-            accept(
-                Some(&founder_record),
-                &sign(next, Signer::Founder, &recovery)
-            ),
-            Err("the fleet record's signature does not verify"),
+            accept(Some(&current), &sign(next, Signer::Founder, &node)),
+            Err("only the recovery key starts a new epoch"),
             "list {field}",
         );
     }
