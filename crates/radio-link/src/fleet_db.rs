@@ -1399,8 +1399,6 @@ impl FleetDb {
             if let Some(Ok(answers)) = &outcome.post
                 && answers.len() == sent.records.len()
             {
-                // The network's record waits for these answers, whatever they are.
-                progress |= sent.earlier;
                 for ((seq, _), answer) in sent.records.iter().zip(answers) {
                     if matches!(answer, RecordAnswer::Applied | RecordAnswer::Already) {
                         progress |= tx
@@ -1411,11 +1409,15 @@ impl FleetDb {
                             .map_err(|_| WRITE)?
                             > 0;
                     } else {
-                        tx.execute(
-                            "UPDATE relay_outbox SET answered = 1 WHERE relay = ?1 AND seq = ?2",
-                            params![relay, seq],
-                        )
-                        .map_err(|_| WRITE)?;
+                        // A first answer is progress, whatever it says: the recovery and the
+                        // records behind these wait for it.
+                        progress |= tx
+                            .execute(
+                                "UPDATE relay_outbox SET answered = 1 WHERE relay = ?1 AND seq = ?2 AND answered = 0",
+                                params![relay, seq],
+                            )
+                            .map_err(|_| WRITE)?
+                            > 0;
                     }
                 }
             }

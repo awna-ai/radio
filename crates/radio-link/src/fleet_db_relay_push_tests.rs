@@ -636,7 +636,7 @@ fn the_newest_records_from_before_a_recovery_go_first_and_no_more_than_the_most(
     attach(&mut db, &founder, &[RELAY]);
     let most = BEFORE_RECOVERY_MAX as u64;
     let gone = iroh::SecretKey::generate().public();
-    let before: Vec<_> = (1..=most + 4)
+    let before: Vec<_> = (1..=most + 600)
         .map(|counter| removal(&db, &founder, &gone, counter))
         .collect();
     let tx = db.conn.transaction().unwrap();
@@ -648,24 +648,33 @@ fn the_newest_records_from_before_a_recovery_go_first_and_no_more_than_the_most(
     db.store_record(&recovery).unwrap();
     db.remove(&member, &founder.public().to_string(), 14.0)
         .unwrap();
-    let mut asked = Vec::new();
-    loop {
+    let (mut asked, mut after) = (Vec::new(), Vec::new());
+    // What is left out goes after the recovery, and what the new founder signed doesn't wait for a
+    // retry behind it.
+    while after.len() < 601 {
         let sent = db.relay_push_due(20.0).unwrap().remove(0);
-        if !sent.earlier {
-            // What is left out goes after it, with what the new founder signed.
-            assert_eq!(sent.record, Some(recovery));
-            assert_eq!(sent.records.len(), 256);
-            break;
-        }
-        assert!(sent.record.is_none());
-        asked.extend(sent.records.iter().map(|(_, record)| record.counter()));
+        assert_eq!(sent.record.is_some(), !sent.earlier && after.is_empty());
+        let answered = if sent.earlier { &mut asked } else { &mut after };
+        answered.extend(
+            sent.records
+                .iter()
+                .map(|(_, record)| (record.signer().to_owned(), record.counter())),
+        );
         let outcome = PushOutcome {
-            put: None,
+            put: sent.record.as_ref().map(|_| Ok(PutAnswer::Taken)),
             post: Some(Ok(vec![RecordAnswer::Refused; sent.records.len()])),
         };
         finish(&mut db, &sent, outcome, 20.0);
     }
-    assert_eq!(asked, (5..=most + 4).collect::<Vec<_>>());
+    let old = |counters: std::ops::RangeInclusive<u64>| {
+        counters
+            .map(|counter| (founder.public().to_string(), counter))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(asked, old(601..=most + 600));
+    let new = member.public().to_string();
+    assert!(old(1..=600).iter().all(|record| after.contains(record)));
+    assert!(after.iter().any(|(signer, _)| *signer == new));
 }
 
 #[test]

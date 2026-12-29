@@ -573,19 +573,24 @@ fn whom_an_admitter_let_in_before_leaving_gets_in_before_the_recovery() {
 }
 
 #[test]
-fn the_replaced_founders_own_leave_does_not_give_their_place_away() {
-    let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
-    let mut missed = Missed::new(&[&oak], 2);
-    let id = missed.transport.network.clone();
-    missed.hears(&[
-        removal(&id, &missed.old, 100, &missed.old),
-        introduction(&id, &oak, 1, &pine),
-    ]);
-    missed.recover();
-    missed.push_all(102.0);
-    assert!(missed.settled());
-    assert!(missed.allows(&missed.new) && missed.allows(&oak));
-    assert!(!missed.allows(&missed.old) && !missed.allows(&pine));
+fn the_replaced_founders_own_leave_goes_after_the_recovery() {
+    for full in [true, false] {
+        let (oak, pine) = (SecretKey::generate(), SecretKey::generate());
+        let limit = if full { 2 } else { Limits::DEFAULT.members };
+        let mut missed = Missed::new(&[&oak], limit);
+        let id = missed.transport.network.clone();
+        missed.hears(&[
+            removal(&id, &missed.old, 100, &missed.old),
+            introduction(&id, &oak, 1, &pine),
+        ]);
+        missed.recover();
+        missed.push_all(102.0);
+        assert!(missed.settled(), "full: {full}");
+        assert!(missed.allows(&missed.new) && missed.allows(&oak));
+        assert!(!missed.allows(&missed.old), "full: {full}");
+        // Before it, the leave would give pine the place that the new founder needs.
+        assert_eq!(missed.allows(&pine), !full);
+    }
 }
 
 #[test]
