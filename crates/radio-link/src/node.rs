@@ -853,7 +853,8 @@ impl RoomPusher {
         )
     }
 
-    /// Hands a participant the cards of a linked network's members; whether it now holds them all.
+    /// Hands a participant the cards of a linked network's members; whether it now holds them all. One
+    /// whose link is too old for a shared room has no use for them, and is handed none.
     pub fn cards(
         &self,
         key: EndpointId,
@@ -861,7 +862,8 @@ impl RoomPusher {
     ) -> Result<bool, &'static str> {
         let cards = cards.to_vec();
         self.request(key, move |peer| async move {
-            Ok(crate::linked_link::hand_cards(&peer, &cards).await)
+            Ok(peer.speaks(crate::wire::SHARED_ROOMS_SINCE).await?
+                && crate::linked_link::hand_cards(&peer, &cards).await)
         })
     }
 

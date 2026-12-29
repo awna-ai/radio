@@ -96,15 +96,15 @@ pub(super) struct Marks<'a> {
 }
 
 impl Marks<'_> {
-    /// This computer's own store of a network it is a member of now, with its mark. The personal one
-    /// counts as internal.
+    /// This computer's own store of a network it is a member of now, to read, with its mark. The personal
+    /// one counts as internal.
     fn member(&self, id: &str) -> Result<Option<(Scope, FleetDb)>, &'static str> {
         let rows = self.index.networks()?;
         let row = rows.iter().find(|row| row.id == id);
         let Some(row) = row.filter(|row| row.state == "member") else {
             return Ok(None);
         };
-        let db = open(self.index_path, row)?;
+        let db = open_read(self.index_path, row)?;
         let scope = match row.scope {
             Scope::Personal => Scope::Internal,
             scope => scope,
@@ -231,18 +231,19 @@ impl Marks<'_> {
         Ok(self.member(id)?.map(|(_, db)| db))
     }
 
-    /// Whether any link of `network` counts on this computer.
-    pub(super) fn any_counts(&self, network: &str) -> Result<bool, &'static str> {
+    /// The ids of the networks whose link with `network` counts on this computer.
+    pub(super) fn all_counting(&self, network: &str) -> Result<Vec<String>, &'static str> {
         let Some((_, db)) = self.member(network)? else {
-            return Ok(false);
+            return Ok(vec![]);
         };
         let own = db.fleet()?.map(|record| record.body.link_entry());
+        let mut others = vec![];
         for link in db.linked_networks()? {
             if self.standing(network, own.as_deref(), &link)?.1.is_none() {
-                return Ok(true);
+                others.extend(link.record.map(|record| record.body.id));
             }
         }
-        Ok(false)
+        Ok(others)
     }
 
     /// `why_not` for a list. A network whose store can't be read has no mark to go by: it counts for
@@ -271,10 +272,20 @@ fn shown(why: Result<Option<WhyNot>, &'static str>) -> Option<WhyNot> {
 
 /// The store of a network in the index at `index_path`, which is the personal network's own.
 fn open(index_path: &Path, row: &Network) -> Result<FleetDb, &'static str> {
+    open_store(&store_path(index_path, row)?)
+}
+
+/// [`open`] for reads alone, which never waits for whoever writes there.
+fn open_read(index_path: &Path, row: &Network) -> Result<FleetDb, &'static str> {
+    let path = store_path(index_path, row)?;
+    FleetDb::open_reader(&path).or_else(|_| open_store(&path))
+}
+
+fn store_path(index_path: &Path, row: &Network) -> Result<PathBuf, &'static str> {
     if row.scope == Scope::Personal {
-        open_store(index_path)
+        Ok(index_path.to_owned())
     } else {
-        open_store(&network_store_path(index_path, &row.id)?)
+        network_store_path(index_path, &row.id)
     }
 }
 
@@ -1034,10 +1045,10 @@ impl NetworkSync {
     /// The one before it may have taken minutes, so whether this computer is still in both is read
     /// right before.
     fn show_one(&self, marks: &Marks, from: &str, to: &str) -> Result<(), &'static str> {
-        let (Some((_, from)), Some((_, store))) = (marks.member(from)?, marks.member(to)?) else {
+        let (Some((_, from)), Some(_)) = (marks.member(from)?, marks.member(to)?) else {
             return Ok(());
         };
-        let (from, store) = (Mutex::new(from), Mutex::new(store));
+        let (from, store) = (Mutex::new(from), Mutex::new(marks.store(to)?));
         // A long chain of records is read here, so not with the links locked.
         let Some(copy) = radio_link::linked_link::bring(&from, &store)? else {
             return Ok(());
@@ -1112,10 +1123,10 @@ impl NetworkSync {
         (from, to): &Pair,
         keys: BTreeSet<String>,
     ) -> Result<BTreeSet<String>, String> {
-        let (Some((_, theirs)), Some((_, mut store))) = (marks.member(from)?, marks.member(to)?)
-        else {
+        let (Some((_, theirs)), Some(_)) = (marks.member(from)?, marks.member(to)?) else {
             return Ok(BTreeSet::new());
         };
+        let mut store = marks.store(to)?;
         let Ok(entry) = marks.counting(to, &store, from)? else {
             return Ok(BTreeSet::new());
         };
@@ -1124,8 +1135,13 @@ impl NetworkSync {
             let Ok(id) = computer_id(&key) else {
                 continue;
             };
-            // This computer's own key is none here: each network knows it by the key it has there.
-            if theirs.standing(&id)? == Standing::Accepted {
+            // This computer's own key is none here: each network knows it by the key it has there. One
+            // this computer never heard of may still be shown by a card, and the signer knows more.
+            if match theirs.standing(&id)? {
+                Standing::Accepted => true,
+                Standing::Unknown => store.linked_member(&entry, &key, now()?)?,
+                Standing::Refused => false,
+            } {
                 members.push(key);
             }
         }

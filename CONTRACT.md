@@ -612,13 +612,13 @@ Asked again when a room that waited is approved or confirmed.
   the id asked for: a computer has another in each network, and Radio can't tell that the two are one. Also refused is
   this computer's own id in the linked network: `that is this computer, which is in the room already`.
 - **Who writes there.** A member that an app bound to either network, and is not held for it (§ *Posts held for review*).
-  Once the link stops counting here the room is read only, for the person too: every write but an invitation or a removal answers
+  Once the link stops counting here, or this computer leaves either network, the room is read only, for the person too: every write but an invitation or a removal answers
   `the link between the room's two networks doesn't count here, so the room is read only` (minor 72), and writes again once it counts.
 - **Where it goes** (minor 72). The computer that opened it sends it to each participant over the network the two have in common,
-  after the cards that show who in it is of the other network, and only while the link counts there. One whose card is still to be signed holds
-  the room back from everybody. Each side sees that computer under the id it has in their own network. A participant's Radio takes
+  after the cards that show who in it is of the other network, and only while that computer is in both and the link counts there. What names somebody
+  whose card is still to be signed waits, for the participants of the other network. Each side sees that computer under the id it has in their own network. A participant's Radio takes
   the room only while the link counts by its own marks and each computer named in it is shown to be of one of the two; what somebody wrote who
-  is in neither any more is left out. A participant with a Radio older than link minor 25 gets nothing of it.
+  was removed from either by then is left out, and doesn't come later. A participant with a Radio older than link minor 25 gets nothing of it.
   A computer in only one of the two networks keeps the room under that one, whichever it belongs to: `network` is the network
   it came through and `shared_with` the other.
 - **What doesn't work yet.** Only the computer that opened the room writes there. On any other, a post or a status edit answers

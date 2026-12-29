@@ -19,6 +19,8 @@ const OWED: &str = "
     JOIN room_participants p ON p.room = r.id AND p.removed = 0
     JOIN room_pushes s ON s.room = r.id AND s.member = p.key
     WHERE (r.network = ?1 OR r.shared_with = ?1) AND r.home = ?2 AND r.network <> 'local'
+        AND (r.shared_with IS NULL
+            OR instr(?3, CASE r.network WHEN ?1 THEN r.shared_with ELSE r.network END) > 0)
         AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
         AND s.participants = (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id)
         AND s.secret = 0";
@@ -72,22 +74,24 @@ impl RoomStore {
     }
 
     /// The first held room after `after_room` whose secret is still owed to this participant.
-    pub fn secret_owed(
+    pub fn secret_owed<'a>(
         &self,
         member: &str,
-        network: &str,
+        over: impl Into<Over<'a>>,
         home: &str,
         after_room: &str,
     ) -> Result<Option<OwedSecret>, String> {
+        let over = over.into();
         let room: Option<(String, String)> = self
             .conn
             .prepare_cached(&format!(
-                "SELECT r.id, r.network {OWED} AND p.key = ?3 AND r.id > ?4 ORDER BY r.id LIMIT 1"
+                "SELECT r.id, r.network {OWED} AND p.key = ?4 AND r.id > ?5 ORDER BY r.id LIMIT 1"
             ))
             .and_then(|mut stmt| {
-                stmt.query_map(params![network, home, member, after_room], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
+                stmt.query_map(
+                    params![over.network, home, over.linked(), member, after_room],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
                 .next()
                 .transpose()
             })
@@ -104,19 +108,22 @@ impl RoomStore {
     }
 
     /// Lists participants owed a room's secret, in key order, except `own`.
-    pub fn owed_secrets(
+    pub fn owed_secrets<'a>(
         &self,
-        network: &str,
+        over: impl Into<Over<'a>>,
         home: &str,
         own: &str,
     ) -> Result<Vec<String>, String> {
+        let over = over.into();
         self.conn
             .prepare_cached(&format!(
-                "SELECT DISTINCT p.key {OWED} AND p.key <> ?3 ORDER BY p.key"
+                "SELECT DISTINCT p.key {OWED} AND p.key <> ?4 ORDER BY p.key"
             ))
             .and_then(|mut stmt| {
-                stmt.query_map(params![network, home, own], |row| row.get(0))?
-                    .collect()
+                stmt.query_map(params![over.network, home, over.linked(), own], |row| {
+                    row.get(0)
+                })?
+                .collect()
             })
             .map_err(|_| UNREADABLE.into())
     }

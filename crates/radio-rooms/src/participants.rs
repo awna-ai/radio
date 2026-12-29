@@ -19,6 +19,36 @@ pub struct ParticipantPush {
     pub shared: Option<SharedRoom>,
 }
 
+/// A network whose link what is owed goes over, and the networks linked with it whose shared rooms go
+/// along. A network alone takes no shared room.
+#[derive(Debug, Clone, Copy)]
+pub struct Over<'a> {
+    pub network: &'a str,
+    pub links: &'a [String],
+}
+
+impl Over<'_> {
+    /// The linked networks in one text, as the queries look them up. Every id is as long as the others.
+    pub(super) fn linked(&self) -> String {
+        self.links.join(" ")
+    }
+}
+
+impl<'a> From<&'a str> for Over<'a> {
+    fn from(network: &'a str) -> Self {
+        Self {
+            network,
+            links: &[],
+        }
+    }
+}
+
+impl<'a> From<&'a String> for Over<'a> {
+    fn from(network: &'a String) -> Self {
+        network.as_str().into()
+    }
+}
+
 /// What a push of a shared room says besides, seen from the network it goes over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedRoom {
@@ -131,9 +161,9 @@ impl Incoming<'_> {
     }
 }
 
-/// Every participant of the rooms homed at `?2` on network `?1` or shared with it, with what each
-/// already holds. `start` is the first message young enough to cache, where a participant that holds none
-/// begins. A removed participant is owed nothing, but its place still counts, so its messages keep their
+/// Every participant of the rooms homed at `?2` that go over the link of network `?1` ([`Over`]), with
+/// what each already holds. `?4` is the linked networks. `start` is the first message young enough to
+/// cache, where a participant that holds none begins. A removed participant is owed nothing, but its place still counts, so its messages keep their
 /// author. Who is in a shared room may be of the other network alone: the caller sends each only what
 /// goes over a network they are in.
 const HOLDINGS: &str = "
@@ -144,6 +174,8 @@ const HOLDINGS: &str = "
             (SELECT MIN(seq) FROM messages WHERE room = r.id AND sent_at >= ?3) AS start
         FROM rooms r WHERE (r.network = ?1 OR r.shared_with = ?1) AND r.home = ?2
             AND r.network <> 'local'
+            AND (r.shared_with IS NULL
+                OR instr(?4, CASE r.network WHEN ?1 THEN r.shared_with ELSE r.network END) > 0)
             AND EXISTS(SELECT 1 FROM room_participants WHERE room = r.id)
             AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
     ), holdings AS (
@@ -158,34 +190,36 @@ const HOLDINGS: &str = "
 
 impl RoomStore {
     /// Lists, in key order, the participants owed something of the rooms homed here on `network`, except `own`.
-    pub fn owed_participants(
+    pub fn owed_participants<'a>(
         &self,
-        network: &str,
+        over: impl Into<Over<'a>>,
         home: &str,
         own: &str,
         now: f64,
     ) -> Result<Vec<String>, String> {
-        let now = finite(now)?;
+        let (over, now) = (over.into(), finite(now)?);
         self.conn
             .prepare_cached(&format!(
-                "{HOLDINGS} SELECT DISTINCT member FROM owed WHERE member <> ?4 ORDER BY member"
+                "{HOLDINGS} SELECT DISTINCT member FROM owed WHERE member <> ?5 ORDER BY member"
             ))
             .and_then(|mut stmt| {
-                stmt.query_map(params![network, home, now - CACHE_AGE, own], |row| {
-                    row.get(0)
-                })?
+                stmt.query_map(
+                    params![over.network, home, now - CACHE_AGE, over.linked(), own],
+                    |row| row.get(0),
+                )?
                 .collect()
             })
             .map_err(|_| UNREADABLE.into())
     }
 
-    /// Who is in the rooms homed here that are shared with a linked network: the room's network, the
-    /// linked one and a participant's key, each once and in order. The key is one of either network's.
+    /// Who has a place in the rooms homed here that are shared with a linked network: the room's network,
+    /// the linked one and a participant's key, each once and in order. The key is one of either network's.
+    /// Who was taken out counts too: whoever joins later is told of every place.
     pub fn shared_participants(&self, home: &str) -> Result<Vec<(String, String, String)>, String> {
         self.conn
             .prepare_cached(
                 "SELECT DISTINCT r.network, r.shared_with, p.key
-                FROM rooms r JOIN room_participants p ON p.room = r.id AND p.removed = 0
+                FROM rooms r JOIN room_participants p ON p.room = r.id
                 WHERE r.home = ?1 AND r.shared_with IS NOT NULL
                     AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
                 ORDER BY r.network, r.shared_with, p.key",
@@ -198,27 +232,34 @@ impl RoomStore {
     }
 
     /// Returns the first room after `after_room` (by id) with something still owed to this participant.
-    pub fn participant_batch(
+    pub fn participant_batch<'a>(
         &self,
         member: &str,
-        network: &str,
+        over: impl Into<Over<'a>>,
         home: &str,
         now: f64,
         max_messages: usize,
         after_room: &str,
     ) -> Result<Option<ParticipantPush>, String> {
-        let now = finite(now)?;
+        let (over, now) = (over.into(), finite(now)?);
         // One view of the room throughout, so no message comes without its author.
         let _view = self.conn.unchecked_transaction().map_err(|_| UNREADABLE)?;
         let row = self
             .conn
             .prepare_cached(&format!(
                 "{HOLDINGS} SELECT id, home, title, created, last_seq, network, shared_with, people, through, held, start
-                FROM owed WHERE member = ?4 AND id > ?5 ORDER BY id LIMIT 1"
+                FROM owed WHERE member = ?5 AND id > ?6 ORDER BY id LIMIT 1"
             ))
             .and_then(|mut stmt| {
                 stmt.query_map(
-                    params![network, home, now - CACHE_AGE, member, after_room],
+                    params![
+                        over.network,
+                        home,
+                        now - CACHE_AGE,
+                        over.linked(),
+                        member,
+                        after_room
+                    ],
                     |row| {
                         let count = |column| {
                             u64::try_from(row.get::<_, i64>(column)?)
@@ -287,7 +328,7 @@ impl RoomStore {
             line.set_by_key = known.into_iter().find(|key| **key == setter).cloned();
         }
         let shared = room.shared_with.map(|other| {
-            let theirs = other == network;
+            let theirs = other == over.network;
             SharedRoom {
                 network: if theirs { room.network } else { other },
                 theirs,

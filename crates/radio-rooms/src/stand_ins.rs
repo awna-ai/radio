@@ -11,7 +11,8 @@ fn stand_ins_query() -> String {
     format!(
         "SELECT DISTINCT r.id, i.seq FROM rooms r
         CROSS JOIN room_stand_ins i ON i.room = r.id {OWED}
-        WHERE {HOMED} AND r.id >= ?3
+        WHERE {HOMED} AND r.id >= ?3 AND (r.shared_with IS NULL
+            OR instr(?6, CASE r.network WHEN ?1 THEN r.shared_with ELSE r.network END) > 0)
         AND (i.room, i.seq) > (?3, ?4) ORDER BY r.id, i.seq LIMIT ?5"
     )
 }
@@ -153,24 +154,26 @@ impl RoomStore {
     }
 
     /// One page of messages whose stand-ins are still owed to active participants, in key order.
-    pub fn stand_ins(
+    pub fn stand_ins<'a>(
         &self,
-        network: &str,
+        over: impl Into<Over<'a>>,
         home: &str,
         after: Option<(&str, u64)>,
         limit: usize,
     ) -> Result<Vec<(String, u64)>, String> {
+        let over = over.into();
         let (room, seq) = after.unwrap_or(("", 0));
         self.conn
             .prepare_cached(&stand_ins_query())
             .and_then(|mut stmt| {
                 stmt.query_map(
                     params![
-                        network,
+                        over.network,
                         home,
                         room,
                         i64::try_from(seq).unwrap_or(i64::MAX),
-                        i64::try_from(limit).unwrap_or(i64::MAX)
+                        i64::try_from(limit).unwrap_or(i64::MAX),
+                        over.linked()
                     ],
                     |row| {
                         Ok((

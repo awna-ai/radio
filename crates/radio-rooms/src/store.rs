@@ -524,7 +524,7 @@ mod push;
 #[path = "participants.rs"]
 mod participants;
 pub use participants::{
-    PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, SharedRoom, as_person,
+    Over, PARTICIPANTS_BATCH, PERSON, ParticipantPush, Positions, SharedRoom, as_person,
 };
 
 #[path = "outbox.rs"]

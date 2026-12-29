@@ -3,7 +3,7 @@
 use super::*;
 use crate::server::shared_links::tests::{Linked, Side, now};
 use radio_link::fleet_db::Scope;
-use radio_rooms::Author;
+use radio_rooms::{Author, Belongs};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Sent {
@@ -101,6 +101,7 @@ fn worker(linked: &Linked, side: &Side) -> (Pusher, Noted) {
         went_back: HashMap::new(),
         told: HashMap::new(),
         carded: HashMap::new(),
+        linked: Vec::new(),
         pruned: Instant::now(),
         turn: Some(TURN),
     };
@@ -290,4 +291,39 @@ fn someone_removed_from_the_other_network_is_named_as_ended() {
     let push = pushed(&sent[0]);
     assert_eq!(sent[0].0, cedar);
     assert_eq!(push.shared.as_ref().unwrap().ended, [birch.to_string()]);
+}
+
+/// Whoever its founder has no card for yet keeps only that room waiting.
+#[test]
+fn a_shared_room_that_waits_for_a_card_holds_up_no_other() {
+    let (linked, [cedar, birch]) = porch();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let larch = linked.member(library, "larch");
+    let mut rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    let belongs = Belongs {
+        network: &garden.id,
+        shared_with: Some(&library.id),
+    };
+    rooms
+        .create_room("attic", "maple", "Attic", now(), belongs)
+        .unwrap();
+    let own = garden.own().to_string();
+    for inside in [&cedar, &larch] {
+        rooms
+            .add_participant("attic", &garden.id, "maple", &own, &inside.to_string())
+            .unwrap();
+    }
+    let (mut worker, line) = worker(&linked, garden);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], (cedar, Sent::Cards(vec![birch.to_string()])));
+    assert_eq!(pushed(&sent[1]).room, "porch");
+
+    linked.show(library, garden, &larch);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], (cedar, Sent::Cards(vec![larch.to_string()])));
+    assert_eq!(pushed(&sent[1]).room, "attic");
 }

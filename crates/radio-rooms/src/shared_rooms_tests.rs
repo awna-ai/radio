@@ -48,9 +48,18 @@ fn porch(fixture: &Store) -> RoomStore {
     store
 }
 
+fn both() -> [String; 2] {
+    [garden(), library()]
+}
+
+/// `network`'s link, while its links with `links` count.
+fn over<'a>(network: &'a str, links: &'a [String]) -> Over<'a> {
+    Over { network, links }
+}
+
 fn owed(store: &RoomStore, member: char, network: &str) -> Option<ParticipantPush> {
     store
-        .participant_batch(&key(member), network, "maple", NOW, 32, "")
+        .participant_batch(&key(member), over(network, &both()), "maple", NOW, 32, "")
         .unwrap()
 }
 
@@ -86,7 +95,8 @@ fn over_the_library(store: &RoomStore) -> ParticipantPush {
 fn a_shared_room_is_owed_over_either_network_and_says_which_it_belongs_to() {
     let fixture = Store::new("shared-owed");
     let store = porch(&fixture);
-    let owes = |network: &str| store.owed_participants(network, "maple", &key('a'), NOW);
+    let owes =
+        |network: &str| store.owed_participants(over(network, &both()), "maple", &key('a'), NOW);
     for (network, theirs) in [(garden(), false), (library(), true)] {
         assert_eq!(owes(&network).unwrap(), [key('b'), key('c')]);
         let push = owed(&store, 'c', &network).unwrap();
@@ -95,6 +105,16 @@ fn a_shared_room_is_owed_over_either_network_and_says_which_it_belongs_to() {
     }
     assert_eq!(owes(&key('9')).unwrap(), Vec::<String>::new());
     assert_eq!(owed(&store, 'c', &key('9')), None);
+    let another = [key('9')];
+    for network in both() {
+        for links in [&[], &another[..]] {
+            let over = over(&network, links);
+            let owes = store.owed_participants(over, "maple", &key('a'), NOW);
+            assert_eq!(owes, Ok(vec![]), "not while that very link doesn't count");
+            let push = store.participant_batch(&key('c'), over, "maple", NOW, 32, "");
+            assert_eq!(push, Ok(None));
+        }
+    }
     let other = |network: &str| store.shared_room(network, "porch").unwrap();
     assert_eq!(other(&garden()), Some(library()));
     assert_eq!(other(&library()), Some(garden()));
@@ -254,18 +274,22 @@ fn a_shared_rooms_secret_and_stand_ins_are_owed_over_either_network() {
         participants: 3,
     };
     for network in [garden(), library(), key('9')] {
-        let owes = |store: &RoomStore| {
+        let owes = |store: &RoomStore, over: Over| {
             (
-                store.owed_secrets(&network, "maple", &key('a')).unwrap(),
-                store.secret_owed(&key('c'), &network, "maple", "").unwrap(),
-                store.stand_ins(&network, "maple", None, 10).unwrap(),
+                store.owed_secrets(over, "maple", &key('a')).unwrap(),
+                store.secret_owed(&key('c'), over, "maple", "").unwrap(),
+                store.stand_ins(over, "maple", None, 10).unwrap(),
             )
         };
         store
             .participant_pushed(&key('c'), "porch", positions)
             .unwrap();
         store.stand_ins_sending(&key('c'), "porch", &[1]).unwrap();
-        let (owed, next, stand_ins) = owes(&store);
+        let both = both();
+        let counts = over(&network, &both);
+        let (owed, next, stand_ins) = owes(&store, network.as_str().into());
+        assert!(owed.is_empty() && next.is_none() && stand_ins.is_empty());
+        let (owed, next, stand_ins) = owes(&store, counts);
         if network == key('9') {
             assert!(owed.is_empty() && next.is_none() && stand_ins.is_empty());
             continue;
@@ -275,9 +299,13 @@ fn a_shared_rooms_secret_and_stand_ins_are_owed_over_either_network() {
         assert_eq!(stand_ins, [("porch".to_owned(), 1)]);
 
         store.secret_held(&key('c'), "porch", &[]).unwrap();
-        assert_eq!(owes(&store).0, Vec::<String>::new());
+        assert_eq!(owes(&store, counts).0, Vec::<String>::new());
         store.forget_sent_secrets(&network).unwrap();
-        assert_eq!(owes(&store).0, [key('c')], "asked for again after a start");
+        assert_eq!(
+            owes(&store, counts).0,
+            [key('c')],
+            "asked for again after a start"
+        );
     }
 }
 

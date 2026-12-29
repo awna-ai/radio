@@ -18,12 +18,11 @@ pub(super) struct SharedLinks {
     index_path: PathBuf,
 }
 
-/// One link that counts here, as one of its two networks sees the members of the other.
-struct Counting<'a> {
-    /// The link's entry, under which `members` keeps the other network's cards.
+/// One link that counts here, as the network whose link carries a room sees the members of the other.
+/// Read before that network's store is locked: its link waits for that lock too.
+struct Counting {
+    /// The link's entry, under which that store keeps the other network's cards.
     entry: String,
-    /// The store of the network whose link carries the room.
-    members: &'a FleetDb,
     /// This computer's own store of the other one, when it is in that too.
     theirs: Option<FleetDb>,
     at: f64,
@@ -34,9 +33,10 @@ enum Shown {
     /// By the member list of the network whose link carries the room, or as the other one's founder.
     Member,
     Card(Box<MemberCard>),
-    /// No card shows it, though it is a member of the other network as far as this computer knows.
-    Waits,
-    Not,
+    /// No card shows it, and this computer knows of no removal.
+    Unproven,
+    /// Either network removed it, or it left.
+    Removed,
 }
 
 impl SharedLinks {
@@ -51,7 +51,7 @@ impl SharedLinks {
     }
 
     fn index(&self) -> Result<FleetDb, &'static str> {
-        FleetDb::open_existing(&self.index_path)
+        FleetDb::open_reader(&self.index_path).or_else(|_| FleetDb::open_existing(&self.index_path))
     }
 
     /// Whether this computer signs that somebody is a member of `network`: while a link of it counts
@@ -59,8 +59,7 @@ impl SharedLinks {
     pub(super) fn signs(&self, network: &str) -> bool {
         let signs = || {
             let index = self.index()?;
-            let marks = self.marks(&index);
-            marks.any_counts(network)
+            Ok::<_, &str>(!self.marks(&index).all_counting(network)?.is_empty())
         };
         signs().unwrap_or(false)
     }
@@ -72,10 +71,25 @@ impl SharedLinks {
         }
     }
 
-    /// Whether the link between `network` and `other` counts here now.
-    fn counts(&self, network: &str, other: &str) -> Result<bool, &'static str> {
-        let index = self.index()?;
-        Ok(self.marks(&index).entry(network, other)?.is_some())
+    /// The networks linked with `network`, whose store is `members`, whose shared rooms this computer
+    /// sends over its link: it is in both, and the link counts. What can't be read sends none.
+    pub(super) fn sent_with(&self, members: &Mutex<FleetDb>, network: &str) -> Vec<String> {
+        let sent = || {
+            let linked = members.lock().map_err(|_| ROOM_STORE)?.linked_networks()?;
+            if linked.is_empty() {
+                return Ok(vec![]);
+            }
+            let index = self.index()?;
+            let marks = self.marks(&index);
+            let mut others = vec![];
+            for other in marks.all_counting(network)? {
+                if marks.own_store(&other)?.is_some() {
+                    others.push(other);
+                }
+            }
+            Ok::<_, &str>(others)
+        };
+        sent().unwrap_or_default()
     }
 
     /// Whether what belongs to `room` may go to `member` over `network`'s link: a shared room's only while
@@ -92,15 +106,11 @@ impl SharedLinks {
             return Ok(true);
         };
         let standing = members.lock().map_err(|_| ROOM_STORE)?.standing(member)?;
-        Ok(standing == Standing::Accepted && self.counts(network, &other)?)
+        let counting = self.counting(network, &other)?;
+        Ok(standing == Standing::Accepted && counting.is_some_and(|it| it.theirs.is_some()))
     }
 
-    fn counting<'a>(
-        &self,
-        members: &'a FleetDb,
-        network: &str,
-        other: &str,
-    ) -> Result<Option<Counting<'a>>, &'static str> {
+    fn counting(&self, network: &str, other: &str) -> Result<Option<Counting>, &'static str> {
         let index = self.index()?;
         let marks = self.marks(&index);
         let Some(entry) = marks.entry(network, other)? else {
@@ -108,43 +118,40 @@ impl SharedLinks {
         };
         Ok(Some(Counting {
             entry,
-            members,
             theirs: marks.own_store(other)?,
             at: super::now().map_err(|_| ROOM_STORE)?,
         }))
     }
 
-    /// Makes `push`, one of a shared room for `member`, ready to go over `network`'s link, and gives the
-    /// cards that show `member` who is in it from the other network. None while it can't go: `member` is
-    /// not in that network, the link doesn't count, or a card is still to be signed.
+    /// Makes `push`, one of a shared room, ready to go over `network`'s link, and gives the cards that
+    /// show its members who is in it from the other network. None while it can't go: this computer is
+    /// not in both, the link doesn't count, or a card is still to be signed.
     pub(super) fn ready(
         &self,
         push: &mut ParticipantPush,
-        members: &FleetDb,
+        members: &Mutex<FleetDb>,
         network: &str,
         own: &EndpointId,
-        member: &str,
     ) -> Result<Option<Vec<MemberCard>>, &'static str> {
         let Some(shared) = &push.shared else {
             return Ok(Some(vec![]));
         };
-        if standing(members, member)? != Standing::Accepted {
-            return Ok(None);
-        }
-        let Some(counting) = self.counting(members, network, &shared.network)? else {
+        let counting = self.counting(network, &shared.network)?;
+        let Some(counting) = counting.filter(|it| it.theirs.is_some()) else {
             return Ok(None);
         };
+        let members = members.lock().map_err(|_| ROOM_STORE)?;
         let own = own.to_string();
         let (mut cards, mut ended) = (vec![], vec![]);
         for key in push.named() {
             if key == own {
                 continue;
             }
-            match counting.shown(key)? {
+            match counting.shown(&members, key)? {
                 Shown::Member => {}
                 Shown::Card(card) => cards.push(*card),
-                Shown::Waits => return Ok(None),
-                Shown::Not => ended.push(key.to_owned()),
+                Shown::Unproven => return Ok(None),
+                Shown::Removed => ended.push(key.to_owned()),
             }
         }
         if let Some(shared) = &mut push.shared {
@@ -159,7 +166,7 @@ impl SharedLinks {
     pub(super) fn require_shown(
         &self,
         push: &mut ParticipantPush,
-        members: &FleetDb,
+        members: &Mutex<FleetDb>,
         network: &str,
         own: &str,
         from: &str,
@@ -167,12 +174,11 @@ impl SharedLinks {
         let Some(shared) = &push.shared else {
             return Ok(());
         };
-        let counting = self
-            .counting(members, network, &shared.network)?
-            .ok_or(BAD_POST)?;
+        let counting = self.counting(network, &shared.network)?.ok_or(BAD_POST)?;
+        let members = members.lock().map_err(|_| ROOM_STORE)?;
         let mut ended = vec![];
         for key in push.named() {
-            if key == own || key == from || counting.shown(key)?.holds() {
+            if key == own || key == from || counting.shown(&members, key)?.holds() {
                 continue;
             }
             if !shared.ended.iter().any(|ended| ended == key) {
@@ -194,11 +200,12 @@ impl SharedLinks {
     }
 
     /// Refuses what a shared room's home sends for a room held here, or for its message `seq`, unless the
-    /// link counts here and that message's author is still shown.
+    /// link counts here and that message's author is still shown. For a message this computer has not
+    /// from `home` it says nothing, so that nobody else learns which rooms are here.
     pub(super) fn require_held(
         &self,
         store: &RoomStore,
-        members: &FleetDb,
+        members: &Mutex<FleetDb>,
         network: &str,
         home: &str,
         (room, seq): (&str, Option<u64>),
@@ -207,16 +214,23 @@ impl SharedLinks {
         let Some(other) = other else {
             return Ok(());
         };
-        let counting = self.counting(members, network, &other)?.ok_or(NO_ROOM)?;
-        let Some(seq) = seq else { return Ok(()) };
-        let held = store
-            .numbered(network, home, room, seq)
-            .map_err(|_| ROOM_STORE)?;
-        match held {
-            Some(held) if held.author != home && !counting.shown(&held.author)?.holds() => {
-                Err(BAD_POST)
+        let author = match seq {
+            Some(seq) => {
+                let held = store.numbered(network, home, room, seq);
+                let Some(held) = held.map_err(|_| ROOM_STORE)? else {
+                    return Ok(());
+                };
+                Some(held.author).filter(|author| author != home)
             }
-            _ => Ok(()),
+            None => None,
+        };
+        let counting = self.counting(network, &other)?.ok_or(NO_ROOM)?;
+        let Some(author) = author else { return Ok(()) };
+        let members = members.lock().map_err(|_| ROOM_STORE)?;
+        if counting.shown(&members, &author)?.holds() {
+            Ok(())
+        } else {
+            Err(BAD_POST)
         }
     }
 }
@@ -227,25 +241,23 @@ impl Shown {
     }
 }
 
-impl Counting<'_> {
-    /// How `key` is known. What this computer knows of a removal counts at once, whatever a card says.
-    fn shown(&self, key: &str) -> Result<Shown, &'static str> {
-        let here = standing(self.members, key)?;
+impl Counting {
+    /// How `key` is known, where `members` is the store of the network whose link carries the room. What
+    /// this computer knows of a removal counts at once, whatever a card says.
+    fn shown(&self, members: &FleetDb, key: &str) -> Result<Shown, &'static str> {
+        let here = standing(members, key)?;
         let there = match &self.theirs {
             Some(theirs) => standing(theirs, key)?,
             None => Standing::Unknown,
         };
         Ok(match (here, there) {
             (Standing::Accepted, _) => Shown::Member,
-            (Standing::Refused, _) | (_, Standing::Refused) => Shown::Not,
-            (Standing::Unknown, there) => {
-                match self.members.linked_card(&self.entry, key, self.at)? {
-                    Some(card) => Shown::Card(Box::new(card)),
-                    None if self.members.linked_member(&self.entry, key, self.at)? => Shown::Member,
-                    None if there == Standing::Accepted => Shown::Waits,
-                    None => Shown::Not,
-                }
-            }
+            (Standing::Refused, _) | (_, Standing::Refused) => Shown::Removed,
+            (Standing::Unknown, _) => match members.linked_card(&self.entry, key, self.at)? {
+                Some(card) => Shown::Card(Box::new(card)),
+                None if members.linked_member(&self.entry, key, self.at)? => Shown::Member,
+                None => Shown::Unproven,
+            },
         })
     }
 }

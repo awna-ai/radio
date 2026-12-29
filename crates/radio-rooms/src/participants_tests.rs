@@ -1391,7 +1391,8 @@ fn a_home_lists_who_is_in_the_rooms_it_shares() {
         .conn
         .execute("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES ('copy', ?1, 1, ?2)", params![key('a'), NOW])
         .unwrap();
-    let mut inside = [home_key(), key('b')];
+    // Who was taken out keeps the place that later ones are told of.
+    let mut inside = [home_key(), key('b'), key('d')];
     inside.sort();
     assert_eq!(
         store.shared_participants("maple").unwrap(),

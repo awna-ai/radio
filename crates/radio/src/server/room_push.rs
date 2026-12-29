@@ -13,7 +13,7 @@ use radio_link::{
         RoomStatusEdit, valid_network_push, valid_room_push,
     },
 };
-use radio_rooms::{Batch, Positions, RoomStore, millis};
+use radio_rooms::{Batch, Over, Positions, RoomStore, millis};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -63,6 +63,14 @@ impl Audience {
         match self {
             Audience::Personal(_) => true,
             Audience::Participants { members, .. } => may_send(members, own, key),
+        }
+    }
+
+    /// The networks linked with `network` whose shared rooms go over its link now.
+    fn linked(&self, network: &str) -> Vec<String> {
+        match self {
+            Audience::Personal(_) => vec![],
+            Audience::Participants { members, links, .. } => links.sent_with(members, network),
         }
     }
 
@@ -183,6 +191,7 @@ impl Worker {
                 went_back: HashMap::new(),
                 told: HashMap::new(),
                 carded: HashMap::new(),
+                linked: Vec::new(),
                 pruned: Instant::now(),
                 turn,
             };
@@ -276,6 +285,8 @@ struct Pusher {
     told: HashMap<EndpointId, Told>,
     /// The cards each participant has said it holds, by their signatures.
     carded: HashMap<EndpointId, HashSet<String>>,
+    /// The networks linked with this one whose shared rooms went along when last asked.
+    linked: Vec<String>,
     pruned: Instant,
     /// How long one participant's turn may last; the person's own computers have no such limit.
     turn: Option<Duration>,
@@ -328,13 +339,24 @@ impl Pusher {
         false
     }
 
+    /// What is owed over `network`'s link: its own rooms, and those shared with the networks last found
+    /// to count. Whether one still does is asked again before each room goes.
+    fn over<'a>(&'a self, network: &'a str) -> Over<'a> {
+        Over {
+            network,
+            links: &self.linked,
+        }
+    }
+
     /// Sends one network's rooms to the participants owed them, those already connected first. It
     /// ends at the first one that cannot be reached, so a computer that is off never keeps a new
     /// message from the others.
     fn participant_cycle(&mut self, network: &str) -> bool {
         let Ok(now) = super::now() else { return false };
         let own = self.own.to_string();
-        let Ok(owed) = self.store.owed_participants(network, &self.host, &own, now) else {
+        self.linked = self.audience.linked(network);
+        let over = self.over(network);
+        let Ok(owed) = self.store.owed_participants(over, &self.host, &own, now) else {
             return false;
         };
         for (connected, key) in self.owed_members(owed.iter().filter_map(|key| key.parse().ok())) {
@@ -410,8 +432,9 @@ impl Pusher {
         &mut self,
         network: &str,
     ) -> Result<HashMap<EndpointId, Vec<(String, u64)>>, String> {
+        self.linked = self.audience.linked(network);
         let page = self.store.stand_ins(
-            network,
+            self.over(network),
             &self.host,
             self.lifted_after
                 .as_ref()
@@ -544,7 +567,9 @@ impl Pusher {
         }
         let started = Instant::now();
         let own = self.own.to_string();
-        let Ok(owed) = self.store.owed_secrets(network, &self.host, &own) else {
+        self.linked = self.audience.linked(network);
+        let over = self.over(network);
+        let Ok(owed) = self.store.owed_secrets(over, &self.host, &own) else {
             return;
         };
         for member in owed {
@@ -572,12 +597,19 @@ impl Pusher {
         let mut after_room = String::new();
         let mut sent = 0;
         while sent < BATCHES {
-            let Ok(Some(owed)) = self
-                .store
-                .secret_owed(&member, network, &self.host, &after_room)
+            let Ok(Some(owed)) =
+                self.store
+                    .secret_owed(&member, self.over(network), &self.host, &after_room)
             else {
                 break;
             };
+            if !self.running()
+                || !self.audience.may_send(&self.own, &key)
+                || !self.link.connected(&key)
+                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+            {
+                break;
+            }
             after_room = owed.room.clone();
             let room = (key, Some(owed.room));
             if self
@@ -589,13 +621,6 @@ impl Pusher {
                     .carries(&self.store, network, &after_room, &key)
             {
                 continue;
-            }
-            if !self.running()
-                || !self.audience.may_send(&self.own, &key)
-                || !self.link.connected(&key)
-                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
-            {
-                break;
             }
             sent += 1;
             let secret = RoomSecret {
@@ -783,7 +808,7 @@ impl Pusher {
                 }
                 Err(reason) if refuses_room(reason) => {
                     // One that lost its store holds no card any more.
-                    if push.shared.is_some() {
+                    if push.shared.is_some() && reason == BAD_POST {
                         self.carded.remove(&key);
                     }
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());
@@ -872,23 +897,38 @@ impl Pusher {
             }
             Audience::Participants { members, links, .. } => (members, links),
         };
+        // Who is only in the other network of a shared room gets it over that one's link.
+        let here = match member.parse() {
+            Ok(key) => members.lock().map_err(|_| ROOM_STORE)?.standing(&key)?,
+            Err(_) => Standing::Unknown,
+        };
+        let over = match here {
+            Standing::Accepted => self.over(network),
+            _ => network.into(),
+        };
         let mut after_room = after_room.to_owned();
-        let store = &self.store;
+        let (store, started) = (&self.store, Instant::now());
         while let Some(mut push) =
-            store.participant_batch(member, network, &self.host, now, 32, &after_room)?
+            store.participant_batch(member, over, &self.host, now, 32, &after_room)?
         {
-            let members = members.lock().map_err(|_| ROOM_STORE)?;
             if push.shared.is_some()
                 && let Some(opener) = store.opener(&push.batch.room)?
             {
                 push.from_home(&opener, &self.own.to_string());
             }
-            let Some(cards) = links.ready(&mut push, &members, network, &self.own, member)? else {
+            // One that can't be read holds up no other room.
+            let ready = links.ready(&mut push, members, network, &self.own);
+            let Ok(Some(cards)) = ready else {
                 after_room = push.batch.room;
+                if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+                    break;
+                }
                 continue;
             };
-            let replaced = super::hides::for_push(store, &members, network, &mut push.batch)?;
-            drop(members);
+            let replaced = {
+                let members = members.lock().map_err(|_| ROOM_STORE)?;
+                super::hides::for_push(store, &members, network, &mut push.batch)?
+            };
             let people = PushedParticipants {
                 after: push.after,
                 keys: push.keys,
@@ -1278,6 +1318,7 @@ mod tests {
             went_back: HashMap::new(),
             told: HashMap::new(),
             carded: HashMap::new(),
+            linked: Vec::new(),
             pruned: Instant::now(),
             turn: Some(TURN),
         };

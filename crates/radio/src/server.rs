@@ -3659,12 +3659,13 @@ impl Server {
         Ok(row)
     }
 
-    /// [`Self::require_own_room`] for a write: a room shared with a linked network is read only while
-    /// their link doesn't count here (SECURITY N7).
+    /// [`Self::require_own_room`] for a write: a room shared with a linked network is read only once
+    /// this computer is not in both, and while their link doesn't count here (SECURITY N7).
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
         let row = self.require_own_room(room, networks)?;
         if let Some(other) = &row.shared_with
-            && self.counting_link(&row.network, other)?.is_err()
+            && (self.require_room_network(other).is_err()
+                || self.counting_link(&row.network, other)?.is_err())
         {
             return Err(SHARED_READ_ONLY.into());
         }

@@ -280,10 +280,10 @@ fn a_round_shows_each_network_who_the_other_has_in_the_rooms_shared_here() {
     round(&mut server);
     assert_eq!(shown(&server, &garden, &library, &cedar), (true, true));
     assert_eq!(shown(&server, &library, &garden, &birch), (true, true));
-    for outside in [&maple, &rowan] {
-        let none = shown(&server, &garden, &library, outside);
-        assert_eq!(none, (false, false), "in no room that is shared now");
-    }
+    let out = shown(&server, &garden, &library, &rowan);
+    assert_eq!(out, (true, true), "taken out, with a place there still");
+    let none = shown(&server, &garden, &library, &maple);
+    assert_eq!(none, (false, false), "in no room that is shared");
     let old = shown(&server, &library, &garden, &hazel);
     assert_eq!(old, (true, false), "in no room");
 }
@@ -502,8 +502,20 @@ fn a_shared_room_is_read_only_while_the_link_does_not_count() {
     assert_eq!(own.unwrap_err(), READ_ONLY);
     assert_eq!(messages(&server, "porch").len(), 1);
     mark(&mut server, &library, "internal");
+    for request in &write {
+        assert!(server.dispatch(request.clone()).unwrap().ok);
+    }
+    // Out of the other network this computer sends that one nothing, whatever it marks it from outside.
+    let entry = entry(&server, &library);
+    let mut index = server.fleet_db().unwrap();
+    index.leave_network(&library).unwrap();
+    index
+        .set_link_mark(&library, &entry, radio_link::fleet_db::Scope::Internal)
+        .unwrap();
+    drop(index);
     for request in write {
-        assert!(server.dispatch(request).unwrap().ok);
+        let answer = server.dispatch(request.clone());
+        assert_eq!(answer.unwrap_err(), READ_ONLY, "{request}");
     }
 }
 
@@ -597,9 +609,9 @@ fn a_held_post_goes_in_as_a_member_of_either_network() {
     let unbound = approve(&mut server, &id, "wren").unwrap_err();
     assert_ne!(unbound, READ_ONLY);
     mark(&mut server, &library, "internal");
-    for name in ["maple", "juniper"] {
+    for (name, why) in [("maple", READ_ONLY), ("juniper", &unbound)] {
         let refused = approve(&mut server, &id, name).unwrap_err();
-        assert_eq!(refused, READ_ONLY, "{name}");
+        assert_eq!(refused, why, "{name}");
     }
     mark(&mut server, &library, "external");
     approve(&mut server, &id, "juniper").unwrap();
@@ -842,8 +854,9 @@ fn a_shared_room_reaches_the_linked_network_and_stays_as_it_was_once_the_link_en
     assert_eq!(copy(&fixture)[0].body, "Hello");
     assert!(shown(&fixture.founder, &orchard, &network, &hazel).0);
     let secret = |server: &Server, network: &str| server.store.held_secret(network, "porch");
+    // Drawn when it is first sent, after the room.
+    fixture.wait_for(|| secret(&fixture.member, &orchard).unwrap().is_some());
     let held = secret(&fixture.member, &orchard).unwrap();
-    assert!(held.is_some());
     fixture.wait_for(|| secret(&fixture.founder, &network).unwrap() == held);
 
     let mut write = post("porch", "birch");

@@ -5048,6 +5048,8 @@ fn an_older_radio_is_sent_nothing_of_a_shared_room() {
         let pusher = node.room_pusher();
         let answer = pusher.push(cedar.key.public(), &push("porch", shared));
         assert_eq!(answer == Err(BAD_POST), !sent, "minor {minor}");
+        // Nor is it asked to keep the cards that go before one.
+        assert_eq!(pusher.cards(cedar.key.public(), &[]), Ok(sent));
         let _ = pusher.push(cedar.key.public(), &push("shed", None));
         let asked = asked.lock().unwrap();
         let rooms: Vec<_> = asked

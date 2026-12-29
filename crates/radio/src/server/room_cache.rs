@@ -102,9 +102,8 @@ impl NetworkCache {
         room: &str,
         seq: Option<u64>,
     ) -> Result<(), &'static str> {
-        let members = self.members.lock().map_err(|_| ROOM_STORE)?;
         self.links
-            .require_held(store, &members, &self.network, from, (room, seq))
+            .require_held(store, &self.members, &self.network, from, (room, seq))
     }
 
     /// The names this computer knows the authors by; the home never says a computer's name.
@@ -237,11 +236,8 @@ impl RoomCache for NetworkCache {
             }),
         };
         let from = incoming.from.to_string();
-        {
-            let members = self.members.lock().map_err(|_| ROOM_STORE)?;
-            self.links
-                .require_shown(&mut push, &members, &self.network, &self.own.0, &from)?;
-        }
+        self.links
+            .require_shown(&mut push, &self.members, &self.network, &self.own.0, &from)?;
         let names = self.names(incoming.push)?;
         let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
         self.store
