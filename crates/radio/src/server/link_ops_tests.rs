@@ -107,7 +107,7 @@ fn quiet(server: &Server) {
 }
 
 /// One round by itself, with no other asked for meanwhile.
-fn round(server: &mut Server) {
+pub(super) fn round(server: &mut Server) {
     quiet(server);
     server.network_sync().unwrap().link_round().unwrap();
 }
@@ -1040,6 +1040,28 @@ fn joins(fixture: &mut RecordPushFixture, network: &str) {
     index
         .add_network(network, "orchard", Scope::Internal)
         .unwrap();
+}
+
+/// The network `orchard`, founded by the fixture's member and linked with the fixture's own, whose
+/// founder is a member of both.
+pub(super) fn linked_over_the_link(fixture: &mut RecordPushFixture) -> String {
+    let network = fixture.network.clone();
+    let orchard = founded(&mut fixture.member, "orchard", "internal");
+    let asker = fixture.member_key.public().to_string();
+    let asking = entry(&fixture.member, &orchard);
+    request(&mut fixture.member, &orchard, &network).unwrap();
+    fixture.wait_for(|| {
+        let store = fixture.founder.network_store(&network).unwrap();
+        !store.link_asks().unwrap().is_empty()
+    });
+    joins(fixture, &orchard);
+    answer(&mut fixture.founder, "accept", &network, &asker, &asking).unwrap();
+    let agreed = |server: &Server, network: &str| {
+        let links = server.network_store(network).unwrap().linked_networks();
+        links.unwrap().iter().any(|link| link.agreed)
+    };
+    fixture.wait_for(|| agreed(&fixture.member, &orchard) && agreed(&fixture.member, &network));
+    orchard
 }
 
 #[test]

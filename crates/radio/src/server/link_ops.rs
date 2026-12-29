@@ -8,11 +8,14 @@ use super::*;
 use network_links::{NetworkLinks, NetworkSync, start_network_push};
 use radio_client::{NetworkLink, NetworkLinkAsk};
 use radio_link::{
+    admit::Standing,
     fleet::FleetBody,
     fleet_db::{FleetDb, LinkedNetwork, Network, Scope, network_store_path},
     link_ask::LinkAsk,
+    member_card::CARDS_MAX,
     node::Linking,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 const SHARED: &str = "a shared computer never links networks";
 const PERSONAL: &str = "the personal network shares no rooms yet";
@@ -26,6 +29,7 @@ const NOTHING_LINKED: &str = "those two networks aren't linked";
 const NOT_THAT_RECORD: &str = "the link is not with that network as this computer knows it";
 const LOCAL_ROOM: &str = "a room of this computer alone is shared with no network";
 const HERE_ALREADY: &str = "that is this computer, which is in the room already";
+const CARD_ASKED: &str = "the linked network was asked to show that the computer is its member; invite it again in a minute";
 const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
 const FOUNDER_ONLY: &str = "only the network's founder links it with another";
 /// How often the background round runs when nothing starts it sooner.
@@ -167,6 +171,30 @@ impl Marks<'_> {
             _ => Some(WhyNot::NotAgreed),
         };
         Ok((agreed, why))
+    }
+
+    /// The entry of the link between `network`, whose store `db` is, and `other` while it counts on this
+    /// computer; else why it doesn't.
+    fn counting(
+        &self,
+        network: &str,
+        db: &FleetDb,
+        other: &str,
+    ) -> Result<Result<String, WhyNot>, &'static str> {
+        let own = db.fleet()?.map(|record| record.body.link_entry());
+        let mut reason = WhyNot::NotAgreed;
+        for link in db.linked_networks()? {
+            let record = link.record.as_ref();
+            if record.is_none_or(|record| record.body.id != other) {
+                continue;
+            }
+            let (_, why) = self.standing(network, own.as_deref(), &link)?;
+            match why {
+                None => return Ok(Ok(link.entry)),
+                Some(why) => reason = why,
+            }
+        }
+        Ok(Err(reason))
     }
 
     /// `why_not` for a list. A network whose store can't be read has no mark to go by: it counts for
@@ -508,20 +536,7 @@ impl Server {
             index: &index,
             index_path: &path,
         };
-        let own = db.fleet()?.map(|record| record.body.link_entry());
-        let mut reason = WhyNot::NotAgreed;
-        for link in db.linked_networks()? {
-            let record = link.record.as_ref();
-            if record.is_none_or(|record| record.body.id != other) {
-                continue;
-            }
-            let (_, why) = marks.standing(network, own.as_deref(), &link)?;
-            match why {
-                None => return Ok(Ok(link.entry)),
-                Some(why) => reason = why,
-            }
-        }
-        Ok(Err(reason))
+        Ok(marks.counting(network, &db, other)?)
     }
 
     /// Refuses a room of `network` shared with `other` unless this computer is in both and their link
@@ -556,7 +571,8 @@ impl Server {
     }
 
     /// Refuses `computer` in a room of `network` shared with `other` unless it is a member of `other`
-    /// by a card that counts now, which every Radio in the room can check for itself (D72).
+    /// by a card that counts now, which every Radio in the room can check for itself (D72). Without one
+    /// this computer signs it, when it may, or has the linked network asked in the background.
     pub(super) fn require_linked_member(
         &mut self,
         network: &str,
@@ -568,16 +584,31 @@ impl Server {
         if own.public() == *computer {
             return Err(HERE_ALREADY.into());
         }
-        // A card outlasts a removal; what this computer knows of one counts at once.
-        if theirs.standing(computer)? == radio_link::admit::Standing::Refused {
-            return Err(NOT_NETWORK_MEMBER.into());
+        let mut members = self.network_store(network)?;
+        let (key, at) = (computer.to_string(), now()?);
+        let shown = members.linked_member(&entry, &key, at)?;
+        match theirs.standing(computer)? {
+            // A card outlasts a removal; what this computer knows of one counts at once.
+            Standing::Refused => return Err(NOT_NETWORK_MEMBER.into()),
+            _ if shown => return Ok(()),
+            Standing::Unknown => return Err(NO_CARD.into()),
+            Standing::Accepted => {}
         }
-        let members = self.network_store(network)?;
-        if members.linked_member(&entry, &computer.to_string(), now()?)? {
-            Ok(())
-        } else {
-            Err(NO_CARD.into())
+        // An error is that this computer may not sign.
+        if let Ok(cards) = theirs.sign_member_cards(&own, std::slice::from_ref(&key), at) {
+            members.apply_member_cards(&cards, at)?;
+            if members.linked_member(&entry, &key, at)? {
+                return Ok(());
+            }
         }
+        let sync = self.network_sync()?;
+        links(&sync)
+            .wanted
+            .entry((other.to_owned(), network.to_owned()))
+            .or_default()
+            .insert(key);
+        sync.start_link_round();
+        Err(CARD_ASKED.into())
     }
 
     pub(super) fn index_file(&self) -> Result<PathBuf, String> {
@@ -750,10 +781,10 @@ impl NetworkSync {
     }
 
     /// Signs this founder's side of what the other founder agreed to, shows each network the record
-    /// of the ones it links with, and hands over the asks that have not arrived. The last can wait
-    /// for a computer that is off, so it holds up neither of the others, and stops after the ask it
-    /// is at when another round is asked for. That one goes on with the ask after it, so no founder
-    /// keeps the others' waiting.
+    /// of the ones it links with, renews the cards that the rooms shared here need, and hands over the
+    /// asks that have not arrived. The last two can wait for a computer that is off, so they hold up
+    /// neither of the others, and each stops after what it is at when another round is asked for. That
+    /// one goes on with what comes after it, so no network keeps the others' waiting.
     pub(super) fn link_round(&self) -> Result<(), &'static str> {
         let index = open_store(&self.index_path)?;
         if index.shared_computer()? {
@@ -778,6 +809,7 @@ impl NetworkSync {
             self.show_linked(&marks, to, &member)
                 .unwrap_or_else(|error| self.linking_failed(to, error));
         }
+        self.renew_cards(&marks);
         let mut asks = vec![];
         for id in &member {
             match open_asks(&marks, id) {
@@ -858,6 +890,104 @@ impl NetworkSync {
             pending?.wait()?;
         }
         Ok(())
+    }
+
+    /// Has cards signed for who is in the rooms homed here that are shared, each to show the other of
+    /// the room's two networks, and for whom somebody tried to invite. One is signed when there is none
+    /// that counts, and again after a week.
+    fn renew_cards(&self, marks: &Marks) {
+        let mut needed = self.cards_needed().into_iter().collect::<Vec<_>>();
+        let last = links(self).carded.clone();
+        let after = needed.partition_point(|(pair, _)| Some(pair) <= last.as_ref());
+        needed.rotate_left(after);
+        for (pair, mut keys) in needed {
+            // Taken out first: whoever is wanted while this waits stays wanted.
+            let wanted = {
+                let mut links = links(self);
+                links.carded = Some(pair.clone());
+                links.wanted.remove(&pair).unwrap_or_default()
+            };
+            keys.extend(wanted.iter().cloned());
+            let missing = self.renew(marks, &pair, keys).unwrap_or_else(|error| {
+                self.linking_failed(&pair.0, &error);
+                wanted.clone()
+            });
+            let mut links = links(self);
+            let waiting: Vec<_> = wanted.intersection(&missing).cloned().collect();
+            if !waiting.is_empty() {
+                links.wanted.entry(pair).or_default().extend(waiting);
+            }
+            if links.linking == Some(true) {
+                return;
+            }
+        }
+    }
+
+    /// Whose cards may be needed, by the network they are signed in and the one they are shown to.
+    /// Which of a room's two networks somebody is a member of is for `renew` to see.
+    fn cards_needed(&self) -> BTreeMap<Pair, BTreeSet<String>> {
+        let mut needed: BTreeMap<_, _> = links(self).wanted.clone();
+        let Some(path) = &self.rooms else {
+            return needed;
+        };
+        let rooms = radio_rooms::RoomStore::open(path)
+            .and_then(|store| store.shared_participants(&self.host))
+            .unwrap_or_else(|error| {
+                self.log
+                    .event("network", "linking_off", &[("error", Field::Text(&error))]);
+                vec![]
+            });
+        for (network, other, key) in rooms {
+            for pair in [(network.clone(), other.clone()), (other, network)] {
+                needed.entry(pair).or_default().insert(key.clone());
+            }
+        }
+        needed
+    }
+
+    /// Has a card signed for each of `keys` that is a member of the first network, for the store of the
+    /// second, and gives those that still have none that counts and is new enough. The pair before may
+    /// have taken minutes, so the marks and memberships are read right before.
+    fn renew(
+        &self,
+        marks: &Marks,
+        (from, to): &Pair,
+        keys: BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, String> {
+        let (Some((_, theirs)), Some((_, mut store))) = (marks.member(from)?, marks.member(to)?)
+        else {
+            return Ok(BTreeSet::new());
+        };
+        let Ok(entry) = marks.counting(to, &store, from)? else {
+            return Ok(BTreeSet::new());
+        };
+        let mut members = vec![];
+        for key in keys {
+            let Ok(id) = computer_id(&key) else {
+                continue;
+            };
+            if theirs.standing(&id)? == Standing::Accepted {
+                members.push(key);
+            }
+        }
+        let due = store.member_cards_due(&entry, &members, now()?)?;
+        if due.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let key = own_key(&self.link_dir, &marks.index.network(from)?)?;
+        let cards = match self.linking(from) {
+            Some(linking) => linking.member_cards(&key, due.clone(), now()?)?.wait()?,
+            None => {
+                let mut cards = vec![];
+                for some in due.chunks(CARDS_MAX) {
+                    cards.extend(theirs.sign_member_cards(&key, some, now()?)?);
+                }
+                cards
+            }
+        };
+        store.apply_member_cards(&cards, now()?)?;
+        let missing = store.member_cards_due(&entry, &due, now()?)?;
+        Ok(missing.into_iter().collect())
     }
 
     /// Hands over each ask that no founder's computer has answered since it was made. One before it

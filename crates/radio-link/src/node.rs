@@ -416,12 +416,7 @@ impl Node {
         if !self.running() {
             return Err("the link stopped");
         }
-        let (link, key, db) = (self.link.clone(), self.key.clone(), self.db.clone());
-        let (sender, receiver) = sync_channel(1);
-        self.runtime.handle().spawn(async move {
-            let _ = sender.send(crate::linked_link::gather(&link, &db, &key, keys, now).await);
-        });
-        Ok(PendingCards { receiver })
+        self.linking().member_cards(&self.key, keys, now)
     }
 
     /// Hands cards of a linked network's members to those of `to` that are members of this one;
@@ -776,6 +771,22 @@ impl Linking {
             let _ = sender.send(told);
         });
         Ok(PendingFounder { receiver })
+    }
+
+    /// Has a card signed for each of `keys`, members of this network, to show a network linked with
+    /// it. `key` is this computer's own here, which signs them when it may. Waiting gives those there are.
+    pub fn member_cards(
+        &self,
+        key: &crate::SecretKey,
+        keys: Vec<String>,
+        now: f64,
+    ) -> Result<PendingCards, &'static str> {
+        let (link, key, db) = (self.link()?, key.clone(), self.db.clone());
+        let (sender, receiver) = sync_channel(1);
+        self.runtime.spawn(async move {
+            let _ = sender.send(crate::linked_link::gather(&link, &db, &key, keys, now).await);
+        });
+        Ok(PendingCards { receiver })
     }
 
     /// Shows this network, when it links with the network whose store is `from`, that network's

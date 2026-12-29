@@ -3563,15 +3563,16 @@ impl Server {
         // This computer's own key has no accepted row in its own network store.
         let standing = db.standing(&key)?;
         drop(db);
+        let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
         if computer != opener && standing != radio_link::admit::Standing::Accepted {
-            let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
             // One that the room's own network removed comes in by no card of the other's.
-            let Some(other) =
-                shared_with.filter(|_| standing != radio_link::admit::Standing::Refused)
+            let Some(other) = shared_with
+                .as_deref()
+                .filter(|_| standing != radio_link::admit::Standing::Refused)
             else {
                 return Err(NOT_NETWORK_MEMBER.into());
             };
-            self.require_linked_member(&network, &other, &key)?;
+            self.require_linked_member(&network, other, &key)?;
         }
         // The person confirms their write for those in the room when they were asked; the store
         // refuses the same way while a held write waits.
@@ -3581,8 +3582,15 @@ impl Server {
         {
             return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
         }
-        self.store
-            .add_participant(room, &network, &self.host, &opener, computer)
+        let participants = self
+            .store
+            .add_participant(room, &network, &self.host, &opener, computer)?;
+        // The other network is to know who joined. The invitation stands without it: a later round
+        // does the same.
+        if let Some(sync) = shared_with.and_then(|_| self.network_sync().ok()) {
+            sync.start_link_round();
+        }
+        Ok(participants)
     }
 
     /// Takes a computer out of a room homed here and answers who is left, the room's opener

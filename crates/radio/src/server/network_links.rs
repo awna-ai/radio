@@ -6,7 +6,7 @@ use radio_link::{
     node::{Linking, Node},
     participant,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
 
 const REBIND_GRACE: Duration = Duration::from_secs(2);
@@ -59,6 +59,11 @@ pub(super) struct NetworkLinks {
     pub(super) handing: HashMap<(String, String), super::link_ops::Handing>,
     /// The ask handed over last, so the next round goes on after it.
     pub(super) handed: Option<super::link_ops::Pair>,
+    /// The computers that somebody tried to invite into a shared room before a card showed that they
+    /// are members of the linked network, by the pair their cards go between.
+    pub(super) wanted: BTreeMap<super::link_ops::Pair, BTreeSet<String>>,
+    /// The pair whose cards were renewed last, so the next round goes on after it.
+    pub(super) carded: Option<super::link_ops::Pair>,
     /// While the round between networks runs: whether it is to go round once more.
     pub(super) linking: Option<bool>,
 }

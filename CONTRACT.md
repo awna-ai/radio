@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 69
+Protocol minor: 70
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -583,8 +583,11 @@ Asked again when a room that waited is approved or confirmed.
 
 - **Who may be in it.** `room_invite` takes an accepted computer of the room's own network as before. One of the linked network
   only comes in while the link counts, and when this computer holds a card that shows it is a member there: one its founder or an
-  admitter signed. The founder needs none. Else it answers `that computer is not a member of the network, and no card shows it is one of the linked network`.
-  Radio doesn't fetch cards yet, so for now only that network's founder can be invited from it. A computer that
+  admitter signed. The founder needs none. When this computer founded that network or admits to it, it signs the card at once (minor 70). Else, for one it
+  knows as a member there, Radio asks that network's founder and admitters in the background, and answers
+  `the linked network was asked to show that the computer is its member; invite it again in a minute`. It asks again every ten minutes until one of them answers or Radio restarts, so
+  the same request later adds the computer. For any other it answers `that computer is not a member of the network, and no card shows it is one of the linked network`.
+  Radio renews the cards of those in the room, of both networks, after a week; one counts for two. A computer that
   either network removed, as far as this one knows, answers `that computer is not a member of the network`, card or not. That goes by
   the id asked for: a computer has another in each network, and Radio can't tell that the two are one. Also refused is
   this computer's own id in the linked network: `that is this computer, which is in the room already`.
@@ -1024,6 +1027,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 67 adds `network_link_mark`, with which the person marks a network this computer isn't in, for one exact `entry`, in Radio's own alert (§ *Links between networks*). With it a founder who isn't in the asking network can agree, and a link counts for a person who is in only one of the two. No field changes. In `radio-client`, `Request::NetworkLinkMark` is new.
 - Minor 68 lets a room be shared with the network linked with its own: `create_room` and `deliberation_convene` take `shared_with`, `room_invite` takes a member of either network, and one bound to either writes there without being held (§ *Links between networks*). `list_rooms` entries and `held_posts` add `shared_with`, and existing-room answers `room_shared_with`. Nothing of such a room is sent to anyone yet. A Radio before this minor refuses a request with `shared_with` whole, so it never opens the room as one that isn't shared. In `radio-client`, `Request::CreateRoom`, `Request::DeliberationConvene`, `Room` and `HeldPost` gain `shared_with` and `Response` gains `room_shared_with`, each an `Option`, so a Rust app that builds one by hand adds `None`.
 - Minor 69 lets the personal network link with an internal one: the six `network_link_` ops take its id as `network`, and `network_link_request` as `other` (§ *Links between networks*). In a list it counts as internal, so a link with a network marked external has `why_not: other_scope`. Radio's alert for `network_link_mark` says so. No room is shared with it yet: `create_room` and `deliberation_convene` refuse that with `the personal network shares no rooms yet`, where they said `the personal network can't be linked yet`. The members of the linked network are shown the personal network's name and its founder's key, which is that computer's own, until the two are unlinked, whatever a mark says later. No op or field is new, nor anything in `radio-client`.
+- Minor 70 lets `room_invite` take any member of the linked network into a shared room, where before only its founder came in (§ *Links between networks*). Radio signs the card that shows it is a member there when this computer founded that network or admits to it, and else has it asked for. New refusal: `the linked network was asked to show that the computer is its member; invite it again in a minute`. Nothing of the room is sent to anyone yet. No op or field is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

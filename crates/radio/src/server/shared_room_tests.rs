@@ -1,12 +1,13 @@
 //! Rooms shared with a linked network: who may open one, what a list says of it, who may be in it,
 //! and which members write there.
-use super::link_ops_tests::{both, entry, founded, key, linked, mark};
+use super::link_ops_tests::{both, entry, founded, key, linked, linked_over_the_link, mark, round};
 use super::*;
 
 const NOTHING_LINKED: &str = "those two networks aren't linked";
 const NO_ROOMS: &str = "a shared computer holds no rooms of its own";
 const NOT_MEMBER: &str = "that computer is not a member of the network";
 const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
+const CARD_ASKED: &str = "the linked network was asked to show that the computer is its member; invite it again in a minute";
 const ELSEWHERE: &str = "the member is bound to another network";
 const OPENS: [&str; 2] = ["create_room", "deliberation_convene"];
 
@@ -79,14 +80,31 @@ fn accepted(server: &mut Server, network: &str, name: &str) -> String {
 
 /// Hands `to` a card from the founder of `from` for its member `computer`.
 fn show_card(server: &mut Server, from: &str, to: &str, computer: &str) {
+    show_old_card(server, from, to, computer, 0.0);
+}
+
+/// The same, signed `days` ago.
+fn show_old_card(server: &mut Server, from: &str, to: &str, computer: &str, days: f64) {
     let (theirs, founder) = server.network_store_and_key(from).unwrap();
     let at = now().unwrap();
     let cards = theirs
-        .sign_member_cards(&founder, &[computer.to_owned()], at)
+        .sign_member_cards(&founder, &[computer.to_owned()], at - days * 86_400.0)
         .unwrap();
     assert_eq!(cards.len(), 1);
     let mut store = server.network_store(to).unwrap();
     assert_eq!(store.apply_member_cards(&cards, at), Ok(true));
+}
+
+/// Whether the network `to` holds a card that shows `computer` is one of `from`, and one less than a
+/// week old.
+fn shown(server: &Server, from: &str, to: &str, computer: &str) -> (bool, bool) {
+    let (from, store) = (entry(server, from), server.network_store(to).unwrap());
+    let at = now().unwrap();
+    let due = store
+        .member_cards_due(&from, &[computer.to_owned()], at)
+        .unwrap();
+    let member = store.linked_member(&from, computer, at).unwrap();
+    (member, due.is_empty())
 }
 
 /// Registers an alert that keeps what it says and confirms it.
@@ -210,17 +228,135 @@ fn a_member_of_either_network_is_invited_the_linked_ones_by_a_card() {
 
     let mut inside = vec![own, cedar.clone()];
     assert_eq!(invite(&mut server, "porch", &cedar), Ok(inside.clone()));
-    for computer in [&birch, &stranger] {
-        assert_eq!(invite(&mut server, "porch", computer), Err(NO_CARD.into()));
-    }
+    let unknown = invite(&mut server, "porch", &stranger);
+    assert_eq!(unknown, Err(NO_CARD.into()));
     let here = key(&server, &library);
     let already = "that is this computer, which is in the room already";
     assert_eq!(invite(&mut server, "porch", &here), Err(already.into()));
 
-    show_card(&mut server, &library, &garden, &birch);
     assert_eq!(invite(&mut server, "shed", &birch), Err(NOT_MEMBER.into()));
+    assert_eq!(shown(&server, &library, &garden, &birch), (false, false));
+    // This computer founded the library, so it signs the card there and then.
     inside.push(birch.clone());
     assert_eq!(invite(&mut server, "porch", &birch), Ok(inside));
+    assert_eq!(shown(&server, &library, &garden, &birch), (true, true));
+    assert!(server.network_links_for_test().wanted.is_empty());
+}
+
+#[test]
+fn a_round_shows_each_network_who_the_other_has_in_the_rooms_shared_here() {
+    let (_fixture, mut server, garden, library) = porch();
+    let shed = room_network_open("create_room", "shed", &garden);
+    written(&mut server, shed).unwrap();
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let maple = accepted(&mut server, &garden, "maple");
+    let rowan = accepted(&mut server, &garden, "rowan");
+    let birch = accepted(&mut server, &library, "birch");
+    let hazel = accepted(&mut server, &library, "hazel");
+    show_old_card(&mut server, &library, &garden, &birch, 8.0);
+    show_old_card(&mut server, &library, &garden, &hazel, 8.0);
+    for (room, computer) in [
+        ("porch", &cedar),
+        ("porch", &rowan),
+        ("porch", &birch),
+        ("shed", &maple),
+    ] {
+        invite(&mut server, room, computer).unwrap();
+    }
+    let remove = serde_json::json!({
+        "v":1,"op":"room_remove","room":"porch","computer":rowan,"networks":true
+    });
+    server.dispatch(remove).unwrap();
+    assert_eq!(shown(&server, &library, &garden, &birch), (true, false));
+
+    mark(&mut server, &library, "external");
+    round(&mut server);
+    assert_eq!(shown(&server, &garden, &library, &cedar), (false, false));
+    assert_eq!(shown(&server, &library, &garden, &birch), (true, false));
+
+    mark(&mut server, &library, "internal");
+    round(&mut server);
+    assert_eq!(shown(&server, &garden, &library, &cedar), (true, true));
+    assert_eq!(shown(&server, &library, &garden, &birch), (true, true));
+    for outside in [&maple, &rowan] {
+        let none = shown(&server, &garden, &library, outside);
+        assert_eq!(none, (false, false), "in no room that is shared now");
+    }
+    let old = shown(&server, &library, &garden, &hazel);
+    assert_eq!(old, (true, false), "in no room");
+}
+
+/// Asking may wait for a computer that is off; what another round has to pass on may not. That round
+/// goes on after the two this one was at.
+#[test]
+fn each_round_renews_the_cards_of_one_pair_while_another_is_asked_for() {
+    let (_fixture, mut server, garden, library) = porch();
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let birch = accepted(&mut server, &library, "birch");
+    show_old_card(&mut server, &library, &garden, &birch, 8.0);
+    for computer in [&cedar, &birch] {
+        invite(&mut server, "porch", computer).unwrap();
+    }
+    server.network_links_for_test().linking = Some(true);
+    for expected in [1, 2] {
+        server.network_sync().unwrap().link_round().unwrap();
+        let renewed = [
+            shown(&server, &garden, &library, &cedar),
+            shown(&server, &library, &garden, &birch),
+        ];
+        let renewed = renewed.iter().filter(|(_, fresh)| *fresh).count();
+        assert_eq!(renewed, expected);
+    }
+}
+
+#[test]
+fn a_card_this_computer_may_not_sign_is_asked_for_over_the_link() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let orchard = linked_over_the_link(&mut fixture);
+    let hazel = accepted(&mut fixture.founder, &network, "hazel");
+    let accepted_here = |fixture: &RecordPushFixture| {
+        let store = fixture.member.network_store(&network).unwrap();
+        let standing = store.standing(&hazel.parse().unwrap()).unwrap();
+        standing == radio_link::admit::Standing::Accepted
+    };
+    fixture.wait_for(|| accepted_here(&fixture));
+    let porch = open("create_room", "porch", &orchard, &network);
+    written(&mut fixture.member, porch).unwrap();
+
+    // Nobody who may sign one answers, so it waits, and is asked for again.
+    fixture.stop_founder_link();
+    let asked = Err(CARD_ASKED.into());
+    assert_eq!(invite(&mut fixture.member, "porch", &hazel), asked);
+    let settled = |fixture: &RecordPushFixture| {
+        let links = fixture.member.network_links_for_test();
+        links.linking.is_none()
+    };
+    fixture.wait_for(|| settled(&fixture));
+    let pair = (network.clone(), orchard.clone());
+    let wanted = |fixture: &RecordPushFixture| {
+        let links = fixture.member.network_links_for_test();
+        links
+            .wanted
+            .get(&pair)
+            .is_some_and(|it| it.contains(&hazel))
+    };
+    assert!(wanted(&fixture));
+    fixture.start_founder_link();
+    let sync = fixture.member.network_sync().unwrap();
+    fixture.wait_for(|| {
+        if settled(&fixture) {
+            sync.start_link_round();
+        }
+        shown(&fixture.member, &network, &orchard, &hazel).0
+    });
+    fixture.wait_for(|| settled(&fixture) && !wanted(&fixture));
+    assert!(invite(&mut fixture.member, "porch", &hazel).is_ok());
+
+    // The other way this computer signs them itself: it founded the room's network.
+    let wren = key(&fixture.founder, &orchard);
+    invite(&mut fixture.member, "porch", &wren).unwrap();
+    fixture.wait_for(|| shown(&fixture.member, &orchard, &network, &wren).0);
 }
 
 #[test]

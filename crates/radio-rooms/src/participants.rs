@@ -122,6 +122,24 @@ impl RoomStore {
             .map_err(|_| UNREADABLE.into())
     }
 
+    /// Who is in the rooms homed here that are shared with a linked network: the room's network, the
+    /// linked one and a participant's key, each once and in order. The key is one of either network's.
+    pub fn shared_participants(&self, home: &str) -> Result<Vec<(String, String, String)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT DISTINCT r.network, r.shared_with, p.key
+                FROM rooms r JOIN room_participants p ON p.room = r.id AND p.removed = 0
+                WHERE r.home = ?1 AND r.shared_with IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
+                ORDER BY r.network, r.shared_with, p.key",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([home], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            })
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// Returns the first room after `after_room` (by id) with something still owed to this participant.
     pub fn participant_batch(
         &self,

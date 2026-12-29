@@ -392,7 +392,8 @@ unknown id `no such network`, and a left network `that network was left`.
 
 Protocol minor 68 lets both take `shared_with` too: the id of a network linked with that one, whose
 members may be in the room as well. It needs a computer in both networks, on which their link counts
-(`CONTRACT.md` § *Links between networks*). Nothing of a shared room is sent to other computers yet.
+(`CONTRACT.md` § *Links between networks*). From protocol minor 70 `room_invite` takes any member of the linked
+network; Radio may have to ask that network first, and then says to invite it again. Nothing of a shared room is sent to other computers yet.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean

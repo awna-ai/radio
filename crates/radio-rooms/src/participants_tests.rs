@@ -1339,3 +1339,41 @@ fn only_the_computer_that_set_a_copys_line_may_change_it_from_here() {
     assert_eq!(may(&cache, "home", &person), Ok(()));
     assert_eq!(may(&cache, "home", &another), Err(OWNED.into()));
 }
+
+#[test]
+fn a_home_lists_who_is_in_the_rooms_it_shares() {
+    let fixture = Store::new("participants-shared");
+    let mut store = fixture.open();
+    let other = "cd".repeat(32);
+    for (room, home, shared_with) in [
+        ("porch", "maple", Some(other.as_str())),
+        ("step", "maple", Some(other.as_str())),
+        ("shed", "maple", None),
+        ("yard", "birch", Some(other.as_str())),
+    ] {
+        let belongs = Belongs {
+            network: &network(),
+            shared_with,
+        };
+        store.create_room(room, home, "Room", NOW, belongs).unwrap();
+        for member in ['b', 'd'] {
+            store
+                .add_participant(room, &network(), home, &home_key(), &key(member))
+                .unwrap();
+        }
+    }
+    store
+        .add_participant("shed", &network(), "maple", &home_key(), &key('e'))
+        .unwrap();
+    for room in ["porch", "step"] {
+        store
+            .remove_participant(room, &network(), "maple", &home_key(), &key('d'))
+            .unwrap();
+    }
+    let mut inside = [home_key(), key('b')];
+    inside.sort();
+    assert_eq!(
+        store.shared_participants("maple").unwrap(),
+        inside.map(|key| (network(), other.clone(), key))
+    );
+}

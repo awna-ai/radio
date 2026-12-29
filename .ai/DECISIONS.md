@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D77. A shared room's home gets the cards of both sides
+
+Each Radio in a shared room checks its authors by card (D72, D74), and until now nothing asked for one, so of the linked
+network only its founder could be invited. The computer that keeps the room is in both networks, so it can ask in each.
+
+- **The home alone asks, and only for who is in its shared rooms or was just invited.** It knows who is in the room. Asking about everybody in both networks could have thousands of cards signed each week that nobody reads.
+- **Both ways.** The linked network's members are shown to the room's network and the room's network's to the linked one, each kept in the store of the network that is to check them. Handing them to the others in the room comes with sending it.
+- **In the round between networks**, every ten minutes, and at once after an invitation. A member that is off can hold it for up to two minutes, so it stops after one pair of networks when another round is asked for, and that one goes on with the next pair.
+- **Only while the link counts on this computer,** by its own marks, read again right before each pair. The founder that is asked still goes by its record alone (a gap in SECURITY).
+- **An invitation doesn't wait for the answer.** The socket serves one request at a time, and a founder that is off would hold up every app. So it says that it asked, and the same request later adds the computer. It doesn't add it by itself then: the room may have changed, and a held write may wait for the person's approval of who is there.
+- **It asks only for a computer it knows as a member there,** so an invitation for a made-up key asks nobody.
+- **Who was invited and has no card yet is kept in memory.** After a restart the app invites again.
+
 ## 2026-12-29: D76. A recovery reaches every computer, whatever record it finds there
 
 The recovery key's one job is to replace a founder whose computer is gone or whose key was stolen. As built, a computer could
