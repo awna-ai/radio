@@ -2,15 +2,12 @@
 //! signed by its founder: it stands only while each record names the other. This store keeps the
 //! other network's newest record beside each entry. Whether a link counts on this computer is also
 //! up to its own marks of the two networks, which this store doesn't hold.
-use super::moderation::network;
 use super::*;
 use crate::link_ask::LinkedCopy;
 
 /// The most networks one network links with, as `FleetRecord::verify` counts them.
 const LINKS_MAX: usize = 8;
 const NOT_LINKED: &str = "the network isn't linked with that one";
-// An older Radio joins no personal network whose record names a link.
-const PERSONAL: &str = "the personal network can't be linked yet";
 const OVERTAKEN: &str = "that network has a newer founder than the one who signed this";
 const NOT_FOUNDER_SIGNED: &str = "that record isn't signed by its network's founder";
 
@@ -152,7 +149,7 @@ impl FleetDb {
     /// key signed it for `other` alone. A recovery is shown beside any record `other` holds from the
     /// founder it replaced, so that no such record outlives it there. None when there is neither.
     pub fn copy_for(&self, other: &OtherSide) -> Result<Option<LinkedCopy>, &'static str> {
-        let id = network(&self.conn)?.body.id;
+        let id = linkable(&self.conn)?.body.id;
         let mut chain = self
             .conn
             .prepare("SELECT record FROM fleet_records ORDER BY seq DESC")
@@ -255,13 +252,9 @@ pub(super) fn linked_in(conn: &Connection) -> Result<Vec<LinkedNetwork>, &'stati
         .collect()
 }
 
-/// This network's record, when it is one that links.
+/// This network's record. The personal one links as any other does.
 pub(super) fn linkable(conn: &Connection) -> Result<FleetRecord, &'static str> {
-    let current = load_fleet(conn)?.ok_or("not in a fleet")?;
-    if !network_store(conn)? {
-        return Err(PERSONAL);
-    }
-    Ok(current)
+    load_fleet(conn)?.ok_or("not in a fleet")
 }
 
 /// This network's record, when `key` is its founder's.

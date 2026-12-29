@@ -4,7 +4,6 @@ use crate::link_ask::LinkedCopy;
 
 const FOUNDER_ONLY: &str = "only the founder changes the network's record";
 const NOT_LINKED: &str = "the network isn't linked with that one";
-const PERSONAL: &str = "the personal network can't be linked yet";
 const OTHER_FOUNDER: &str = "that network is linked here under another founder; unlink it first";
 const NOT_FOUNDER_SIGNED: &str = "that record isn't signed by its network's founder";
 
@@ -153,27 +152,58 @@ fn a_network_links_with_no_record_that_does_not_verify_and_never_with_itself() {
     assert_eq!((garden.record(), garden.kept()), (own, 0));
 }
 
-#[test]
-fn a_personal_network_is_not_linked_yet() {
+/// `home`, a personal network, and the key that founded it.
+fn home() -> (Temp, FleetDb, iroh::SecretKey) {
     let temp = Temp::new();
     let mut db = temp.open();
     let node = iroh::SecretKey::generate();
-    let library = Side::new('b', "library");
-    assert_eq!(
-        db.link_network(&node, &library.record()),
-        Err("not in a fleet")
-    );
     db.found(&node, "home", &temp.link()).unwrap();
-    let before = db.fleet().unwrap();
-    assert_eq!(db.link_network(&node, &library.record()), Err(PERSONAL));
-    assert_eq!(db.fleet().unwrap(), before);
-    // Even were its founder to sign one by hand, nothing is kept for it.
-    let mut body = before.unwrap().body;
-    body.version += 1;
-    body.links = vec![library.record().body.link_entry()];
-    let by_hand = fleet::sign(body, fleet::Signer::Founder, &node);
-    db.store_record(&by_hand).unwrap();
-    assert_eq!(db.apply_linked_record(&library.record()), Err(PERSONAL));
+    (temp, db, node)
+}
+
+#[test]
+fn the_personal_network_links_with_another_and_each_shows_the_other_its_record() {
+    let temp = Temp::new();
+    let mut library = Side::new('b', "library");
+    let nowhere = temp
+        .open()
+        .link_network(&iroh::SecretKey::generate(), &library.record());
+    assert_eq!(nowhere, Err("not in a fleet"));
+
+    let (_temp, mut db, node) = home();
+    let before = db.fleet().unwrap().unwrap();
+    let linked = db.link_network(&node, &library.record()).unwrap();
+    assert_eq!(linked.body.version, before.body.version + 1);
+    assert_eq!(linked.body.links, [library.record().body.link_entry()]);
+    assert_eq!(linked.signer, fleet::Signer::Founder);
+    assert_eq!(db.fleet().unwrap(), Some(linked.clone()));
+    assert!(!db.linked_networks().unwrap()[0].agreed);
+
+    let theirs = library.link(&linked).unwrap();
+    let side = db.other_side().unwrap();
+    let shown = library.db.copy_for(&side).unwrap().unwrap();
+    assert_eq!(shown.record, theirs);
+    assert_eq!(db.apply_linked(&shown), Ok(true));
+    assert!(db.linked_networks().unwrap()[0].agreed);
+
+    // Ended here, the other network hears of it from this store's own chain of records.
+    let ended = db
+        .unlink_network(&node, &theirs.body.link_entry())
+        .unwrap();
+    let side = library.db.other_side().unwrap();
+    let shown = db.copy_for(&side).unwrap().unwrap();
+    assert_eq!(shown.record, ended);
+    assert_eq!(library.db.apply_linked(&shown), Ok(true));
+    assert!(!library.db.linked_networks().unwrap()[0].agreed);
+}
+
+#[test]
+fn only_the_founder_of_the_personal_network_links_it() {
+    let (_temp, mut db, _) = home();
+    let library = Side::new('b', "library");
+    let refused = db.link_network(&iroh::SecretKey::generate(), &library.record());
+    assert_eq!(refused, Err(NOT_THE_FOUNDER));
+    assert_eq!(db.linked_networks(), Ok(vec![]));
 }
 
 #[test]
@@ -556,8 +586,8 @@ fn a_network_shows_a_copy_only_to_one_that_links_with_it() {
     assert_eq!(orchard.db.apply_linked(&copy), Err(NOT_LINKED));
     let temp = Temp::new();
     let (mut personal, _) = temp.found();
-    assert_eq!(personal.apply_linked(&copy), Err(PERSONAL));
-    assert_eq!(personal.copy_for(&own), Err("not a network store"));
+    assert_eq!(personal.apply_linked(&copy), Err(NOT_LINKED));
+    assert_eq!(personal.copy_for(&own), Ok(None));
 }
 
 #[test]

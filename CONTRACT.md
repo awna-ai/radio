@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 68
+Protocol minor: 69
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -519,8 +519,9 @@ or drops it with `outbox_decline`.
 ## Links between networks
 
 The founders of two networks can link them (minor 64): private with private, or public with public. A
-room can then be opened as shared by the two (minor 68, below), but nothing of it is sent to anyone yet. The ops are asked of a network that is not the personal one
-(`the personal network can't be linked yet`).
+room can then be opened as shared by the two (minor 68, below), but nothing of it is sent to anyone yet. The personal network
+links too (minor 69), and counts as internal: with networks marked internal here, and with no external one. Before that minor every
+op refuses it with `the personal network can't be linked yet`.
 
 1. **Ask.** The founder of A, on a computer that is also a member of B, asks with `network_link_request`. Radio
    hands the ask to B's founder in the background, at once and then about every ten minutes while it runs, until
@@ -538,7 +539,7 @@ room can then be opened as shared by the two (minor 68, below), but nothing of i
    ended the link asks again, the two are linked at once, with nothing for the other founder to answer.
 
 **Whether a link counts is each computer's own.** `counts` is true only when both founders signed and this computer
-marks both networks the same. Radio reads the marks each time it answers, so marking a network anew changes `counts` at
+marks both networks the same, the personal one being internal always. Radio reads the marks each time it answers, so marking a network anew changes `counts` at
 once. A network this computer is in goes by its own mark (`network_scope_set`), and by no other. One it isn't in has a
 mark only when the person made it with `network_link_mark` (minor 67). Any member of a network that links with it may ask for
 that; an ask waits on the founder's computer alone, so only that one marks the network it came from. `why_not` says why a link doesn't count, or why this computer would not agree to an ask:
@@ -575,7 +576,7 @@ not left, `that network was personal here; it can't be another kind` for the id 
 room still belongs to `network` alone. Only a computer that is in both networks opens one, and only while the link counts
 there. Refused after the checks of `network`: `a room of this computer alone is shared with no network` for a `local` room,
 `not a network`, `no such network`, `that network was left` and `this computer was removed from that network` for the other
-one, `the personal network can't be linked yet`, `those two networks aren't linked` until both founders have signed, and
+one, `the personal network shares no rooms yet`, `those two networks aren't linked` until both founders have signed, and
 `an internal and an external network never link` when this computer marks the two apart, and `the link is not with that network as this computer knows it`
 when the link names that id under another founder or recovery key, or what this computer keeps of it can't be read. A shared computer opens no room.
 Asked again when a room that waited is approved or confirmed.
@@ -1022,6 +1023,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 66 lets `quote_post` bring a quote into a room of the personal network or of an internal one, kept here or on another computer: the app names that room's network in the new optional `network`, and `a quote goes only into a room of this computer` is no refusal any more (§ *Text from other networks*). Into an internal network every quote waits for the person's confirmation. A quote on its way to a room's home is in `read`'s `outbox` with `kind: "quote"` and the fixed sentence as `body`, and one a moderator hid is no longer answered as a quote. In `radio-client`, `Request::QuotePost` gains `network`, an `Option`, so a Rust app that builds one by hand adds `None`.
 - Minor 67 adds `network_link_mark`, with which the person marks a network this computer isn't in, for one exact `entry`, in Radio's own alert (§ *Links between networks*). With it a founder who isn't in the asking network can agree, and a link counts for a person who is in only one of the two. No field changes. In `radio-client`, `Request::NetworkLinkMark` is new.
 - Minor 68 lets a room be shared with the network linked with its own: `create_room` and `deliberation_convene` take `shared_with`, `room_invite` takes a member of either network, and one bound to either writes there without being held (§ *Links between networks*). `list_rooms` entries and `held_posts` add `shared_with`, and existing-room answers `room_shared_with`. Nothing of such a room is sent to anyone yet. A Radio before this minor refuses a request with `shared_with` whole, so it never opens the room as one that isn't shared. In `radio-client`, `Request::CreateRoom`, `Request::DeliberationConvene`, `Room` and `HeldPost` gain `shared_with` and `Response` gains `room_shared_with`, each an `Option`, so a Rust app that builds one by hand adds `None`.
+- Minor 69 lets the personal network link with an internal one: the six `network_link_` ops take its id as `network`, and `network_link_request` as `other` (§ *Links between networks*). In a list it counts as internal, so a link with a network marked external has `why_not: other_scope`. Radio's alert for `network_link_mark` says so. No room is shared with it yet: `create_room` and `deliberation_convene` refuse that with `the personal network shares no rooms yet`, where they said `the personal network can't be linked yet`. The members of the linked network are shown the personal network's name and its founder's key, which is that computer's own. No op or field is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
@@ -1030,4 +1032,5 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Link minor 18 comes with minor 60: a room's home says in its pushes, over an internal or external network's link, which participant set each status line, once the computer it sends to has been sent that participant. A computer with an older Radio is sent the lines without, as before, and shows no `participant` with them until both are updated and the room has something new.
 - Link minor 19 comes with minor 63: a request to join an internal or external network may carry the display name the joining computer signed for it. An older computer refuses one that does, so a refused request is sent once more without the name: the person there sees the fingerprint alone, and the name follows from the joining computer once it is in.
 - Link minor 20 comes with minor 66: a room post, a message in a room push and a lifted message may carry a quote. A computer whose hello says an older minor is sent the message without it, so its people see that there is a quote and not what it says, and a room whose home is older keeps no more than that either. Once updated they get the quotes brought in from then on; one that arrived without is brought in again by hand.
-- Link minor 22 needs no new socket minor: a changed record of the personal network reaches the person's other computers, from its founder or from any of them that has it, in the first catch-up round (about one a minute, each with one of the others) that asks one that has it. A computer that joins may answer `join` and `network_join` with an older `version` of the record than its inviter has, and hears the newest one in its first catch-up rounds: the inviter gives it the newest one that names no link with another network, because a Radio up to v0.4.0 joins with no other. No op signs a link of the personal network yet.
+- Link minor 22 needs no new socket minor: a changed record of the personal network reaches the person's other computers, from its founder or from any of them that has it, in the first catch-up round (about one a minute, each with one of the others) that asks one that has it. A computer that joins may answer `join` and `network_join` with an older `version` of the record than its inviter has, and hears the newest one in its first catch-up rounds: the inviter gives it the newest one that names no link with another network, because a Radio up to v0.4.0 joins with no other.
+- Link minor 23 comes with minor 69: the personal link carries asks to link and the records of the networks the personal one links with, which each catch-up round compares with the other computer's. An older computer resets those requests: a founder's with an older Radio hears of no ask, so `delivered` stays absent, and any other holds no record of the linked network until its Radio is updated.

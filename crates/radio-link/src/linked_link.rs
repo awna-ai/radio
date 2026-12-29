@@ -233,7 +233,7 @@ fn keep_newer(db: &Mutex<FleetDb>, entry: &str, copy: &LinkedCopy) -> Result<(),
 }
 
 /// Compares every copy. An error when one it got wasn't sound, so that the next member is asked.
-async fn compare_each(db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
+pub(crate) async fn compare_each(db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
     let read = |entry: &str| db.lock().map_err(|_| BUSY)?.linked_copy(entry);
     let fleet = db.lock().map_err(|_| BUSY)?.fleet()?;
     let mut sound = Ok(());

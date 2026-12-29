@@ -9,12 +9,13 @@ use network_links::{NetworkLinks, NetworkSync, start_network_push};
 use radio_client::{NetworkLink, NetworkLinkAsk};
 use radio_link::{
     fleet::FleetBody,
-    fleet_db::{FleetDb, LinkedNetwork, Scope, network_store_path},
+    fleet_db::{FleetDb, LinkedNetwork, Network, Scope, network_store_path},
     link_ask::LinkAsk,
+    node::Linking,
 };
 
 const SHARED: &str = "a shared computer never links networks";
-const PERSONAL: &str = "the personal network can't be linked yet";
+const PERSONAL: &str = "the personal network shares no rooms yet";
 const NO_MARK: &str = "this computer isn't in that network, so it has no mark for it";
 const OTHER_SCOPE: &str = "an internal and an external network never link";
 const LINKED: &str = "those networks are linked already";
@@ -77,17 +78,24 @@ pub(super) struct Marks<'a> {
 }
 
 impl Marks<'_> {
-    /// This computer's own store of a network it is a member of now. None for the personal one, which
-    /// has no store like these and links with nothing.
+    /// This computer's own store of a network it is a member of now, with its mark. The personal one
+    /// counts as internal.
     fn member(&self, id: &str) -> Result<Option<(Scope, FleetDb)>, &'static str> {
         let rows = self.index.networks()?;
         let row = rows.iter().find(|row| row.id == id);
-        let Some(row) = row.filter(|row| row.state == "member" && row.scope != Scope::Personal)
-        else {
+        let Some(row) = row.filter(|row| row.state == "member") else {
             return Ok(None);
         };
-        let db = open(self.index_path, id)?;
-        Ok((!db.removed_here()?).then_some((row.scope, db)))
+        let db = open(self.index_path, row)?;
+        let scope = match row.scope {
+            Scope::Personal => Scope::Internal,
+            scope => scope,
+        };
+        Ok((!db.removed_here()?).then_some((scope, db)))
+    }
+
+    fn store(&self, id: &str) -> Result<FleetDb, &'static str> {
+        open(self.index_path, &self.index.network(id)?)
     }
 
     /// Why `network` and the network that `entry` is for don't link here, by this computer's marks.
@@ -185,8 +193,22 @@ fn shown(why: Result<Option<WhyNot>, &'static str>) -> Option<WhyNot> {
     why.unwrap_or(Some(WhyNot::NoMark))
 }
 
-fn open(index_path: &Path, id: &str) -> Result<FleetDb, &'static str> {
-    open_store(&network_store_path(index_path, id)?)
+/// The store of a network in the index at `index_path`, which is the personal network's own.
+fn open(index_path: &Path, row: &Network) -> Result<FleetDb, &'static str> {
+    if row.scope == Scope::Personal {
+        open_store(index_path)
+    } else {
+        open_store(&network_store_path(index_path, &row.id)?)
+    }
+}
+
+/// The key this computer has in a network: in the personal one its own.
+fn own_key(link_dir: &Path, row: &Network) -> Result<radio_link::SecretKey, &'static str> {
+    if row.scope == Scope::Personal {
+        radio_link::key::load_or_create(link_dir)
+    } else {
+        radio_link::key::load_network_key(link_dir, &row.id)
+    }
 }
 
 impl Server {
@@ -196,8 +218,7 @@ impl Server {
         other: &str,
     ) -> Result<Response, String> {
         let (mut db, key) = self.linking_founder(id)?;
-        self.linking_network(other)?;
-        let theirs = self.network_store(other)?.fleet()?;
+        let theirs = self.linking_store(other)?.fleet()?;
         let theirs = theirs.ok_or("no such network")?;
         let entry = theirs.body.link_entry();
         self.require_same_mark(id, other, &entry)?;
@@ -206,8 +227,7 @@ impl Server {
         if linked.iter().any(|link| link.agreed && link.entry == entry) {
             return Err(LINKED.into());
         }
-        let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
-        let member = radio_link::key::load_network_key(dir, other)?.public();
+        let member = self.linking_key(other)?.public();
         let before = db.fleet()?.map(|record| record.body.version);
         let ask = db.ask_to_link(&key, &member, &theirs)?;
         drop(db);
@@ -305,7 +325,7 @@ impl Server {
     }
 
     pub(super) fn network_link_list(&mut self, id: &str) -> Result<Response, String> {
-        self.linking_network(id)?;
+        self.require_member_network(id)?;
         self.links_answer(id)
     }
 
@@ -317,12 +337,11 @@ impl Server {
         entry: &str,
         scope: &str,
     ) -> Result<MarkAsk, String> {
-        self.linking_network(id)?;
+        let store = self.linking_store(id)?;
         let scope = Scope::parse(scope)?;
         if self.shared_computer()? {
             return Err(SHARED.into());
         }
-        let store = self.network_store(id)?;
         let other = linked_or_asking(&store, entry)?;
         let asks = store.link_asks()?.into_iter();
         let mut asks = asks.map(|ask| ask.body.record.body);
@@ -335,8 +354,15 @@ impl Server {
         });
         let index = self.fleet_db()?;
         let now = index.check_link_mark(&other.id, entry, scope)?;
-        let own = index.network(id)?.scope;
+        let own = match index.network(id)?.scope {
+            Scope::Personal => "personal, which counts as internal",
+            own => own.as_str(),
+        };
         let rows = index.networks()?;
+        let personal = scope == Scope::Internal
+            && rows
+                .iter()
+                .any(|row| row.scope == Scope::Personal && row.state == "member");
         let row = rows.iter().find(|row| row.id == other.id);
         let was_external = match row {
             Some(row) => row.scope == Scope::External,
@@ -357,7 +383,7 @@ impl Server {
         };
         let mut lines = vec![
             self.network_line(id),
-            format!("Your mark of it: {}", own.as_str()),
+            format!("Your mark of it: {own}"),
             format!("Other network: {}", other.id),
             format!("Its name for itself: {}", in_quotes(&other.name)),
             format!(
@@ -369,8 +395,13 @@ impl Server {
             format!("Now: {now}"),
             format!("New: {}", scope.as_str()),
             format!(
-                "Its links then count on this computer with networks you mark {}, and with no others.",
-                scope.as_str()
+                "Its links then count on this computer with networks you mark {}{}, and with no others.",
+                scope.as_str(),
+                if personal {
+                    " and with your personal network"
+                } else {
+                    ""
+                }
             ),
         ];
         if was_external {
@@ -408,7 +439,7 @@ impl Server {
         entry: &str,
         scope: &str,
     ) -> Result<Response, String> {
-        let other = linked_or_asking(&self.network_store(id)?, entry)?;
+        let other = linked_or_asking(&self.linking_store(id)?, entry)?;
         let scope = Scope::parse(scope)?;
         self.fleet_db()?.set_link_mark(&other.id, entry, scope)?;
         self.links_answer(id)
@@ -427,16 +458,22 @@ impl Server {
         Ok(())
     }
 
-    fn linking_network(&mut self, id: &str) -> Result<(), String> {
-        if self.require_member_network(id)?.scope == "personal" {
-            return Err(PERSONAL.into());
-        }
-        Ok(())
+    /// The store of a network this computer is a member of, the personal one too.
+    pub(super) fn linking_store(&mut self, id: &str) -> Result<FleetDb, String> {
+        self.require_member_network(id)?;
+        let path = self.index_file()?;
+        let row = self.fleet_db()?.network(id)?;
+        Ok(open(&path, &row)?)
+    }
+
+    pub(super) fn linking_key(&mut self, id: &str) -> Result<radio_link::SecretKey, String> {
+        let row = self.fleet_db()?.network(id)?;
+        let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
+        Ok(own_key(dir, &row)?)
     }
 
     fn linking_founder(&mut self, id: &str) -> Result<(FleetDb, radio_link::SecretKey), String> {
-        self.linking_network(id)?;
-        let (db, key) = self.network_store_and_key(id)?;
+        let (db, key) = (self.linking_store(id)?, self.linking_key(id)?);
         let founder = db.fleet()?.map(|record| record.body.founder);
         if founder != Some(key.public().to_string()) {
             return Err(FOUNDER_ONLY.into());
@@ -502,7 +539,9 @@ impl Server {
         }
         for id in [network, other] {
             self.require_room_network(id)?;
-            self.linking_network(id)?;
+            if self.require_member_network(id)?.scope == "personal" {
+                return Err(PERSONAL.into());
+            }
         }
         self.counting_link(network, other)?.map_err(|why| {
             match why {
@@ -548,7 +587,7 @@ impl Server {
     /// What every one of these ops answers: the network's links and the asks that wait, as they are
     /// after it.
     fn links_answer(&mut self, id: &str) -> Result<Response, String> {
-        let db = self.network_store(id)?;
+        let db = self.linking_store(id)?;
         let path = self.index_file()?;
         // Read before the index is: a link that stops waits for work that may be reading the index,
         // with the links locked.
@@ -670,7 +709,7 @@ fn linked_or_asking(db: &FleetDb, entry: &str) -> Result<FleetBody, String> {
         .ok_or_else(|| if unlinked { NOT_LINKED } else { NO_RECORD }.into())
 }
 
-fn links(sync: &NetworkSync) -> std::sync::MutexGuard<'_, NetworkLinks> {
+pub(super) fn links(sync: &NetworkSync) -> std::sync::MutexGuard<'_, NetworkLinks> {
     sync.links
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -741,7 +780,7 @@ impl NetworkSync {
         }
         let mut asks = vec![];
         for id in &member {
-            match self.open_asks(id) {
+            match open_asks(&marks, id) {
                 Ok(open) => asks.extend(open),
                 Err(error) => self.linking_failed(id, error),
             }
@@ -760,7 +799,8 @@ impl NetworkSync {
 
     /// Agreeing is signing, so this computer's marks are checked again before its founder does.
     pub(super) fn settle(&self, marks: &Marks, id: &str) -> Result<(), &'static str> {
-        let mut db = open(&self.index_path, id)?;
+        let row = marks.index.network(id)?;
+        let mut db = open(&self.index_path, &row)?;
         for (other, ask) in db.open_link_asks()? {
             // A relay change under way signs the next record too; this waits for the next round.
             let Ok(_guard) = relay_ops::RelayGuard::take(self.changes.clone(), id, false) else {
@@ -769,9 +809,9 @@ impl NetworkSync {
             if marks.why_not_ask(id, &other, &ask.body.to)?.is_some() {
                 continue;
             }
-            let theirs = open(&self.index_path, &other)?.fleet()?;
+            let theirs = marks.store(&other)?.fleet()?;
             let theirs = theirs.ok_or("no such network")?;
-            let key = radio_link::key::load_network_key(&self.link_dir, id)?;
+            let key = own_key(&self.link_dir, &row)?;
             if let Some(record) = db.settle_link_ask(&key, &theirs)? {
                 links(self).handing.remove(&(id.to_owned(), other));
                 start_network_push(self, id, &record);
@@ -788,7 +828,7 @@ impl NetworkSync {
         to: &str,
         member: &[String],
     ) -> Result<(), &'static str> {
-        let linked = open(&self.index_path, to)?.linked_networks()?;
+        let linked = marks.store(to)?.linked_networks()?;
         // An entry with no record here may be any network's.
         let may_be = |from: &String| {
             let mut records = linked.iter().map(|link| link.record.as_ref());
@@ -812,19 +852,12 @@ impl NetworkSync {
         let Some(copy) = radio_link::linked_link::bring(&from, &store)? else {
             return Ok(());
         };
-        let pending = links(self).node(to).map(|node| node.pass_linked(copy));
+        let pending = self.linking(to).map(|linking| linking.pass_linked(copy));
         // Whom it can't reach reads it later, in a catch-up round of the network's own.
         if let Some(pending) = pending {
             pending?.wait()?;
         }
         Ok(())
-    }
-
-    fn open_asks(&self, id: &str) -> Result<Vec<(Pair, LinkAsk)>, &'static str> {
-        let asks = open(&self.index_path, id)?.open_link_asks()?.into_iter();
-        Ok(asks
-            .map(|(other, ask)| ((id.to_owned(), other), ask))
-            .collect())
     }
 
     /// Hands over each ask that no founder's computer has answered since it was made. One before it
@@ -843,7 +876,7 @@ impl NetworkSync {
             }
             links(self).handed = Some(pair.clone());
             // Any other error may pass: the founder's computer is off, or busy.
-            let delivered = match self.hand(&pair.1, &ask) {
+            let delivered = match self.hand(marks, &pair.1, &ask) {
                 Ok(()) => Some(true),
                 Err(radio_link::wire::NOT_KEPT) => Some(false),
                 Err(_) => None,
@@ -871,8 +904,8 @@ impl NetworkSync {
     }
 
     /// Hands an ask to the other network's founder, which may be this computer.
-    fn hand(&self, other: &str, ask: &LinkAsk) -> Result<(), &'static str> {
-        let mut db = open(&self.index_path, other)?;
+    fn hand(&self, marks: &Marks, other: &str, ask: &LinkAsk) -> Result<(), &'static str> {
+        let mut db = marks.store(other)?;
         if founded_here(&db, ask)? {
             let own = ask.body.from.parse().map_err(|_| NOT_ASKED)?;
             return db
@@ -881,27 +914,44 @@ impl NetworkSync {
                 .map_err(|_| radio_link::wire::NOT_KEPT);
         }
         drop(db);
-        let pending = links(self)
-            .node(other)
-            .ok_or("the network's link is not running")?
-            .ask_to_link(ask)?;
-        pending.wait()
+        let linking = self.linking(other);
+        let linking = linking.ok_or("the network's link is not running")?;
+        linking.ask_to_link(ask)?.wait()
+    }
+
+    /// What the links of the network `id` go over here, when its own link is up. Not with the links
+    /// locked: the personal network's store is the index, and work that holds it may wait for them.
+    fn linking(&self, id: &str) -> Option<Linking> {
+        let links = links(self);
+        let of_its_own = links.node(id).map(|node| node.linking());
+        let personal = links.personal.clone();
+        drop(links);
+        of_its_own.or_else(|| personal.filter(|linking| linking.runs(id)))
     }
 
     /// Tells the other founder that an ask is taken back. It is closed here already, so nothing
     /// depends on that: it goes on in the background, and one that is off keeps the ask.
     fn take_back(&self, id: &str, other: &str, ask: &LinkAsk) {
-        let Ok(mut db) = open(&self.index_path, other) else {
+        let store = open_store(&self.index_path)
+            .and_then(|index| open(&self.index_path, &index.network(other)?));
+        let Ok(mut db) = store else {
             return;
         };
         if founded_here(&db, ask).unwrap_or(false) {
             if let Ok(own) = ask.body.from.parse() {
                 let _ = db.take_back_link_ask(&own, id);
             }
-        } else if let Some(node) = links(self).node(other) {
-            let _ = node.take_back_link_ask(id);
+        } else if let Some(linking) = self.linking(other) {
+            let _ = linking.take_back_link_ask(id);
         }
     }
+}
+
+fn open_asks(marks: &Marks, id: &str) -> Result<Vec<(Pair, LinkAsk)>, &'static str> {
+    let asks = marks.store(id)?.open_link_asks()?.into_iter();
+    Ok(asks
+        .map(|(other, ask)| ((id.to_owned(), other), ask))
+        .collect())
 }
 
 /// Whether the computer that made `ask` founded the network whose store `db` is.

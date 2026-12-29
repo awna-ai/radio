@@ -173,6 +173,7 @@ impl Node {
         local: Local,
         limits: Limits,
         handlers: Arc<dyn crate::handler::Handlers>,
+        on_record: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -190,7 +191,9 @@ impl Node {
         ))?);
         link.configure_fleet(db.clone());
         let _ = runtime.block_on(link.sync_topic());
-        Ok(Self::drive_link(runtime, link, key, db, limits, true, None))
+        Ok(Self::drive_link(
+            runtime, link, key, db, limits, true, on_record,
+        ))
     }
 
     fn drive_link(
@@ -251,6 +254,16 @@ impl Node {
     /// Re-reads membership and closes refused links after the daemon changes the store.
     pub fn refresh_membership(&self) {
         self.link.refresh_membership(&self.db);
+    }
+
+    /// What passes a network's links on, for a worker that may outlive this node.
+    pub fn linking(&self) -> Linking {
+        Linking {
+            runtime: self.runtime.handle().clone(),
+            link: self.link.clone(),
+            db: self.db.clone(),
+            ended: self.ended.clone(),
+        }
     }
 
     pub fn room_pusher(&self) -> RoomPusher {
@@ -334,28 +347,6 @@ impl Node {
         })
     }
 
-    /// Hands a changed record of this network, the personal one too, to every member it can reach.
-    /// One that is off asks for it later, in a catch-up round.
-    pub fn push_network_record(
-        &self,
-        record: crate::fleet::FleetRecord,
-    ) -> Result<PendingNetworkRecord, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
-        let to = self
-            .db
-            .lock()
-            .map_err(|_| "fleet.db could not be read")?
-            .peers(&self.link.id())?;
-        Ok(PendingNetworkRecord {
-            record,
-            runtime: self.runtime.handle().clone(),
-            link: self.link.clone(),
-            to,
-        })
-    }
-
     /// Hands records this computer keeps to every other member, what is against a participant first,
     /// so a long list of messages never holds up a removal; waiting counts the members that hold them
     /// all. One that is off reads them later, in a catch-up round.
@@ -413,87 +404,6 @@ impl Node {
             .network_peers(&self.link.id())?;
         Ok(PendingParticipants {
             records: records.into(),
-            runtime: self.runtime.handle().clone(),
-            link: self.link.clone(),
-            to,
-        })
-    }
-
-    /// Hands an ask to link, from `FleetDb::ask_to_link`, to this network's founder. An error, here or
-    /// while waiting, leaves it open: it may be handed over again, and may have arrived.
-    pub fn ask_to_link(
-        &self,
-        ask: &crate::link_ask::LinkAsk,
-    ) -> Result<PendingFounder, &'static str> {
-        let ask = ask.clone();
-        self.tell_founder(move |peer| async move { peer.send_link_ask(&ask).await })
-    }
-
-    /// Tells this network's founder that what this computer asked for `network` is taken back. Close
-    /// the ask first, with `FleetDb::close_link_ask`: then nothing links, even if this isn't heard.
-    pub fn take_back_link_ask(&self, network: &str) -> Result<PendingFounder, &'static str> {
-        let network = network.to_owned();
-        self.tell_founder(move |peer| async move { peer.send_link_ask_back(&network).await })
-    }
-
-    fn tell_founder<F>(
-        &self,
-        tell: impl FnOnce(crate::link::Peer) -> F + Send + 'static,
-    ) -> Result<PendingFounder, &'static str>
-    where
-        F: Future<Output = Result<(), &'static str>> + Send,
-    {
-        const NO_FOUNDER: &str = "the network's founder isn't a computer this one can ask";
-        if !self.running() {
-            return Err("the link stopped");
-        }
-        let (key, addrs) = {
-            let db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
-            let body = db.fleet()?.ok_or("not in a fleet")?.body;
-            let peers = db.network_peers(&self.link.id())?;
-            ask_order([&body.founder], &self.link.id(), &peers)
-                .pop()
-                .ok_or(NO_FOUNDER)?
-        };
-        let (sender, receiver) = sync_channel(1);
-        let link = self.link.clone();
-        self.runtime.handle().spawn(async move {
-            let told = async { tell(link.peer(key, &addrs).await?).await }.await;
-            let _ = sender.send(told);
-        });
-        Ok(PendingFounder { receiver })
-    }
-
-    /// Shows this network, when it links with the network whose store is `from`, that network's
-    /// newest record. None when nothing in it is new here; waiting on the rest hands it to every other
-    /// member and counts those that hold it. One that is off reads it later, in a catch-up round.
-    pub fn bring_linked(
-        &self,
-        from: &Mutex<FleetDb>,
-    ) -> Result<Option<PendingLinked>, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
-        crate::linked_link::bring(from, &self.db)?
-            .map(|copy| self.pass_linked(copy))
-            .transpose()
-    }
-
-    /// Hands every other member a copy that `linked_link::bring` found new in this network's store.
-    pub fn pass_linked(
-        &self,
-        copy: crate::link_ask::LinkedCopy,
-    ) -> Result<PendingLinked, &'static str> {
-        if !self.running() {
-            return Err("the link stopped");
-        }
-        let to = self
-            .db
-            .lock()
-            .map_err(|_| "fleet.db could not be read")?
-            .network_peers(&self.link.id())?;
-        Ok(PendingLinked {
-            copy: Arc::new(copy),
             runtime: self.runtime.handle().clone(),
             link: self.link.clone(),
             to,
@@ -774,6 +684,136 @@ impl Node {
 
     pub fn publish(&self, record: ComputerRecord) {
         let _ = self.publish.send(Some(record));
+    }
+}
+
+/// The parts of a node that a network's links go over: its record, the asks and the records of the
+/// networks linked with it. Call from outside the runtime, without holding the fleet store's lock.
+#[derive(Clone)]
+pub struct Linking {
+    runtime: tokio::runtime::Handle,
+    link: Arc<Link>,
+    db: Arc<Mutex<FleetDb>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Linking {
+    /// Whether the node runs, and in the network `id`.
+    pub fn runs(&self, id: &str) -> bool {
+        self.running()
+            && self
+                .db
+                .lock()
+                .ok()
+                .and_then(|db| db.fleet().ok().flatten())
+                .is_some_and(|record| record.body.id == id)
+    }
+
+    fn running(&self) -> bool {
+        !self.ended.load(Ordering::Acquire)
+    }
+
+    /// Hands a changed record of this network, the personal one too, to every member it can reach.
+    /// One that is off asks for it later, in a catch-up round.
+    pub fn push_network_record(
+        &self,
+        record: crate::fleet::FleetRecord,
+    ) -> Result<PendingNetworkRecord, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .peers(&self.link.id())?;
+        Ok(PendingNetworkRecord {
+            record,
+            runtime: self.runtime.clone(),
+            link: self.link.clone(),
+            to,
+        })
+    }
+
+    /// Hands an ask to link, from `FleetDb::ask_to_link`, to this network's founder. An error, here or
+    /// while waiting, leaves it open: it may be handed over again, and may have arrived.
+    pub fn ask_to_link(
+        &self,
+        ask: &crate::link_ask::LinkAsk,
+    ) -> Result<PendingFounder, &'static str> {
+        let ask = ask.clone();
+        self.tell_founder(move |peer| async move { peer.send_link_ask(&ask).await })
+    }
+
+    /// Tells this network's founder that what this computer asked for `network` is taken back. Close
+    /// the ask first, with `FleetDb::close_link_ask`: then nothing links, even if this isn't heard.
+    pub fn take_back_link_ask(&self, network: &str) -> Result<PendingFounder, &'static str> {
+        let network = network.to_owned();
+        self.tell_founder(move |peer| async move { peer.send_link_ask_back(&network).await })
+    }
+
+    fn tell_founder<F>(
+        &self,
+        tell: impl FnOnce(crate::link::Peer) -> F + Send + 'static,
+    ) -> Result<PendingFounder, &'static str>
+    where
+        F: Future<Output = Result<(), &'static str>> + Send,
+    {
+        const NO_FOUNDER: &str = "the network's founder isn't a computer this one can ask";
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let (key, addrs) = {
+            let db = self.db.lock().map_err(|_| "fleet.db could not be read")?;
+            let body = db.fleet()?.ok_or("not in a fleet")?.body;
+            let peers = db.peers(&self.link.id())?;
+            ask_order([&body.founder], &self.link.id(), &peers)
+                .pop()
+                .ok_or(NO_FOUNDER)?
+        };
+        let (sender, receiver) = sync_channel(1);
+        let link = self.link.clone();
+        self.runtime.spawn(async move {
+            let told = async { tell(link.peer(key, &addrs).await?).await }.await;
+            let _ = sender.send(told);
+        });
+        Ok(PendingFounder { receiver })
+    }
+
+    /// Shows this network, when it links with the network whose store is `from`, that network's
+    /// newest record. None when nothing in it is new here; waiting on the rest hands it to every other
+    /// member and counts those that hold it. One that is off reads it later, in a catch-up round.
+    pub fn bring_linked(
+        &self,
+        from: &Mutex<FleetDb>,
+    ) -> Result<Option<PendingLinked>, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        crate::linked_link::bring(from, &self.db)?
+            .map(|copy| self.pass_linked(copy))
+            .transpose()
+    }
+
+    /// Hands every other member a copy that `linked_link::bring` found new in this network's store.
+    pub fn pass_linked(
+        &self,
+        copy: crate::link_ask::LinkedCopy,
+    ) -> Result<PendingLinked, &'static str> {
+        if !self.running() {
+            return Err("the link stopped");
+        }
+        let to = self
+            .db
+            .lock()
+            .map_err(|_| "fleet.db could not be read")?
+            .peers(&self.link.id())?;
+        Ok(PendingLinked {
+            copy: Arc::new(copy),
+            runtime: self.runtime.clone(),
+            link: self.link.clone(),
+            to,
+        })
     }
 }
 
@@ -1273,8 +1313,10 @@ async fn drive(
                 };
             }
         });
-        let (asker_link, asker_db) = (link.clone(), db.clone());
-        joins.spawn(async move { crate::catch_up_link::run(&asker_link, &asker_db).await });
+        let (asker_link, asker_db, asker_hook) = (link.clone(), db.clone(), on_record.clone());
+        joins.spawn(async move {
+            crate::catch_up_link::run(&asker_link, &asker_db, asker_hook.as_ref()).await
+        });
         let (publisher_link, publisher_key) = (link.clone(), key.clone());
         joins.spawn(async move {
             let mut announcer = crate::topic::Announcer::new();

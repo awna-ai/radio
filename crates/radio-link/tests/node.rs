@@ -32,6 +32,8 @@ struct Computer {
     key: SecretKey,
     db: Arc<Mutex<FleetDb>>,
     dir: Temp,
+    /// How often its node said that a newer record of the network was kept.
+    heard: Arc<AtomicU64>,
 }
 
 impl Computer {
@@ -56,6 +58,7 @@ impl Computer {
         ));
         let db = Arc::new(Mutex::new(FleetDb::open(&dir.join("fleet.db")).unwrap()));
         let key = SecretKey::generate();
+        let heard = Arc::new(AtomicU64::new(0));
         let node = Node::start(
             key.clone(),
             &["127.0.0.1:0".parse().unwrap()],
@@ -72,6 +75,7 @@ impl Computer {
             },
             limits,
             handlers,
+            counting(&heard),
         )
         .unwrap();
         Self {
@@ -79,6 +83,7 @@ impl Computer {
             key,
             db,
             dir: Temp(dir),
+            heard,
         }
     }
 
@@ -89,7 +94,9 @@ impl Computer {
 
     /// Stops this computer's Radio and keeps its key, address and store.
     fn sleep(self) -> Asleep {
-        let Self { node, key, db, dir } = self;
+        let Self {
+            node, key, db, dir, ..
+        } = self;
         let addrs = node.addrs();
         drop(node);
         Asleep {
@@ -142,6 +149,13 @@ impl Computer {
     }
 }
 
+fn counting(heard: &Arc<AtomicU64>) -> Option<Arc<dyn Fn() + Send + Sync>> {
+    let heard = heard.clone();
+    Some(Arc::new(move || {
+        heard.fetch_add(1, Ordering::Relaxed);
+    }))
+}
+
 struct Asleep {
     addrs: Vec<std::net::SocketAddr>,
     key: SecretKey,
@@ -162,6 +176,7 @@ impl Asleep {
             db,
             dir,
         } = self;
+        let heard = Arc::new(AtomicU64::new(0));
         let node = Node::start(
             key.clone(),
             &addrs,
@@ -178,9 +193,16 @@ impl Asleep {
             },
             limits,
             handlers,
+            counting(&heard),
         )
         .unwrap();
-        Computer { node, key, db, dir }
+        Computer {
+            node,
+            key,
+            db,
+            dir,
+            heard,
+        }
     }
 }
 
@@ -842,7 +864,7 @@ fn last_seen_records_both_ends_and_the_connection_close() {
         node,
         db,
         dir: _dir,
-        key: _key,
+        ..
     } = a;
     drop(node);
     wait(|| {
@@ -1550,7 +1572,12 @@ fn holds(computer: &Computer, record: &radio_link::fleet::FleetRecord) -> bool {
 fn a_changed_personal_record_is_handed_to_the_computers_that_are_on() {
     let (a, b) = joined();
     let record = next_record(&a.db, &a.key, &["e".repeat(64)]);
-    let told = a.node.push_network_record(record.clone()).unwrap().wait();
+    let told = a
+        .node
+        .linking()
+        .push_network_record(record.clone())
+        .unwrap()
+        .wait();
     assert_eq!(told, Ok(1));
     assert!(holds(&b, &record));
 }
@@ -1619,4 +1646,113 @@ fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
         let db = b.db.lock().unwrap();
         db.computer(&member.public().to_string()).is_ok()
     });
+}
+
+/// Another network, `library`, and the key that founded it, in a store of its own.
+fn library(home: &Computer) -> (FleetDb, SecretKey) {
+    let dir = home.dir.0.join("library");
+    fs::create_dir(&dir).unwrap();
+    let mut db = FleetDb::open(&dir.join("fleet.db")).unwrap();
+    let founder = SecretKey::generate();
+    db.found_network(
+        &founder,
+        &"b".repeat(64),
+        "library",
+        &dir.join("network-recovery.key"),
+    )
+    .unwrap();
+    (db, founder)
+}
+
+fn record(computer: &Computer) -> radio_link::fleet::FleetRecord {
+    computer.db.lock().unwrap().fleet().unwrap().unwrap()
+}
+
+fn agreed(computer: &Computer) -> bool {
+    let links = computer.db.lock().unwrap().linked_networks().unwrap();
+    links.iter().any(|link| link.agreed)
+}
+
+#[test]
+fn the_personal_link_carries_an_ask_to_the_founder_and_the_linked_record_to_the_rest() {
+    let (alpha, beta) = joined();
+    let (mut library, founder) = library(&beta);
+    let asked = library.ask_to_link(&founder, &beta.node.id(), &record(&alpha));
+    let ask = asked.unwrap();
+    let waiting = || alpha.db.lock().unwrap().link_asks().unwrap();
+    assert_eq!(
+        beta.node.linking().ask_to_link(&ask).unwrap().wait(),
+        Ok(())
+    );
+    assert_eq!(waiting(), std::slice::from_ref(&ask));
+    let back = beta
+        .node
+        .linking()
+        .take_back_link_ask(&"b".repeat(64))
+        .unwrap();
+    assert_eq!(back.wait(), Ok(()));
+    assert_eq!(waiting(), []);
+
+    beta.node
+        .linking()
+        .ask_to_link(&ask)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let from = beta.node.id().to_string();
+    let entry = ask.body.record.body.link_entry();
+    let signed = alpha
+        .db
+        .lock()
+        .unwrap()
+        .agree_to_link(&alpha.key, &from, &entry)
+        .unwrap();
+    let pushed = alpha
+        .node
+        .linking()
+        .push_network_record(signed.clone())
+        .unwrap();
+    assert_eq!(pushed.wait(), Ok(1));
+    assert_eq!(record(&beta), signed);
+    assert_eq!(beta.heard.load(Ordering::Relaxed), 1);
+    assert!(
+        library
+            .settle_link_ask(&founder, &signed)
+            .unwrap()
+            .is_some()
+    );
+    let shown = beta
+        .node
+        .linking()
+        .bring_linked(&Mutex::new(library))
+        .unwrap();
+    assert_eq!(shown.unwrap().wait(), Ok(1));
+    assert!(agreed(&alpha) && agreed(&beta));
+}
+
+#[test]
+fn a_computer_that_was_off_learns_of_the_linked_record_in_its_catch_up_and_is_told_of_its_own() {
+    let quick = |name| {
+        let limits = Limits {
+            topic_catch_up: Duration::from_millis(200),
+            ..Limits::default()
+        };
+        Computer::with_limits(name, Arc::new(radio_link::handler::NoHandlers), limits)
+    };
+    let (alpha, beta) = (quick("garden"), quick("birch"));
+    alpha.found();
+    beta.node.join(alpha.code(), now()).unwrap();
+    assert_eq!(beta.heard.load(Ordering::Relaxed), 0);
+    let (mut library, founder) = library(&alpha);
+    let mine = {
+        let mut db = alpha.db.lock().unwrap();
+        db.link_network(&alpha.key, &library.fleet().unwrap().unwrap())
+            .unwrap()
+    };
+    library.link_network(&founder, &mine).unwrap();
+    // Nobody is handed anything: each round asks.
+    let new = radio_link::linked_link::bring(&Mutex::new(library), &alpha.db).unwrap();
+    assert!(new.is_some());
+    wait(|| record(&beta) == mine && agreed(&beta));
+    assert_eq!(beta.heard.load(Ordering::Relaxed), 1);
 }

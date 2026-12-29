@@ -1,6 +1,10 @@
 use super::*;
 use radio_link::{
-    fleet::FleetRecord, fleet_db::Network, moderation::ModerationRecord, node::Node, participant,
+    fleet::FleetRecord,
+    fleet_db::Network,
+    moderation::ModerationRecord,
+    node::{Linking, Node},
+    participant,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -43,6 +47,8 @@ pub(super) struct NetworkLinks {
     later: HashMap<String, LaterLink>,
     leaving: HashSet<String>,
     links: HashMap<String, RunningLink>,
+    /// What the personal network's links go over, while its own link is up.
+    pub(super) personal: Option<Linking>,
     pushing: HashMap<String, usize>,
     // Networks whose record changed while their push was in flight.
     owed: HashSet<String>,
@@ -729,6 +735,11 @@ impl Server {
 /// Start a push on the current link and defer its rebind until the wait ends. While a push for
 /// the network is in flight, only mark it as owing one: the push that ends sends the newest record.
 pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRecord) {
+    let personal = link_ops::links(sync).personal.clone();
+    if let Some(linking) = personal.filter(|linking| linking.runs(id)) {
+        push_personal(sync, linking, record);
+        return;
+    }
     if record.body.relays.is_empty() {
         return;
     }
@@ -749,6 +760,39 @@ pub(super) fn start_network_push(sync: &NetworkSync, id: &str, record: &FleetRec
     push_held(sync, id, record);
 }
 
+/// The personal network's link has no relays to bind again, so nothing waits for its push to end. A
+/// computer that is off asks for the record in its next round with another.
+fn push_personal(sync: &NetworkSync, linking: Linking, record: &FleetRecord) {
+    let (log, record) = (sync.log.clone(), record.clone());
+    let started = std::thread::Builder::new()
+        .name("radio-personal-push".into())
+        .spawn(move || {
+            let (id, version) = (record.body.id.clone(), record.body.version);
+            let pushed = linking.push_network_record(record);
+            let delivered = pushed.and_then(|pending| pending.wait());
+            let end = match delivered {
+                Ok(delivered) => ("delivered", Field::Number(delivered as u64)),
+                Err(error) => ("error", Field::Text(error)),
+            };
+            log.event(
+                "network",
+                "record_push",
+                &[
+                    ("network", Field::Text(&id)),
+                    ("version", Field::Number(version)),
+                    end,
+                ],
+            );
+        });
+    if started.is_err() {
+        sync.log.event(
+            "network",
+            "record_push",
+            &[("error", Field::Text("the push could not be started"))],
+        );
+    }
+}
+
 /// Push `record` for a network whose push count the caller already holds; the count is released
 /// through `finish_network_push` however the push ends.
 fn push_held(sync: &NetworkSync, id: &str, record: &FleetRecord) {
@@ -761,7 +805,7 @@ fn push_held(sync: &NetworkSync, id: &str, record: &FleetRecord) {
         links
             .node(id)
             .ok_or("the network's link is not running")
-            .and_then(|node| node.push_network_record(record.clone()))
+            .and_then(|node| node.linking().push_network_record(record.clone()))
     };
     let pending = match pending {
         Ok(pending) => pending,
@@ -954,6 +998,7 @@ pub(super) fn start_later(
         later_local(host, sha, shared),
         radio_link::admit::Limits::default(),
         Arc::new(radio_link::handler::NoHandlers),
+        None,
     )
 }
 

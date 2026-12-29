@@ -323,8 +323,8 @@ fn another_founders_record_under_a_known_id_borrows_no_mark() {
     assert_eq!(accepted, Err(NO_MARK.into()));
 }
 
-/// The id of an ask's network is the asker's to choose, and the personal one has no store like the
-/// others': one member's ask must not keep the founder from the answers about the rest.
+/// The id of an ask's network is the asker's to choose, the personal network's too, whose store is no
+/// other's: one member's ask must not keep the founder from the answers about the rest.
 #[test]
 fn an_ask_under_the_personal_networks_id_waits_like_any_other() {
     let (_fixture, mut server, garden, library) = linked();
@@ -419,18 +419,179 @@ fn a_shared_computer_that_takes_an_ask_back_does_not_tell_the_other_network() {
 }
 
 #[test]
-fn only_networks_other_than_personal_link_and_never_one_with_itself() {
+fn a_network_links_with_one_this_computer_is_in_and_never_with_itself() {
     let (_fixture, mut server, garden, _) = both();
     let home = founded(&mut server, "home", "personal");
-    let personal = Err("the personal network can't be linked yet".to_owned());
-    assert_eq!(request(&mut server, &home, &garden), personal);
-    assert_eq!(request(&mut server, &garden, &home), personal);
     let unknown = Err("no such network".to_owned());
     let nowhere = "ab".repeat(32);
     assert_eq!(request(&mut server, &nowhere, &garden), unknown);
     assert_eq!(request(&mut server, &garden, &nowhere), unknown);
-    let itself = request(&mut server, &garden, &garden);
-    assert_eq!(itself, Err("a network can't be linked with itself".into()));
+    for network in [&garden, &home] {
+        let itself = request(&mut server, network, network);
+        assert_eq!(itself, Err("a network can't be linked with itself".into()));
+    }
+}
+
+/// The personal network's entry, and the key this computer has in it.
+fn home_entry_and_key(server: &mut Server, home: &str) -> (String, String) {
+    let record = server.linking_store(home).unwrap().fleet().unwrap();
+    let key = server.linking_key(home).unwrap().public().to_string();
+    (record.unwrap().body.link_entry(), key)
+}
+
+#[test]
+fn the_personal_network_asks_and_is_asked_as_an_internal_one() {
+    let (_fixture, mut server, garden, library) = both();
+    let home = founded(&mut server, "home", "personal");
+    let (own, computer) = home_entry_and_key(&mut server, &home);
+    quiet(&server);
+
+    let (_, asks) = request(&mut server, &home, &garden).unwrap();
+    assert_eq!(asks[0].why_not, None);
+    round(&mut server);
+    let asker = key(&server, &garden);
+    answer(&mut server, "accept", &garden, &asker, &own).unwrap();
+    round(&mut server);
+    assert_eq!(one(&mut server, &home), (true, true, None));
+    assert_eq!(one(&mut server, &garden), (true, true, None));
+    assert!(told(&server, &garden));
+
+    // The other way, the ask is from the key this computer has in the personal network.
+    request(&mut server, &library, &home).unwrap();
+    round(&mut server);
+    let asking = entry(&server, &library);
+    assert_eq!(list(&mut server, &home).1[0].computer, computer);
+    answer(&mut server, "accept", &home, &computer, &asking).unwrap();
+    round(&mut server);
+    assert_eq!(list(&mut server, &home).0.len(), 2);
+    assert_eq!(one(&mut server, &library), (true, true, None));
+
+    let asked = entry(&server, &garden);
+    unlink(&mut server, &home, &asked).unwrap();
+    round(&mut server);
+    assert!(!told(&server, &garden));
+    assert_eq!(one(&mut server, &home), (true, true, None), "library's");
+}
+
+#[test]
+fn the_personal_network_never_links_with_an_external_one() {
+    let (_fixture, mut server, garden, library) = both();
+    let home = founded(&mut server, "home", "personal");
+    let (own, _) = home_entry_and_key(&mut server, &home);
+    quiet(&server);
+    mark(&mut server, &library, "external");
+    let refused = Err(OTHER_SCOPE.to_owned());
+    assert_eq!(request(&mut server, &home, &library), refused);
+    assert_eq!(request(&mut server, &library, &home), refused);
+
+    request(&mut server, &home, &garden).unwrap();
+    round(&mut server);
+    mark(&mut server, &garden, "external");
+    let asker = key(&server, &garden);
+    let accepted = answer(&mut server, "accept", &garden, &asker, &own);
+    assert_eq!(accepted, refused);
+    mark(&mut server, &garden, "internal");
+    answer(&mut server, "accept", &garden, &asker, &own).unwrap();
+    round(&mut server);
+    assert_eq!(one(&mut server, &home), (true, true, None));
+    mark(&mut server, &garden, "external");
+    let apart = (true, false, Some("other_scope".into()));
+    assert_eq!(one(&mut server, &home), apart);
+    assert_eq!(one(&mut server, &garden), apart);
+}
+
+#[test]
+fn a_shared_computer_links_no_personal_network_and_carries_nothing_of_it() {
+    let (_fixture, mut server, garden, library) = both();
+    let home = founded(&mut server, "home", "personal");
+    let (own, _) = home_entry_and_key(&mut server, &home);
+    quiet(&server);
+    request(&mut server, &home, &garden).unwrap();
+    round(&mut server);
+    let (mut db, founder) = server.network_store_and_key(&garden).unwrap();
+    db.agree_to_link(&founder, &founder.public().to_string(), &own)
+        .unwrap();
+    server
+        .fleet_db()
+        .unwrap()
+        .set_shared_computer(true)
+        .unwrap();
+    let refused = Err(SHARED.to_owned());
+    assert_eq!(request(&mut server, &home, &library), refused);
+    assert_eq!(request(&mut server, &library, &home), refused);
+    round(&mut server);
+    let (links, asks) = list(&mut server, &home);
+    assert_eq!((links.len(), asks.len()), (0, 1), "nothing is signed");
+    assert_eq!(asks[0].why_not.as_deref(), Some("shared"));
+}
+
+/// Two computers of one person: the one in the garden asks for it, and the founder of the personal
+/// network, which isn't in the garden, agrees by a mark it makes.
+#[test]
+fn the_personal_networks_founder_agrees_over_its_link() {
+    let start = |files: &Fixture, host: &str| {
+        let mut server = Server::bind(&files.socket(), &files.db(), host.into())
+            .unwrap()
+            .with_link_dir(files.0.join("link"))
+            .with_fleet_db(files.0.join("fleet.db"))
+            .with_link_port(0);
+        let address = "127.0.0.1".into();
+        server.apply(Request::LinkAddressAdd { address }).unwrap();
+        server
+    };
+    let (home_files, other_files) = (Fixture::new(), Fixture::new());
+    let (mut founder, mut member) = (start(&home_files, "birch"), start(&other_files, "cedar"));
+    let home = founded(&mut founder, "home", "personal");
+    founder.start_link().unwrap();
+    let node = radio_link::key::load_or_create(&home_files.0.join("link")).unwrap();
+    let hints = radio_link::code::Hints {
+        direct: founder.link.as_ref().unwrap().addrs(),
+    };
+    let made = founder
+        .fleet_db()
+        .unwrap()
+        .create_code(&node, None, None, hints, now().unwrap());
+    let code = made.unwrap().0.encode();
+    member.apply(Request::Join { code }).unwrap();
+    let garden = founded(&mut member, "garden", "internal");
+    let (asking, asked) = (
+        entry(&member, &garden),
+        home_entry_and_key(&mut member, &home).0,
+    );
+
+    let (_, asks) = request(&mut member, &garden, &home).unwrap();
+    assert_eq!(asks[0].why_not, None);
+    let index = |files: &Fixture| FleetDb::open_existing(&files.0.join("fleet.db")).unwrap();
+    wait_for_record_push(|| !index(&home_files).link_asks().unwrap().is_empty());
+    let (_, asks) = list(&mut founder, &home);
+    assert_eq!(asks[0].why_not.as_deref(), Some("no_mark"));
+    let computer = asks[0].computer.clone();
+    let accept = |server: &mut Server| answer(server, "accept", &home, &computer, &asking);
+    assert_eq!(accept(&mut founder), Err(NO_MARK.into()));
+    let lines = question(&mut founder, link_mark(&home, &asking, "internal"));
+    for line in [
+        "Your mark of it: personal, which counts as internal",
+        "Its links then count on this computer with networks you mark internal and with your \
+         personal network, and with no others.",
+    ] {
+        assert!(lines.iter().any(|it| it == line), "{lines:?}");
+    }
+    let lines = question(&mut founder, link_mark(&home, &asking, "external"));
+    let external = "Its links then count on this computer with networks you mark external, and with \
+                    no others.";
+    assert!(lines.iter().any(|it| it == external), "{lines:?}");
+    marked(&mut founder, link_mark(&home, &asking, "internal")).unwrap();
+    accept(&mut founder).unwrap();
+
+    let agreed = |db: FleetDb| db.linked_networks().unwrap().iter().any(|link| link.agreed);
+    wait_for_record_push(|| agreed(member.network_store(&garden).unwrap()));
+    wait_for_record_push(|| agreed(index(&home_files)));
+    assert_eq!(one(&mut founder, &home), (true, true, None));
+    assert_eq!(one(&mut member, &home), (true, true, None));
+    assert_eq!(one(&mut member, &garden), (true, true, None));
+
+    unlink(&mut member, &garden, &asked).unwrap();
+    wait_for_record_push(|| !agreed(index(&home_files)));
 }
 
 /// A computer that founded `orchard` and is a member, not the founder, of another network.
@@ -1290,12 +1451,7 @@ fn a_mark_of_another_network_is_refused_before_the_alert() {
         (&garden, &orchard.entry, "personal", kind),
         (&garden, &orchard.entry, "public", "not a scope"),
         (&nowhere, &orchard.entry, "internal", "no such network"),
-        (
-            &home,
-            &orchard.entry,
-            "internal",
-            "the personal network can't be linked yet",
-        ),
+        (&home, &orchard.entry, "internal", NOT_LINKED),
     ] {
         let answer = server.dispatch(link_mark(network, entry, scope));
         assert_eq!(answer.unwrap_err(), refused);

@@ -609,6 +609,8 @@ impl Server {
                 sha: build_hash()?.to_owned(),
             };
             let db = self.fleet_db.as_ref().unwrap().clone();
+            // A newer record of the personal network may be its founder's yes to an ask, or end a link.
+            let hook = self.network_sync()?.record_hook();
             let node = radio_link::node::Node::start(
                 key,
                 &addrs,
@@ -620,6 +622,7 @@ impl Server {
                 } else {
                     self.handlers.clone()
                 },
+                Some(hook),
             )?;
             let worker = room_push::Worker::start(
                 &self.rooms_db_path,
@@ -634,6 +637,7 @@ impl Server {
         })();
         match result {
             Ok((node, worker, count)) => {
+                self.set_linking(Some(node.linking()));
                 self.link = Some(node);
                 self.room_push = Some(worker);
                 self.log.event(
@@ -672,8 +676,16 @@ impl Server {
             worker.stop();
         }
         self.room_push_wake.take();
+        self.set_linking(None);
         self.link.take();
         drop(worker);
+    }
+
+    fn set_linking(&self, linking: Option<radio_link::node::Linking>) {
+        self.network_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .personal = linking;
     }
 
     /// Once an hour, from the serve loop and before a request, drops what caches keep no longer and

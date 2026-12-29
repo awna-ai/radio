@@ -64,7 +64,11 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 22 takes `Request::Network` and `Request::NetworkVersion` on the personal link too: whoever
 /// has a newer record of the personal network hands it on. An older computer resets either, and keeps
 /// the record it joined with.
-pub const LINK_MINOR: u32 = 22;
+/// Minor 23 takes `Request::LinkAsk`, `Request::LinkAskBack`, `Request::Linked` and
+/// `Request::LinkedCopy` on the personal link too, since the personal network links as others do. An
+/// older computer resets all four: its founder hears of no ask, and it holds no record of a network
+/// the personal one links with.
+pub const LINK_MINOR: u32 = 23;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.

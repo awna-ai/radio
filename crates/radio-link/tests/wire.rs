@@ -1205,6 +1205,34 @@ async fn the_personal_link_refuses_a_work_together_record() {
 }
 
 #[tokio::test]
+async fn the_personal_link_compares_linked_networks_as_often_as_its_rounds_run() {
+    use radio_link::linked_link::READS;
+
+    let a_book = Book::new();
+    let b_book = Book::new();
+    let limits = Limits {
+        topic_catch_up: std::time::Duration::from_millis(400),
+        ..Limits::default()
+    };
+    let (a, _) = bind(a_book.clone(), limits).await;
+    let (b, _) = bind(b_book.clone(), Limits::default()).await;
+    a_book.set(b.id(), Standing::Accepted);
+    b_book.set(a.id(), Standing::Accepted);
+    let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
+    for _ in 0..=READS {
+        let _ = bounded(peer.ask_linked(FLEET, None)).await;
+    }
+    let busy = bounded(peer.ask_linked(FLEET, None)).await;
+    assert_eq!(busy, Err(radio_link::wire::BUSY));
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    let again = bounded(peer.ask_linked(FLEET, None)).await;
+    assert_ne!(again, Err(radio_link::wire::BUSY));
+
+    bounded(a.close()).await;
+    bounded(b.close()).await;
+}
+
+#[tokio::test]
 async fn catch_up_answers_outside_what_was_asked_are_refused_or_left_out() {
     use radio_link::catch_up::{Differing, Digest, Entry, Reply, Wanted};
     let asker_book = Book::new();

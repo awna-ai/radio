@@ -1,7 +1,8 @@
 //! The personal network's catch-up over the link. About once a minute a computer sends one topic
 //! neighbour the digest of what it holds, lists the buckets that differ, and pulls the signed
 //! records it lacks. See `crate::catch_up` for what is compared and checked. Before that it takes
-//! the network's own record from the neighbour, when that one is newer.
+//! the network's own record from the neighbour, when that one is newer, and after it the two compare
+//! the records of the networks this one links with.
 use crate::{
     EndpointId,
     admit::Admission,
@@ -13,7 +14,7 @@ use crate::{
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -143,7 +144,11 @@ pub(crate) fn answer(
 }
 
 /// Compares with one topic neighbour after another, one a round, until the link stops.
-pub(crate) async fn run(link: &Link, db: &Mutex<FleetDb>) {
+pub(crate) async fn run(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    on_record: Option<&Arc<dyn Fn() + Send + Sync>>,
+) {
     loop {
         tokio::time::sleep(pause(link.limits().topic_catch_up, random())).await;
         let Ok((id, addrs)) = neighbour(link, db, random()) else {
@@ -151,7 +156,7 @@ pub(crate) async fn run(link: &Link, db: &Mutex<FleetDb>) {
         };
         // A neighbour that is gone, busy or too old to answer only skips this round. Dropping the
         // connection closes it when the time is up.
-        let _ = tokio::time::timeout(ROUND_MAX, round(link, db, id, &addrs)).await;
+        let _ = tokio::time::timeout(ROUND_MAX, round(link, db, on_record, id, &addrs)).await;
         link.catch_up_round_done();
     }
 }
@@ -159,6 +164,7 @@ pub(crate) async fn run(link: &Link, db: &Mutex<FleetDb>) {
 async fn round(
     link: &Link,
     db: &Mutex<FleetDb>,
+    on_record: Option<&Arc<dyn Fn() + Send + Sync>>,
     id: EndpointId,
     addrs: &[SocketAddr],
 ) -> Result<(), &'static str> {
@@ -166,8 +172,16 @@ async fn round(
     let peer = link.dial(id, addrs).await?;
     // First, since who may remove a computer is the record's to say. A computer whose Radio is too old
     // to answer still has the rest.
-    let _ = newer_record(link, db, &peer).await;
-    let result = exchange(link, db, &peer).await;
+    let newer = newer_record(link, db, &peer).await;
+    if newer == Ok(true)
+        && let Some(hook) = on_record
+    {
+        hook();
+    }
+    let mut result = exchange(link, db, &peer).await;
+    if result.is_ok() {
+        result = crate::linked_link::compare_each(db, &peer).await;
+    }
     peer.connection().close(IDLE.into(), &[]);
     result
 }
@@ -197,16 +211,17 @@ fn neighbour(
 }
 
 /// Takes the neighbour's record of the network when it is newer. Any member may hand it on: its
-/// founder signed it, and may be off.
-async fn newer_record(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {
+/// founder signed it, and may be off. Whether it was.
+async fn newer_record(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<bool, &'static str> {
     let held = db.lock().map_err(|_| BUSY)?.fleet()?;
     let body = held.ok_or("not in a fleet")?.body;
     if let Some(record) = peer.ask_network_version(&body.id, body.version).await?
         && crate::node::store_network_record(db, &record)
     {
         link.refresh_membership(db);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn exchange(link: &Link, db: &Mutex<FleetDb>, peer: &Peer) -> Result<(), &'static str> {

@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
         object["extra"] = json!(true);
         assert!(serde_json::from_value::<Answer>(extra).is_err());
     }
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -981,7 +981,7 @@ fn a_room_secret_round_trips_within_the_link_minor() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]
@@ -1103,7 +1103,7 @@ fn a_lifted_message_round_trips_within_the_link_minor() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -1236,7 +1236,7 @@ fn a_room_check_round_trips_within_the_link_minor() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 22);
+    assert_eq!(LINK_MINOR, 23);
 }
 
 #[test]

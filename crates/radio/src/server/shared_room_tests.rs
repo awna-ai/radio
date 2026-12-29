@@ -181,7 +181,7 @@ fn a_shared_computer_and_a_personal_network_share_no_room() {
         for op in OPENS {
             let answer = written(&mut server, open(op, "porch", network, other));
             let error = answer.unwrap_err();
-            assert_eq!(error, "the personal network can't be linked yet", "{op}");
+            assert_eq!(error, "the personal network shares no rooms yet", "{op}");
         }
     }
     server

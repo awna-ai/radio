@@ -478,7 +478,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
 | **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
 | **`network_left_list`**, **`network_left_delete`** | What this computer still keeps of networks that are gone from `network_list`: a left personal network's rooms and keys, and the id of one forgotten while it was `external` (protocol minor 59). Either can get a code refused for a network that is really yours. `network_left_delete` deletes all of it for one network once you press Delete in Radio's own alert; the rooms can't be brought back. |
-| **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`**, **`_mark`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. `network_link_mark` (protocol minor 67) marks the other network when this computer isn't in it, once the person confirms it. A shared computer never links networks. A room can be opened as shared by the two (`shared_with`, protocol minor 68); nothing of it is sent yet. |
+| **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`**, **`_mark`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). Your personal network links too, as an internal one (protocol minor 69). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. `network_link_mark` (protocol minor 67) marks the other network when this computer isn't in it, once the person confirms it. A shared computer never links networks. A room can be opened as shared by the two (`shared_with`, protocol minor 68), but not yet with the personal network; nothing of it is sent yet. |
 
 Add and remove reject an invalid URL with `not a relay address`. At most 4 relay changes run at
 once across all networks (`too many relay changes at once; try again`). A relay change blocks
@@ -623,6 +623,10 @@ section per app.
   catch-up round asks the other computer for a newer one. Any of your computers may pass it on,
   since its founder signed it. An older computer resets both requests and keeps the record it
   joined with.
+- Link minor 23 carries asks to link and the records of linked networks between your own computers,
+  since your personal network links as an internal one does. The members of a network you link it
+  with see its name and the key of the computer that founded it. An older computer resets these
+  requests, so it hears of no ask.
 
 ### Sending files
 
@@ -1182,7 +1186,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
 | Bringing messages of another network's room, or its deliberation's result, into a room of this computer, the personal network or an internal one as a quote (`quote_post`) | built |
-| Linking two networks (`network_link_*`) | built: asking, agreeing and ending a link, marking the other network from a computer that isn't in it, and opening a room the two share on a computer in both; not yet sending that room to anyone |
+| Linking two networks (`network_link_*`) | built: asking, agreeing and ending a link, with your personal network too, marking the other network from a computer that isn't in it, and opening a room the two share on a computer in both; not yet sending that room to anyone |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

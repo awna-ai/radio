@@ -64,6 +64,7 @@ impl Computer {
             },
             limits,
             std::sync::Arc::new(radio_link::handler::NoHandlers),
+            None,
         )
         .unwrap();
         Self {

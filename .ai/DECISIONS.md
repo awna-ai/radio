@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-29: D75. The personal network links as an internal one
+
+The five link ops, `network_link_mark` and the background round take the personal network (SECURITY N7 and N8, on D55, D68 and
+D73).
+
+- **It counts as internal, always.** The person has no mark to set on it, and it is as private as a network gets. So it links with networks marked internal and never with an external one.
+- **The same ask, the same yes, the same entries.** Its store is the index itself and its key is this computer's own (`node.key`). Nothing else about a link differs, so there is one set of rules to get wrong.
+- **The asks and the linked records go over its own link** (link minor 23). The founder may be off for weeks, so a computer compares what it holds with the neighbour of each catch-up round, and not with the founder as other networks do. Each copy is signed by its network's founder, so it doesn't matter who hands it on.
+- **No member cards.** Its computers are one person's, and nobody signs who they are. So nobody comes into a shared room from it, and no room is shared with it: such a room would also be pushed to every computer of the person's as an ordinary one. Both wait for a step of their own.
+- **The other network sees the personal network's name and `node.key`.** A link shows each founder's key, and the founder here is a computer and not a person's name. Two networks linked with it see the same id, so they can tell it is one person. The asking founder's own computer shows this only by asking; the other one only by agreeing.
+- **A recovery that doesn't reach every computer stays open** (D73). No op signs a recovery, for this network or any other, so no link can meet one yet. Whoever builds that op has to carry the epoch in the ask for a newer record, and the recovery itself beside the newest record, before it signs one.
+- **A stolen founder key can sign the highest version there is,** after which its founder can sign no more, and end no link. Only a recovery gets out of that, as in any network. A limit on how far a version may jump would keep out a computer that was off for long.
+- **The op that signs hands the record on at once,** to the computers that are on, and the round brings it to the rest.
+
 ## 2026-12-29: D74. A shared room names the linked network when it opens
 
 `create_room` and `deliberation_convene` take `shared_with`, the network linked with the room's own (SECURITY N1, N4, N5, N7

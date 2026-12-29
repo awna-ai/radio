@@ -1538,6 +1538,7 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
             },
             Limits::default(),
             Arc::new(NoHandlers),
+            None,
         )
         .unwrap()
     };
@@ -1814,7 +1815,10 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
             db.store_record(&record).unwrap();
             record
         };
-        let pending = founder_node.push_network_record(changed.clone()).unwrap();
+        let pending = founder_node
+            .linking()
+            .push_network_record(changed.clone())
+            .unwrap();
         assert_eq!(
             bounded(tokio::task::spawn_blocking(move || pending.wait()))
                 .await
@@ -1831,7 +1835,10 @@ fn pushed_network_records_store_only_newer_records_and_call_the_hook_once() {
             member_store.db.lock().unwrap().fleet().unwrap(),
             Some(changed.clone())
         );
-        let pending = founder_node.push_network_record(changed.clone()).unwrap();
+        let pending = founder_node
+            .linking()
+            .push_network_record(changed.clone())
+            .unwrap();
         assert_eq!(
             bounded(tokio::task::spawn_blocking(move || pending.wait()))
                 .await
@@ -2980,6 +2987,7 @@ fn a_told_computer_hears_it_was_named_a_moderator_by_push_and_catch_up() {
         } else {
             assert_eq!(
                 founder_node
+                    .linking()
                     .push_network_record(named.clone())
                     .unwrap()
                     .wait(),
@@ -3701,32 +3709,51 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     let own = cedar.key.public();
     let ask = orchard.db().ask_to_link(&orchard.founder, &own, &theirs);
     let ask = ask.unwrap();
-    assert_eq!(cedar_node.ask_to_link(&ask).unwrap().wait(), Ok(()));
+    assert_eq!(
+        cedar_node.linking().ask_to_link(&ask).unwrap().wait(),
+        Ok(())
+    );
     assert_eq!(asks(garden), std::slice::from_ref(&ask));
     // Taken back and asked again: what waits is the last word.
     let id = ask.body.record.body.id.clone();
-    assert_eq!(cedar_node.take_back_link_ask(&id).unwrap().wait(), Ok(()));
+    assert_eq!(
+        cedar_node.linking().take_back_link_ask(&id).unwrap().wait(),
+        Ok(())
+    );
     assert_eq!(asks(garden), []);
-    assert_eq!(cedar_node.ask_to_link(&ask).unwrap().wait(), Ok(()));
+    assert_eq!(
+        cedar_node.linking().ask_to_link(&ask).unwrap().wait(),
+        Ok(())
+    );
 
     let theirs = ask.body.record.body.link_entry();
     let agreed = garden
         .db()
         .agree_to_link(&garden.key, &own.to_string(), &theirs)
         .unwrap();
-    let told = garden_node.push_network_record(agreed.clone()).unwrap();
+    let told = garden_node
+        .linking()
+        .push_network_record(agreed.clone())
+        .unwrap();
     assert_eq!(told.wait(), Ok(2));
     // Cedar's computer is in both: what the garden agreed to is in its store of the garden.
     let brought = record(&cedar.db());
     assert_eq!(brought, agreed);
     let signed = orchard.db().settle_link_ask(&orchard.founder, &brought);
     let signed = signed.unwrap().unwrap();
-    let told = orchard_node.push_network_record(signed).unwrap();
+    let told = orchard_node.linking().push_network_record(signed).unwrap();
     assert_eq!(told.wait(), Ok(1));
 
-    let shown = cedar_node.bring_linked(&orchard.store.db).unwrap().unwrap();
+    let shown = cedar_node
+        .linking()
+        .bring_linked(&orchard.store.db)
+        .unwrap()
+        .unwrap();
     assert_eq!(shown.wait(), Ok(2));
-    let shown = orchard_node.bring_linked(&cedar.store.db).unwrap();
+    let shown = orchard_node
+        .linking()
+        .bring_linked(&cedar.store.db)
+        .unwrap();
     assert!(shown.is_none(), "it signed for that record, so it has it");
     for computer in [garden, cedar, maple] {
         assert!(stands(&computer.db()), "{}", computer.name);
@@ -3734,6 +3761,7 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     assert!(stands(&orchard.db()));
     assert!(
         cedar_node
+            .linking()
             .bring_linked(&orchard.store.db)
             .unwrap()
             .is_none()
@@ -3742,9 +3770,13 @@ fn an_ask_agreed_to_links_two_networks_for_every_member_until_one_side_ends_it()
     // The garden ends it, and birch, who is in the orchard alone, hears that too.
     let entry = &agreed.body.links[0];
     let ended = garden.db().unlink_network(&garden.key, entry).unwrap();
-    let told = garden_node.push_network_record(ended).unwrap();
+    let told = garden_node.linking().push_network_record(ended).unwrap();
     assert_eq!(told.wait(), Ok(2));
-    let shown = orchard_node.bring_linked(&cedar.store.db).unwrap().unwrap();
+    let shown = orchard_node
+        .linking()
+        .bring_linked(&cedar.store.db)
+        .unwrap()
+        .unwrap();
     assert_eq!(shown.wait(), Ok(1));
     assert!(!stands(&orchard.db()));
     assert!(!stands(&orchard.member.db.lock().unwrap()));
@@ -3772,12 +3804,14 @@ fn linked_with_an_orchard() -> (Moderated, Orchard, [Node; 3]) {
     garden.db().apply_linked_record(&signed).unwrap();
     let nodes =
         [garden, &network.cedar, &network.maple].map(|computer| network.starts(computer, ONCE));
-    let shown = orchard.nodes[0].bring_linked(&network.cedar.store.db);
+    let shown = orchard.nodes[0]
+        .linking()
+        .bring_linked(&network.cedar.store.db);
     // Its founder signed for that record, so only birch had to be shown it.
     assert!(shown.unwrap().is_none());
     let other = orchard.db().other_side().unwrap();
     let copy = garden.db().copy_for(&other).unwrap().unwrap();
-    let told = orchard.nodes[0].pass_linked(copy).unwrap();
+    let told = orchard.nodes[0].linking().pass_linked(copy).unwrap();
     assert_eq!(told.wait(), Ok(1));
     (network, orchard, nodes)
 }
@@ -4001,7 +4035,7 @@ fn an_ask_reaches_only_the_founder_and_a_copy_only_a_network_that_links_with_it(
 }
 
 #[test]
-fn personal_links_reset_every_request_about_linked_networks() {
+fn personal_links_take_what_links_two_networks_and_reset_member_cards() {
     use radio_link::admit::Standing;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -4039,13 +4073,10 @@ fn personal_links_reset_every_request_about_linked_networks() {
             .await
             .unwrap();
         let reset = "the computer did not answer";
-        assert_eq!(bounded(peer.send_link_ask(&ask)).await, Err(reset));
-        assert_eq!(bounded(peer.send_link_ask_back(&network)).await, Err(reset));
-        assert_eq!(bounded(peer.send_linked(&copy)).await, Err(reset));
-        assert_eq!(
-            bounded(peer.ask_linked(&copy.entry(), None)).await,
-            Err(reset)
-        );
+        let not_kept = Err(radio_link::wire::NOT_KEPT);
+        assert_eq!(bounded(peer.send_link_ask(&ask)).await, not_kept);
+        assert_eq!(bounded(peer.send_link_ask_back(&network)).await, not_kept);
+        assert_eq!(bounded(peer.send_linked(&copy)).await, not_kept);
         let card = radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &founder);
         assert_eq!(bounded(peer.member_cards_for(&[key])).await, Err(reset));
         assert_eq!(bounded(peer.send_member_cards(&[card])).await, Err(reset));

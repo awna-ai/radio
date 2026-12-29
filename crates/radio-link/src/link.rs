@@ -1590,7 +1590,9 @@ async fn serve_stream(
             | Request::Linked { .. }
             | Request::LinkedCopy { .. }
             | Request::MemberCards { .. }) => {
-                if matches!(reach, Reach::Personal(_)) {
+                let personal = matches!(reach, Reach::Personal(_));
+                // Nobody signs who the person's own computers are.
+                if personal && matches!(request, Request::MemberCards { .. }) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -1600,7 +1602,12 @@ async fn serve_stream(
                     gate.admission.as_ref(),
                     &catch_up.linked,
                     &from,
-                    gate.limits.catch_up,
+                    // Each asks as often as its own rounds run.
+                    if personal {
+                        crate::catch_up_link::window(gate.limits.topic_catch_up)
+                    } else {
+                        gate.limits.catch_up
+                    },
                     request,
                 )
                 .ok_or(UNANSWERED)?;
