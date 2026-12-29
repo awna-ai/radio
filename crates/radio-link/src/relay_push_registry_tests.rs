@@ -479,7 +479,8 @@ fn what_the_replaced_founder_signed_and_the_relay_missed_is_refused_after_the_re
         }
         assert!(transport.registry.allows(&new.public()), "full: {full}");
         assert!(!transport.registry.allows(&pine.public()), "full: {full}");
-        // A full relay is sent the removals first. One with room goes on admitting who was removed.
+        // Only a relay with no place for the founder is sent the removals first. The other goes on
+        // admitting who was removed.
         for removed in [&oak, &elm] {
             assert_eq!(transport.registry.allows(&removed.public()), !full);
         }
