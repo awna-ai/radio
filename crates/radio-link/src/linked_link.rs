@@ -323,9 +323,6 @@ async fn ask_each(
     cards: &mut Vec<MemberCard>,
 ) -> Result<(), &'static str> {
     let peer = link.peer(signer, addrs).await?;
-    if !peer.speaks(wire::MEMBER_CARDS_SINCE).await? {
-        return Err("that computer's Radio is older");
-    }
     for some in keys.chunks(CARDS_MAX) {
         cards.extend(peer.member_cards_for(some).await?);
     }
@@ -334,9 +331,6 @@ async fn ask_each(
 
 /// Hands `cards` to one member. True when it now holds them all, or later ones.
 pub(crate) async fn hand_cards(peer: &Peer, cards: &[MemberCard]) -> bool {
-    if peer.speaks(wire::MEMBER_CARDS_SINCE).await != Ok(true) {
-        return false;
-    }
     let mut kept = true;
     for some in cards.chunks(CARDS_MAX) {
         match peer.send_member_cards(some).await {

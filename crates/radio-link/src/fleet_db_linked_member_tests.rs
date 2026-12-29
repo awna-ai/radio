@@ -108,6 +108,9 @@ fn the_founder_signs_a_card_for_each_member_and_the_other_network_knows_them_by_
     assert!(!linked.knows(&cedar, NOW));
     assert!(linked.takes(&cards[0], NOW));
     assert!(linked.takes(&cards[0], NOW), "it holds that one");
+    let mut made_up = cards[0].clone();
+    made_up.signature = "0".repeat(128);
+    assert!(!linked.takes(&made_up, NOW), "and says so to no one else");
     assert!(linked.knows(&cedar, NOW));
     assert!(!linked.knows(&maple, NOW));
     assert!(linked.knows(&founder, NOW), "the record names it");
@@ -225,6 +228,8 @@ fn a_changed_card_is_not_kept_and_the_sound_ones_beside_it_are() {
     assert_eq!(taken, Ok(false));
     assert!(!linked.knows(&cedar, NOW));
     assert!(linked.knows(&maple, NOW));
+    assert_eq!(linked.kept(), 1);
+    assert!(!linked.takes(&cards[0], NOW), "it says that it kept none");
 }
 
 #[test]
@@ -243,16 +248,14 @@ fn a_card_changed_on_disk_does_not_count() {
     assert!(!linked.knows(&maple, NOW));
     let mut forged = linked.card(&founder, &maple, NOW);
     forged.signature = card.signature;
-    linked
-        .library
-        .db
-        .conn
-        .execute(
-            "UPDATE linked_members SET card = ?1",
-            [serde_json::to_string(&forged).unwrap()],
-        )
-        .unwrap();
-    assert!(!linked.knows(&maple, NOW));
+    let elsewhere = sign_card("c".repeat(64), public(&maple), NOW, &founder);
+    for card in [forged, elsewhere] {
+        let text = serde_json::to_string(&card).unwrap();
+        let conn = &linked.library.db.conn;
+        conn.execute("UPDATE linked_members SET card = ?1", [text])
+            .unwrap();
+        assert!(!linked.knows(&maple, NOW));
+    }
 }
 
 #[test]
@@ -296,6 +299,44 @@ fn a_full_list_drops_the_cards_of_one_who_signs_no_more() {
     let new = linked.card(&founder, &cedar, NOW);
     assert!(linked.takes(&new, NOW));
     assert_eq!(linked.kept(), 1);
+}
+
+#[test]
+fn many_new_members_at_once_take_only_the_places_there_are() {
+    let mut linked = Linked::new();
+    let (founder, cedar) = (linked.garden.founder.clone(), linked.garden.cedar.clone());
+    let new = [(); 4].map(|()| iroh::SecretKey::generate());
+    let mut cards: Vec<_> = new
+        .iter()
+        .map(|key| linked.card(&founder, key, NOW))
+        .collect();
+    cards.insert(3, linked.card(&founder, &cedar, NOW + 1.0));
+    let first = linked.card(&founder, &cedar, NOW);
+    assert!(linked.takes(&first, NOW));
+    linked.fill();
+    let conn = &linked.library.db.conn;
+    // Two places, and a third that a card that ended still has.
+    conn.execute(
+        "DELETE FROM linked_members WHERE subject IN (printf('%064d', 2), printf('%064d', 3))",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE linked_members SET at = 1 WHERE subject = printf('%064d', 4)",
+        [],
+    )
+    .unwrap();
+    let taken = linked.library.db.apply_member_cards(&cards, NOW);
+    assert_eq!(taken, Ok(false));
+    assert_eq!(linked.kept(), LINKED_MEMBERS_MAX as i64);
+    let known = new.each_ref().map(|key| linked.knows(key, NOW));
+    assert_eq!(known, [true, true, true, false]);
+    let entry = linked.entry();
+    let due = linked
+        .library
+        .db
+        .member_cards_due(&entry, &[public(&cedar)], NOW + 7.0 * DAY);
+    assert_eq!(due, Ok(vec![]), "one held is renewed in a full list");
 }
 
 #[test]

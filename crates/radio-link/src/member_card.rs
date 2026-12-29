@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 /// Separates a member card from all other signed messages.
 pub const CARD_DOMAIN: &[u8] = b"radio member card 1\n";
 const DAY: u64 = 24 * 60 * 60 * 1000;
-/// How long a card counts after it was signed, in milliseconds. Whoever hands cards over may keep back
-/// that a member was removed, but not for longer than this.
+/// How long a card counts after the time it states, in milliseconds. Whoever hands cards over may keep
+/// back that a member was removed, but not for longer than this, unless the signer's clock was ahead.
 pub const CARD_LASTS: u64 = 14 * DAY;
 /// How old a card is when a new one is asked for.
 pub const CARD_RENEWED: u64 = 7 * DAY;

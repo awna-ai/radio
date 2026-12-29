@@ -3838,10 +3838,17 @@ fn a_plain_member_signs_no_card_and_keeps_none_of_a_network_that_is_not_linked()
     network.waits(async {
         let peer = link.peer(maple.key.public(), &[]).await.unwrap();
         let key = cedar.key.public().to_string();
-        let signed = peer.member_cards_for(std::slice::from_ref(&key)).await;
+        let asked = [key.clone()];
+        let signed = peer.member_cards_for(&asked).await;
         assert_eq!(signed, Err("the computer did not answer"));
         let strange = sign_card("a".repeat(64), key, now(), &cedar.key);
         assert_eq!(peer.send_member_cards(&[strange]).await, Err(NOT_KEPT));
+        // Refused ones count: the first was above.
+        for _ in 1..radio_link::linked_link::CARD_ASKS {
+            assert_eq!(peer.member_cards_for(&asked).await, signed);
+        }
+        let more = peer.member_cards_for(&asked).await;
+        assert_eq!(more, Err(radio_link::wire::BUSY));
         link.close().await;
     });
 }
@@ -4900,6 +4907,29 @@ fn an_older_radio_is_sent_no_name_and_asked_for_none() {
         for hello in of("hello") {
             assert_eq!(hello["hello"]["name"], "member");
             assert_eq!(hello["hello"]["sha"], "0".repeat(64));
+        }
+        drop(node);
+    }
+}
+
+#[test]
+fn an_older_radio_is_asked_for_no_card_and_handed_none() {
+    for (minor, sent) in [(20, false), (21, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let asked = answers_at(&network, founder, minor, Duration::ZERO);
+        let node = network.starts(cedar, ONCE);
+        let key = cedar.key.public().to_string();
+        let card = radio_link::member_card::sign_card("a".repeat(64), key.clone(), 1.0, &cedar.key);
+        let signed = node.member_cards(vec![key], now()).unwrap().wait();
+        assert_eq!(signed, Ok(vec![]), "it answers with none");
+        let to = [founder.key.public().to_string()];
+        let handed = node.pass_member_cards(vec![card], &to).unwrap().wait();
+        assert_eq!(handed, Ok(usize::from(sent)), "minor {minor}");
+        let asked = asked.lock().unwrap();
+        for kind in ["member_cards_for", "member_cards"] {
+            let got = asked.iter().any(|request| request["type"] == kind);
+            assert_eq!(got, sent, "{kind} at minor {minor}");
         }
         drop(node);
     }

@@ -2486,6 +2486,7 @@ impl Peer {
         &self,
         keys: &[String],
     ) -> Result<Vec<crate::member_card::MemberCard>, &'static str> {
+        self.takes_cards().await?;
         let request = Request::MemberCardsFor {
             keys: keys.to_vec(),
         };
@@ -2505,8 +2506,17 @@ impl Peer {
         &self,
         cards: &[crate::member_card::MemberCard],
     ) -> Result<(), &'static str> {
+        self.takes_cards().await?;
         let cards = cards.to_vec();
         self.kept(&Request::MemberCards { cards }).await
+    }
+
+    /// An older computer is sent nothing about cards.
+    async fn takes_cards(&self) -> Result<(), &'static str> {
+        self.speaks(wire::MEMBER_CARDS_SINCE)
+            .await?
+            .then_some(())
+            .ok_or("that computer's Radio is older")
     }
 
     async fn kept(&self, request: &Request) -> Result<(), &'static str> {

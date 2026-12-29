@@ -8,6 +8,7 @@ use super::participants::{NOT_AN_ADMITTER, may_vouch, signer};
 use super::*;
 use crate::member_card::{CARD_RENEWED, CARDS_MAX, MemberCard, counting, sign_card};
 use crate::participant::version_at;
+use std::collections::hash_map::Entry;
 
 /// The most members kept of one linked network.
 pub const LINKED_MEMBERS_MAX: usize = 4096;
@@ -77,9 +78,11 @@ impl FleetDb {
         let mut new = Vec::new();
         for card in cards {
             match look(&self.conn, &networks, card, now)? {
-                Card::New if card.verify().is_ok() => new.push(card),
+                // Known or not: a made-up card would else be told whether that member is kept here.
+                Card::New | Card::Known if card.verify().is_err() => all = false,
+                Card::New => new.push(card),
                 Card::Known => {}
-                Card::New | Card::Refused => all = false,
+                Card::Refused => all = false,
             }
         }
         if new.is_empty() {
@@ -87,9 +90,10 @@ impl FleetDb {
         }
         let tx = write(&mut self.conn)?;
         let networks = linked_in(&tx)?;
+        let mut rooms = HashMap::new();
         for card in new {
             match look(&tx, &networks, card, now)? {
-                Card::New => all &= keep(&tx, &networks, card, now)?,
+                Card::New => all &= keep(&tx, &networks, &mut rooms, card, now)?,
                 Card::Known => {}
                 Card::Refused => all = false,
             }
@@ -99,7 +103,8 @@ impl FleetDb {
     }
 
     /// Whether `key` is a member, at `now`, of the network linked with this one under `entry`: its
-    /// founder, or whom a card that counts names. Nobody is while the link doesn't stand.
+    /// founder, or whom a card that counts names. Nobody is while the link doesn't stand. Whether the
+    /// link counts by this computer's own marks this store can't say: ask that first.
     pub fn linked_member(&self, entry: &str, key: &str, now: f64) -> Result<bool, &'static str> {
         let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
         let Some(record) = standing(&linked_in(&tx)?, entry).cloned() else {
@@ -192,28 +197,58 @@ fn held(
         .map(|card| card.body.at))
 }
 
+/// How many more members of one linked network fit, worked out once for all the cards of a message.
+struct Room {
+    free: usize,
+    /// Whether the cards that ended were dropped already: a second time would find none.
+    made: bool,
+}
+
 /// Keeps a card in place of the one held for that member. False when the list is full of others that
 /// count.
 fn keep(
     conn: &Connection,
     networks: &[LinkedNetwork],
+    rooms: &mut HashMap<String, Room>,
     card: &MemberCard,
     now: f64,
 ) -> Result<bool, &'static str> {
     let body = &card.body;
-    let others = |conn: &Connection| {
+    let free = |conn: &Connection| {
         conn.query_row(
-            "SELECT count(*) FROM linked_members WHERE entry = ?1 AND subject <> ?2",
-            [&body.entry, &body.subject],
+            "SELECT count(*) FROM linked_members WHERE entry = ?1",
+            [&body.entry],
             |row| row.get::<_, i64>(0),
         )
+        .map(|kept| LINKED_MEMBERS_MAX.saturating_sub(kept as usize))
         .map_err(|_| READ)
     };
-    if others(conn)? >= LINKED_MEMBERS_MAX as i64 {
-        drop_ended(conn, networks, &body.entry, now)?;
-        if others(conn)? >= LINKED_MEMBERS_MAX as i64 {
+    let replaces: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM linked_members WHERE entry = ?1 AND subject = ?2)",
+            [&body.entry, &body.subject],
+            |row| row.get(0),
+        )
+        .map_err(|_| READ)?;
+    if !replaces {
+        let room = match rooms.entry(body.entry.clone()) {
+            Entry::Occupied(room) => room.into_mut(),
+            Entry::Vacant(room) => room.insert(Room {
+                free: free(conn)?,
+                made: false,
+            }),
+        };
+        if room.free == 0 && !room.made {
+            drop_ended(conn, networks, &body.entry, now)?;
+            *room = Room {
+                free: free(conn)?,
+                made: true,
+            };
+        }
+        if room.free == 0 {
             return Ok(false);
         }
+        room.free -= 1;
     }
     conn.execute(
         "INSERT OR REPLACE INTO linked_members (entry, subject, signer, at, card)
