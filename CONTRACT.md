@@ -222,8 +222,8 @@ or drops it with `outbox_decline`.
   `that change already waits for confirmation`. Read `network_list`, or
   `network_relay_known` with no `url`, to see when a change was made.
   - **A network joined for the first time** (minor 71). It is `external` until the person says it is internal. `network_join`
-    answers with the network and `confirming: true` when Radio's alert asks them, and Change makes it internal. A question about
-    its scope that still waits since before the join is not asked twice. Without `confirming` nobody is being asked: Radio
+    answers with the network and `confirming: true` when Radio's alert asks them, and Change makes it internal. When a
+    question about its scope still waits since before the join, the answer is `confirming: true` too, and that question's own change applies. Without `confirming` nobody is being asked: Radio
     can't show an alert, too many steps wait, or the person had marked the network external already (forgotten so, or with
     `network_link_mark`). It stays external until
     `network_scope_set` is confirmed, or until `radio network scope` marks it while Radio is stopped. **Until the person says one

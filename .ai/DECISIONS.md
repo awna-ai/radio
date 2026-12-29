@@ -17,7 +17,7 @@ person's could link two networks, or join one as internal and so have a link cou
 - **Asking and agreeing both wait, ending doesn't.** Either signs this person's side of a link. Declining and unlinking only take away, and must work where no alert can be shown.
 - **What the alert named is what is signed.** The question is worked out again as it is applied, and any new line in it refuses the step. The `entry` holds the other network's id, epoch, founder and recovery key; its name and this computer's mark of its own network are lines of their own, and the question about a scope names the founder. What would refuse a link refuses it before the alert, and again at the signature.
 - **Not at the command line.** The other marks change there while Radio is stopped, but an ask is handed over only by the Radio that made it (D68). So a founder whose computer can show no alert links nothing for now.
-- **A shared computer's networks start internal, as before.** It links none, and nobody is there to answer.
+- **A shared computer's networks start internal, as before,** unless one was marked external already. It links none, and nobody is there to answer.
 
 ## 2026-12-29: D77. A shared room's home gets the cards of both sides
 

@@ -1189,7 +1189,7 @@ when applying it.
   after every check runs again and only when Radio would say nothing the alert did not. They are refused on a computer that can show no
   alert and on a shared one, and there is no command-line prompt for them (a gap below). A network joined with an `rn1.` code is stored as
   external, whatever the person answers later. Radio then asks whether it is internal, as `network_scope_set` would, unless the person had
-  marked it external already. Cancel, the timeout, a full queue or no alert leave it external. A shared computer's starts internal.
+  marked it external already. Cancel, the timeout, a full queue or no alert leave it external. A shared computer's starts internal, unless it was marked external already.
   Nobody has said that scope yet, so the index notes the network (`fleet.db` version 40, table `unsaid_scopes`) until a confirmed
   `network_scope_set` says internal or external, or the network is forgotten, which then keeps no external mark. Until then none of its links
   counts and none is signed on this computer (N7). The question about a scope names the founder, since anyone can found another network under
