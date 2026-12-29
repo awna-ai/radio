@@ -502,8 +502,47 @@ pub(crate) fn names_file(path: &Path, file: &fs::File) -> std::io::Result<bool> 
     }
 }
 
-// The file's lifetime is the lock's lifetime, including every early return.
-fn lock(paths: &Paths, timing: Timing) -> Result<fs::File, Failure> {
+/// A file this process holds an exclusive `flock` on, until this is dropped.
+#[derive(Debug)]
+pub(crate) struct FileLock(pub(crate) fs::File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: another thread may be starting a program, and until that
+        // program runs, the new process has a copy of the open file and the lock with it.
+        loop {
+            // SAFETY: the file is live and flock has no pointer preconditions.
+            if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } == 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl FileLock {
+    /// A child that keeps a copy of the open file until its input closes, as every new process
+    /// does for a moment before it runs its own program.
+    pub(crate) fn child_with_a_copy(&self) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let fd = self.0.as_raw_fd();
+        let mut command = std::process::Command::new("/bin/cat");
+        command.stdin(std::process::Stdio::piped());
+        // SAFETY: fcntl is async-signal-safe, and changes only the child's own copy of fd.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            })
+        };
+        command.spawn().unwrap()
+    }
+}
+
+// The guard's lifetime is the lock's lifetime, including every early return.
+fn lock(paths: &Paths, timing: Timing) -> Result<FileLock, Failure> {
     radio_rooms::private_dir(&paths.state, true).map_err(|_| Failure::new(1, FILES))?;
     let open = || {
         let file = fs::OpenOptions::new()
@@ -532,7 +571,7 @@ fn lock(paths: &Paths, timing: Timing) -> Result<fs::File, Failure> {
         // SAFETY: file is live; flock has no pointer preconditions.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             if names_file(&paths.lock, &file).map_err(|_| Failure::new(1, FILES))? {
-                return Ok(file);
+                return Ok(FileLock(file));
             }
             drop(file);
             file = open()?;

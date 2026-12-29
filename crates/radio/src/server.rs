@@ -18,6 +18,7 @@ mod room_outbox;
 mod room_push;
 use crate::confirm::{self, Ask, HumanRoom, HumanText, HumanWrite, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
+use crate::install::{FileLock, names_file};
 use crate::log::{Field, Log};
 use marks::asks_person;
 pub use marks::{Stopped, changes_mark};
@@ -152,7 +153,7 @@ pub struct Server {
     /// None in a command that changes a mark while Radio is stopped: it serves nothing.
     listener: Option<UnixListener>,
     /// Holds the exclusive socket lock until the server is dropped.
-    _lock: fs::File,
+    _lock: FileLock,
     store: RoomStore,
     rooms_db_path: PathBuf,
     host: String,
@@ -212,7 +213,7 @@ fn build_hash() -> Result<&'static str, String> {
 }
 
 /// The lock one Radio holds for `socket` while it serves, made with its folder when missing.
-fn serve_lock(socket: &Path) -> Result<fs::File, String> {
+fn serve_lock(socket: &Path) -> Result<FileLock, String> {
     let parent = socket.parent().ok_or(UNBOUND)?;
     radio_rooms::private_dir(parent, true).map_err(|_| UNBOUND)?;
     let mut lock_path = socket.as_os_str().to_os_string();
@@ -239,8 +240,8 @@ fn serve_lock(socket: &Path) -> Result<fs::File, String> {
             }
             return Err(UNBOUND.into());
         }
-        if crate::install::names_file(&lock_path, &lock).map_err(|_| UNBOUND)? {
-            return Ok(lock);
+        if names_file(&lock_path, &lock).map_err(|_| UNBOUND)? {
+            return Ok(FileLock(lock));
         }
         attempts += 1;
         if attempts == 3 {
@@ -348,7 +349,7 @@ impl Server {
 
     fn new(
         listener: Option<UnixListener>,
-        lock: fs::File,
+        lock: FileLock,
         store: RoomStore,
         rooms_db: &Path,
         host: String,

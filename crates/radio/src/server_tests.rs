@@ -269,6 +269,25 @@ fn bind_recreates_a_lock_removed_by_its_previous_owner() {
 }
 
 #[test]
+fn a_dropped_server_lets_go_of_its_lock_while_a_child_still_has_the_file() {
+    let fixture = Fixture::new();
+    let first = fixture.bind();
+    let mut child = first._lock.child_with_a_copy();
+    let refused = || Server::bind(&fixture.socket(), &fixture.db(), "test-host".into()).err();
+    // No one accepts on `first`, so only its lock can refuse once its socket is gone.
+    fs::remove_file(fixture.socket()).unwrap();
+    assert_eq!(refused().unwrap(), "another Radio serves radio.sock");
+    drop(first);
+    let _second = fixture.bind();
+    fs::remove_file(fixture.socket()).unwrap();
+    assert_eq!(refused().unwrap(), "another Radio serves radio.sock");
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    assert_eq!(refused().unwrap(), "another Radio serves radio.sock");
+}
+
+#[test]
 fn live_socket_is_refused_and_the_original_server_keeps_answering() {
     let fixture = Fixture::new();
     let worker = start(fixture.bind(), 1);
@@ -5630,7 +5649,7 @@ pub(super) fn room_network_server(fixture: &Fixture) -> Server {
         .unwrap();
     Server {
         listener: Some(listener),
-        _lock: fs::File::create(fixture.0.join("dispatch.lock")).unwrap(),
+        _lock: FileLock(fs::File::create(fixture.0.join("dispatch.lock")).unwrap()),
         store,
         rooms_db_path: fixture.db(),
         host: "test-host".into(),

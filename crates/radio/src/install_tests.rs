@@ -453,6 +453,22 @@ fn a_waiting_installer_never_locks_a_removed_file() {
 }
 
 #[test]
+fn a_finished_install_lets_go_of_its_lock_while_a_child_still_has_the_file() {
+    let f = Fixture::new();
+    let mut timing = f.installer("1.0.0").timing;
+    timing.lock_wait = Duration::from_millis(10);
+    let first = lock(&f.paths(), timing).unwrap();
+    let mut child = first.child_with_a_copy();
+    let busy = Failure::new(1, "another install did not finish in time");
+    assert_eq!(lock(&f.paths(), timing).err().unwrap(), busy);
+    drop(first);
+    drop(lock(&f.paths(), timing).unwrap());
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+}
+
+#[test]
 fn a_held_lock_times_out_after_only_the_gui_check() {
     let f = Fixture::new();
     radio_rooms::private_dir(&f.paths().state, true).unwrap();

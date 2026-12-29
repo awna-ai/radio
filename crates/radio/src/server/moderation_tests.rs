@@ -2869,7 +2869,7 @@ fn room_checks_show_a_read_note_on_both_copies_only_after_a_mismatch() {
         let second_store = second_dir.reader();
         let mut second = Server::new(
             None,
-            fs::File::create(second_dir.0.join("dispatch.lock")).unwrap(),
+            FileLock(fs::File::create(second_dir.0.join("dispatch.lock")).unwrap()),
             second_store,
             &second_dir.db(),
             "birch".into(),
@@ -3065,7 +3065,7 @@ fn a_homes_removal_frame_clears_a_difference_note_until_the_participant_returns(
     let second_store = second_dir.reader();
     let mut second = Server::new(
         None,
-        fs::File::create(second_dir.0.join("dispatch.lock")).unwrap(),
+        FileLock(fs::File::create(second_dir.0.join("dispatch.lock")).unwrap()),
         second_store,
         &second_dir.db(),
         "birch".into(),
