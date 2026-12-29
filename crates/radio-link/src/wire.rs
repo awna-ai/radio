@@ -58,11 +58,16 @@ pub const LINK_MAJOR: u32 = 1;
 /// from another network, as the sender's Radio wrote it. A computer whose hello says an older minor
 /// would refuse any of the three, so it is sent the message without, whose body says only that there
 /// is a quote.
-pub const LINK_MINOR: u32 = 20;
+/// Minor 21 adds `Request::MemberCardsFor` and `Request::MemberCards` on network links: a member has
+/// its founder or an admitter sign who is a member, and members of a linked network are handed that.
+/// Neither is sent to a computer whose hello says an older minor.
+pub const LINK_MINOR: u32 = 21;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
 pub const QUOTES_SINCE: u32 = 20;
+/// The first link minor that signs and takes member cards.
+pub const MEMBER_CARDS_SINCE: u32 = 21;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -222,6 +227,15 @@ pub enum Request {
     LinkedCopy {
         copy: Box<crate::link_ask::LinkedCopy>,
     },
+    /// Asks the founder or an admitter to sign that these are members, for a network linked with this
+    /// one.
+    MemberCardsFor {
+        keys: Vec<String>,
+    },
+    /// Hands over cards of a linked network's members.
+    MemberCards {
+        cards: Vec<crate::member_card::MemberCard>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +295,10 @@ pub enum Answer {
     },
     /// The answerer has an older copy than the asker's, or none.
     LinkedOlder {},
+    /// One for each key asked about that is a member's.
+    MemberCards {
+        cards: Vec<crate::member_card::MemberCard>,
+    },
     Ok,
 }
 
@@ -333,6 +351,9 @@ enum AnswerFields {
         copy: Box<crate::link_ask::LinkedCopy>,
     },
     LinkedOlder {},
+    MemberCards {
+        cards: Vec<crate::member_card::MemberCard>,
+    },
     Ok {},
 }
 
@@ -360,6 +381,7 @@ impl From<AnswerFields> for Answer {
             AnswerFields::Participants { page } => Self::Participants { page },
             AnswerFields::LinkedCopy { copy } => Self::LinkedCopy { copy },
             AnswerFields::LinkedOlder {} => Self::LinkedOlder {},
+            AnswerFields::MemberCards { cards } => Self::MemberCards { cards },
             AnswerFields::Ok {} => Self::Ok,
         }
     }

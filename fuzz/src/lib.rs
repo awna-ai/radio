@@ -63,8 +63,11 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::ParticipantsAfter { .. } => true,
                 Request::LinkAsk { ask } => ask.verify().is_ok(),
                 Request::LinkedCopy { copy } => copy.verify().is_ok(),
+                Request::MemberCards { cards } => cards.iter().all(|card| card.verify().is_ok()),
                 // As for a network id above: the link resets a malformed one.
-                Request::LinkAskBack { .. } | Request::Linked { .. } => true,
+                Request::LinkAskBack { .. }
+                | Request::Linked { .. }
+                | Request::MemberCardsFor { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
                 Request::RoomCheck { check } => radio_link::wire::valid_room_check(&check),
                 Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
@@ -107,6 +110,7 @@ pub fn frame(data: &[u8]) -> u32 {
                     page.records.iter().all(|record| record.verify().is_ok())
                 }
                 Answer::LinkedCopy { copy } => copy.verify().is_ok(),
+                Answer::MemberCards { cards } => cards.iter().all(|card| card.verify().is_ok()),
                 Answer::LinkedOlder {}
                 | Answer::RoomCheck { .. }
                 | Answer::Reply { .. }
@@ -170,6 +174,7 @@ pub fn records(data: &[u8]) -> u32 {
         + check!(radio_link::participant::VouchRecord)
         + check!(radio_link::link_ask::LinkAsk)
         + check!(radio_link::link_ask::LinkedCopy)
+        + check!(radio_link::member_card::MemberCard)
         + topic
 }
 
@@ -207,6 +212,7 @@ mod tests {
         computer_record::{self, ComputerBody},
         fleet,
         link_ask::{LinkAsk, LinkAskBody, LinkedCopy, sign_ask},
+        member_card::{MemberCard, sign_card},
         membership::{self, JoinAnswer, RecordBody},
         moderation::{self, Act, ModerationBody},
         participant::{self, NameBody, Record, VouchBody},
@@ -270,6 +276,14 @@ mod tests {
             record: linked().record,
         };
         sign_ask(body, &node())
+    }
+    fn card() -> MemberCard {
+        sign_card(
+            linked().entry(),
+            node().public().to_string(),
+            1_900_000_000.0,
+            &node(),
+        )
     }
     fn hide() -> moderation::ModerationRecord {
         let key = node().public().to_string();
@@ -469,6 +483,18 @@ mod tests {
             })
             .unwrap(),
             serde_json::to_vec(&Answer::LinkedOlder {}).unwrap(),
+            serde_json::to_vec(&Request::MemberCardsFor {
+                keys: vec![node().public().to_string()],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::MemberCards {
+                cards: vec![card()],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Answer::MemberCards {
+                cards: vec![card()],
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::Lifted {
                 message: radio_link::wire::LiftedMessage {
                     room: "garden-1".into(),
@@ -648,6 +674,7 @@ mod tests {
             serde_json::to_vec(&vouched()).unwrap(),
             serde_json::to_vec(&link_ask()).unwrap(),
             serde_json::to_vec(&linked()).unwrap(),
+            serde_json::to_vec(&card()).unwrap(),
             serde_json::to_vec(&introduction).unwrap(),
             serde_json::to_vec(&removal).unwrap(),
             serde_json::to_vec(&found).unwrap(),

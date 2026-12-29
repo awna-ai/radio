@@ -36,6 +36,7 @@ mod catch_up;
 mod link_asks;
 mod link_marks;
 mod linked;
+mod linked_members;
 mod moderation;
 mod participants;
 
@@ -43,10 +44,11 @@ pub use blocks::BLOCKED_PARTICIPANTS_MAX;
 pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
 pub use link_marks::LINK_MARKS_MAX;
 pub use linked::{LinkedNetwork, OtherSide};
+pub use linked_members::LINKED_MEMBERS_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -5113,6 +5115,10 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 38 {
         tx.execute_batch(link_marks::SCHEMA_38).map_err(|_| WRITE)?;
     }
+    if version < 39 {
+        tx.execute_batch(linked_members::SCHEMA_39)
+            .map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -5144,6 +5150,10 @@ mod tests {
 
     mod linked_tests {
         include!("fleet_db_linked_tests.rs");
+    }
+
+    mod linked_member_tests {
+        include!("fleet_db_linked_member_tests.rs");
     }
 
     mod link_mark_tests {

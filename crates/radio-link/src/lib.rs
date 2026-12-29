@@ -17,6 +17,7 @@ pub mod key;
 pub mod link;
 pub mod link_ask;
 pub mod linked_link;
+pub mod member_card;
 pub mod membership;
 pub mod moderation;
 pub mod moderation_link;

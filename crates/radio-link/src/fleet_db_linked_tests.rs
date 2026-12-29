@@ -310,7 +310,7 @@ fn a_member_follows_its_founders_links() {
 }
 
 /// Two linked networks, each holding the other's newest record.
-fn linked() -> (Side, Side) {
+pub(super) fn linked() -> (Side, Side) {
     let (mut garden, mut library) = garden_and_library();
     garden.link(&library.record()).unwrap();
     library.link(&garden.record()).unwrap();

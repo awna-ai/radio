@@ -228,27 +228,31 @@ impl FleetDb {
     /// The networks this one links with, in the order its founder signed them.
     pub fn linked_networks(&self) -> Result<Vec<LinkedNetwork>, &'static str> {
         let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
-        let Some(current) = load_fleet(&tx)? else {
-            return Ok(vec![]);
-        };
-        let own = current.body.link_entry();
-        let signed = current.signer == fleet::Signer::Founder;
-        current
-            .body
-            .links
-            .iter()
-            .map(|entry| {
-                let copy = load(&tx, entry)?;
-                Ok(LinkedNetwork {
-                    entry: entry.clone(),
-                    agreed: copy.as_ref().is_some_and(|copy| {
-                        signed && copy.ended.is_none() && copy.record.body.links.contains(&own)
-                    }),
-                    record: copy.map(|copy| copy.newest().clone()),
-                })
-            })
-            .collect()
+        linked_in(&tx)
     }
+}
+
+pub(super) fn linked_in(conn: &Connection) -> Result<Vec<LinkedNetwork>, &'static str> {
+    let Some(current) = load_fleet(conn)? else {
+        return Ok(vec![]);
+    };
+    let own = current.body.link_entry();
+    let signed = current.signer == fleet::Signer::Founder;
+    current
+        .body
+        .links
+        .iter()
+        .map(|entry| {
+            let copy = load(conn, entry)?;
+            Ok(LinkedNetwork {
+                entry: entry.clone(),
+                agreed: copy.as_ref().is_some_and(|copy| {
+                    signed && copy.ended.is_none() && copy.record.body.links.contains(&own)
+                }),
+                record: copy.map(|copy| copy.newest().clone()),
+            })
+        })
+        .collect()
 }
 
 /// This network's record, when it is one that links.

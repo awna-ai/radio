@@ -1598,6 +1598,7 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::MemberCardsFor { .. } | Request::MemberCards { .. } => return Err(UNANSWERED),
             Request::Computer { record } => {
                 if record.verify().is_err()
                     || !sections_allowed(local.rooms_only, together.as_deref(), &record)

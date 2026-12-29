@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS join_names (
 ";
 
 const NOT_A_MEMBER: &str = "not a member";
-const NOT_AN_ADMITTER: &str = "only the founder or an admitter does that";
+pub(super) const NOT_AN_ADMITTER: &str = "only the founder or an admitter does that";
 
 /// The names these members (`?1`, a JSON list) signed for themselves. Asked for key by key, here and
 /// below: a scan would go over every vouch as well, a thousand for each of up to 64 admitters.
@@ -394,7 +394,10 @@ fn side_by_side(keys: &[String], names: &HashMap<String, String>) -> Vec<Partici
 }
 
 /// The network's record and this computer's key in it, when `key` is that key and still a member's.
-fn signer(conn: &Connection, key: &iroh::SecretKey) -> Result<(FleetRecord, String), &'static str> {
+pub(super) fn signer(
+    conn: &Connection,
+    key: &iroh::SecretKey,
+) -> Result<(FleetRecord, String), &'static str> {
     let fleet = network(conn)?;
     let own = own_key(conn)?;
     if key.public().to_string() != own {
@@ -406,7 +409,7 @@ fn signer(conn: &Connection, key: &iroh::SecretKey) -> Result<(FleetRecord, Stri
     Ok((fleet, own))
 }
 
-fn may_vouch(fleet: &FleetRecord, key: &str) -> bool {
+pub(super) fn may_vouch(fleet: &FleetRecord, key: &str) -> bool {
     fleet.body.founder == key || fleet.body.admitters.iter().any(|admitter| admitter == key)
 }
 
