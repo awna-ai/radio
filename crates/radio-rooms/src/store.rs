@@ -1914,8 +1914,8 @@ fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Resu
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the
-/// room has none stored, not its opener. So is anyone in a room shared with a linked network: nothing
-/// of one goes over a link yet, either way.
+/// room has none stored, not its opener. So is anyone in a room shared with a linked network:
+/// its home sends it, and takes nothing for it over a link yet.
 fn require_participant(
     conn: &Connection,
     room: &str,

@@ -5015,7 +5015,6 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
     }
 }
 
-/// It would refuse any of the three, and with a push the whole room.
 /// It has no word for the other network, so it would refuse each push as one it can't read.
 #[test]
 fn an_older_radio_is_sent_nothing_of_a_shared_room() {
@@ -5062,6 +5061,7 @@ fn an_older_radio_is_sent_nothing_of_a_shared_room() {
     }
 }
 
+/// It would refuse any of the three, and with a push the whole room.
 #[test]
 fn an_older_radio_is_sent_every_message_without_what_it_quotes() {
     use radio_link::wire;

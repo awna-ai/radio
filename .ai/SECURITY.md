@@ -593,10 +593,10 @@ when applying it.
   Whoever this computer knows was removed from either network is named in the push as one who ended, and no card is sent for them. Of a key it knows
   nothing about it waits for a card, and calls nobody ended. Somebody taken out of the room alone keeps a place there, so their card is still renewed, or a later participant could never be shown the room.
   **What a participant's Radio takes**: a push says the other network (`PushedShare`). It is refused (`bad_post`) unless a link between the network it came
-  over and that one counts here by this computer's own marks, so a third network's room never passes, and unless every key it names, the participants, the
+  over and that one counts here by this computer's own marks, so one that names a third network never passes, and unless every key it names, the participants, the
   authors and who set a line, is a member of the first or is shown by a card that counts now, or as the other's founder. Only the home is taken
   as what the connection proves. A key the home itself says has ended, and that nothing here shows, keeps its place in the room, so the numbers agree, and what it
-  wrote and set is left out: a home can hide somebody's words that way, as it can by not sending them, and never show an unproven author's. The checks settle who may be named. Which of them wrote a message is the home's word, as in any network's room (*Known gaps*: until posts are signed). A room's
+  wrote and set is left out: a home can hide somebody's words that way, as it can by not sending them, and never show an unproven author's. The checks settle who may be named. Which of them wrote a message is the home's word, as in any network's room (*Known gaps*: until posts are signed). A push that names no other network is taken as an ordinary room's, and its keys are not checked against the member list. A room's
   secret and a lifted message are asked the same; of a message this computer doesn't hold from that home it says nothing, so nobody else learns which rooms are here. A shared computer takes none of it (N8). Proven by `shared_links_tests.rs`, `shared_push_tests.rs`,
   `radio-rooms`' `shared_rooms_tests.rs`, `a_shared_room_reaches_the_linked_network_and_stays_as_it_was_once_the_link_ends_there` in `shared_room_tests.rs`,
   and `an_older_radio_is_sent_nothing_of_a_shared_room` and `a_signer_whose_own_marks_say_no_signs_for_nobody_who_asks` in `tests/network_node.rs`.
