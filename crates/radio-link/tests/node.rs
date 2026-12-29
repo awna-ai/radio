@@ -1579,9 +1579,14 @@ fn a_changed_personal_record_reaches_every_computer_while_its_founder_is_off() {
         holds(&c, &unlinked)
     });
     assert_eq!(unlinked.body.version, first.body.version + 2);
+    // The first is among those it kept, so that is the one it joined with.
+    let kept = rusqlite::Connection::open(c.dir.0.join("fleet.db")).unwrap();
+    let count = "SELECT count(*) FROM fleet_records";
+    let kept: i64 = kept.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 3);
 }
 
-/// One with an older Radio resets the ask for a newer record; one that is busy refuses it.
+/// A busy one here. One with an older Radio resets the ask, which fails it the same way.
 #[test]
 fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
     let (a, b) = joined();
@@ -1594,12 +1599,9 @@ fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
     held.apply(&a.node.id(), "garden", &record, now()).unwrap();
     drop(held);
     let handlers = Arc::new(radio_link::handler::NoHandlers);
-    let limits = Limits {
-        topic_catch_up: Duration::from_secs(4),
-        ..Limits::default()
-    };
-    let b = b.wake("birch", handlers, limits);
-    // This spends the ask that `a` answers in half a minute, before the first round makes its own.
+    // This spends the one ask that `a` answers in half a minute, while `b`'s own rounds are still
+    // most of a minute away.
+    let b = b.wake("birch", handlers.clone(), Limits::default());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1609,8 +1611,8 @@ fn a_neighbour_that_gives_no_newer_record_still_hands_over_the_rest() {
         let peer = bounded(b.node.link().dial(a.node.id(), &addrs)).await?;
         bounded(peer.ask_network_version(&fleet, 0)).await
     });
-    // Busy when a slow start let the first round in before it.
-    assert!(matches!(asked, Ok(Some(_)) | Err("busy")), "{asked:?}");
+    assert!(matches!(asked, Ok(Some(_))), "{asked:?}");
+    let b = b.sleep().wake("birch", handlers, catching_up());
     within(Duration::from_secs(20), "never caught up", || {
         let db = b.db.lock().unwrap();
         db.computer(&member.public().to_string()).is_ok()
