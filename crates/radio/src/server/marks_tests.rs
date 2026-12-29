@@ -1002,7 +1002,7 @@ fn a_shared_computer_joins_as_internal_and_asks_no_one() {
     assert_eq!(answer.network.unwrap().scope, "internal");
     assert_eq!(answer.confirming, None);
     assert!(asked.lock().unwrap().is_empty());
-    // Should it stop being shared, no one has said yet what the network is.
+    // Internal is what it needs to work, not what anyone said.
     let unsaid = server
         .fleet_db()
         .unwrap()

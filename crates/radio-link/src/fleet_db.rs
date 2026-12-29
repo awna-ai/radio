@@ -1779,15 +1779,15 @@ impl FleetDb {
         if count >= NETWORKS_OTHER_MAX as i64 {
             return Err("too many networks; at most 8 besides the personal one");
         }
-        let said = said || marked_external(&tx, id)?;
-        let was_external = tx
-            .execute("DELETE FROM forgotten_external WHERE id = ?1", [id])
-            .map_err(|_| WRITE)?
-            > 0;
-        let scope = if was_external { Scope::External } else { scope };
+        // A joined network keeps the mark made from outside too; one created here can have none.
+        let marked = marked_external(&tx, id)?;
+        let external = if said { was_external(&tx, id)? } else { marked };
+        tx.execute("DELETE FROM forgotten_external WHERE id = ?1", [id])
+            .map_err(|_| WRITE)?;
+        let scope = if external { Scope::External } else { scope };
         insert_network(&tx, id, name, scope)?;
         link_marks::joined(&tx, id)?;
-        if !said {
+        if !said && !marked {
             unsaid_scopes::wait(&tx, id)?;
         }
         let network = load_network(&tx, id)?.ok_or(READ)?;

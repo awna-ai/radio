@@ -1362,7 +1362,6 @@ fn a_link_confirmed_after_the_networks_changed_is_not_signed() {
     assert_eq!(list(&mut server, &garden), (vec![], vec![]));
 }
 
-/// Signing needs the links of a running Radio, so there is no other way in.
 /// As if this computer had joined `network` and the person had not said its scope.
 fn unsaid(server: &Server, network: &str) {
     let conn = rusqlite::Connection::open(server.fleet_db_path.as_ref().unwrap()).unwrap();
@@ -1392,6 +1391,27 @@ fn a_link_of_a_network_whose_scope_the_person_has_not_said_does_not_count() {
         mark(&mut server, joined, "external");
         assert_eq!(one(&mut server, &garden), (true, true, None));
     }
+}
+
+/// It is no longer in it, so what counts is the mark they make from outside.
+#[test]
+fn a_network_left_before_the_person_said_its_scope_goes_by_the_mark_they_make_then() {
+    let (_fixture, mut server, garden, library) = linked();
+    let theirs = entry(&server, &library);
+    let mut index = server.fleet_db().unwrap();
+    index.set_network_scope(&library, Scope::External).unwrap();
+    drop(index);
+    unsaid(&server, &library);
+    server
+        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+        .unwrap();
+    let left = (true, false, Some("no_mark".into()));
+    assert_eq!(one(&mut server, &garden), left);
+    let lines = question(&mut server, link_mark(&garden, &theirs, "internal"));
+    let nobody_did = "It was marked external while this computer was in it.";
+    assert!(!lines.iter().any(|line| line == nobody_did), "{lines:?}");
+    marked(&mut server, link_mark(&garden, &theirs, "internal")).unwrap();
+    assert_eq!(one(&mut server, &garden), (true, true, None));
 }
 
 /// The alert is never shown for a link that can't be signed.
@@ -1443,6 +1463,7 @@ fn an_ask_is_signed_only_for_the_entry_the_person_was_shown() {
     assert_eq!(asked.unwrap().network_link_asks.unwrap().len(), 1);
 }
 
+/// Signing needs the links of a running Radio, so there is no other way in.
 #[test]
 fn a_link_is_not_signed_at_the_command_line() {
     let (request, accept) = (

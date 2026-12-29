@@ -222,14 +222,15 @@ or drops it with `outbox_decline`.
   `that change already waits for confirmation`. Read `network_list`, or
   `network_relay_known` with no `url`, to see when a change was made.
   - **A network joined for the first time** (minor 71). It is `external` until the person says it is internal. `network_join`
-    answers with the network and `confirming: true` when Radio's alert asks them, or still asks since an earlier join of it, and
-    Change makes it internal. Without `confirming` nobody is being asked: Radio can't show an alert, too many steps wait, or the
-    person had marked the network external already (forgotten so, or with `network_link_mark`). It stays external until
+    answers with the network and `confirming: true` when Radio's alert asks them, and Change makes it internal. A question about
+    its scope that still waits since before the join is not asked twice. Without `confirming` nobody is being asked: Radio
+    can't show an alert, too many steps wait, or the person had marked the network external already (forgotten so, or with
+    `network_link_mark`). It stays external until
     `network_scope_set` is confirmed, or until `radio network scope` marks it while Radio is stopped. **Until the person says one
     of the two, no link of that network counts here**, one with an external network neither (`no_mark`): external is only Radio's
     choice so far. Cancel says nothing, so to have it external and its links count, confirm `network_scope_set` with `external`.
     A network forgotten before they said leaves no mark, and is asked about again when it is joined again. A shared computer's
-    networks start internal, since it links none; should it stop being shared, their links wait for the person in the same way.
+    networks start internal, since it links none, but for one marked external already.
   - **A founder's side of a link** (minor 71). `network_link_request` and `network_link_accept` wait in the same way, with Link
     in place of Change. The alert names both networks, this computer's mark of its own one, the other founder's fingerprint, the `entry`
     and what the link does. When either network changed meanwhile it is refused with `the networks changed while you were
@@ -596,7 +597,7 @@ room still belongs to `network` alone. Only a computer that is in both networks 
 there. Refused after the checks of `network`: `a room of this computer alone is shared with no network` for a `local` room,
 `not a network`, `no such network`, `that network was left` and `this computer was removed from that network` for the other
 one, `the personal network shares no rooms yet`, `those two networks aren't linked` until both founders have signed, and
-`an internal and an external network never link` when this computer marks the two apart, and `the link is not with that network as this computer knows it`
+`an internal and an external network never link` when this computer marks the two apart, `say whether the network this computer joined is internal or external first` (minor 71), and `the link is not with that network as this computer knows it`
 when the link names that id under another founder or recovery key, or what this computer keeps of it can't be read. A shared computer opens no room.
 Asked again when a room that waited is approved or confirmed.
 

@@ -7096,8 +7096,9 @@ fn a_network_forgotten_with_its_scope_unsaid_leaves_no_mark() {
     let id = "b".repeat(64);
     db.set_link_mark(&id, &"c".repeat(64), Scope::External)
         .unwrap();
-    db.add_joined_network(&id, "orchard", Scope::External)
-        .unwrap();
+    // A shared computer asks to have it internal, and the mark still holds.
+    let joined = db.add_joined_network(&id, "orchard", Scope::Internal);
+    assert_eq!(joined.unwrap().scope, Scope::External);
     assert_eq!(db.scope_unsaid(&id), Ok(false));
 }
 

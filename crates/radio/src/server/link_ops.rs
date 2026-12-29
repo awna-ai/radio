@@ -132,7 +132,10 @@ impl Marks<'_> {
             return Ok(Some(WhyNot::NoMark));
         };
         let theirs = self.of(other, entry)?;
-        if self.index.scope_unsaid(network)? || self.index.scope_unsaid(other)? {
+        // Of one this computer left, the person's mark from outside is the only one.
+        if self.index.scope_unsaid(network)?
+            || self.member(other)?.is_some() && self.index.scope_unsaid(other)?
+        {
             return Ok(Some(WhyNot::Unsaid));
         }
         Ok(match theirs {
@@ -505,7 +508,7 @@ impl Server {
                 .any(|row| row.scope == Scope::Personal && row.state == "member");
         let row = rows.iter().find(|row| row.id == other.id);
         let was_external = match row {
-            Some(row) => row.scope == Scope::External,
+            Some(row) => row.scope == Scope::External && !index.scope_unsaid(&other.id)?,
             None => index.was_external(&other.id)?,
         };
         drop(index);
