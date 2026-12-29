@@ -22,6 +22,7 @@ const NOT_ASKED: &str = "that network didn't ask to link";
 const NOT_LINKED: &str = "the network isn't linked with that one, and hasn't asked it";
 const NO_RECORD: &str = "this computer has no record of that network under that founder";
 const NOTHING_LINKED: &str = "those two networks aren't linked";
+const NOT_THAT_RECORD: &str = "the link is not with that network as this computer knows it";
 const LOCAL_ROOM: &str = "a room of this computer alone is shared with no network";
 const HERE_ALREADY: &str = "that is this computer, which is in the room already";
 const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
@@ -506,6 +507,9 @@ impl Server {
         self.counting_link(network, other)?.map_err(|why| {
             match why {
                 WhyNot::NotAgreed => NOTHING_LINKED,
+                // This computer is in both: the link is with another founder's record under that id,
+                // or what is kept of it can't be read.
+                WhyNot::NoMark => NOT_THAT_RECORD,
                 why => why.refusal(),
             }
             .into()

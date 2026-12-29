@@ -6,6 +6,7 @@ use radio_link::moderation::{Act, Target};
 const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
 pub(super) const NOT_COMPUTER_KEY: &str = "not a computer key";
+const SHARED_ROOM: &str = "a room shared with a linked network can't be moderated yet";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
 
 impl Server {
@@ -119,6 +120,11 @@ impl Server {
             .store
             .room_home(network, own, room)?
             .ok_or(NO_SUCH_ROOM)?;
+        // The record would go to every member of the room's network, and name the linked one's by key.
+        let row = self.store.room(room)?;
+        if row.is_some_and(|row| row.shared_with.is_some()) {
+            return Err(SHARED_ROOM.into());
+        }
         let secret = self
             .store
             .room_secret(network, room)?

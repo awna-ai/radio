@@ -10,11 +10,11 @@ and N8, on D68 and D72). It says who may be in the room and who writes there; no
 - **One other network, fixed when it opens**, as the room's own is, by the store itself. Whoever wrote in the room knew who could be in it.
 - **The network's id, not the link's entry.** A new founder ends the link until the two sign again. Then the room goes on under the new one, where an entry would leave it shut for good.
 - **Opened only on a computer in both networks, while the link counts there.** That computer can check members of each by its own stores. In only one it would go by what others say of the second.
-- **Whether the link counts is asked at each opening, approval, invitation and write, never kept.** The person can mark a network anew at any time.
+- **Whether the link counts is asked each time, never kept:** when a shared room is opened, approved or confirmed, when one of the linked network is invited, and when a member bound to that one writes. The person can mark a network anew at any time.
 - **One of the linked network comes in by its card, even where this computer knows it is a member.** Every other computer in the room goes by the card, and would refuse an author without one. What this computer knows of a removal counts at once, card or not.
-- **One the room's own network removed comes in by no card of the other's.** A moderator's removal would else be undone by a second membership.
+- **A key the room's own network removed comes in by no card of the other's.** That is as far as it goes: a computer has another key in each network (N2), so one removed under the first can come in under the second, and nothing here can tell.
 - **A member bound to the linked network is refused once the link stops counting, not held.** It is then what N5 calls another network's. Making the whole room read only is a later step, with ending a link.
-- **Left out of what a home sends, until each Radio checks authors by card.** An older one would take the room for its own network's alone.
+- **Nothing goes over a link, either way, until each Radio checks authors by card.** An older one would take the room for its own network's alone. So the home takes no post or status edit into it from an invited computer, and no hide or mute is signed for it: that record would show every member of the room's network a key of the linked one.
 - **No option in the command line.** `radio room create` opens rooms of this computer only.
 
 ## 2026-12-28: D73. The personal network's changed record goes from neighbour to neighbour, and a link in it keeps nobody out

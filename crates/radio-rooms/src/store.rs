@@ -1903,7 +1903,8 @@ fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Resu
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the
-/// room has none stored, not its opener.
+/// room has none stored, not its opener. So is anyone in a room shared with a linked network: nothing
+/// of one goes over a link yet, either way.
 fn require_participant(
     conn: &Connection,
     room: &str,
@@ -1915,7 +1916,8 @@ fn require_participant(
     require_member_room(conn, room, network, home)?;
     let admitted: bool = conn
         .prepare_cached(
-            "SELECT CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
+            "SELECT NOT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND shared_with IS NOT NULL)
+                AND CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
                 THEN EXISTS(SELECT 1 FROM room_participants
                     WHERE room = ?1 AND key = ?2 AND removed = 0)
                 ELSE ?2 = ?3 END",

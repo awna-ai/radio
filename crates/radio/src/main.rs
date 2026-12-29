@@ -63,7 +63,7 @@ enum Cli {
     Uninstall(String),
     Status,
     Restart,
-    Operation(radio::cli::Command),
+    Operation(Box<radio::cli::Command>),
 }
 
 fn parse(args: &[String]) -> Result<Cli, ()> {
@@ -105,7 +105,7 @@ fn parse(args: &[String]) -> Result<Cli, ()> {
                 rooms: rooms.map(PathBuf::from),
             }))
         }
-        _ => radio::cli::parse(args).map(Cli::Operation),
+        _ => radio::cli::parse(args).map(|command| Cli::Operation(Box::new(command))),
     }
 }
 
