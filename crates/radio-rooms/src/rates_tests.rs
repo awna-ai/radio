@@ -532,7 +532,7 @@ fn a_store_from_before_the_rates_counts_what_it_holds() {
             "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DROP INDEX messages_counted;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 11
+            MIGRATIONS.len() - 12
         ))
         .unwrap();
     drop(store);

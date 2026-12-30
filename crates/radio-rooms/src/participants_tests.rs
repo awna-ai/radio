@@ -542,7 +542,7 @@ fn a_store_from_before_author_keys_takes_them_from_its_record_of_remote_posts() 
              ALTER TABLE messages DROP COLUMN author_key;
              ALTER TABLE room_pushes DROP COLUMN participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 13
+            MIGRATIONS.len() - 14
         ))
         .unwrap();
     drop(store);
@@ -1104,7 +1104,7 @@ fn a_store_from_before_removals_keeps_every_participant() {
         .execute_batch(&format!(
             "{BEFORE_SIZES} ALTER TABLE room_participants DROP COLUMN removed;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 10
+            MIGRATIONS.len() - 11
         ))
         .unwrap();
     drop(store);

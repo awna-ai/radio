@@ -826,7 +826,7 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
             "INSERT INTO members (app, kind, name, network) VALUES
                  ('lantern', 'person', 'wren', '{NETWORK}'), ('lantern', 'hidden', 'Hidden', NULL);
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 5
+            MIGRATIONS.len() - 6
         ))
         .unwrap();
     let writers = [
@@ -847,7 +847,7 @@ fn an_older_store_drops_members_of_the_kinds_radio_uses_and_gives_up_what_they_q
         .execute_batch(&format!(
             "UPDATE outbox SET seq = 7, delivered_at = {NOW} WHERE post_id = '{}';
              UPDATE outbox SET failed_at = {NOW} WHERE post_id = '{}';
-             DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;",
+             DROP TABLE room_acts; DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;",
             id(4),
             id(5)
         ))
@@ -914,9 +914,9 @@ fn an_older_store_loses_the_status_lines_of_the_kinds_radio_uses_only_where_it_k
                  ('kept', 'helper', 'Digging', 'wren', 'helper', {NOW}, NULL),
                  ('kept', 'mine', 'Here', 'wren', 'human', {NOW}, NULL),
                  ('copy', 'home', 'Away', 'birch', 'person', {NOW}, NULL);
-             DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;
+             DROP TABLE room_acts; DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with; ALTER TABLE held DROP COLUMN shared_with; ALTER TABLE outbox DROP COLUMN quote; DROP TABLE room_quotes;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 5
+            MIGRATIONS.len() - 6
         ))
         .unwrap();
     drop(store);

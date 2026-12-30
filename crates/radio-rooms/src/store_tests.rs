@@ -3761,7 +3761,7 @@ fn a_store_from_before_bindings_keeps_its_members_unbound() {
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});
              INSERT INTO apps (app, app_version, registered_at) VALUES ('lantern', '1.0', 1.0);
              INSERT INTO members (app, kind, name) VALUES ('lantern', 'helper', 'juniper');",
-            MIGRATIONS.len() - 17
+            MIGRATIONS.len() - 18
         ))
         .unwrap();
     drop(store);
@@ -3924,7 +3924,7 @@ fn a_store_from_before_participants_gains_an_empty_participant_table() {
              ALTER TABLE room_pushes DROP COLUMN participants;
              DROP TABLE room_participants;
              DELETE FROM schema_version; INSERT INTO schema_version VALUES ({});",
-            MIGRATIONS.len() - 14
+            MIGRATIONS.len() - 15
         ))
         .unwrap();
     drop(store);
@@ -4049,9 +4049,9 @@ fn a_store_from_before_shared_rooms_keeps_its_rooms_shared_with_none() {
     store
         .conn()
         .execute_batch(&format!(
-            "DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with;
+            "DROP TABLE room_acts; DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs; DROP TRIGGER room_share_immutable; ALTER TABLE rooms DROP COLUMN shared_with;
              ALTER TABLE held DROP COLUMN shared_with; UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 2
+            MIGRATIONS.len() - 3
         ))
         .unwrap();
     drop(store);

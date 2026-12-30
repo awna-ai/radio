@@ -306,9 +306,9 @@ fn a_store_from_before_copies_of_shared_rooms_keeps_whose_each_room_is() {
     store
         .conn
         .execute_batch(&format!(
-            "DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs;
+            "DROP TABLE room_acts; DROP TRIGGER room_theirs_immutable; ALTER TABLE rooms DROP COLUMN theirs;
              UPDATE schema_version SET version = {};",
-            MIGRATIONS.len() - 1
+            MIGRATIONS.len() - 2
         ))
         .unwrap();
     drop(store);

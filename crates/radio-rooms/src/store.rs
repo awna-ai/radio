@@ -338,6 +338,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER room_theirs_immutable BEFORE UPDATE OF theirs ON rooms
         BEGIN SELECT RAISE(ABORT, 'the network a room belongs to cannot change'); END;
 ",
+    handed::SCHEMA,
 ];
 
 /// The most participants one room keeps.
@@ -541,6 +542,10 @@ pub use room_checks::UncheckedRoom;
 
 #[path = "stand_ins.rs"]
 mod stand_ins;
+
+#[path = "handed.rs"]
+mod handed;
+pub use handed::{HANDED_MAX, HANDED_PER_SIGNER, Handed, HandedAct, HandedMute};
 
 #[path = "room_secret.rs"]
 mod room_secret;
