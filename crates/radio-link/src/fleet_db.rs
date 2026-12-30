@@ -1281,7 +1281,7 @@ impl FleetDb {
                 .map_err(|_| READ)?;
             let Some(record_due) = due else { continue };
             // Once a relay goes by a recovery it refuses what the replaced founder signed. So it is
-            // asked once about each record from before the recovery first.
+            // asked first about each record from before the recovery that waits for its answer.
             let (mut records, mut turn) = if record_due {
                 self.relay_waiting(relay, Some(record.body.epoch))?
             } else {
