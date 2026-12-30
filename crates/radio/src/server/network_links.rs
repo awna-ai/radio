@@ -49,6 +49,8 @@ pub(super) struct NetworkLinks {
     links: HashMap<String, RunningLink>,
     /// What the personal network's links go over, while its own link is up.
     pub(super) personal: Option<Linking>,
+    /// Wakes the worker that sends the personal network's rooms, while its own link is up.
+    pub(super) personal_rooms: Option<std::sync::mpsc::SyncSender<()>>,
     pushing: HashMap<String, usize>,
     // Networks whose record changed while their push was in flight.
     owed: HashSet<String>,

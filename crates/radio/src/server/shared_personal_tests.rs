@@ -409,11 +409,32 @@ fn only_what_is_written_into_shared_rooms_counts_toward_their_rate() {
     assert!(edit("attic", 3 * most + 1).is_ok());
 }
 
+/// The room waits for the card of who joined, so its worker is told when there is one, not left to look
+/// again by itself.
+#[test]
+fn a_card_that_a_round_signs_wakes_the_personal_links_worker() {
+    let mut homes = Homes::new();
+    let (home, garden) = (homes.home.clone(), homes.garden.clone());
+    homes.open("create_room", "shed", &garden, Some(&home));
+    let larch = homes.gardener("larch");
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    homes.server.network_links_for_test().personal_rooms = Some(wake);
+    round(&mut homes.server);
+    assert!(woken.try_recv().is_err(), "nobody needs a card yet");
+    homes.invite("shed", &larch).unwrap();
+    round(&mut homes.server);
+    assert!(woken.try_recv().is_ok());
+    round(&mut homes.server);
+    assert!(woken.try_recv().is_err(), "the card was there already");
+}
+
 /// Over the person's own link: `cedar` founded the garden and keeps a room of it, shared with their
 /// personal network, whose founder `birch` is not in the garden.
 #[test]
 fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     let (home_files, _files, mut birch, mut cedar, home) = two_computers();
+    let wakes = |server: &Server| server.network_links_for_test().personal_rooms.is_some();
+    assert!(wakes(&cedar), "a card signed here wakes the link's worker");
     let garden = founded(&mut cedar, "garden", "internal");
     let asking = entry(&cedar, &garden);
     let index = || FleetDb::open_existing(&home_files.0.join("fleet.db")).unwrap();
@@ -502,4 +523,6 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     reaches(shown);
     room_invite(&mut cedar, "porch", &hazel, true).unwrap();
     reaches(|| birch.store.everyone("porch").unwrap().contains(&hazel));
+    cedar.stop_link();
+    assert!(!wakes(&cedar));
 }

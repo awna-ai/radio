@@ -1189,7 +1189,19 @@ impl NetworkSync {
         };
         store.apply_member_cards(&cards, now()?)?;
         let missing = store.member_cards_due(&entry, &due, now()?)?;
+        if missing.len() < due.len() {
+            self.wake_rooms();
+        }
         Ok(missing.into_iter().collect())
+    }
+
+    /// Has the workers send the rooms that waited for a card.
+    fn wake_rooms(&self) {
+        let links = links(self);
+        links.wake_rooms();
+        if let Some(wake) = &links.personal_rooms {
+            let _ = wake.try_send(());
+        }
     }
 
     /// Hands over each ask that no founder's computer has answered since it was made. One before it

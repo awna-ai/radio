@@ -697,10 +697,10 @@ impl Server {
     }
 
     fn set_linking(&self, linking: Option<radio_link::node::Linking>) {
-        self.network_links
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .personal = linking;
+        let mut links =
+            (self.network_links.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        links.personal_rooms = linking.as_ref().and(self.room_push_wake.clone());
+        links.personal = linking;
     }
 
     /// Once an hour, from the serve loop and before a request, drops what caches keep no longer and
