@@ -37,6 +37,7 @@ mod link_asks;
 mod link_marks;
 mod linked;
 mod linked_members;
+mod linked_names;
 mod moderation;
 mod participants;
 mod unsaid_scopes;
@@ -46,10 +47,11 @@ pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
 pub use link_marks::LINK_MARKS_MAX;
 pub use linked::{LinkedNetwork, OtherSide};
 pub use linked_members::LINKED_MEMBERS_MAX;
+pub use linked_names::LINKED_NAMES_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS, RoomModeration};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 42;
+pub const SCHEMA_VERSION: i64 = 43;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -4891,7 +4893,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_names; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_turns; DELETE FROM relay_epochs; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_turns; DELETE FROM relay_epochs; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM linked_names; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -5229,7 +5231,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=41 => {}
+        3..=42 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5370,6 +5372,10 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     if version < 42 {
         tx.execute_batch(SCHEMA_42).map_err(|_| WRITE)?;
     }
+    if version < 43 {
+        tx.execute_batch(linked_names::SCHEMA_43)
+            .map_err(|_| WRITE)?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;
     tx.commit().map_err(|_| WRITE)
@@ -5405,6 +5411,10 @@ mod tests {
 
     mod linked_member_tests {
         include!("fleet_db_linked_member_tests.rs");
+    }
+
+    mod linked_name_tests {
+        include!("fleet_db_linked_name_tests.rs");
     }
 
     mod link_mark_tests {

@@ -110,7 +110,7 @@ impl FleetDb {
         let Some(record) = standing(&linked_in(&tx)?, entry).cloned() else {
             return Ok(false);
         };
-        Ok(record.body.founder == key || held(&tx, &record, entry, key, now)?.is_some())
+        is_linked_member(&tx, &record, entry, key, now)
     }
 
     /// The card that shows `key` is a member of the network linked under `entry`, if one counts at `now`.
@@ -154,12 +154,23 @@ impl FleetDb {
 }
 
 /// The newest record held of the network linked under `entry`, while that link stands.
-fn standing<'a>(networks: &'a [LinkedNetwork], entry: &str) -> Option<&'a FleetRecord> {
+pub(super) fn standing<'a>(networks: &'a [LinkedNetwork], entry: &str) -> Option<&'a FleetRecord> {
     networks
         .iter()
         .find(|link| link.agreed && link.entry == entry)?
         .record
         .as_ref()
+}
+
+/// `FleetDb::linked_member`, with the record that names the founder and the admitters.
+pub(super) fn is_linked_member(
+    conn: &Connection,
+    record: &FleetRecord,
+    entry: &str,
+    key: &str,
+    now: f64,
+) -> Result<bool, &'static str> {
+    Ok(record.body.founder == key || held(conn, record, entry, key, now)?.is_some())
 }
 
 /// Everything but the card's signature and the room for it.

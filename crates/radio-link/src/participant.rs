@@ -15,6 +15,8 @@ pub const NAME_MAX: usize = 64;
 pub const NOT_A_NAME: &str = "not a display name";
 /// The most records in one `Page`, so it fits a 1 MiB frame.
 pub const PAGE_MAX: usize = 1024;
+/// The most records in one `Request::LinkedNames`, so the longest fit a control frame.
+pub const NAMES_MAX: usize = 64;
 /// How many of a key's hex digits its fingerprint shows: 64 bits.
 const FINGERPRINT_DIGITS: usize = 16;
 

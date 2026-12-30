@@ -65,7 +65,7 @@ pub(super) const VOUCHES: &str = "SELECT subject, name FROM json_each(?2) AS mem
     CROSS JOIN participant_records ON signer = ?1 AND subject = member.value
     WHERE subject <> signer AND name IS NOT NULL";
 
-fn as_json(keys: &[String]) -> Result<String, &'static str> {
+pub(super) fn as_json(keys: &[String]) -> Result<String, &'static str> {
     serde_json::to_string(keys).map_err(|_| READ)
 }
 
@@ -366,7 +366,7 @@ impl FleetDb {
 }
 
 /// These computers under these names, each compared with all the others, in the order given.
-fn side_by_side(keys: &[String], names: &HashMap<String, String>) -> Vec<Participant> {
+pub(super) fn side_by_side(keys: &[String], names: &HashMap<String, String>) -> Vec<Participant> {
     let shown: Vec<_> = keys
         .iter()
         .map(|key| names.get(key).map(|name| compared(name)))
@@ -448,7 +448,11 @@ fn next_version(held: Option<u64>, now: f64) -> u64 {
         .max(participant::version_at(now))
 }
 
-fn held(conn: &Connection, signer: &str, subject: &str) -> Result<Option<Record>, &'static str> {
+pub(super) fn held(
+    conn: &Connection,
+    signer: &str,
+    subject: &str,
+) -> Result<Option<Record>, &'static str> {
     let kept = records(
         conn,
         "SELECT seq, record FROM participant_records WHERE signer = ?1 AND subject = ?2",
@@ -457,7 +461,7 @@ fn held(conn: &Connection, signer: &str, subject: &str) -> Result<Option<Record>
     Ok(kept.into_iter().next().map(|(_, record)| record))
 }
 
-fn held_name(conn: &Connection, key: &str) -> Result<Option<NameRecord>, &'static str> {
+pub(super) fn held_name(conn: &Connection, key: &str) -> Result<Option<NameRecord>, &'static str> {
     Ok(match held(conn, key, key)? {
         Some(Record::Name(record)) => Some(record),
         _ => None,
@@ -520,7 +524,7 @@ fn store(conn: &Connection, record: &Record) -> Result<(), &'static str> {
     .map_err(|_| WRITE)
 }
 
-fn pairs(
+pub(super) fn pairs(
     conn: &Connection,
     sql: &str,
     params: impl rusqlite::Params,

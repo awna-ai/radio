@@ -4,20 +4,20 @@ use super::*;
 use crate::member_card::{CARDS_MAX, MemberCard, sign_card};
 use crate::moderation::Act;
 
-const NOW: f64 = 1_900_000_000.0;
-const DAY: f64 = 86_400.0;
+pub(super) const NOW: f64 = 1_900_000_000.0;
+pub(super) const DAY: f64 = 86_400.0;
 const NOT_AN_ADMITTER: &str = "only the founder or an admitter does that";
 const NOT_SHOWN: &str = "no network is linked with this one";
 
 /// The garden's network, where cedar and maple are members, linked with the library's. `library` is
 /// the store of one of the library's members.
-struct Linked {
-    garden: Garden,
-    library: Side,
+pub(super) struct Linked {
+    pub(super) garden: Garden,
+    pub(super) library: Side,
 }
 
 impl Linked {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut garden = Garden::new();
         let mut library = Side::new('b', "library");
         let first = garden.db.fleet().unwrap().unwrap();
@@ -31,16 +31,16 @@ impl Linked {
     }
 
     /// Shows the library the garden's newest record.
-    fn show(&mut self) {
+    pub(super) fn show(&mut self) {
         let record = self.garden.db.fleet().unwrap().unwrap();
         self.library.db.apply_linked_record(&record).unwrap();
     }
 
-    fn entry(&self) -> String {
+    pub(super) fn entry(&self) -> String {
         self.garden.db.fleet().unwrap().unwrap().body.link_entry()
     }
 
-    fn admitter(&mut self, key: &iroh::SecretKey, add: bool) {
+    pub(super) fn admitter(&mut self, key: &iroh::SecretKey, add: bool) {
         self.garden
             .db
             .change_role(&self.garden.founder, &public(key), Role::Admitter, add)
@@ -49,11 +49,11 @@ impl Linked {
     }
 
     /// A card for `subject`, whoever `signer` is.
-    fn card(&self, signer: &iroh::SecretKey, subject: &iroh::SecretKey, at: f64) -> MemberCard {
+    pub(super) fn card(&self, signer: &iroh::SecretKey, subject: &iroh::SecretKey, at: f64) -> MemberCard {
         sign_card(self.entry(), public(subject), at, signer)
     }
 
-    fn takes(&mut self, card: &MemberCard, now: f64) -> bool {
+    pub(super) fn takes(&mut self, card: &MemberCard, now: f64) -> bool {
         let cards = std::slice::from_ref(card);
         self.library.db.apply_member_cards(cards, now).unwrap()
     }
@@ -418,7 +418,7 @@ fn a_store_from_before_member_cards_opens_with_none() {
         .library
         .db
         .conn
-        .execute_batch("DROP TABLE linked_members; PRAGMA user_version = 38;")
+        .execute_batch("DROP TABLE linked_members; DROP TABLE linked_names; PRAGMA user_version = 38;")
         .unwrap();
     drop(linked.library.db);
     let db = FleetDb::open(&path).unwrap();
