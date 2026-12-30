@@ -815,9 +815,10 @@ impl Pusher {
             {
                 return;
             }
-            let Ok(Some(page)) = self.handed_page(network, room, through, &now.moderators) else {
+            let Ok(Some(page)) = self.handed_page(network, room, through, now) else {
                 return;
             };
+            let mut slow = false;
             if !(page.records.is_empty() && page.undone.is_empty()) {
                 let moderation = SharedModeration {
                     room: room.to_owned(),
@@ -828,14 +829,14 @@ impl Pusher {
                 let answer = self.link.moderation(key, &moderation);
                 // A refusal of one room's says nothing of the others.
                 let of_the_room = matches!(answer, Err(NO_ROOM | BAD_POST | NOT_KEPT));
-                let slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
+                slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
                 self.handed_waits((key, None), slow);
                 if kept {
                     self.handed_waits(refused.clone(), of_the_room);
                 }
                 // It kept those it could check, so what comes after goes too, and all of it again later.
                 kept &= answer != Err(NOT_KEPT);
-                if slow || answer.is_err() && answer != Err(NOT_KEPT) {
+                if answer.is_err() && answer != Err(NOT_KEPT) {
                     return;
                 }
             }
@@ -847,7 +848,7 @@ impl Pusher {
                 };
                 self.handed.insert(of_room.clone(), held);
             }
-            if !page.more {
+            if slow || !page.more {
                 return;
             }
         }
@@ -872,7 +873,7 @@ impl Pusher {
         network: &str,
         room: &str,
         through: u64,
-        moderators: &[String],
+        now: &HandedOn,
     ) -> Result<Option<RoomModeration>, String> {
         let store = &self.store;
         let page = self
@@ -885,6 +886,10 @@ impl Pusher {
                 let mut page =
                     members.room_moderation(&moderated.name, through, SHARED_RECORDS_MAX)?;
                 let mut known = store.everyone(room)?;
+                if known.len() != now.people {
+                    // Somebody came in since, whom the participant may not have been shown yet.
+                    return Ok(None);
+                }
                 known.retain(|key| *key != moderated.home);
                 let told = |record: &ModerationRecord| {
                     known.contains(&record.body.signer)
@@ -895,7 +900,7 @@ impl Pusher {
                 };
                 page.undone.retain(|record| told(record));
                 page.records
-                    .retain(|record| moderators.contains(&record.body.signer) && told(record));
+                    .retain(|record| now.moderators.contains(&record.body.signer) && told(record));
                 Ok(Some(page))
             })?;
         Ok(page.flatten())

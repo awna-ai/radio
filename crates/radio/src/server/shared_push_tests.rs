@@ -33,6 +33,8 @@ struct Noted {
     refuses_shared: Arc<Mutex<Option<&'static str>>>,
     /// How moderation records are answered; taken for none.
     keeps_no_record: Arc<Mutex<Option<&'static str>>>,
+    /// Whether moderation records are answered late.
+    slow: Arc<AtomicBool>,
     /// Whether a lifted message of `porch` is answered as of a room that isn't there.
     no_porch: Arc<AtomicBool>,
 }
@@ -88,6 +90,9 @@ impl Line for Noted {
         moderation: &SharedModeration,
     ) -> Result<(), &'static str> {
         self.note(key, Sent::Moderation(moderation.clone()));
+        if self.slow.load(Ordering::Relaxed) {
+            std::thread::sleep(SLOW + Duration::from_millis(50));
+        }
         self.keeps_no_record.lock().unwrap().map_or(Ok(()), Err)
     }
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
@@ -1026,6 +1031,17 @@ fn many_records_go_in_messages_a_link_takes() {
     let sent = handed(&mut worker, &line, &room.birch);
     let sizes: Vec<_> = sent.iter().map(|(records, _)| records.len()).collect();
     assert_eq!(sizes, [SHARED_RECORDS_MAX, 3]);
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
+
+    // A slow computer gets one message in a turn, and the next one after its wait.
+    let (mut worker, line) = room.told();
+    line.slow.store(true, Ordering::Relaxed);
+    for part in &sent {
+        let one = handed(&mut worker, &line, &room.birch);
+        assert_eq!(one, std::slice::from_ref(part));
+        assert_eq!(handed(&mut worker, &line, &room.birch), [], "it waits");
+        worker.handed_refused.clear();
+    }
     assert_eq!(handed(&mut worker, &line, &room.birch), []);
 
     // One message with a signer birch's computer doesn't know yet holds back none after it.
