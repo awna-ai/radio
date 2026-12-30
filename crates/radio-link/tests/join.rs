@@ -1864,6 +1864,19 @@ fn add_accepted(computer: &Computer, n: usize, addrs: &[std::net::SocketAddr]) -
     tx.commit().unwrap();
     keys
 }
+/// Takes these computers' addresses out of a store.
+fn forget_addresses(computer: &Computer, keys: &[EndpointId]) {
+    let conn = rusqlite::Connection::open(computer._dir.0.join("fleet.db")).unwrap();
+    for key in keys {
+        let changed = conn
+            .execute(
+                "UPDATE computers SET addrs = '[]' WHERE key = ?1",
+                [key.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+}
 fn seat(conn: &rusqlite::Connection, key: EndpointId, addrs: &str) {
     conn.execute(
         "INSERT INTO computers (key, name, state, invited_by, trusted, addrs, added)
@@ -1999,28 +2012,24 @@ async fn a_neighbor_counts_toward_the_first_contacts() {
 
 #[tokio::test]
 async fn the_inviter_comes_first_again_in_the_next_fleet() {
-    const DIAL: Duration = Duration::from_millis(500);
-    const ASLEEP: usize = 5;
-    let limits = || Limits {
-        dial: DIAL,
-        ..Limits::default()
-    };
-    let a = computer("garden", limits()).await;
-    let b = computer("birch", limits()).await;
+    let a = computer("garden", Limits::default()).await;
+    let b = computer("birch", Limits::default()).await;
     let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let asleep = [asleep.local_addr().unwrap()];
     found(&a);
     // More than one pick's worth, so the first pick leaves the inviter marked as tried.
-    add_accepted(&a, ASLEEP, &asleep);
+    let sleeping = add_accepted(&a, FIRST_CONTACTS as usize, &asleep);
     enter(&a, &b).await;
     for computer in [&b, &a] {
-        // A leave dials each sleeping computer in turn, so it gets that time on top.
-        timeout(
-            WAIT + DIAL * ASLEEP as u32,
-            join::leave(&computer.link, &computer.key, &computer.db, now()),
-        )
+        // A leave dials every computer it has an address for, one after the other.
+        forget_addresses(computer, &sleeping);
+        bounded(join::leave(
+            &computer.link,
+            &computer.key,
+            &computer.db,
+            now(),
+        ))
         .await
-        .expect("the leave timed out")
         .unwrap();
     }
     // The first fleet's recovery key is still in its folder, so this one gets another.
