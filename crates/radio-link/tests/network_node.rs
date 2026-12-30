@@ -2394,6 +2394,16 @@ impl Computer {
         self.db().participant_page(0).unwrap().records
     }
 
+    /// Mutes somebody of a linked network, whom `nth` stands for.
+    fn mutes_linked(&self, nth: u64) -> ModerationRecord {
+        let act = Act::MuteLinked {
+            room: self.room(),
+            subject: format!("{nth:064x}"),
+            after: 0,
+        };
+        self.db().moderate(&self.key, act).unwrap()
+    }
+
     /// Hides a message of that room.
     fn hides(&self, seq: u64) -> ModerationRecord {
         let act = Act::Hide {
@@ -3521,7 +3531,10 @@ fn a_push_hands_over_what_is_against_a_participant_before_the_hides() {
     let garden = network.starts(&network.garden, ONCE);
     let cedar = network.starts(&network.cedar, ONCE);
     let hides = [network.garden.hides(1), network.garden.hides(2)];
-    let mutes = [(); 2].map(|()| network.garden.mutes_someone());
+    let mutes = [
+        network.garden.mutes_someone(),
+        network.garden.mutes_linked(1),
+    ];
     let signed = [&hides[0], &mutes[0], &hides[1], &mutes[1]].map(Clone::clone);
     let pending = garden.push_moderation(signed.to_vec()).unwrap();
     assert_eq!(pending.wait(), Ok(1));
@@ -5155,6 +5168,116 @@ fn an_older_radio_is_not_handed_a_shared_rooms_records() {
             .iter()
             .any(|request| request["type"] == "shared_moderation");
         assert_eq!(handed, sent, "minor {minor}");
+    }
+}
+
+/// One record it can't read would cost it the whole message, a page, or the connection.
+#[test]
+fn an_older_radio_is_sent_no_mute_of_a_linked_networks_member() {
+    use radio_link::wire::{NOT_KEPT, SharedModeration};
+    let since = radio_link::wire::LINKED_MUTES_SINCE;
+    for minor in [since - 1, since] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let (hide, mute) = (founder.hides(1), founder.mutes_linked(1));
+        let asked = answers_at(&network, cedar, minor, Duration::ZERO);
+        let node = network.starts(founder, ONCE);
+        let hands = |records: Vec<ModerationRecord>| {
+            let moderation = SharedModeration {
+                room: "porch".into(),
+                records,
+                undone: vec![],
+            };
+            let pusher = node.room_pusher();
+            pusher.moderation(cedar.key.public(), &moderation)
+        };
+        let whole = if minor < since { Err(NOT_KEPT) } else { Ok(()) };
+        assert_eq!(hands(vec![hide.clone(), mute.clone()]), whole, "{minor}");
+        assert_eq!(hands(vec![mute.clone()]), whole, "{minor}");
+        assert_eq!(hands(vec![hide.clone()]), Ok(()), "{minor}");
+        let pending = node.push_moderation(vec![mute.clone(), hide.clone()]);
+        assert_eq!(pending.unwrap().wait(), Ok(usize::from(minor >= since)));
+        let asked = asked.lock().unwrap();
+        let of = |kind: &str, record: &ModerationRecord| {
+            let record = serde_json::to_value(record).unwrap();
+            let sent = asked.iter().filter(|request| request["type"] == kind);
+            sent.filter(|request| request.to_string().contains(&record.to_string()))
+                .count()
+        };
+        let mutes = |sent| if minor < since { 0 } else { sent };
+        assert_eq!(of("shared_moderation", &hide), 2, "{minor}");
+        assert_eq!(of("shared_moderation", &mute), mutes(2), "{minor}");
+        assert_eq!(of("moderation", &hide), 1, "{minor}");
+        assert_eq!(of("moderation", &mute), mutes(1), "{minor}");
+    }
+}
+
+/// An older computer drops a page it can't read, and would ask for the same one again and again.
+#[test]
+fn a_page_has_a_mute_of_a_linked_networks_member_only_for_one_that_reads_it() {
+    use radio_link::{
+        frame,
+        moderation::PAGE_MAX,
+        wire::{Answer, LINKED_MUTES_SINCE},
+    };
+    let network = Moderated::new();
+    let (founder, cedar) = (&network.garden, &network.cedar);
+    // More than one page of what is left out for an older one, and a hide after it.
+    let mutes: Vec<_> = (0..=PAGE_MAX as u64)
+        .map(|nth| {
+            let by = if nth % 2 == 0 { founder } else { cedar };
+            let act = Act::MuteLinked {
+                room: founder.room(),
+                subject: format!("{nth:064x}"),
+                after: 0,
+            };
+            let record = by.db().moderate(&by.key, act).unwrap();
+            if nth % 2 == 1 {
+                let kept = founder.db().apply_moderation(&record, &cedar.key.public());
+                assert_eq!(kept, Ok(true));
+            }
+            record
+        })
+        .collect();
+    let hide = founder.hides(1);
+    let node = network.starts(founder, ONCE);
+    let link = network.dials(cedar);
+    network.waits(async {
+        let peer = link.peer(founder.key.public(), &[]).await.unwrap();
+        let first = peer.moderation_after(0).await.unwrap();
+        assert_eq!(first.records, mutes[..PAGE_MAX]);
+        let rest = peer.moderation_after(first.through).await.unwrap();
+        assert_eq!(rest.records, [mutes[PAGE_MAX].clone(), hide.clone()]);
+
+        let (mut send, mut recv) = peer.connection().open_bi().await.unwrap();
+        let ask = serde_json::json!({"type":"moderation_after","after":0});
+        frame::write(&mut send, &ask, frame::CONTROL_CAP)
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let answer: Answer = frame::read(&mut recv, frame::RECORD_CAP).await.unwrap();
+        let Answer::Moderation { page } = answer else {
+            panic!("no page: {answer:?}")
+        };
+        assert_eq!((page.records, page.more), (vec![hide.clone()], false));
+        assert_eq!(page.through, rest.through);
+    });
+    network.waits(link.close());
+    drop(node);
+
+    for minor in [LINKED_MUTES_SINCE - 1, LINKED_MUTES_SINCE] {
+        let network = Moderated::new();
+        let asked = answers_at(&network, &network.garden, minor, Duration::ZERO);
+        let link = network.dials(&network.cedar);
+        network.waits(async {
+            let peer = link.peer(network.garden.key.public(), &[]).await.unwrap();
+            let _ = peer.moderation_after(0).await;
+        });
+        let asked = asked.lock().unwrap();
+        let ask = asked.iter().find(|ask| ask["type"] == "moderation_after");
+        let said = ask.unwrap().get("linked_mutes").is_some();
+        assert_eq!(said, minor == LINKED_MUTES_SINCE, "{minor}");
+        drop(link);
     }
 }
 

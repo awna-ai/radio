@@ -455,7 +455,25 @@ mod tests {
                 ),
             })
             .unwrap(),
-            serde_json::to_vec(&Request::ModerationAfter { after: 7 }).unwrap(),
+            serde_json::to_vec(&Request::Moderation {
+                record: moderation::sign(
+                    ModerationBody {
+                        act: Act::MuteLinked {
+                            room: "ab".repeat(32),
+                            subject: "cd".repeat(32),
+                            after: 7,
+                        },
+                        ..hide().body
+                    },
+                    &node(),
+                ),
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::ModerationAfter {
+                after: 7,
+                linked_mutes: true,
+            })
+            .unwrap(),
             serde_json::to_vec(&Request::Participant {
                 record: Record::Name(named()),
             })

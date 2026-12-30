@@ -13,8 +13,7 @@ const ELSEWHERE: &str = "the member is bound to another network";
 const READ_ONLY: &str =
     "the link between the room's two networks doesn't count here, so the room is read only";
 const NOT_ITS_NETWORK: &str = "a shared room is moderated only on the network it belongs to, by a computer that has it through that one";
-const LINKED_MEMBER: &str =
-    "that computer is not a member of this network, and a linked network's can't be muted yet";
+const NOBODY_THERE: &str = "that computer is not a member of this network, nor in that room";
 const OPENS: [&str; 2] = ["create_room", "deliberation_convene"];
 
 /// The person opening `room` of `network`, shared with `other`.
@@ -1095,6 +1094,14 @@ fn a_shared_room_takes_writes_over_the_link_of_the_network_each_is_in() {
     }
     mark(&mut server, &library, "internal");
     assert_eq!(writes(&server, &library, &birch, "helper"), Ok(()));
+    // A mute stops one of the linked network's as it stops one of the room's own.
+    for (network, from) in [(&garden, &cedar), (&library, &birch)] {
+        let mute = serde_json::json!({"kind":"mute","room":"porch","computer":from}).to_string();
+        assert_eq!(moderate(&mut server, MODERATIONS[0], &garden, &mute), Ok(1));
+        let answer = writes(&server, network, from, "helper");
+        assert_eq!(answer, Err(BAD_POST));
+        assert_eq!(moderate(&mut server, MODERATIONS[1], &garden, &mute), Ok(0));
+    }
     // Whichever of the two networks has the lower rate, it holds for the members of both.
     set_rate(&mut server, &garden, 1, 1);
     for (network, from) in [(&garden, &cedar), (&library, &birch)] {
@@ -1304,10 +1311,10 @@ fn first_message(server: &mut Server) -> serde_json::Value {
 const HIDE: &str = r#"{"kind":"hide","room":"porch","seq":1}"#;
 const MODERATIONS: [&str; 2] = ["network_moderate", "network_moderate_undo"];
 
-/// Its records go to every member of its own network, so none names a member of the linked one.
+/// Its records go to every member of its own network, so none has the key of a member of the linked one.
 #[test]
 fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
-    use radio_link::moderation::{Act, SharedMessage, linked_secret, room_name};
+    use radio_link::moderation::{Act, SharedMessage, linked_secret, linked_subject, room_name};
     let (_fixture, mut server, garden, library) = porch();
     let cedar = accepted(&mut server, &garden, "cedar");
     let birch = accepted(&mut server, &library, "birch");
@@ -1325,8 +1332,12 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
             assert_eq!(answer.unwrap_err(), NOT_ITS_NETWORK, "{op} {act}");
         }
     }
-    let answer = moderate(&mut server, MODERATIONS[0], &garden, &mute(&birch));
-    assert_eq!(answer.unwrap_err(), LINKED_MEMBER);
+    // One of the linked network's who isn't in the room is as unknown here as a made-up key.
+    let aspen = accepted(&mut server, &library, "aspen");
+    let answer = moderate(&mut server, MODERATIONS[0], &garden, &mute(&aspen));
+    assert_eq!(answer.unwrap_err(), NOBODY_THERE);
+    let answer = moderate(&mut server, MODERATIONS[1], &garden, &mute(&aspen));
+    assert_eq!(answer.unwrap_err(), "nothing to undo");
     let own = server.network_store_and_key(&garden).unwrap().1.public();
     let answer = moderate(
         &mut server,
@@ -1370,6 +1381,19 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
     assert_eq!(moderate(&mut server, MODERATIONS[1], &garden, HIDE), Ok(0));
     assert_eq!(first_message(&mut server).get("hidden"), None);
 
+    for (op, standing) in MODERATIONS.into_iter().zip([1, 0]) {
+        let answer = moderate(&mut server, op, &garden, &mute(&birch));
+        assert_eq!(answer, Ok(standing), "{op}");
+    }
+    let room = room_name(&secret, &garden, &own, "porch");
+    let muted = Act::MuteLinked {
+        subject: linked_subject(&linked_secret(&secret, &library), &room, &birch),
+        room,
+        after: 1,
+    };
+    let kept = records(&server, &garden);
+    assert_eq!(kept[kept.len() - 2].body.act, muted);
+    assert!(!serde_json::to_string(&kept).unwrap().contains(&birch));
     for (op, standing) in MODERATIONS.into_iter().zip([1, 0]) {
         let answer = moderate(&mut server, op, &garden, &mute(&cedar));
         assert_eq!(answer, Ok(standing), "{op}");

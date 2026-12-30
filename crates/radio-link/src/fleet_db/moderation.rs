@@ -460,6 +460,14 @@ impl FleetDb {
             .map_err(|_| READ)
     }
 
+    pub fn linked_mutes(&self, _room: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        Ok(vec![])
+    }
+
+    pub fn linked_muted(&self, _room: &str, _subject: &str) -> Result<bool, &'static str> {
+        Ok(false)
+    }
+
     /// How many records of what is done to `target` stand here.
     pub fn moderation_standing(&self, target: &Target) -> Result<usize, &'static str> {
         standing(&self.conn, target).map(|records| records.len())
@@ -637,7 +645,7 @@ fn insert(conn: &Connection, record: &ModerationRecord, id: &str) -> Result<(), 
     let Target { kind, room, name } = act.target();
     let text = serde_json::to_string(record).map_err(|_| WRITE)?;
     let after = match act {
-        Act::Mute { after, .. } => Some(*after as i64),
+        Act::Mute { after, .. } | Act::MuteLinked { after, .. } => Some(*after as i64),
         _ => None,
     };
     conn.execute(

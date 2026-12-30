@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 pub const MODERATION_DOMAIN: &[u8] = b"radio moderation 1\n";
 const ROOM_DOMAIN: &[u8] = b"radio moderated room 1\n";
 const LINKED_DOMAIN: &[u8] = b"radio linked room secret 1\n";
+const SUBJECT_DOMAIN: &[u8] = b"radio linked room subject 1\n";
 const MESSAGE_DOMAIN: &[u8] = b"radio hidden message 1\n";
 const INVALID: &str = "not a moderation record";
 
@@ -32,6 +33,13 @@ pub enum Act {
         subject: String,
         after: u64,
     },
+    /// The same against somebody of the linked network in a room shared with one. The record goes to every
+    /// member of the room's own network, so `subject` is their `linked_subject` and not their key.
+    MuteLinked {
+        room: String,
+        subject: String,
+        after: u64,
+    },
     /// Undoes the hide or the mute whose `ModerationRecord::id` this is, and no other: the two may
     /// arrive in either order, and a later act on the same target still counts.
     Lift { record: String },
@@ -49,6 +57,13 @@ pub fn room_name(secret: &str, network: &str, home: &str, room: &str) -> String 
 /// linked one can't try keys of the other until the room's name comes out.
 pub fn linked_secret(secret: &str, network: &str) -> String {
     hash(LINKED_DOMAIN, &(secret, network))
+}
+
+/// What a mute calls the participant `key` of the linked network, from that network's `linked_secret` of the
+/// room and the room's `room_name`. Both sides have the two, and somebody who never was in the room can't try
+/// keys until one fits.
+pub fn linked_subject(linked: &str, room: &str, key: &str) -> String {
+    hash(SUBJECT_DOMAIN, &(linked, room, key))
 }
 
 /// A message as each computer that holds its room has it. Only current or former participants
@@ -84,6 +99,9 @@ pub(crate) fn hash(domain: &[u8], value: &impl Serialize) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
+/// What comes before the `linked_subject` in a [`Target`]'s name.
+pub(crate) const LINKED: &str = "linked:";
+
 /// What an act is done to. A hide's is its message's number alone, so a computer that does not hold
 /// the message can still undo it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +110,8 @@ pub struct Target {
     /// A `room_name`; empty for a removal, which is about the whole network, and for an undo, which
     /// is about a record.
     pub(crate) room: String,
-    /// The participant's key, the hidden message's number, or the undone record's id.
+    /// The participant's key, `linked:` and their `linked_subject`, the hidden message's number, or the
+    /// undone record's id.
     pub(crate) name: String,
 }
 
@@ -107,6 +126,12 @@ impl Target {
 
     pub fn mute(room: &str, subject: &str) -> Self {
         Self::new("mute", room, subject)
+    }
+
+    /// A mute of somebody of the linked network. No key has the prefix, so whatever hash a signer makes up,
+    /// it never stands for a key.
+    pub fn linked_mute(room: &str, subject: &str) -> Self {
+        Self::new("mute", room, format!("{LINKED}{subject}"))
     }
 
     fn new(kind: &'static str, room: &str, name: impl ToString) -> Self {
@@ -124,15 +149,17 @@ impl Act {
             Self::Remove { subject } => Target::removal(subject),
             Self::Hide { room, seq, .. } => Target::hidden(room, *seq),
             Self::Mute { room, subject, .. } => Target::mute(room, subject),
+            Self::MuteLinked { room, subject, .. } => Target::linked_mute(room, subject),
             Self::Lift { record } => Target::new("lift", "", record),
         }
     }
 
-    /// The participant it is against; none for a hidden message or an undo.
+    /// The key of the participant it is against; none for a hidden message, an undo, or a mute that names
+    /// nobody's key.
     pub(crate) fn subject(&self) -> Option<&str> {
         match self {
             Self::Remove { subject } | Self::Mute { subject, .. } => Some(subject),
-            Self::Hide { .. } | Self::Lift { .. } => None,
+            Self::Hide { .. } | Self::MuteLinked { .. } | Self::Lift { .. } => None,
         }
     }
 
@@ -149,6 +176,11 @@ impl Act {
                 subject,
                 after,
             } => hex64(room) && is_key(subject) && *after <= i64::MAX as u64,
+            Self::MuteLinked {
+                room,
+                subject,
+                after,
+            } => hex64(room) && hex64(subject) && *after <= i64::MAX as u64,
             Self::Lift { record } => hex64(record),
         }
     }

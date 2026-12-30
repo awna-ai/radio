@@ -1,5 +1,7 @@
 use super::*;
-use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page, room_name};
+use crate::moderation::{
+    self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page, Target, room_name,
+};
 
 const NOT_A_MODERATOR: &str = "only a moderator does that";
 const ONLY_THE_FOUNDER: &str = "only the founder does that to a moderator";
@@ -1377,6 +1379,57 @@ fn mutes_follow_undos_in_either_order_except_an_undo_by_the_subject() {
             );
         }
     }
+}
+
+/// A signer can write any hash, so also a member's key: it counts against no key here.
+#[test]
+fn a_mute_of_somebody_of_the_linked_network_counts_apart_from_those_by_key() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    garden.name(&cedar, true);
+    let linked = |subject: &str, after| Act::MuteLinked {
+        room: room(),
+        subject: subject.into(),
+        after,
+    };
+    let (hash, key) = ("7".repeat(64), public(&maple));
+    for (act, signer) in [
+        (linked(&hash, 5), &cedar),
+        (linked(&hash, 3), &founder),
+        (linked(&key, 0), &cedar),
+    ] {
+        let record = garden.signed(act, signer);
+        assert!(garden.apply(&record, signer));
+    }
+    assert_eq!(garden.mutes(&room()).unwrap(), []);
+    let mut by_hash = vec![(hash.clone(), 3), (key.clone(), 0)];
+    by_hash.sort();
+    assert_eq!(garden.db.linked_mutes(&room()).unwrap(), by_hash);
+    assert_eq!(garden.db.linked_mutes(&"f".repeat(64)).unwrap(), []);
+    assert_eq!(garden.db.linked_muted(&room(), &hash), Ok(true));
+    assert_eq!(garden.db.linked_muted(&"f".repeat(64), &hash), Ok(false));
+
+    // By key and by hash each has its own undo.
+    let by_key = garden.signed(mute(&maple), &cedar);
+    assert!(garden.apply(&by_key, &cedar));
+    let undone = |garden: &mut Garden, target| {
+        let undos = garden.db.undo_moderation(&founder, &target);
+        undos.unwrap().len()
+    };
+    assert_eq!(undone(&mut garden, Target::linked_mute(&room(), &hash)), 2);
+    assert_eq!(garden.db.linked_muted(&room(), &hash), Ok(false));
+    assert_eq!(undone(&mut garden, Target::linked_mute(&room(), &key)), 1);
+    assert_eq!(garden.db.linked_mutes(&room()).unwrap(), []);
+    assert_eq!(garden.mutes(&room()).unwrap(), [(key, 0)]);
+
+    // The same again is the one that stands.
+    let act = linked(&hash, 8);
+    let first = garden.db.moderate(&founder, act.clone()).unwrap();
+    assert_eq!(garden.db.moderate(&founder, linked(&hash, 9)), Ok(first));
 }
 
 #[test]

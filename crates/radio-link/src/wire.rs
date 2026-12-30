@@ -84,7 +84,11 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 28 adds `Request::LinkedNames` on network links, and on the personal one but for a shared
 /// computer: the names that members of a linked network signed there, and the vouches for them. It is not
 /// sent to a computer whose hello says an older minor.
-pub const LINK_MINOR: u32 = 28;
+/// Minor 29 adds `moderation::Act::MuteLinked` to the moderation records on network links, and `linked_mutes`
+/// to `Request::ModerationAfter`: a mute in a shared room of somebody of the linked network, by a hash. A
+/// computer whose hello says an older minor would refuse what has such a record in it, so it is sent none, and
+/// an ask without `linked_mutes` is answered without them.
+pub const LINK_MINOR: u32 = 29;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
@@ -101,6 +105,8 @@ pub const SHARED_ROOMS_SINCE: u32 = 25;
 pub const PERSONAL_SHARED_ROOMS_SINCE: u32 = 26;
 /// The first link minor that takes the moderation records of a room shared with a linked network.
 pub const SHARED_MODERATION_SINCE: u32 = 27;
+/// The first link minor that takes a mute of a linked network's member.
+pub const LINKED_MUTES_SINCE: u32 = 29;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -239,6 +245,10 @@ pub enum Request {
     ModerationAfter {
         /// The `through` of the page before; 0 for the first.
         after: u64,
+        /// Whether the asker reads `Act::MuteLinked`. A page with one is no page to an older computer, so
+        /// those are left out for whoever doesn't say so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        linked_mutes: bool,
     },
     Participant {
         record: crate::participant::Record,

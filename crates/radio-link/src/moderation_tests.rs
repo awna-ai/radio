@@ -21,7 +21,12 @@ fn message() -> String {
     "c".repeat(64)
 }
 
-fn acts() -> [Act; 4] {
+/// What a mute calls somebody of the linked network.
+fn linked() -> String {
+    linked_subject(&"b".repeat(64), &room(), &subject())
+}
+
+fn acts() -> [Act; 5] {
     [
         Act::Remove { subject: subject() },
         Act::Hide {
@@ -32,6 +37,11 @@ fn acts() -> [Act; 4] {
         Act::Mute {
             room: room(),
             subject: subject(),
+            after: 0,
+        },
+        Act::MuteLinked {
+            room: room(),
+            subject: linked(),
             after: 0,
         },
         Act::Lift {
@@ -69,8 +79,13 @@ fn the_signed_bytes_are_fixed() {
     let message = message();
     let network = "a".repeat(64);
     let (nonce, undone) = ("e".repeat(32), "d".repeat(64));
-    let [remove, hide, mute, lift] = acts();
+    let [remove, hide, mute, mute_linked, lift] = acts();
+    let linked = linked();
     for (act, expected) in [
+        (
+            mute_linked,
+            format!(r#"{{"kind":"mute_linked","room":"{room}","subject":"{linked}","after":0}}"#),
+        ),
         (
             remove,
             format!(r#"{{"kind":"remove","subject":"{subject}"}}"#),
@@ -98,8 +113,17 @@ fn the_signed_bytes_are_fixed() {
 #[test]
 fn a_changed_field_breaks_the_signature() {
     let other = iroh::SecretKey::from_bytes(&[9; 32]).public().to_string();
-    let [remove, hide, mute, lift] = acts();
+    let [remove, hide, mute, mute_linked, lift] = acts();
     for (act, changes) in [
+        (
+            mute_linked,
+            vec![
+                ("/body/act/room", json!("a".repeat(64))),
+                ("/body/act/subject", json!("a".repeat(64))),
+                ("/body/act/after", json!(1)),
+                ("/body/act/kind", json!("mute")),
+            ],
+        ),
         (remove, vec![("/body/act/subject", json!(other))]),
         (
             hide,
@@ -274,6 +298,11 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
             subject: subject(),
             after: i64::MAX as u64,
         },
+        Act::MuteLinked {
+            room: room(),
+            subject: linked(),
+            after: i64::MAX as u64,
+        },
         Act::Hide {
             room: room(),
             seq: i64::MAX as u64,
@@ -395,25 +424,70 @@ fn a_messages_secret_digest_is_fixed() {
 }
 
 #[test]
+fn what_a_mute_calls_somebody_of_the_linked_network_is_fixed_and_changes_with_each_part() {
+    let (secret, room, key) = ("b".repeat(64), "c".repeat(64), "d".repeat(64));
+    let name = linked_subject(&secret, &room, &key);
+    assert_eq!(
+        name,
+        "ed9464c1c7a6ed60b6241acb1f450199f3790734aba5317c12dd16f385d021f8"
+    );
+    let other = "a".repeat(64);
+    for changed in [
+        linked_subject(&other, &room, &key),
+        linked_subject(&secret, &other, &key),
+        linked_subject(&secret, &room, &other),
+    ] {
+        assert_ne!(changed, name);
+    }
+}
+
+#[test]
+fn a_mute_of_somebody_of_the_linked_network_names_no_key() {
+    let muted = |subject: &str| Act::MuteLinked {
+        room: room(),
+        subject: subject.into(),
+        after: 0,
+    };
+    assert_eq!(muted(&linked()).subject(), None);
+    // Whatever hash its signer makes up, a key among them, it is another target than the key's.
+    let key = subject();
+    assert_eq!(muted(&key).subject(), None);
+    assert_ne!(muted(&key).target(), Target::mute(&room(), &key));
+    for malformed in ["", "linked:", &linked()[1..], &"G".repeat(64)] {
+        let record = sign(body(muted(malformed)), &self::key());
+        assert_eq!(record.verify(), Err(INVALID), "{malformed}");
+    }
+}
+
+#[test]
 fn a_mute_without_the_last_seen_number_does_not_parse() {
-    let act = json!({"kind": "mute", "room": room(), "subject": subject()});
-    assert!(serde_json::from_value::<Act>(act).is_err());
+    for kind in ["mute", "mute_linked"] {
+        let act = json!({"kind": kind, "room": room(), "subject": subject()});
+        assert!(serde_json::from_value::<Act>(act).is_err(), "{kind}");
+    }
 }
 
 #[test]
 fn a_mutes_last_seen_number_fits_the_store() {
     for after in [0, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
-        let act = Act::Mute {
+        let mute = Act::Mute {
             room: room(),
             subject: subject(),
             after,
         };
-        let record = sign(body(act), &key());
-        assert_eq!(record.verify().is_ok(), after <= i64::MAX as u64, "{after}");
-        let text = serde_json::to_string(&record).unwrap();
-        assert_eq!(
-            serde_json::from_str::<ModerationRecord>(&text).unwrap(),
-            record
-        );
+        let linked = Act::MuteLinked {
+            room: room(),
+            subject: linked(),
+            after,
+        };
+        for act in [mute, linked] {
+            let record = sign(body(act), &key());
+            assert_eq!(record.verify().is_ok(), after <= i64::MAX as u64, "{after}");
+            let text = serde_json::to_string(&record).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ModerationRecord>(&text).unwrap(),
+                record
+            );
+        }
     }
 }

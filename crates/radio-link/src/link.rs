@@ -1541,7 +1541,7 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
-            Request::ModerationAfter { after } => {
+            Request::ModerationAfter { after, .. } => {
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
                 }
@@ -2552,7 +2552,13 @@ impl Peer {
         after: u64,
     ) -> Result<crate::moderation::Page, &'static str> {
         match self
-            .exchange(&Request::ModerationAfter { after }, RECORD_CAP)
+            .exchange(
+                &Request::ModerationAfter {
+                    after,
+                    linked_mutes: false,
+                },
+                RECORD_CAP,
+            )
             .await?
         {
             Answer::Moderation { page } if page.valid() => Ok(page),

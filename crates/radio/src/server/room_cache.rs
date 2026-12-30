@@ -222,7 +222,7 @@ fn sort(
                 subject,
                 after,
             } => (room, HandedAct::Mute { subject, after }),
-            Act::Remove { .. } | Act::Lift { .. } => return Err(BAD_POST),
+            Act::Remove { .. } | Act::Lift { .. } | Act::MuteLinked { .. } => return Err(BAD_POST),
         };
         if body.network != network || *sorted.name.get_or_insert_with(|| name.clone()) != name {
             return Err(BAD_POST);
