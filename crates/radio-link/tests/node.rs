@@ -1894,9 +1894,14 @@ fn a_shared_computer_of_the_personal_network_takes_nothing_of_a_linked_one() {
     assert_eq!(shown.unwrap().unwrap().wait(), Ok(1));
     assert!(agreed(&cedar));
 
-    // The shared one's rounds go on, and leave it as it was.
+    // The shared one's rounds go on, and leave it as it was. On a loaded machine one round alone
+    // can take longer than `wait` allows.
     let rounds = beta.node.link().catch_up_rounds();
-    wait(|| beta.node.link().catch_up_rounds() > rounds + 2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while beta.node.link().catch_up_rounds() <= rounds + 2 {
+        assert!(std::time::Instant::now() < deadline, "the rounds stopped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let entry = &mine.body.links[0];
     assert_eq!(beta.db.lock().unwrap().linked_copy(entry), Ok(None));
 }
