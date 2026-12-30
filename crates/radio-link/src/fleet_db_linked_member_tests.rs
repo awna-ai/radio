@@ -436,10 +436,11 @@ fn the_card_that_shows_a_member_is_handed_on_while_it_counts() {
     let entry = linked.entry();
     let shows = |entry: &str, key: &iroh::SecretKey, now: f64| {
         let library = &linked.library.db;
-        library.linked_card(entry, &public(key), now).unwrap()
+        library.linked_as(entry, &public(key), now).unwrap()
     };
-    assert_eq!(shows(&entry, &cedar, NOW), Some(card));
-    assert_eq!(shows(&entry, &founder, NOW), None, "the record names it");
+    let kept = LinkedAs::Card(Box::new(card));
+    assert_eq!(shows(&entry, &cedar, NOW), Some(kept));
+    assert_eq!(shows(&entry, &founder, NOW), Some(LinkedAs::Founder));
     assert_eq!(shows(&"c".repeat(64), &cedar, NOW), None);
     assert_eq!(shows(&entry, &cedar, NOW + 15.0 * 86_400.0), None);
 }

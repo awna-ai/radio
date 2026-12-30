@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS linked_members (
 ) STRICT;
 ";
 
+/// How a member of a linked network is known to be one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkedAs {
+    /// The network's record names it, so it needs no card.
+    Founder,
+    Card(Box<MemberCard>),
+}
+
 /// What this computer does with a card it was handed.
 enum Card {
     New,
@@ -113,19 +121,23 @@ impl FleetDb {
         is_linked_member(&tx, &record, entry, key, now)
     }
 
-    /// The card that shows `key` is a member of the network linked under `entry`, if one counts at `now`.
-    /// Its founder has none.
-    pub fn linked_card(
+    /// What shows that `key` is a member as [`Self::linked_member`] has it. It is answered from one
+    /// view of the store: a card kept between two reads would make its member look like the founder.
+    pub fn linked_as(
         &self,
         entry: &str,
         key: &str,
         now: f64,
-    ) -> Result<Option<MemberCard>, &'static str> {
+    ) -> Result<Option<LinkedAs>, &'static str> {
         let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
-        match standing(&linked_in(&tx)?, entry) {
-            Some(record) => held_card(&tx, record, entry, key, now),
-            None => Ok(None),
-        }
+        let networks = linked_in(&tx)?;
+        let Some(record) = standing(&networks, entry) else {
+            return Ok(None);
+        };
+        Ok(match held_card(&tx, record, entry, key, now)? {
+            Some(card) => Some(LinkedAs::Card(Box::new(card))),
+            None => (record.body.founder == key).then_some(LinkedAs::Founder),
+        })
     }
 
     /// Those of `keys` to have a card signed for: of the network linked under `entry`, with no card

@@ -1148,3 +1148,30 @@ fn both_networks_hash_what_the_home_wrote_the_same() {
     assert_eq!(hash("crane", "birch"), hash("heron", "birch"));
     assert_ne!(hash("crane", "crane"), hash("crane", "birch"));
 }
+
+/// A founder needs no card. One taken for it because their card was signed just then would go into a push
+/// that nothing shows them for, and the room, refused, would wait half a minute.
+#[test]
+fn a_member_whose_card_comes_just_then_is_not_taken_for_the_founder() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let counting = linked.links().counting(&garden.id, &library.id);
+    let counting = counting.unwrap().unwrap();
+    let members = linked.store(garden);
+    let founder = library.own().to_string();
+    let founder = counting.shown(&members, &founder).unwrap();
+    assert!(matches!(founder, Shown::Member));
+    for nth in 0..40 {
+        let birch = linked.member(library, &format!("birch-{nth}"));
+        let key = birch.to_string();
+        let mut shown = counting.shown(&members, &key).unwrap();
+        assert!(matches!(shown, Shown::Unproven));
+        std::thread::scope(|scope| {
+            scope.spawn(|| linked.show(library, garden, &birch));
+            while matches!(shown, Shown::Unproven) {
+                shown = counting.shown(&members, &key).unwrap();
+            }
+        });
+        assert!(matches!(shown, Shown::Card(_)), "the card of member {nth}");
+    }
+}

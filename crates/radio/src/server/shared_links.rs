@@ -6,7 +6,7 @@ use radio_link::{
     EndpointId,
     admit::Standing,
     fleet::FleetBody,
-    fleet_db::FleetDb,
+    fleet_db::{FleetDb, LinkedAs},
     member_card::MemberCard,
     participant::{Participant, Record},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
@@ -464,9 +464,9 @@ impl Counting {
         Ok(match (here, there) {
             (Standing::Accepted, _) => Shown::Member,
             (Standing::Refused, _) | (_, Standing::Refused) => Shown::Removed,
-            (Standing::Unknown, _) => match members.linked_card(&self.entry, key, self.at)? {
-                Some(card) => Shown::Card(Box::new(card)),
-                None if members.linked_member(&self.entry, key, self.at)? => Shown::Member,
+            (Standing::Unknown, _) => match members.linked_as(&self.entry, key, self.at)? {
+                Some(LinkedAs::Card(card)) => Shown::Card(card),
+                Some(LinkedAs::Founder) => Shown::Member,
                 None => Shown::Unproven,
             },
         })
