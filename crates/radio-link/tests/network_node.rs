@@ -2592,7 +2592,7 @@ impl Moderated {
             .change_role(founder, &key, role, add)
             .unwrap();
         for computer in told {
-            computer.db().store_record(&record).unwrap();
+            learns(&mut computer.db(), &record);
         }
     }
 
@@ -2725,6 +2725,14 @@ impl Drop for Moderated {
             let _ = stop.send(());
             let _ = server.join();
         }
+    }
+}
+
+/// Stores the network's newest record, unless the computer has it: one whose node runs may have
+/// caught up on it first.
+fn learns(db: &mut FleetDb, newest: &radio_link::fleet::FleetRecord) {
+    if db.fleet().unwrap().as_ref() != Some(newest) {
+        db.store_record(newest).unwrap();
     }
 }
 
@@ -3922,8 +3930,7 @@ fn linked_with_an_orchard() -> (Moderated, Orchard, [Node; 3]) {
         .db()
         .link_network(&orchard.founder, &linked)
         .unwrap();
-    let birch = orchard.member.db.lock().unwrap().store_record(&signed);
-    birch.unwrap();
+    learns(&mut orchard.member.db.lock().unwrap(), &signed);
     for member in [&network.cedar, &network.maple] {
         member.db().store_record(&linked).unwrap();
         member.db().apply_linked_record(&signed).unwrap();
