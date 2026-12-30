@@ -80,14 +80,20 @@ pub(super) fn accepted(server: &mut Server, network: &str, name: &str) -> String
 
 /// The same, with the key it has there.
 pub(super) fn admitted(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
-    let newcomer = network_waiter(server, network, name);
+    let newcomer = radio_link::SecretKey::generate();
+    joins(server, network, name, &newcomer);
+    newcomer
+}
+
+/// The computer that holds `newcomer` is let into `network`.
+fn joins(server: &mut Server, network: &str, name: &str, newcomer: &radio_link::SecretKey) {
+    network_waits(server, network, name, newcomer);
     let computer = newcomer.public().to_string();
     server
         .dispatch(serde_json::json!({
             "v":1,"op":"network_computer_accept","network":network,"computer":computer
         }))
         .unwrap();
-    newcomer
 }
 
 /// Hands `to` a card from the founder of `from` for its member `computer`.
@@ -1317,7 +1323,8 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
     use radio_link::moderation::{Act, SharedMessage, linked_secret, linked_subject, room_name};
     let (_fixture, mut server, garden, library) = porch();
     let cedar = accepted(&mut server, &garden, "cedar");
-    let birch = accepted(&mut server, &library, "birch");
+    let birch_key = admitted(&mut server, &library, "birch");
+    let birch = birch_key.public().to_string();
     show_card(&mut server, &library, &garden, &birch);
     for computer in [&cedar, &birch] {
         invite(&mut server, "porch", computer).unwrap();
@@ -1394,6 +1401,17 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
     let kept = records(&server, &garden);
     assert_eq!(kept[kept.len() - 2].body.act, muted);
     assert!(!serde_json::to_string(&kept).unwrap().contains(&birch));
+
+    // Let into the room's own network too, birch is muted by key from then on, and both are undone.
+    assert_eq!(
+        moderate(&mut server, MODERATIONS[0], &garden, &mute(&birch)),
+        Ok(1)
+    );
+    joins(&mut server, &garden, "birch", &birch_key);
+    for (op, standing) in MODERATIONS.into_iter().zip([2, 0]) {
+        let answer = moderate(&mut server, op, &garden, &mute(&birch));
+        assert_eq!(answer, Ok(standing), "{op}");
+    }
     for (op, standing) in MODERATIONS.into_iter().zip([1, 0]) {
         let answer = moderate(&mut server, op, &garden, &mute(&cedar));
         assert_eq!(answer, Ok(standing), "{op}");

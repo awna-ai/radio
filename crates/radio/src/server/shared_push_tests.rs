@@ -972,12 +972,17 @@ struct Moderated {
 
 impl Moderated {
     fn new() -> Self {
+        Self::with(&SecretKey::generate())
+    }
+
+    /// The same with birch's own key.
+    fn with(birch: &SecretKey) -> Self {
         let linked = Linked::new();
         let (garden, library) = (&linked.garden, &linked.library);
         let larch = SecretKey::generate();
         linked.admit(garden, "larch", &larch);
         let cedar = linked.member(garden, "cedar");
-        let birch = linked.member(library, "birch");
+        let birch = linked.admit(library, "birch", birch);
         linked.porch(&[&cedar, &birch, &larch.public()]);
         linked.show(library, garden, &birch);
         linked.show(garden, library, &cedar);
@@ -1472,7 +1477,12 @@ impl Birch {
 
 /// `porch` on the home and on birch's own computer, which has it, its secret and no record yet.
 fn on_both() -> (Moderated, Birch, Pusher, Noted) {
-    let room = Moderated::new();
+    on_both_with(&SecretKey::generate())
+}
+
+/// The same with birch's own key.
+fn on_both_with(birch: &SecretKey) -> (Moderated, Birch, Pusher, Noted) {
+    let room = Moderated::with(birch);
     let computer = Birch::new(&room.linked, &room.birch);
     let library = &room.linked.library;
     let (mut worker, line) = worker(&room.linked, library);
@@ -1557,31 +1567,49 @@ fn a_mute_of_a_linked_networks_member_stands_once_their_key_is_removed_here() {
     assert_eq!(room.muted_at_home(), []);
 }
 
+/// Anybody who may let a computer into the garden would else lift a moderator's mute with it.
+#[test]
+fn a_mute_of_a_linked_networks_member_stands_once_they_join_the_rooms_own_too() {
+    let birch_key = SecretKey::generate();
+    let (room, birch, mut worker, line) = on_both_with(&birch_key);
+    let key = room.birch.to_string();
+    let mute = room.by_larch(room.mutes_linked(&key, 1));
+    room.linked.admit(&room.linked.garden, "birch", &birch_key);
+    assert_eq!(room.muted_at_home(), [(key.clone(), 1)]);
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [(vec![mute.clone()], vec![])]);
+    assert_eq!(birch.given(&[&mute]), Ok(()));
+    assert_eq!(birch.shows().1, [(key, 1)]);
+    room.by_larch(lifts(&mute));
+    assert_eq!(room.muted_at_home(), []);
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [(vec![], vec![mute.id()])]);
+}
+
 /// Else a moderator could mute the founder, or another moderator, whom only the founder mutes.
 #[test]
-fn a_mute_by_hash_counts_against_nobody_of_the_rooms_own_network() {
+fn a_mute_by_hash_counts_against_whom_one_by_key_does() {
     let (room, birch, mut worker, line) = on_both();
-    let garden = &room.linked.garden;
-    let everyone = [garden.own(), room.larch.public(), room.cedar].map(|key| key.to_string());
-    let records: Vec<_> = everyone
-        .iter()
-        .map(|key| room.by_larch(room.mutes_linked(key, 1)))
-        .collect();
+    let (home, larch) = (room.linked.garden.own(), room.larch.public());
+    let of_home = room.by_larch(room.mutes_linked(&home.to_string(), 1));
+    let of_larch = room.by_larch(room.mutes_linked(&larch.to_string(), 2));
     assert_eq!(room.muted_at_home(), []);
-    assert_eq!(handed(&mut worker, &line, &room.birch), []);
-    // Nor when a home hands them over all the same.
-    for record in &records {
-        assert_eq!(birch.given(&[record]), Err(NOT_KEPT));
-    }
+    // Its hash would let the linked side find out which of the garden's keys is the home's.
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [(vec![of_larch.clone()], vec![])]);
+    assert_eq!(birch.given(&[&of_home]), Err(NOT_KEPT));
+    assert_eq!(birch.given(&[&of_larch]), Ok(()));
     assert_eq!(birch.shows(), (vec![], vec![]));
-    // One of these holds back none of the others.
-    let good = room.by_larch(room.mutes_linked(&room.birch.to_string(), 1));
-    assert_eq!(
-        handed(&mut worker, &line, &room.birch),
-        [(vec![good.clone()], vec![])]
-    );
-    assert_eq!(birch.given(&[&records[2], &good]), Err(NOT_KEPT));
-    assert_eq!(birch.shows().1, [(room.birch.to_string(), 1)]);
+
+    let by_founder = room.by_home(room.mutes_linked(&larch.to_string(), 3));
+    let of_cedar = room.by_larch(room.mutes_linked(&room.cedar.to_string(), 1));
+    let mut muted = vec![(larch.to_string(), 3), (room.cedar.to_string(), 1)];
+    muted.sort();
+    assert_eq!(room.muted_at_home(), muted);
+    // One that fits nobody there holds back none of the others.
+    let given = birch.given(&[&of_home, &by_founder, &of_cedar]);
+    assert_eq!(given, Err(NOT_KEPT));
+    assert_eq!(birch.shows().1, muted);
 }
 
 /// A hash that fits nobody in the room says nothing to whom it is handed, and a key in its place is one.

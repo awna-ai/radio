@@ -11,6 +11,7 @@ const NO_SUCH_MESSAGE: &str = "no such message";
 pub(super) const NOT_COMPUTER_KEY: &str = "not a computer key";
 const NOT_ITS_NETWORK: &str = "a shared room is moderated only on the network it belongs to, by a computer that has it through that one";
 const NOBODY_THERE: &str = "that computer is not a member of this network, nor in that room";
+const NOTHING_TO_UNDO: &str = "nothing to undo";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
 
 impl Server {
@@ -29,9 +30,9 @@ impl Server {
         }
         let (mut db, key) = self.network_store_and_key(id)?;
         let own = key.public().to_string();
-        let target = self.moderation_target(id, &db, &own, act)?;
+        let targets = self.moderation_targets(id, &own, act)?;
         let records = if undo {
-            db.undo_moderation(&key, &target)?
+            undo_all(&mut db, &key, &targets, act)?
         } else {
             let act = self.moderation_act(id, &db, &own, act)?;
             let known = db.moderation_signed(&own, &act)?;
@@ -51,34 +52,44 @@ impl Server {
             node.refresh_membership();
         }
         self.pass_on(id, records);
-        let standing = db.moderation_standing(&target)? as u64;
+        let mut standing = 0;
+        for target in &targets {
+            standing += db.moderation_standing(target)? as u64;
+        }
         Ok(Response {
             moderation: Some(Moderation { standing }),
             ..success()
         })
     }
 
-    fn moderation_target(
+    /// What the act is against, as records name it. A mute in a shared room may stand by key and by hash: who was
+    /// of the linked network alone may have joined this one since.
+    fn moderation_targets(
         &self,
         network: &str,
-        members: &FleetDb,
         own: &str,
         act: &ModerationAct,
-    ) -> Result<Target, String> {
+    ) -> Result<Vec<Target>, String> {
         if let ModerationAct::Remove { computer } | ModerationAct::Mute { computer, .. } = act {
             computer_id(computer).map_err(|_| NOT_COMPUTER_KEY)?;
         }
         Ok(match act {
-            ModerationAct::Remove { computer } => Target::removal(computer),
+            ModerationAct::Remove { computer } => vec![Target::removal(computer)],
             ModerationAct::Hide { room, seq } => {
-                Target::hidden(&self.moderated_room(network, own, room)?.name, *seq)
+                vec![Target::hidden(
+                    &self.moderated_room(network, own, room)?.name,
+                    *seq,
+                )]
             }
             ModerationAct::Mute { room, computer } => {
                 let moderated = self.moderated_room(network, own, room)?;
-                match moderated.linked_subject(members, computer)? {
-                    Some(subject) => Target::linked_mute(&moderated.name, &subject),
-                    None => Target::mute(&moderated.name, computer),
-                }
+                let by_hash = moderated.linked_subject(computer);
+                let by_hash = by_hash.map(|subject| Target::linked_mute(&moderated.name, &subject));
+                Vec::from_iter(
+                    [Target::mute(&moderated.name, computer)]
+                        .into_iter()
+                        .chain(by_hash),
+                )
             }
         })
     }
@@ -122,7 +133,8 @@ impl Server {
                 let after = self.store.last_number(room)?;
                 // The record goes to every member of the network, so it doesn't tell them the key of
                 // somebody of the linked one.
-                match moderated.linked_subject(members, computer)? {
+                let stranger = !members.knows(computer)?;
+                match moderated.linked_subject(computer).filter(|_| stranger) {
                     Some(_) if !self.store.everyone(room)?.contains(computer) => {
                         return Err(NOBODY_THERE.into());
                     }
@@ -167,5 +179,38 @@ impl Server {
             secret,
             other.as_deref(),
         ))
+    }
+}
+
+/// Undoes what stands against any of `targets`, the names that records have for one `act`.
+fn undo_all(
+    db: &mut FleetDb,
+    key: &radio_link::SecretKey,
+    targets: &[Target],
+    act: &ModerationAct,
+) -> Result<Vec<radio_link::moderation::ModerationRecord>, String> {
+    // The store can't tell that a hash is of its own signer.
+    if matches!(act, ModerationAct::Mute { computer, .. } if *computer == key.public().to_string())
+    {
+        for target in targets.iter().skip(1) {
+            if db.moderation_standing(target)? > 0 {
+                return Err("nobody undoes their own mute".into());
+            }
+        }
+    }
+    let mut undone = vec![];
+    let mut refused = NOTHING_TO_UNDO;
+    for target in targets {
+        match db.undo_moderation(key, target) {
+            Ok(undos) => undone.extend(undos),
+            Err(NOTHING_TO_UNDO) => {}
+            Err(reason) => refused = reason,
+        }
+    }
+    // What was undone is kept, so it is passed on whatever came of the rest.
+    if undone.is_empty() {
+        Err(refused.into())
+    } else {
+        Ok(undone)
     }
 }

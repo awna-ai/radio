@@ -289,7 +289,7 @@ impl RoomCache for NetworkCache {
             let named = (secret.as_str(), name);
             (
                 super::mutes::linked_moderators(&members, &other).map_err(|_| ROOM_STORE)?,
-                super::mutes::linked_people(store, &members, room, named, true, subjects)
+                super::mutes::linked_people(store, room, named, subjects)
                     .map_err(|_| ROOM_STORE)?,
             )
         };

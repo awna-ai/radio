@@ -441,6 +441,13 @@ fn what_a_mute_calls_somebody_of_the_linked_network_is_fixed_and_changes_with_ea
     }
 }
 
+/// So a flood of hides never uses up the place of a mute, whichever way it names whom it mutes.
+#[test]
+fn removals_and_both_kinds_of_mute_are_counted_as_of_a_participant() {
+    let counted = acts().map(|act| act.of_a_participant());
+    assert_eq!(counted, [true, false, true, true, false]);
+}
+
 #[test]
 fn a_mute_of_somebody_of_the_linked_network_names_no_key() {
     let muted = |subject: &str| Act::MuteLinked {

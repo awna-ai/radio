@@ -437,38 +437,48 @@ impl FleetDb {
 
     /// Muted participants and the number after which their messages do not count.
     pub fn mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
-        self.mutes_of(room, false)
+        let mutes = self.mutes_as("target, '', MIN(after)", room, false, "GROUP BY target")?;
+        Ok(mutes
+            .into_iter()
+            .map(|(target, _, after)| (target, after))
+            .collect())
     }
 
-    /// The same for those muted as members of the linked network, each by the `linked_subject` in the record.
-    /// Whom it fits, and that they are none of this network's, is for the reader to find out: a signer can
-    /// write any hash.
-    pub fn linked_mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
-        let mut mutes = self.mutes_of(room, true)?;
-        for (subject, _) in &mut mutes {
+    /// Each standing mute of somebody of the linked network: the `linked_subject` in the record, its signer, and
+    /// the number after which their messages do not count. Whom it fits, and whether its signer may mute them, is
+    /// for the reader to find out: a signer can write any hash.
+    pub fn linked_mutes(&self, room: &str) -> Result<Vec<(String, String, u64)>, &'static str> {
+        let mut mutes = self.mutes_as("target, signer, after", room, true, "")?;
+        for (subject, ..) in &mut mutes {
             subject.drain(..LINKED.len());
         }
         Ok(mutes)
     }
 
-    fn mutes_of(&self, room: &str, linked: bool) -> Result<Vec<(String, u64)>, &'static str> {
+    fn mutes_as(
+        &self,
+        columns: &str,
+        room: &str,
+        linked: bool,
+        group: &str,
+    ) -> Result<Vec<(String, String, u64)>, &'static str> {
         if load_fleet(&self.conn)?.is_none() {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT target, MIN(after) FROM moderation AS acts
+            "SELECT {columns} FROM moderation AS acts
             WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_ACT}
                 AND {NOTHING_UNDID} AND (instr(target, ?2) = 1) = ?3
-            GROUP BY target ORDER BY target"
+            {group} ORDER BY target"
         );
         self.conn
             .prepare(&sql)
             .and_then(|mut stmt| {
                 stmt.query_map(params![room, LINKED, linked], |row| {
-                    let after: i64 = row.get(1)?;
+                    let after: i64 = row.get(2)?;
                     let after = u64::try_from(after)
-                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, after))?;
-                    Ok((row.get(0)?, after))
+                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, after))?;
+                    Ok((row.get(0)?, row.get(1)?, after))
                 })?
                 .collect()
             })
@@ -487,12 +497,6 @@ impl FleetDb {
                 |row| row.get(0),
             )
             .map_err(|_| READ)
-    }
-
-    /// Whether a mute by this `linked_subject` stands in this room. As in `linked_mutes`, the rest is for the
-    /// reader to find out.
-    pub fn linked_muted(&self, room: &str, subject: &str) -> Result<bool, &'static str> {
-        self.muted(room, &Target::linked_mute(room, subject).name)
     }
 
     /// Whether `key` is or was one of this network's, as far as this computer has heard: its own, the

@@ -14985,14 +14985,20 @@ fn computer_list_reports_unknown_and_stored_last_seen() {
 
 /// Puts a computer named `name` in the network's waiting list, as a network code's join does.
 fn network_waiter(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
+    let newcomer = radio_link::SecretKey::generate();
+    network_waits(server, network, name, &newcomer);
+    newcomer
+}
+
+/// The computer that holds `newcomer` asks to join `network` and waits for an answer.
+fn network_waits(server: &mut Server, network: &str, name: &str, newcomer: &radio_link::SecretKey) {
     let created = server
         .dispatch(serde_json::json!({"v":1,"op":"network_code_create","network":network}))
         .unwrap();
     let code = radio_link::code::NetworkCode::parse(created.code.as_deref().unwrap()).unwrap();
-    let newcomer = radio_link::SecretKey::generate();
     let (mut db, founder) = server.network_store_and_key(network).unwrap();
     let consent = radio_link::membership::consent(
-        &newcomer,
+        newcomer,
         network,
         &founder.public().to_string(),
         name,
@@ -15008,7 +15014,6 @@ fn network_waiter(server: &mut Server, network: &str, name: &str) -> radio_link:
         now().unwrap(),
     )
     .unwrap();
-    newcomer
 }
 
 /// An internal network with a room `garden` on it and an accepted computer `cedar`; answers the

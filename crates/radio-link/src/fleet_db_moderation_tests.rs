@@ -1438,12 +1438,22 @@ fn a_mute_of_somebody_of_the_linked_network_counts_apart_from_those_by_key() {
         assert!(garden.apply(&record, signer));
     }
     assert_eq!(garden.mutes(&room()).unwrap(), []);
-    let mut by_hash = vec![(hash.clone(), 3), (key.clone(), 0)];
-    by_hash.sort();
-    assert_eq!(garden.db.linked_mutes(&room()).unwrap(), by_hash);
+    // Each with its signer, as the founder's counts where a moderator's doesn't.
+    let by_hash = |garden: &Garden| {
+        let mut mutes = garden.db.linked_mutes(&room()).unwrap();
+        mutes.sort_by_key(|(.., after)| *after);
+        mutes
+    };
+    let (by_cedar, by_founder) = (public(&cedar), public(&founder));
+    assert_eq!(
+        by_hash(&garden),
+        [
+            (key.clone(), by_cedar.clone(), 0),
+            (hash.clone(), by_founder, 3),
+            (hash.clone(), by_cedar.clone(), 5),
+        ]
+    );
     assert_eq!(garden.db.linked_mutes(&"f".repeat(64)).unwrap(), []);
-    assert_eq!(garden.db.linked_muted(&room(), &hash), Ok(true));
-    assert_eq!(garden.db.linked_muted(&"f".repeat(64), &hash), Ok(false));
 
     // By key and by hash each has its own undo.
     let by_key = garden.signed(mute(&maple), &cedar);
@@ -1453,7 +1463,7 @@ fn a_mute_of_somebody_of_the_linked_network_counts_apart_from_those_by_key() {
         undos.unwrap().len()
     };
     assert_eq!(undone(&mut garden, Target::linked_mute(&room(), &hash)), 2);
-    assert_eq!(garden.db.linked_muted(&room(), &hash), Ok(false));
+    assert_eq!(by_hash(&garden), [(key.clone(), by_cedar, 0)]);
     assert_eq!(undone(&mut garden, Target::linked_mute(&room(), &key)), 1);
     assert_eq!(garden.db.linked_mutes(&room()).unwrap(), []);
     assert_eq!(garden.mutes(&room()).unwrap(), [(key, 0)]);
