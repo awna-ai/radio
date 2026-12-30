@@ -91,8 +91,7 @@ impl Audience {
         }
     }
 
-    /// Asks the moderation records that count in `room`: those of the network it belongs to, whichever
-    /// of its two the link is of. None when they are the other one's and can't be read, so the room waits.
+    /// Asks the moderation records that count in `room` (`SharedLinks::records`).
     fn records<T>(
         &self,
         store: &RoomStore,
@@ -100,15 +99,11 @@ impl Audience {
         room: &str,
         ask: impl FnOnce(&FleetDb, &str) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        let Audience::Participants { members, links, .. } = self else {
-            return Ok(None);
-        };
-        match store.room(room)?.map(|row| row.network) {
-            Some(own) if own != network => {
-                let members = links.own_store(&own).ok().flatten();
-                Ok(members.and_then(|members| ask(&members, &own).ok()))
+        match self {
+            Audience::Personal(_) => Ok(None),
+            Audience::Participants { members, links, .. } => {
+                links.records(store, members, network, room, ask)
             }
-            _ => ask(&*members.lock().map_err(|_| ROOM_STORE)?, network).map(Some),
         }
     }
 
@@ -677,7 +672,10 @@ impl Pusher {
             sent += 1;
             let secret = RoomSecret {
                 room: after_room.clone(),
-                secret: owed.secret,
+                secret: match owed.network == network {
+                    true => owed.secret,
+                    false => radio_link::moderation::linked_secret(&owed.secret, network),
+                },
                 removed: owed.removed,
             };
             let sending = Instant::now();
@@ -2478,7 +2476,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let moderated =
-            crate::server::mutes::ModeratedRoom::new(&network, &home, "garden", secret, false);
+            crate::server::mutes::ModeratedRoom::new(&network, &home, "garden", secret, None);
         members_of(worker)
             .moderate(
                 founder,

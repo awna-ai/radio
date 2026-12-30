@@ -117,8 +117,7 @@ impl Server {
             ModerationAct::Mute { room, computer } => {
                 let moderated = self.moderated_room(network, own, room)?;
                 // The record goes to every member of the network, and names whom it mutes by key.
-                if moderated.shared
-                    && computer != own
+                if moderated.linked.is_some()
                     && members.standing(&computer_id(computer)?)? == Standing::Unknown
                 {
                     return Err(LINKED_MEMBER.into());
@@ -138,9 +137,11 @@ impl Server {
         own: &str,
         room: &str,
     ) -> Result<ModeratedRoom, String> {
-        let shared = self.store.shared_room(network, room)?.is_some();
         let home = self.store.room_home(network, own, room)?;
-        if shared && (home.is_none() || self.store.came_through_linked(room)? == Some(true)) {
+        let shared = self.store.shared_with(room)?;
+        if let Some((other, theirs)) = &shared
+            && (other == network || home.is_some() && *theirs)
+        {
             return Err(NOT_ITS_NETWORK.into());
         }
         let home = home.ok_or(NO_SUCH_ROOM)?;
@@ -148,6 +149,13 @@ impl Server {
             .store
             .room_secret(network, room)?
             .ok_or(SECRET_MISSING)?;
-        Ok(ModeratedRoom::new(network, &home, room, secret, shared))
+        let other = shared.map(|(other, _)| other);
+        Ok(ModeratedRoom::new(
+            network,
+            &home,
+            room,
+            secret,
+            other.as_deref(),
+        ))
     }
 }

@@ -80,11 +80,6 @@ impl SharedLinks {
         signs().unwrap_or(false)
     }
 
-    /// This computer's own store of `network`, to read; none when it is not a member there now.
-    pub(super) fn own_store(&self, network: &str) -> Result<Option<FleetDb>, &'static str> {
-        self.marks(&self.index()?).own_store(network)
-    }
-
     fn marks<'a>(&'a self, index: &'a FleetDb) -> Marks<'a> {
         Marks {
             index,
@@ -153,6 +148,26 @@ impl SharedLinks {
         let standing = members.lock().map_err(|_| ROOM_STORE)?.standing(member)?;
         let counting = self.counting(network, &other)?;
         Ok(standing == Standing::Accepted && counting.is_some_and(|it| it.theirs.is_some()))
+    }
+
+    /// Asks the moderation records that count in `room`, one reached over `network`'s link: those of the
+    /// network it belongs to, whichever of its two that is. None when they are the other one's and can't
+    /// be read, so whoever asks waits.
+    pub(super) fn records<T>(
+        &self,
+        store: &RoomStore,
+        members: &Mutex<FleetDb>,
+        network: &str,
+        room: &str,
+        ask: impl FnOnce(&FleetDb, &str) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let row = store.room(room)?;
+        let Some(row) = row.filter(|row| row.shared_with.as_deref() == Some(network)) else {
+            return ask(&*members.lock().map_err(|_| ROOM_STORE)?, network).map(Some);
+        };
+        let theirs = || self.marks(&self.index()?).own_store(&row.network);
+        let theirs = theirs().ok().flatten();
+        Ok(theirs.and_then(|theirs| ask(&theirs, &row.network).ok()))
     }
 
     /// Refuses, as a missing room, what `from` writes over `network`'s link into a shared room homed here,

@@ -6,6 +6,8 @@ pub const SECRET_DIFFERS: &str = "the room has another secret";
 /// A room's secret and removed places still owed to a participant.
 pub struct OwedSecret {
     pub room: String,
+    /// The network the room belongs to.
+    pub network: String,
     pub secret: String,
     pub removed: Vec<u64>,
 }
@@ -102,6 +104,7 @@ impl RoomStore {
         let removed = removed_places(&self.conn, &room)?;
         Ok(self.room_secret(&belongs, &room)?.map(|secret| OwedSecret {
             room,
+            network: belongs,
             secret,
             removed,
         }))

@@ -255,9 +255,11 @@ impl NetworkHome {
     }
 
     fn is_muted(&self, store: &RoomStore, room: &str, subject: &str) -> Result<bool, &'static str> {
-        let members = self.members.lock().map_err(|_| ROOM_STORE)?;
-        super::mutes::is_muted(store, &members, &self.network, &self.opener, room, subject)
-            .map_err(|_| ROOM_STORE)
+        let (links, network) = (&self.links, &self.network);
+        let muted = links.records(store, &self.members, network, room, |members, own| {
+            super::mutes::is_muted(store, members, own, room, subject)
+        });
+        muted.ok().flatten().ok_or(ROOM_STORE)
     }
 
     /// Refuses a removed sender, another network, or an author reserved for this computer or a hidden message.

@@ -766,7 +766,7 @@ The moderator ops refuse in the same order: `no such network`, `the personal net
 `only the founder changes the network's record`, `not a computer key`, `the founder already moderates`,
 `already a moderator`, `too many moderators; at most 64` and `not a moderator`.
 `network_moderate` and `network_moderate_undo` refuse with `no such network`, `the personal network has no moderators`,
-`not a computer key`, `no such room` (this computer holds no room of that id on that network), `a shared room is moderated only on the network it belongs to, by a computer that has it through that one` and `that computer is not a member of this network, and a linked network's can't be muted yet` (both minor 76, a room shared with a linked network),
+`not a computer key`, `no such room` (this computer holds no room of that id on that network), `a shared room is moderated only on the network it belongs to, by a computer that has it through that one` (minor 76), for a mute in a shared room of somebody of the linked network `that computer is not a member of this network, and a linked network's can't be muted yet` (minor 76, no refusal of an undo),
 `the room's home has not sent this computer the room's secret yet` (it comes soon after the room, while the two are connected; a home older than
 Radio's link minor 16 sends none), `no such message` (a hide of a message it does not hold), `this computer only has that message as hidden` (a hide of one its room's home sent as hidden), `only a moderator does that`, `the founder can't be moderated`,
 `only the founder does that to a moderator`, `too many moderation records from that computer` and

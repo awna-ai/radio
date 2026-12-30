@@ -178,6 +178,14 @@ fn each_network_gets_the_room_after_the_others_cards_and_sees_its_own_home() {
             panic!("not a secret: {sent:?}")
         };
         assert_eq!((*key, secret.room.as_str()), (to, "porch"));
+        // The linked network's members get one made from it, which doesn't let them name the room.
+        let own = worker.store.room_secret(&garden.id, "porch").unwrap();
+        let own = own.unwrap();
+        let expected = match theirs {
+            true => radio_link::moderation::linked_secret(&own, &side.id),
+            false => own,
+        };
+        assert_eq!(secret.secret, expected);
         // Undone for the other side's turn, as each holds its own.
         worker.store.forget_sent_secrets(&side.id).unwrap();
     }
@@ -347,7 +355,7 @@ fn a_shared_room_that_waits_for_a_card_holds_up_no_other() {
 
 /// Signs, as the founder of the garden, whose room it is, a hide of what the home said first there.
 fn hide(linked: &Linked) -> String {
-    use radio_link::moderation::{Act, SharedMessage, room_name};
+    use radio_link::moderation::{Act, SharedMessage, linked_secret, room_name};
     let garden = &linked.garden;
     let own = garden.own().to_string();
     let rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
@@ -356,7 +364,7 @@ fn hide(linked: &Linked) -> String {
     let held = held.unwrap().unwrap();
     let room = room_name(&secret, &garden.id, &own, "porch");
     let message = SharedMessage {
-        secret: &secret,
+        secret: &linked_secret(&secret, &linked.library.id),
         home: &room,
         room: "porch",
         seq: 1,
@@ -410,6 +418,14 @@ fn a_hide_counts_for_both_networks_and_its_undo_sends_both_the_message() {
 fn a_shared_room_waits_while_the_records_of_its_own_network_can_not_be_read() {
     let (linked, [_, birch]) = porch();
     let library = &linked.library;
+    let mut rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    rooms
+        .create_room("shed", "maple", "Shed", now(), &library.id)
+        .unwrap();
+    let own = library.own().to_string();
+    rooms
+        .add_participant("shed", &library.id, "maple", &own, &birch.to_string())
+        .unwrap();
     let (mut worker, line) = worker(&linked, library);
     let garden = linked.folder.join("networks");
     let garden = garden.join(format!("{}.db", linked.garden.id));
@@ -420,7 +436,9 @@ fn a_shared_room_waits_while_the_records_of_its_own_network_can_not_be_read() {
     };
     rename("moderation", "away");
     worker.participant_cycle(&library.id);
-    assert_eq!(line.take(), []);
+    let sent = line.take();
+    assert_eq!(sent.len(), 1, "only the library's own room: {sent:?}");
+    assert_eq!(pushed(&sent[0]).room, "shed");
     rename("away", "moderation");
     worker.participant_cycle(&library.id);
     assert_eq!(line.take().len(), 2);

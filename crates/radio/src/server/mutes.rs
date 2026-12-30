@@ -9,17 +9,23 @@ pub(super) struct ModeratedRoom {
     pub name: String,
     pub secret: String,
     pub home: String,
-    /// Whether it is shared with a linked network, whose members know the home by another key.
-    pub shared: bool,
+    /// The secret both sides have of a room shared with a linked network.
+    pub linked: Option<String>,
 }
 
 impl ModeratedRoom {
-    pub fn new(network: &str, home: &str, room: &str, secret: String, shared: bool) -> Self {
+    pub fn new(
+        network: &str,
+        home: &str,
+        room: &str,
+        secret: String,
+        shared_with: Option<&str>,
+    ) -> Self {
         Self {
             name: radio_link::moderation::room_name(&secret, network, home, room),
+            linked: shared_with.map(|other| radio_link::moderation::linked_secret(&secret, other)),
             secret,
             home: home.to_owned(),
-            shared,
         }
     }
 }
@@ -35,15 +41,19 @@ fn moderated_room(
     let Some(home) = rooms.room_home(network, own, room)? else {
         return Ok(None);
     };
-    let shared = match rooms.came_through_linked(room)? {
-        Some(true) => return Ok(None),
-        shared => shared.is_some(),
+    let other = match rooms.shared_with(room)? {
+        Some((_, true)) => return Ok(None),
+        shared => shared.map(|(other, _)| other),
     };
     let Some(secret) = rooms.held_secret(network, room)? else {
         return Ok(None);
     };
     Ok(Some(ModeratedRoom::new(
-        network, &home, room, secret, shared,
+        network,
+        &home,
+        room,
+        secret,
+        other.as_deref(),
     )))
 }
 
@@ -63,16 +73,15 @@ pub(super) fn room_for_records(
     moderated_room(rooms, network, &own, room)
 }
 
-/// Whether `subject` may not write into `room`. `own` is this computer's key in the network.
+/// Whether `subject` may not write into `room`, one of `network`, whose store is `members`.
 pub(super) fn is_muted(
     rooms: &RoomStore,
     members: &FleetDb,
     network: &str,
-    own: &str,
     room: &str,
     subject: &str,
 ) -> Result<bool, String> {
-    let Some(room_id) = moderated_room(rooms, network, own, room)? else {
+    let Some(room_id) = room_for_records(rooms, members, network, room)? else {
         return Ok(false);
     };
     Ok(members.muted(&room_id.name, subject)?)
@@ -161,7 +170,7 @@ impl Server {
             };
             own
         };
-        if is_muted(&self.store, &members, &network, &own, room, &own)? {
+        if is_muted(&self.store, &members, &network, room, &own)? {
             return Err(radio_rooms::MUTED.into());
         }
         Ok(())

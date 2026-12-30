@@ -26,24 +26,25 @@ pub(super) enum Hide {
     Another,
 }
 
-/// Hashes the held message with the room secret for comparison with a hide. In a shared room the room's
-/// name stands for its home, which each network knows by another key and neither is told the other's.
+/// Hashes the held message with the room secret for comparison with a hide. In a shared room it has the
+/// secret both sides have, and the room's name for the home, which each side knows by another key.
 pub(super) fn message_hash(
     moderated: &ModeratedRoom,
     room: &str,
     seq: u64,
     held: &Numbered,
 ) -> String {
-    let known = |key| match key == &held.home && moderated.shared {
-        true => &moderated.name,
-        false => key,
+    let (secret, home) = match &moderated.linked {
+        Some(linked) => (linked, &moderated.name),
+        None => (&moderated.secret, &held.home),
     };
+    let by_home = held.author == held.home;
     SharedMessage {
-        secret: &moderated.secret,
-        home: known(&held.home),
+        secret,
+        home,
         room,
         seq,
-        author: known(&held.author),
+        author: if by_home { home } else { &held.author },
         kind: held.kind,
         sent_at: held.sent_at,
         body: &held.body,

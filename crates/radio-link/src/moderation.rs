@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 /// Separates moderation signatures from all other signed messages.
 pub const MODERATION_DOMAIN: &[u8] = b"radio moderation 1\n";
 const ROOM_DOMAIN: &[u8] = b"radio moderated room 1\n";
+const LINKED_DOMAIN: &[u8] = b"radio linked room secret 1\n";
 const MESSAGE_DOMAIN: &[u8] = b"radio hidden message 1\n";
 const INVALID: &str = "not a moderation record";
 
@@ -43,11 +44,19 @@ pub fn room_name(secret: &str, network: &str, home: &str, room: &str) -> String 
     hash(ROOM_DOMAIN, &(secret, network, home, room))
 }
 
+/// The secret that the participants from the linked `network` have of a room shared with it, made from the
+/// room's own `secret`, which its own network's participants have. The two sides so share one, and the
+/// linked one can't try keys of the other until the room's name comes out.
+pub fn linked_secret(secret: &str, network: &str) -> String {
+    hash(LINKED_DOMAIN, &(secret, network))
+}
+
 /// A message as each computer that holds its room has it. Only current or former participants
 /// hold its secret.
 #[derive(Clone, Serialize)]
 pub struct SharedMessage<'a> {
-    /// The room's secret, known to current and former participants.
+    /// The room's secret, known to current and former participants; of a room shared with a linked
+    /// network its `linked_secret`, which both sides can have.
     pub secret: &'a str,
     /// The key of the room's home, and the room's id. In a room shared with a linked network the
     /// `room_name` stands for that key, here and as `author`: each side knows the home by another.

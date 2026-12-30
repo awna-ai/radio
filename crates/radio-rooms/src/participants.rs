@@ -362,12 +362,18 @@ impl RoomStore {
         }))
     }
 
-    /// Whether a room shared with a linked network came here through that one; none for a room that is
-    /// not shared, or not here.
-    pub fn came_through_linked(&self, room: &str) -> Result<Option<bool>, String> {
+    /// The other network of a shared room, and whether the room belongs to that one and came here
+    /// through the linked one; none for a room that is not shared, or not here.
+    pub fn shared_with(&self, room: &str) -> Result<Option<(String, bool)>, String> {
         self.conn
-            .prepare_cached("SELECT theirs FROM rooms WHERE id = ?1 AND shared_with IS NOT NULL")
-            .and_then(|mut stmt| stmt.query_map([room], |row| row.get(0))?.next().transpose())
+            .prepare_cached(
+                "SELECT shared_with, theirs FROM rooms WHERE id = ?1 AND shared_with IS NOT NULL",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([room], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .next()
+                    .transpose()
+            })
             .map_err(|_| UNREADABLE.into())
     }
 

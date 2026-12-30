@@ -911,3 +911,87 @@ fn what_this_computer_wrote_itself_comes_back_to_it() {
         .require_held(&rooms, &members, &library.id, (&own_key, &from), asked);
     assert_eq!(held, Ok(()));
 }
+
+/// The home asks the records of the network the room belongs to, whichever link a write comes over.
+#[test]
+fn a_mute_holds_for_a_key_that_writes_over_the_other_networks_link() {
+    use crate::server::{
+        mutes::ModeratedRoom,
+        room_home::{LinkStore, NetworkHome},
+    };
+    use radio_link::{
+        moderation::Act,
+        room::{Incoming, RoomHome},
+        wire::RoomPost,
+    };
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let twin = SecretKey::generate();
+    for side in [garden, library] {
+        linked.admit(side, "twin", &twin);
+    }
+    let twin = twin.public();
+    let rooms = linked.porch(&[&twin]);
+    let secret = rooms.room_secret(&garden.id, "porch").unwrap().unwrap();
+    let own = garden.own().to_string();
+    let porch = ModeratedRoom::new(&garden.id, &own, "porch", secret, Some(&library.id));
+    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let writes = |side: &Side, id: char| {
+        let home = NetworkHome::open(
+            LinkStore::new(&linked.folder.join("rooms.db"), None),
+            "maple".into(),
+            side.id.clone(),
+            side.own().to_string(),
+            wake.clone(),
+            std::sync::Arc::new(Mutex::new(linked.store(side))),
+            linked.links(),
+        );
+        home.post(&Incoming {
+            from: twin,
+            from_name: "twin",
+            network: &side.id,
+            post: &RoomPost {
+                room: "porch".into(),
+                id: id.to_string().repeat(32),
+                author_kind: "helper".into(),
+                author: "finch".into(),
+                body: "hello".into(),
+                sent: (now() * 1000.0) as u64,
+                at: (now() * 1000.0) as u64,
+                quote: None,
+            },
+        })
+    };
+    assert_eq!((writes(garden, '1'), writes(library, '2')), (Ok(2), Ok(3)));
+    let mute = Act::Mute {
+        room: porch.name,
+        subject: twin.to_string(),
+        after: 3,
+    };
+    linked.store(garden).moderate(&garden.key, mute).unwrap();
+    assert_eq!(
+        (writes(garden, '3'), writes(library, '4')),
+        (Err(BAD_POST), Err(BAD_POST))
+    );
+}
+
+/// Each network's copy has the home's own key for what the home wrote.
+#[test]
+fn both_networks_hash_what_the_home_wrote_the_same() {
+    use crate::server::{hides::message_hash, mutes::ModeratedRoom};
+    let secret = "5".repeat(64);
+    let shared = ModeratedRoom::new("garden", "crane", "porch", secret, Some("library"));
+    let hash = |home: &str, author: &str| {
+        let held = radio_rooms::Numbered {
+            home: home.into(),
+            author: author.into(),
+            kind: "post",
+            sent_at: 7,
+            body: "hello".into(),
+        };
+        message_hash(&shared, "porch", 1, &held)
+    };
+    assert_eq!(hash("crane", "crane"), hash("heron", "heron"));
+    assert_eq!(hash("crane", "birch"), hash("heron", "birch"));
+    assert_ne!(hash("crane", "crane"), hash("crane", "birch"));
+}
