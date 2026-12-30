@@ -496,7 +496,8 @@ impl FleetDb {
     }
 
     /// Whether `key` is or was one of this network's, as far as this computer has heard: its own, the
-    /// founder's, a moderator's or another computer's.
+    /// founder's, a moderator's or another computer's. A moderator's removal alone says nothing of that, since
+    /// it can name any key.
     pub fn knows(&self, key: &str) -> Result<bool, &'static str> {
         if stored_own_key(&self.conn)?.as_deref() == Some(key) {
             return Ok(true);
@@ -504,8 +505,16 @@ impl FleetDb {
         let named = load_fleet(&self.conn)?.is_some_and(|fleet| {
             fleet.body.founder == key || fleet.body.moderators.iter().any(|named| named == key)
         });
-        let id = crate::fleet::public_key(key).ok_or("not a computer key")?;
-        Ok(named || self.standing(&id)? != Standing::Unknown)
+        crate::fleet::public_key(key).ok_or("not a computer key")?;
+        Ok(named
+            || self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM computers WHERE key = ?1 AND state != 'pending')
+                        OR EXISTS(SELECT 1 FROM tombstones WHERE key = ?1)",
+                )
+                .and_then(|mut stmt| stmt.query_row([key], |row| row.get(0)))
+                .map_err(|_| READ)?)
     }
 
     /// How many records of what is done to `target` stand here.

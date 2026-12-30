@@ -5065,6 +5065,9 @@ fn answers_at(
                         Some("participants_after") => Answer::Participants {
                             page: Default::default(),
                         },
+                        Some("moderation_after") => Answer::Moderation {
+                            page: Default::default(),
+                        },
                         _ => Answer::Ok,
                     };
                     let answered = serde_json::json!({ "answered": request["type"] });
@@ -5212,6 +5215,36 @@ fn an_older_radio_is_sent_no_mute_of_a_linked_networks_member() {
         assert_eq!(of("shared_moderation", &mute), mutes(2), "{minor}");
         assert_eq!(of("moderation", &hide), 1, "{minor}");
         assert_eq!(of("moderation", &mute), mutes(1), "{minor}");
+    }
+}
+
+/// An older founder holds no such mute, and says nothing of what it lacks.
+#[test]
+fn a_member_reads_the_mutes_an_older_founder_lacks_from_a_moderator() {
+    let since = radio_link::wire::LINKED_MUTES_SINCE;
+    for minor in [since - 1, since] {
+        let network = Moderated::new();
+        let (founder, cedar, maple) = (&network.garden, &network.cedar, &network.maple);
+        network.cedar_hears_of_maple();
+        let mute = cedar.mutes_linked(1);
+        let asked = answers_at(&network, founder, minor, Duration::ZERO);
+        let nodes = [cedar, maple].map(|computer| network.starts(computer, ONCE));
+        if minor < since {
+            network.until_holds(maple, &[&mute]);
+        } else {
+            let answered = || {
+                let asked = asked.lock().unwrap();
+                asked.iter().any(|it| it["answered"] == "moderation_after")
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !answered() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(answered());
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(maple.holds(), [], "the founder's list is enough");
+        }
+        drop(nodes);
     }
 }
 

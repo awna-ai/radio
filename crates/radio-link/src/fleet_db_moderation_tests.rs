@@ -1381,6 +1381,38 @@ fn mutes_follow_undos_in_either_order_except_an_undo_by_the_subject() {
     }
 }
 
+/// Else removing somebody of the linked network, after muting them, would lift the mute.
+#[test]
+fn a_removal_makes_no_member_of_somebody_who_never_was_one() {
+    let mut garden = Garden::new();
+    let (founder, cedar, maple) = (
+        garden.founder.clone(),
+        garden.cedar.clone(),
+        garden.maple.clone(),
+    );
+    let birch = iroh::SecretKey::generate();
+    garden.name(&cedar, true);
+    let knows = |garden: &Garden| {
+        [&founder, &cedar, &maple, &birch].map(|key| garden.db.knows(&public(key)).unwrap())
+    };
+    assert_eq!(knows(&garden), [true, true, true, false]);
+    for key in [&maple, &birch] {
+        assert_eq!(garden.hand(remove(key), &cedar, &cedar), Ok(true));
+    }
+    assert_eq!(knows(&garden), [true, true, true, false]);
+    garden.db.block(&public(&cedar)).unwrap();
+    assert_eq!(knows(&garden), [true, true, true, false]);
+    // Asking to join makes nobody a member either.
+    let (code, _) = garden
+        .db
+        .create_network_code(&founder, None, None, None, 10.0)
+        .unwrap();
+    let asker = iroh::SecretKey::generate();
+    network_ask(&mut garden.db, &founder, &code, &asker, "wren").unwrap();
+    assert_eq!(garden.db.knows(&public(&asker)), Ok(false));
+    assert!(garden.db.knows("birch").is_err());
+}
+
 /// A signer can write any hash, so also a member's key: it counts against no key here.
 #[test]
 fn a_mute_of_somebody_of_the_linked_network_counts_apart_from_those_by_key() {

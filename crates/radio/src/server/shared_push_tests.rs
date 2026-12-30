@@ -1539,6 +1539,24 @@ fn a_mute_of_a_linked_networks_member_counts_on_both_sides_until_it_is_undone() 
     );
 }
 
+#[test]
+fn a_mute_of_a_linked_networks_member_stands_once_their_key_is_removed_here() {
+    let (room, birch, mut worker, line) = on_both();
+    let key = room.birch.to_string();
+    let mute = room.by_larch(room.mutes_linked(&key, 1));
+    room.by_larch(Act::Remove {
+        subject: key.clone(),
+    });
+    assert_eq!(room.muted_at_home(), [(key.clone(), 1)]);
+    assert_eq!(
+        handed(&mut worker, &line, &room.birch),
+        [(vec![mute.clone()], vec![])]
+    );
+    assert_eq!(birch.given(&[&mute]), Ok(()));
+    room.by_larch(lifts(&mute));
+    assert_eq!(room.muted_at_home(), []);
+}
+
 /// Else a moderator could mute the founder, or another moderator, whom only the founder mutes.
 #[test]
 fn a_mute_by_hash_counts_against_nobody_of_the_rooms_own_network() {

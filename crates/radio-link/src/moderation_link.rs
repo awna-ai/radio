@@ -96,7 +96,8 @@ impl Reading {
 
 /// Reads on from the founder, or from the first moderator or admitter that answers in its place. The
 /// founder reads from every moderator: one that signed while the founder was off may be the only
-/// computer that holds the record.
+/// computer that holds the record. Any other reads on past one that is older than
+/// [`wire::LINKED_MUTES_SINCE`], which holds none of those mutes.
 pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>, reading: &Reading) {
     let own = link.id();
     let Some((signers, founder, order)) = db.lock().ok().and_then(|db| {
@@ -114,19 +115,20 @@ pub(crate) async fn round(link: &Link, db: &Mutex<FleetDb>, reading: &Reading) {
     reading.begin(signers);
     for (key, addrs) in order {
         let read = tokio::time::timeout(ROUND_MAX, read_from(link, db, reading, key, &addrs)).await;
-        if matches!(read, Ok(Ok(()))) && !founder {
+        if matches!(read, Ok(Ok(true))) && !founder {
             return;
         }
     }
 }
 
+/// Whether this one holds every kind of record there is.
 async fn read_from(
     link: &Link,
     db: &Mutex<FleetDb>,
     reading: &Reading,
     key: EndpointId,
     addrs: &[SocketAddr],
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     // A pooled connection would hold one of the member's inbound places between rounds.
     let peer = link.dial(key, addrs).await?;
     let result = read_pages(link, db, reading, &peer).await;
@@ -139,7 +141,7 @@ async fn read_pages(
     db: &Mutex<FleetDb>,
     reading: &Reading,
     peer: &Peer,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let from = peer.id();
     for _ in 0..PAGES {
         let after = reading.lock().through.get(&from).copied().unwrap_or(0);
@@ -161,7 +163,7 @@ async fn read_pages(
             break;
         }
     }
-    Ok(())
+    peer.speaks(wire::LINKED_MUTES_SINCE).await
 }
 
 /// Hands `records` to one member, in order. True when it now holds them all.

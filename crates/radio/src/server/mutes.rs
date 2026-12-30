@@ -112,7 +112,7 @@ impl ModeratedRoom {
         ))
     }
 
-    /// `linked_people` of this room.
+    /// `linked_people` of this room, for a computer of its own network.
     pub fn linked_people<'a>(
         &self,
         rooms: &RoomStore,
@@ -123,8 +123,7 @@ impl ModeratedRoom {
         let Some(secret) = &self.linked else {
             return Ok(HashMap::new());
         };
-        let theirs = self.handed.is_some();
-        linked_people(rooms, members, room, (secret, &self.name), theirs, subjects)
+        linked_people(rooms, members, room, (secret, &self.name), false, subjects)
     }
 
     /// What a mute calls `computer` when it is none of this network's, whose store `members` is, and this room is
