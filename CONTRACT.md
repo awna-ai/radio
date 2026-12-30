@@ -341,8 +341,8 @@ or drops it with `outbox_decline`.
   **While the link doesn't count here** (minor 74), every `post`, `status_set` and `deliberation_turn` there by a member who could write
   there while it counts is held, bound or not. What members have queued for such a room on another computer is held too, within seconds while
   this computer's link to that network runs: as when a network is marked `external`, with the same 100, the rest `unreachable: true`, and a queued clear dropped unless the room shows
-  its line: that one waits, and goes by itself once the link counts again. `outbox_approve` answers `the link between the room's two networks doesn't count here, so the room is read only` until the
-  link counts again. Nothing held goes by itself then, and a turn whose round or time box has run out meanwhile is refused: the person approves or declines each. When this computer can't read whether the link counts, a
+  its line: that one waits, up to its 24 hours, and goes by itself once the link counts again. `outbox_approve` answers `the link between the room's two networks doesn't count here, so the room is read only` until the
+  link counts again. Nothing held goes by itself then: the person approves or declines each. A turn counts in the round that is open at the approval, and is refused once the deliberation closed or its time box ran out. When this computer can't read whether the link counts, a
   member's new write is refused and what is queued waits.
 - **Not held yet:** seat requests and display names (no op takes them yet).
 
@@ -622,7 +622,7 @@ Asked again when a room that waited is approved or confirmed.
   Once the link stops counting here, or, where the room is kept, this computer leaves the linked network, the room is read only. A member's post, status line or turn is
   held for the person (minor 74, § *Posts held for review*). Every other write but an invitation or a removal, the person's own too, answers
   `the link between the room's two networks doesn't count here, so the room is read only` (minor 72). The room takes writes again once the link counts.
-  While a write into it is held, an invitation answers `the room has writes waiting for approval`, as in any room.
+  While a write into it is held, an invitation of a member of the room's own network answers `the room has writes waiting for approval`, as in any room.
   A deliberation there keeps its record as it is, and a time box that ran out meanwhile ends it once the room takes writes again.
 - **Where it goes** (minor 72). The computer that opened it sends it to each participant over the network the two have in common,
   after the cards that show who in it is of the other network, and only while that computer is in both and the link counts there. What names somebody

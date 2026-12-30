@@ -645,6 +645,11 @@ fn nothing_is_queued_for_another_computer_while_nobody_can_tell_whether_the_link
     }
     assert!(held_list(&mut server).is_empty());
     assert_eq!(server.store.outbox("porch").unwrap().len(), 1);
+
+    // Of a network that was left that is said first.
+    server.fleet_db().unwrap().leave_network(&garden).unwrap();
+    let refused = server.dispatch(clear("porch", "maple"));
+    assert_eq!(refused.unwrap_err(), "that network was left");
 }
 
 /// The person may take a while to answer the alert.

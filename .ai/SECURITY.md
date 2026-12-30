@@ -389,7 +389,7 @@ when applying it.
   absent); an edited approval needs a new one. `outbox_approve` sends through the op's own path once
   the person confirms it in Radio's own alert (minor 41, N15) and removes the row in the same store transaction, as the person or a member bound
   to exactly that network; a refused approval (left network, read-only room, a status line owned by
-  someone else, a round that moved on, a seat unregistered or bound elsewhere since, a name the
+  someone else, a deliberation that has ended, a seat unregistered or bound elsewhere since, a name the
   cached room's home would refuse) sends nothing and keeps the row. A held turn is sent as its
   own seat, since only a seat takes a turn: the person approves its exact text, but the seat that
   drafted it is the poster, unlike a post. At most 100 held writes per network; forgetting a network
@@ -612,7 +612,7 @@ when applying it.
   `a_shared_room_takes_writes_over_either_networks_link_from_those_in_it`, `the_persons_own_computers_write_into_no_shared_room`, `a_linked_members_writes_count_in_its_own_network_and_take_the_rooms_space`,
   `what_waits_for_a_shared_room_goes_only_while_the_link_counts_and_holds_up_no_other` and `a_member_bound_to_either_network_keeps_its_queued_writes_in_a_shared_room`.
   **Once the link doesn't count** (D85, protocol minor 74). On that computer a post, status line or turn into the room by a member of either network, or by one bound to none, is held as N4 holds one,
-  and so is what members have queued for it, when the worker of that network next looks (`hold_stopped`); past the network's 100 the rest are given up. A clear is never held: a queued one is dropped, or waits while the room shows its line, and goes by itself once the link counts again. The person's own writes are refused, and those that waited wait on. Whether the
+  and so is what members have queued for it, when the worker of that network next looks (`hold_stopped`); past the network's 100 the rest are given up. A clear is never held: a queued one is dropped, or waits for up to 24 hours while the room shows its line, and goes by itself once the link counts again. The person's own writes are refused, and those that waited wait on. Whether the
   link counts is asked of this computer's own marks and stores at each write, each approval and each step of the worker (`SharedLinks::stopped`), and never kept, so marking the two as one kind again opens the room. An
   answer that can't be read holds nothing: the write is refused, or waits. An approval is refused, before any alert, until the link counts. Proven by `a_members_write_is_held_while_the_link_does_not_count`,
   `nothing_a_seat_of_the_linked_network_does_counts_once_either_founder_unlinks`, `nothing_is_held_or_written_while_nobody_can_tell_whether_the_link_counts`, `nothing_is_queued_for_another_computer_while_nobody_can_tell_whether_the_link_counts`, `an_approved_write_stays_held_when_the_link_stops_before_the_answer`, `a_room_homed_here_is_read_only_once_this_computer_left_the_linked_network` and `a_time_box_ends_a_read_only_room_only_once_it_takes_writes_again` in

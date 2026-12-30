@@ -757,6 +757,9 @@ fn a_shared_room_is_read_only_only_where_its_link_is_known_not_to_count() {
     // Marked from outside the link counts for a copy; a home has to be in both.
     linked.leave(library);
     assert_eq!((stopped(true), stopped(false)), (Ok(true), Ok(false)));
+    let conn = rusqlite::Connection::open(linked.folder.join("fleet.db")).unwrap();
+    conn.execute_batch("DROP TABLE link_marks").unwrap();
+    assert!(stopped(false).is_err(), "nor of a mark that can't be read");
 }
 
 /// Its own key has no row in its own store of the network.
