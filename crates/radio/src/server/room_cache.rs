@@ -281,7 +281,14 @@ impl RoomCache for NetworkCache {
         };
         let from = incoming.from.to_string();
         self.links
-            .require_shown(&mut push, &self.members, &self.network, &self.own.0, &from)?;
+            .require_shown(&mut push, &self.members, &self.network, &self.own.0, &from)
+            .map_err(|reason| {
+                if reason == BAD_POST {
+                    reason
+                } else {
+                    ROOM_STORE
+                }
+            })?;
         let names = self.names(incoming.push)?;
         let rate = stored_rate(&self.members, FleetBody::highest_rate)?;
         self.store

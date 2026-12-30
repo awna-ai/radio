@@ -11911,13 +11911,14 @@ fn the_network_record_hook_waits_and_coalesces() {
     );
 }
 
+/// Waits longer than what failed once on a busy computer waits to be tried again, 30 seconds.
 #[track_caller]
 fn wait_for_record_push(check: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !check() {
         assert!(
             Instant::now() < deadline,
-            "the record change did not finish within 20 seconds"
+            "the record change did not finish within 60 seconds"
         );
         thread::sleep(Duration::from_millis(20));
     }

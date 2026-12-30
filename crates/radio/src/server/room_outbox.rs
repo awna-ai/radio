@@ -12,8 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The most posts one home is sent in a cycle; each home is read on its own, so a full queue to
-/// one home never hides another home's posts.
+/// The most writes one home is sent in a cycle into the network's own rooms, and into those shared with
+/// each linked one; each is read on its own, so a full queue to one home, or for one of the two, never
+/// hides another's.
 const PER_HOME: usize = 100;
 
 /// One queued write on its way to the room's home.

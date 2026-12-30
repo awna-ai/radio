@@ -10,7 +10,7 @@ use radio_link::{
     EndpointId, SecretKey,
     fleet_db::FleetDb,
     room::{Incoming, RoomHome},
-    wire::{NO_ROOM, ROOM_STORE, RoomPost},
+    wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomPost},
 };
 use serde_json::json;
 
@@ -245,6 +245,18 @@ fn a_shared_room_takes_only_invited_computers_writes_over_the_personal_link() {
     for room in ["porch", "nowhere"] {
         let refused = post_as("human", &*home, &homes.home, room, &cedar, 2);
         assert_eq!(refused, Err(NO_ROOM), "{room}");
+        let quotes = RoomPost {
+            room: room.into(),
+            quote: Some("not one".into()),
+            ..member_room_post()
+        };
+        let refused = home.post(&Incoming {
+            from: cedar,
+            from_name: "cedar",
+            network: &homes.home,
+            post: &quotes,
+        });
+        assert_eq!(refused, Err(BAD_POST), "{room}");
     }
     for computer in [&birch, &cedar] {
         let nth = messages(&homes.server, "attic").len() as u8;

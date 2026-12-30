@@ -640,8 +640,8 @@ section per app.
   first shown who else is in it, by a card that the other network's founder or an admitter signed. An
   older computer gets nothing of the room until it is updated.
 - Link minor 26 carries a room your personal network shares with a linked one to those of your
-  computers that you invited, and the cards that show who they are. An older computer, and one marked
-  shared, gets nothing of such a room.
+  computers that you invited, and the cards that show who they are. An older computer is sent
+  nothing of such a room, and one marked shared keeps nothing of it.
 
 ### Sending files
 
