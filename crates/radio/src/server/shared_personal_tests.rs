@@ -4,11 +4,12 @@ use super::link_ops_tests::{
     answer, both, entry, founded, home_entry_and_key, key, link_mark, quiet, request, round,
     two_computers,
 };
-use super::shared_room_tests::{CARD_ASKED, accepted};
+use super::shared_room_tests::{CARD_ASKED, accepted, admitted};
 use super::*;
 use radio_link::{
     EndpointId, SecretKey,
     fleet_db::FleetDb,
+    participant::{Record, own_name},
     room::{Incoming, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomPost},
 };
@@ -80,6 +81,14 @@ impl Homes {
         accepted(&mut self.server, &garden, name).parse().unwrap()
     }
 
+    /// The same, who goes by the name `called` there.
+    pub(in crate::server) fn gardener_called(&mut self, name: &str, called: &str) -> EndpointId {
+        let garden = self.garden.clone();
+        let key = admitted(&mut self.server, &garden, name);
+        signs_its_name(&self.server, &garden, &key, called);
+        key.public()
+    }
+
     /// `author` writes into `room`, by way of a member no network is named for.
     pub(in crate::server) fn says(
         &mut self,
@@ -132,6 +141,14 @@ impl Homes {
         let home = self.server.room_home().unwrap().unwrap();
         post(&*home, &self.home, room, from, nth)
     }
+}
+
+/// `key`'s owner signs their name for `network`, and `server` hears of it.
+fn signs_its_name(server: &Server, network: &str, key: &SecretKey, name: &str) {
+    let name = own_name(key, network, name, now().unwrap()).unwrap();
+    let mut store = server.network_store(network).unwrap();
+    let kept = store.apply_participant(&Record::Name(name), &key.public());
+    assert_eq!(kept, Ok(true));
 }
 
 /// Waits for what goes between two Radios: longer than the 30 seconds after which one try that failed,
@@ -413,7 +430,9 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     written(&mut cedar, open).unwrap();
     let own = home_entry_and_key(&mut birch, &home).1;
     // One of the garden's, whom only a card shows to the person's other computers.
-    let larch = accepted(&mut cedar, &garden, "larch");
+    let key = admitted(&mut cedar, &garden, "larch");
+    let larch = key.public().to_string();
+    signs_its_name(&cedar, &garden, &key, "Larch Elm");
     for computer in [&own, &larch] {
         room_invite(&mut cedar, "porch", computer, true).unwrap();
     }
@@ -442,6 +461,12 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
             .linked_member(&asking, &larch, now().unwrap())
             .unwrap()
     );
+
+    // They go by the name they signed there, which came ahead of the message.
+    let shown = birch.room_participants("porch", std::slice::from_ref(&larch));
+    let shown = shown.unwrap().remove(0);
+    assert_eq!(shown.participant.name.as_deref(), Some("Larch Elm"));
+    assert_eq!(shown.participant.network.as_ref(), Some(&garden));
 
     birch.dispatch(register(&home)).unwrap();
     let answer = birch.dispatch(says).unwrap();

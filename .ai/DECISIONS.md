@@ -15,6 +15,7 @@ Its cards say who is a member there, and nothing of what they are called.
 - **A vouch for a former name isn't handed over.** It counts for nothing, and would tell the other network what somebody was called before. A vouch taken back is, so that the other side stops showing it.
 - **A name of somebody no card shows is answered as one that is kept.** Anybody of this network may hand records over. An answer that told the two apart would say which keys of the other network have a card here, which is who is in the rooms the two share.
 - **A computer in both networks asks its own store alone.** That one hears of a change at once and from every member; what the home handed over is as old as its last push.
+- **Over the personal link too,** for a room shared with the personal network (D88): a computer of the person's that isn't in the linked network is one of the two kinds this is for. A shared computer takes none. Nothing goes the other way, since the personal network's computers sign no name.
 - **Whose vouch it is stays a key.** It is the other network's founder's or an admitter's, whom this computer may know nothing else about, so an app says which network the key is of. The network's own members have the same key and can compare.
 
 ## 2026-12-30: D89. The linked network's members are handed a shared room's hides and mutes

@@ -80,7 +80,7 @@ pub(super) fn accepted(server: &mut Server, network: &str, name: &str) -> String
 }
 
 /// The same, with the key it has there.
-fn admitted(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
+pub(super) fn admitted(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
     let newcomer = network_waiter(server, network, name);
     let computer = newcomer.public().to_string();
     server

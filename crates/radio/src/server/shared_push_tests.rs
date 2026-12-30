@@ -875,6 +875,39 @@ fn the_personal_link_carries_a_shared_room_to_its_participants_alone() {
     assert!(sent.iter().all(|sent| pushed(sent).shared.is_none()));
 }
 
+/// A computer of the person's isn't in the garden either, so it is told what they are called there.
+#[test]
+fn the_personal_link_carries_the_names_of_a_shared_rooms_people() {
+    for taken in [true, false] {
+        let mut homes = Homes::porch();
+        let birch = homes.computer("birch");
+        let larch = homes.gardener_called("larch", "Larch Elm");
+        for inside in [&birch, &larch] {
+            homes.invite("porch", inside).unwrap();
+        }
+        for room in ["attic", "porch"] {
+            homes.says(room, "helper", None).unwrap();
+        }
+        let (mut worker, line) = personal(&homes);
+        line.keeps_no_names.store(!taken, Ordering::Relaxed);
+        worker.cycle();
+        let sent = line.take();
+        let card = (birch, Sent::Cards(vec![larch.to_string()]));
+        assert_eq!(sent.len(), 4);
+        assert_eq!(pushed(&sent[0]).room, "attic");
+        assert_eq!(sent[1..3], [card, (birch, names(&["Larch Elm"]))]);
+        assert_eq!(pushed(&sent[3]).room, "porch", "with its names or without");
+        assert_eq!(worker.names_refused.is_empty(), taken);
+        assert!(worker.refused.is_empty() && worker.failures.is_empty());
+
+        // The person's own computers sign no name, and their store has none to hand the garden's people.
+        let index = homes.server.fleet_db_path.clone().unwrap();
+        let own = FleetDb::open_existing(&index).unwrap();
+        let computers = [homes.own.clone(), birch.to_string()];
+        assert_eq!(own.names_to_show(&computers), Err("not a network store"));
+    }
+}
+
 /// The garden's moderators decide for its room, whichever link it goes over; the person's own network
 /// has none.
 #[test]
