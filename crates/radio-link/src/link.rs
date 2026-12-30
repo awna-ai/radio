@@ -752,11 +752,14 @@ impl Link {
         self.gate.close_key_except(key, keep);
     }
 
+    /// Waits at most `Limits::close` for the other computers to answer.
     pub async fn close(&self) {
         if let Some(topic) = &self.topic {
             topic.close().await;
         }
-        self.endpoint.close().await;
+        // Every connection is told of the close at once; only the wait for the answers is cut
+        // short. The port is then free at the latest when the runtime ends.
+        let _ = timeout(self.gate.limits.close, self.endpoint.close()).await;
     }
 }
 

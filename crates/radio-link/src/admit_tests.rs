@@ -17,6 +17,7 @@ fn defaults_bound_connections_and_deadlines() {
     assert_eq!(limits.backoff_max, Duration::from_secs(60));
     assert_eq!(limits.frame, Duration::from_secs(5));
     assert_eq!(limits.dial, Duration::from_secs(5));
+    assert_eq!(limits.close, Duration::from_secs(5));
     assert_eq!(limits.handshake, Duration::from_secs(5));
 }
 

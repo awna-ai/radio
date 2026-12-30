@@ -331,6 +331,10 @@ pub struct Limits {
     pub frame: Duration,
     pub dial: Duration,
     pub handshake: Duration,
+    /// How long a closing link waits for the other computers to answer the close. QUIC alone
+    /// waits three times its probe timeout, which has no upper bound and which the other
+    /// computer can stretch by answering slowly.
+    pub close: Duration,
     /// How often a member asks for a newer network record, and how often each answerer
     /// answers one member.
     pub catch_up: Duration,
@@ -362,6 +366,7 @@ impl Default for Limits {
             frame: Duration::from_secs(5),
             dial: Duration::from_secs(5),
             handshake: Duration::from_secs(5),
+            close: Duration::from_secs(5),
             catch_up: Duration::from_secs_f64(crate::topic::ANNOUNCEMENT_SEND_WINDOW),
             topic_refill: Duration::from_secs(300),
             topic_catch_up: Duration::from_secs(60),
