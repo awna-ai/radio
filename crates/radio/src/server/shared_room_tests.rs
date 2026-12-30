@@ -1149,12 +1149,18 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     assert_eq!(row.shared_with.as_ref(), Some(&orchard));
     assert_eq!(copy(&fixture)[0].body, "Hello");
     assert!(shown(&fixture.founder, &orchard, &network, &hazel).0);
-    // What that one is called there came ahead of the room, and who says so.
-    let people = fixture.founder.room_participants("porch", &[hazel]);
-    let person = people.unwrap().remove(0).participant;
-    assert_eq!(person.name.as_deref(), Some("Hazel"));
-    assert_eq!(person.vouched_by, Some(key(&fixture.member, &orchard)));
-    assert_eq!(person.network.as_ref(), Some(&orchard));
+    // What that one is called there came ahead of the room, and who says so. This computer is in both
+    // networks, so it shows what its own store of the other one says: only what was kept is looked at.
+    let store = fixture.founder.network_store(&network).unwrap();
+    let links = store.linked_networks().unwrap();
+    let link = links
+        .iter()
+        .find(|link| (link.record.as_ref()).is_some_and(|record| record.body.id == orchard))
+        .unwrap();
+    let kept = store.linked_participants(&link.entry, &[hazel], now().unwrap());
+    let kept = kept.unwrap().remove(0);
+    assert_eq!(kept.name.as_deref(), Some("Hazel"));
+    assert_eq!(kept.vouched_by, Some(key(&fixture.member, &orchard)));
     let secret = |server: &Server, network: &str| server.store.held_secret(network, "porch");
     // Drawn when it is first sent, after the room.
     fixture.wait_for(|| secret(&fixture.member, &orchard).unwrap().is_some());
