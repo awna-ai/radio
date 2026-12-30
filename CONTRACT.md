@@ -656,9 +656,10 @@ Asked again when a room that waited is approved or confirmed.
   Its `scope` and `room_scope` are `internal`, since others are in it: the person confirms what they write there (§ *Posts held for review*), what a member drafted in
   the personal network is held, a quote leaves it only for a room of this computer or an ordinary room of the personal network, and this computer goes by the name made from its key.
   `network` is still the personal network's id, whose scope in `network_list` is `personal`. A person's computer is shown to the linked network by a card that
-  the computer which founded the personal network signs, so while that one is off an invitation of another waits.
+  the computer which founded the personal network signs. While that one is off, or has a Radio older than link minor 26, `room_invite` into a room of the linked network waits for the card; into a room of
+  the personal network it lets the computer in at once, and if that room was opened on another computer the linked network's people get nothing new of it until the card is there.
   In `participant` a computer of the personal network has its fingerprint and no `name`. What is written into the personal network's other rooms counts toward no rate, but it does take
-  up the space such a room has (§ *Rooms*). A shared computer gets nothing of the room, and neither does one of the person's with a Radio older than link minor 26. In one that belongs to the personal network
+  up the space such a room has (§ *Rooms*). A computer marked as shared keeps nothing of the room, and one of the person's with a Radio older than link minor 26 is sent nothing of it. In one that belongs to the personal network
   nobody can hide or mute: that network has no moderators, and the person who opened the room takes somebody out instead. In one that belongs to the linked network a hide counts for
   the person's computers too, in what is sent to them after it; once it is undone, a computer that was sent the stand-in keeps it.
 - **What leaves it.** Only what the person quotes

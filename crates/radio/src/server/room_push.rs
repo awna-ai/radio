@@ -799,6 +799,7 @@ impl Pusher {
         let member = key.to_string();
         // Rooms are taken in id order; a room the member refuses is passed over, so it never holds back the rest.
         let mut after_room = String::new();
+        let personal = matches!(self.audience, Audience::Personal { .. });
         let (mut sent, mut told) = (0, false);
         while sent < BATCHES
             && self.running()
@@ -823,9 +824,9 @@ impl Pusher {
                 continue;
             }
             // A frame its members would reset is refused here, so it backs off that room alone.
-            let valid = match self.audience {
-                Audience::Personal { .. } => valid_personal_push(&push),
-                Audience::Participants { .. } => valid_network_push(&push),
+            let valid = match personal {
+                true => valid_personal_push(&push),
+                false => valid_network_push(&push),
             };
             if valid && self.tell_record(key)? {
                 // The push is chosen again: its member may have been taken out of the room meanwhile.
@@ -859,7 +860,7 @@ impl Pusher {
                     self.refused.remove(&room);
                     self.record(key, &push, held)?;
                 }
-                Err(reason) if refuses_room(reason) => {
+                Err(reason) if refuses_room(reason, personal && push.shared.is_some()) => {
                     // One that lost its store holds no card any more.
                     if push.shared.is_some() {
                         self.carded.remove(&key);
@@ -1067,9 +1068,11 @@ impl Pusher {
     }
 }
 
-/// A refusal about one room's content or id, which says nothing about the member's other rooms.
-fn refuses_room(reason: &str) -> bool {
+/// A refusal about one room's content or id, which says nothing about the member's other rooms. Of a
+/// room shared with the personal network neither does one about its space or the linked network's store.
+fn refuses_room(reason: &str, shared_with_personal: bool) -> bool {
     matches!(reason, ROOM_HELD | BAD_POST)
+        || shared_with_personal && matches!(reason, ROOM_STORE | NO_ROOM)
 }
 
 fn frame(
@@ -4147,7 +4150,7 @@ mod tests {
     #[test]
     fn only_a_room_refusal_passes_over_that_room() {
         for reason in [ROOM_HELD, BAD_POST] {
-            assert!(refuses_room(reason), "{reason} is about one room");
+            assert!(refuses_room(reason, false), "{reason} is about one room");
         }
         for reason in [
             radio_link::wire::NO_ROOM,
@@ -4155,7 +4158,10 @@ mod tests {
             radio_link::wire::CLOCK,
             radio_link::wire::BAD_REPLY,
         ] {
-            assert!(!refuses_room(reason), "{reason} is about the computer");
+            assert!(
+                !refuses_room(reason, false),
+                "{reason} is about the computer"
+            );
         }
     }
 

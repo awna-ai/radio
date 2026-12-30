@@ -602,6 +602,9 @@ fn the_personal_networks_founder_agrees_over_its_link() {
                     no others.";
     assert!(lines.iter().any(|it| it == external), "{lines:?}");
     marked(&mut founder, link_mark(&home, &asking, "internal")).unwrap();
+    let lines = question(&mut founder, link_accept(&home, &computer, &asking));
+    let shows = "Whoever is in such a room sees each computer of yours that is in it.";
+    assert_eq!(lines.last().unwrap(), shows);
     accept(&mut founder).unwrap();
 
     let agreed = |db: FleetDb| db.linked_networks().unwrap().iter().any(|link| link.agreed);
@@ -1251,7 +1254,7 @@ fn a_founder_asks_and_agrees_only_in_radios_own_alert() {
     let nothing = (vec![], vec![]);
     let effect = "The members of each are then shown the other's name, founder and relays, and its \
                   admitters, moderators and links as codes that name no one. A computer in both can \
-                  open rooms the two share, though not yet with your personal network.";
+                  open rooms the two share.";
     let before = (version(&server, &garden), version(&server, &library));
 
     let request = link_request(&garden, &library);

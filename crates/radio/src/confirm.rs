@@ -85,9 +85,9 @@ pub(crate) enum StepKind {
         request: Request,
         members: Option<Vec<String>>,
     },
-    /// The person's own write into a room of a network other than personal.
+    /// The person's own write into a room others may be in.
     Write(HumanWrite),
-    /// A room or deliberation the person opens in a network other than personal.
+    /// A room or deliberation the person opens where others may be in it.
     Open(HumanRoom),
     /// A quote from another network's room that assistants may read, or that others get.
     Quote(HumanQuote),

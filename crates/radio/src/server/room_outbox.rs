@@ -1,7 +1,10 @@
 use super::room_push::Failure;
 use radio_link::{
     EndpointId,
-    wire::{BAD_POST, NO_ROOM, RoomPost, RoomStatusEdit, valid_room_post, valid_room_status_edit},
+    wire::{
+        BAD_POST, NO_ROOM, ROOM_STORE, RoomPost, RoomStatusEdit, valid_room_post,
+        valid_room_status_edit,
+    },
 };
 use radio_rooms::{Over, QueuedKind, RoomStore};
 use std::{
@@ -22,6 +25,8 @@ pub(super) enum Outgoing<'a> {
 #[derive(Default)]
 pub(super) struct Outbox {
     failures: HashMap<EndpointId, Failure>,
+    /// Shared rooms whose home, one of the person's own computers, takes nothing into them for now.
+    rooms: HashMap<(EndpointId, String), Failure>,
 }
 
 /// The homes one worker sends to: those of the rooms of one network.
@@ -108,7 +113,15 @@ impl Outbox {
                     stopped.insert(row.room);
                     continue;
                 }
-                if strangers || row.shared_with.is_some() {
+                // A rate, space or records that a home of the person's has for such a room alone keep
+                // back none of their other rooms.
+                let alone = !strangers && row.shared_with.is_some();
+                let of_room = (key, row.room.clone());
+                if alone && self.rooms.get(&of_room).is_some_and(|it| clock() < it.next) {
+                    stopped.insert(row.room);
+                    continue;
+                }
+                if strangers || alone {
                     store.person_elsewhere(&mut row.author, &row.author_host)?;
                 }
                 let at = now + clock().saturating_duration_since(started).as_secs_f64();
@@ -168,14 +181,21 @@ impl Outbox {
                     Ok(Some(seq)) => {
                         store.delivered(&post_id, seq, answered_at)?;
                         self.failures.remove(&key);
+                        self.rooms.remove(&of_room);
                     }
                     // Only a clear may leave no event; a post or a set answered so is refused.
                     Ok(None) if numbered => store.refuse_queued(&post_id, answered_at)?,
                     Ok(None) => {
                         store.applied(&post_id)?;
                         self.failures.remove(&key);
+                        self.rooms.remove(&of_room);
                     }
                     Err(BAD_POST | NO_ROOM) => store.refuse_queued(&post_id, answered_at)?,
+                    Err(ROOM_STORE) if alone => {
+                        let failure = Failure::advance(self.rooms.get(&of_room), answered);
+                        stopped.insert(of_room.1.clone());
+                        self.rooms.insert(of_room, failure);
+                    }
                     Err(_) => {
                         let before = self.failures.get(&key);
                         // Connecting again is worth one early turn, not one each time.
@@ -1211,6 +1231,53 @@ mod tests {
         assert_eq!(step(&[true; 9]), ["porch"], "neither sent nor given up");
         let rows = store.outbox("porch").unwrap();
         assert!(rows.iter().all(|row| row.seq == Some(10)));
+    }
+
+    /// A rate holds in a shared room and in none of the person's own.
+    #[test]
+    fn a_shared_room_that_takes_nothing_now_holds_back_none_of_the_persons_own() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        let other = "c".repeat(64);
+        shared_queue(&mut store, &other);
+        let author = Author::member("helper", "juniper");
+        for n in 10..10 + PER_HOME {
+            let id = format!("{n:032x}");
+            store
+                .queue_post("porch", "member", &author, "More", &id, NOW)
+                .unwrap();
+        }
+        queue(&mut store, 9_000, NOW);
+        let links = || vec![other.clone()];
+        let homes = Homes {
+            links: &links,
+            ..OWN
+        };
+        let start = Instant::now();
+        let mut worker = Outbox::default();
+        let mut step = |after: u64, takes: bool| {
+            let mut sent = vec![];
+            worker
+                .step(
+                    &mut store,
+                    &homes,
+                    NOW,
+                    || start + Duration::from_secs(after),
+                    posts(|_, post| {
+                        sent.push(post.room.clone());
+                        match post.room.as_str() {
+                            "porch" if !takes => Err(ROOM_STORE),
+                            _ => Ok(10),
+                        }
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            sent
+        };
+        assert_eq!(step(0, false), ["porch", "garden", "garden"]);
+        assert_eq!(step(1, true), [""; 0], "it is not asked again at once");
+        assert_eq!(step(3_600, true), vec!["porch"; PER_HOME]);
     }
 
     #[test]

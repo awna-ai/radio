@@ -393,9 +393,14 @@ impl Server {
             does,
             "The members of each are then shown the other's name, founder and relays, and its admitters, \
              moderators and links as codes that name no one. A computer in both can open rooms the two \
-             share, though not yet with your personal network."
+             share."
                 .into(),
         ]);
+        if self.fleet_db()?.network(id)?.scope == Scope::Personal {
+            lines.push(
+                "Whoever is in such a room sees each computer of yours that is in it.".into(),
+            );
+        }
         Ok(MarkAsk {
             about: format!("link {id} {}", other.id),
             ask: Ask {

@@ -23,6 +23,8 @@ struct Noted {
     keeps_none: Arc<AtomicBool>,
     /// Whether rooms are refused.
     refuses: Arc<AtomicBool>,
+    /// What a room shared with a linked network is refused with.
+    refuses_shared: Arc<Mutex<Option<&'static str>>>,
     /// Whether a lifted message of `porch` is answered as of a room that isn't there.
     no_porch: Arc<AtomicBool>,
 }
@@ -51,6 +53,11 @@ impl Line for Noted {
         self.note(key, Sent::Push(Box::new(push.clone())));
         if self.refuses.load(Ordering::Relaxed) {
             return Err(BAD_POST);
+        }
+        if let Some(reason) = *self.refuses_shared.lock().unwrap()
+            && push.shared.is_some()
+        {
+            return Err(reason);
         }
         let people = push.participants.as_ref();
         Ok(Cached {
@@ -591,7 +598,37 @@ fn the_personal_link_carries_a_shared_room_to_its_participants_alone() {
     );
     line.refuses.store(false, Ordering::Relaxed);
 
+    // Nor does one there is no space for, or whose network's store can't be read there.
+    for reason in [ROOM_STORE, NO_ROOM] {
+        let (mut worker, line) = personal(&homes);
+        *line.refuses_shared.lock().unwrap() = Some(reason);
+        everywhere(&mut homes);
+        worker.cycle();
+        let sent = line.take();
+        let went = |computer| {
+            let mine = sent.iter().filter(move |(to, _)| *to == computer);
+            mine.filter_map(|(_, sent)| match sent {
+                Sent::Push(push) => Some(push.room.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(went(birch), ["attic", "porch", "yard"], "{reason}");
+        assert_eq!(went(cedar), ["attic", "yard"], "{reason}");
+    }
+
+    homes.removes("porch", &birch);
+    everywhere(&mut homes);
+    let (mut worker, line) = personal(&homes);
+    worker.cycle();
+    let sent = line.take();
+    let rooms = sent.iter().map(|sent| pushed(sent).room.as_str());
+    assert!(rooms.clone().count() == 4 && rooms.clone().all(|room| room != "porch"));
+
     homes.unlink();
+    for room in ["attic", "yard"] {
+        homes.says(room, "helper", None).unwrap();
+    }
     let (mut worker, line) = personal(&homes);
     worker.cycle();
     let sent = line.take();

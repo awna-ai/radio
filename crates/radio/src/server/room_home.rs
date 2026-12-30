@@ -98,14 +98,22 @@ impl Home {
         })
     }
 
-    /// What takes a write into `room` when it is shared with a linked network: then only its
-    /// participants write there, as over any other network's link.
-    fn shared(&self, network: &str, room: &str) -> Result<Option<Arc<NetworkHome>>, &'static str> {
+    /// What takes a write of `from` into `room` when it is shared with a linked network: then only its
+    /// participants write there, as over any other network's link, and to anyone else it isn't there.
+    fn shared(
+        &self,
+        network: &str,
+        room: &str,
+        from: &radio_link::EndpointId,
+    ) -> Result<Option<Arc<NetworkHome>>, &'static str> {
         let store = self.store.lock().map_err(|_| ROOM_STORE)?;
-        let shared = store.shared_room(network, room);
-        drop(store);
-        if shared.map_err(|_| ROOM_STORE)?.is_none() {
+        if (store.shared_room(network, room).map_err(|_| ROOM_STORE)?).is_none() {
             return Ok(None);
+        }
+        let inside = store.is_participant(room, &from.to_string());
+        drop(store);
+        if !inside.map_err(|_| ROOM_STORE)? {
+            return Err(NO_ROOM);
         }
         let make = |own: &str| {
             // With no worker to wake, what it says goes to a channel nobody reads.
@@ -153,7 +161,7 @@ impl RoomHome for Home {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let network = self.network(incoming.network)?;
         let post = incoming.post;
-        if let Some(shared) = self.shared(&network, &post.room)? {
+        if let Some(shared) = self.shared(&network, &post.room, &incoming.from)? {
             return shared.post(incoming);
         }
         let text = text(post, false)?;
@@ -182,7 +190,7 @@ impl RoomHome for Home {
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
         let network = self.network(incoming.network)?;
         let edit = incoming.edit;
-        if let Some(shared) = self.shared(&network, &edit.room)? {
+        if let Some(shared) = self.shared(&network, &edit.room, &incoming.from)? {
             return shared.status(incoming);
         }
         let author = Author::member(&edit.author_kind, &edit.author);

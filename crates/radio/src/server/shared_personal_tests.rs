@@ -110,6 +110,15 @@ impl Homes {
         room_invite(&mut self.server, room, &computer.to_string(), true)
     }
 
+    /// Takes `computer` out of `room`; answers who is left in it.
+    pub(in crate::server) fn removes(&mut self, room: &str, computer: &EndpointId) -> Vec<String> {
+        let remove = json!({
+            "v":1,"op":"room_remove","room":room,"computer":computer.to_string(),"networks":true
+        });
+        let left = self.server.dispatch(remove).unwrap().participants;
+        left.unwrap()
+    }
+
     pub(in crate::server) fn unlink(&mut self) {
         let garden = entry(&self.server, &self.garden);
         let unlink = json!({
@@ -144,10 +153,21 @@ fn post(
     from: &EndpointId,
     nth: u8,
 ) -> Result<u64, &'static str> {
+    post_as("helper", home, network, room, from, nth)
+}
+
+fn post_as(
+    kind: &str,
+    home: &dyn RoomHome,
+    network: &str,
+    room: &str,
+    from: &EndpointId,
+    nth: u8,
+) -> Result<u64, &'static str> {
     let post = RoomPost {
         room: room.into(),
         id: format!("{nth:032x}"),
-        author_kind: "helper".into(),
+        author_kind: kind.into(),
         ..member_room_post()
     };
     home.post(&Incoming {
@@ -207,11 +227,7 @@ fn only_a_shared_room_of_the_personal_network_takes_invitations() {
     homes.open("create_room", "shed", &garden, Some(&home));
     let inside = homes.invite("shed", &cedar).unwrap();
     assert_eq!(inside.last(), Some(&cedar.to_string()));
-    let remove = json!({
-        "v":1,"op":"room_remove","room":"porch","computer":birch.to_string(),"networks":true
-    });
-    let left = homes.server.dispatch(remove).unwrap().participants.unwrap();
-    assert_eq!(left, [homes.own.clone()]);
+    assert_eq!(homes.removes("porch", &birch), [homes.own.clone()]);
 }
 
 #[test]
@@ -224,10 +240,21 @@ fn a_shared_room_takes_only_invited_computers_writes_over_the_personal_link() {
     let authors = homes.server.store.author_keys("porch", &there).unwrap();
     assert_eq!(authors[&1], birch.to_string());
     assert_eq!(homes.write("porch", &cedar, 2), Err(NO_ROOM));
+    // Nor can it tell that the room is there by what is refused before anybody is looked for in it.
+    let home = homes.server.room_home().unwrap().unwrap();
+    for room in ["porch", "nowhere"] {
+        let refused = post_as("human", &*home, &homes.home, room, &cedar, 2);
+        assert_eq!(refused, Err(NO_ROOM), "{room}");
+    }
     for computer in [&birch, &cedar] {
         let nth = messages(&homes.server, "attic").len() as u8;
         assert!(homes.write("attic", computer, nth + 3).is_ok());
     }
+    let larch = homes.computer("larch");
+    homes.invite("porch", &larch).unwrap();
+    assert!(homes.write("porch", &larch, 7).is_ok());
+    homes.removes("porch", &larch);
+    assert_eq!(homes.write("porch", &larch, 8), Err(NO_ROOM), "taken out");
     homes.unlink();
     assert_eq!(homes.write("porch", &birch, 9), Err(NO_ROOM));
     assert!(homes.write("attic", &birch, 10).is_ok());
