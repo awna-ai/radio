@@ -3683,7 +3683,8 @@ fn a_member_hands_over_and_asks_only_so_often() {
     let removal = founder.db().moderate(&founder.key, act).unwrap();
     let node = network.starts(founder, ONCE);
     let [cedar_link, maple_link] = [cedar, maple].map(|computer| network.dials(computer));
-    network.waits(async {
+    // Too many requests for `waits` on a loaded machine; each has its own deadline.
+    network.runtime.block_on(async {
         let [cedar, maple] =
             [&cedar_link, &maple_link].map(|link| link.peer(founder.key.public(), &[]));
         let (cedar, maple) = (cedar.await.unwrap(), maple.await.unwrap());
@@ -3706,6 +3707,8 @@ fn a_member_hands_over_and_asks_only_so_often() {
         }
         assert_eq!(maple.moderation_after(0).await, Err(BUSY));
         assert!(cedar.moderation_after(0).await.is_ok(), "cedar's own");
+    });
+    network.waits(async {
         cedar_link.close().await;
         maple_link.close().await;
     });
