@@ -286,8 +286,9 @@ impl RoomStore {
             .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Lists the writes waiting for the rooms that came over one network's link, in queue order, at most
-    /// `per_home` for each home key, and as many again for the rooms shared with each linked network. Those for a room shared with a linked network are left out, and
-    /// wait on, unless `over` names that one.
+    /// `per_home` for each home key, and as many again for the rooms shared with each linked network.
+    /// Those for a room shared with a linked network are left out, and wait on, unless `over` names
+    /// that one.
     pub fn waiting<'a>(
         &self,
         over: impl Into<Over<'a>>,

@@ -675,3 +675,14 @@ fn a_hide_in_a_linked_networks_room_holds_over_the_personal_link() {
         expected.map(|(room, body)| (room.into(), body.into()))
     );
 }
+
+/// A rate or a full store there is for all of a network's rooms.
+#[test]
+fn another_persons_computer_that_takes_nothing_now_waits_with_all_its_rooms() {
+    let (linked, [cedar, _]) = porch();
+    let (mut worker, line) = worker(&linked, &linked.garden);
+    *line.refuses_shared.lock().unwrap() = Some(ROOM_STORE);
+    worker.participant_cycle(&linked.garden.id);
+    assert!(worker.refused.is_empty());
+    assert!(worker.failures.contains_key(&cedar));
+}

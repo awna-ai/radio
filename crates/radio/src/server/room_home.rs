@@ -161,13 +161,14 @@ impl RoomHome for Home {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let network = self.network(incoming.network)?;
         let post = incoming.post;
-        let shared = self.shared(&network, &post.room, &incoming.from);
-        if let Ok(Some(shared)) = shared {
-            return shared.post(incoming);
+        match self.shared(&network, &post.room, &incoming.from) {
+            Ok(Some(shared)) => return shared.post(incoming),
+            Ok(None) => {}
+            // A quote is refused first, as in a room that isn't there.
+            Err(NO_ROOM) => return text(post, false).and(Err(NO_ROOM)),
+            Err(reason) => return Err(reason),
         }
-        // A quote is refused first, as in a room that isn't there.
         let text = text(post, false)?;
-        shared?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let result = self

@@ -134,6 +134,20 @@ impl Homes {
     }
 }
 
+/// Waits for what goes between two Radios: longer than the 30 seconds after which one try that failed,
+/// as on a busy computer, is made again.
+#[track_caller]
+fn reaches(there: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !there() {
+        assert!(
+            Instant::now() < deadline,
+            "it did not get there in a minute"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Accepts a computer into the personal network, as `server` has it.
 fn person_adds(server: &Server, key: &str, name: &str) {
     let index = rusqlite::Connection::open(server.fleet_db_path.clone().unwrap()).unwrap();
@@ -270,6 +284,23 @@ fn a_shared_room_takes_only_invited_computers_writes_over_the_personal_link() {
     homes.unlink();
     assert_eq!(homes.write("porch", &birch, 9), Err(NO_ROOM));
     assert!(homes.write("attic", &birch, 10).is_ok());
+
+    // What can't be read now is asked again later, a quote too.
+    let rooms = rusqlite::Connection::open(&homes.server.rooms_db_path).unwrap();
+    let hide = "ALTER TABLE room_participants RENAME TO elsewhere";
+    rooms.execute_batch(hide).unwrap();
+    let quotes = RoomPost {
+        room: "porch".into(),
+        quote: Some("one".into()),
+        ..member_room_post()
+    };
+    let refused = home.post(&Incoming {
+        from: birch,
+        from_name: "birch",
+        network: &homes.home,
+        post: &quotes,
+    });
+    assert_eq!(refused, Err(ROOM_STORE));
 }
 
 #[test]
@@ -370,12 +401,12 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     let asking = entry(&cedar, &garden);
     let index = || FleetDb::open_existing(&home_files.0.join("fleet.db")).unwrap();
     request(&mut cedar, &garden, &home).unwrap();
-    wait_for_record_push(|| !index().link_asks().unwrap().is_empty());
+    reaches(|| !index().link_asks().unwrap().is_empty());
     marked(&mut birch, link_mark(&home, &asking, "internal")).unwrap();
     let asker = home_entry_and_key(&mut cedar, &home).1;
     answer(&mut birch, "accept", &home, &asker, &asking).unwrap();
     let agreed = |db: FleetDb| db.linked_networks().unwrap().iter().any(|link| link.agreed);
-    wait_for_record_push(|| agreed(cedar.network_store(&garden).unwrap()) && agreed(index()));
+    reaches(|| agreed(cedar.network_store(&garden).unwrap()) && agreed(index()));
 
     let mut open = room_network_open("create_room", "porch", &garden);
     open["shared_with"] = home.clone().into();
@@ -398,7 +429,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     cedar.dispatch(register(&garden)).unwrap();
     cedar.dispatch(says.clone()).unwrap();
     let copy = |server: &Server| server.store.tail("porch", 10).unwrap();
-    wait_for_record_push(|| copy(&birch).len() == 1);
+    reaches(|| copy(&birch).len() == 1);
     let row = birch.store.room("porch").unwrap().unwrap();
     assert_eq!(
         (row.network, row.shared_with),
@@ -415,7 +446,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     birch.dispatch(register(&home)).unwrap();
     let answer = birch.dispatch(says).unwrap();
     assert_eq!((answer.queued, answer.held), (Some(true), None));
-    wait_for_record_push(|| copy(&birch).len() == 2);
+    reaches(|| copy(&birch).len() == 2);
     let there = copy(&cedar);
     let authors = cedar.store.author_keys("porch", &there).unwrap();
     assert_eq!(authors[&2], own);
@@ -427,7 +458,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
         "author":{"kind":"human","name":named}
     });
     written(&mut birch, own_words).unwrap();
-    wait_for_record_push(|| copy(&cedar).len() == 3);
+    reaches(|| copy(&cedar).len() == 3);
     let theirs = copy(&cedar).pop().unwrap().author;
     assert_eq!(theirs, Author::member("person", "person"));
 
@@ -443,7 +474,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
         let home = index().fleet().unwrap().unwrap().body.link_entry();
         store.linked_member(&home, &hazel, now().unwrap()).unwrap()
     };
-    wait_for_record_push(shown);
+    reaches(shown);
     room_invite(&mut cedar, "porch", &hazel, true).unwrap();
-    wait_for_record_push(|| birch.store.everyone("porch").unwrap().contains(&hazel));
+    reaches(|| birch.store.everyone("porch").unwrap().contains(&hazel));
 }
