@@ -46,7 +46,7 @@ pub use link_asks::{LINK_ASKS_MAX, LINK_ASKS_PER_MEMBER, OPEN_LINK_ASKS_MAX};
 pub use link_marks::LINK_MARKS_MAX;
 pub use linked::{LinkedNetwork, OtherSide};
 pub use linked_members::LINKED_MEMBERS_MAX;
-pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
+pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS, RoomModeration};
 
 pub const DB_FILE: &str = "fleet.db";
 pub const SCHEMA_VERSION: i64 = 42;

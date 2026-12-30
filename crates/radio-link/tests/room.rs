@@ -512,7 +512,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 26));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 27));
 }
 
 #[tokio::test]
@@ -639,11 +639,13 @@ fn push_frames_round_trip_and_hide_message_and_status_text() {
 type PushCall = (radio_link::EndpointId, String, String, wire::RoomPush);
 type LiftedCall = (radio_link::EndpointId, String, wire::LiftedMessage);
 type CheckCall = (radio_link::EndpointId, String, wire::RoomCheck);
+type ModerationCall = (radio_link::EndpointId, String, wire::SharedModeration);
 type SecretCall = (radio_link::EndpointId, String, wire::RoomSecret);
 #[derive(Default)]
 struct FakeCache {
     calls: std::sync::Mutex<Vec<PushCall>>,
     secrets: std::sync::Mutex<Vec<SecretCall>>,
+    moderation: std::sync::Mutex<Vec<ModerationCall>>,
     checks: std::sync::Mutex<Vec<CheckCall>>,
     check_answer: std::sync::Mutex<Option<String>>,
     lifted: std::sync::Mutex<Vec<LiftedCall>>,
@@ -684,6 +686,18 @@ impl radio_link::room::RoomCache for FakeCache {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
+        self.refusal.lock().unwrap().map_or(Ok(()), Err)
+    }
+
+    fn moderation(
+        &self,
+        incoming: &radio_link::room::IncomingModeration<'_>,
+    ) -> Result<(), &'static str> {
+        self.moderation.lock().unwrap().push((
+            incoming.from,
+            incoming.network.into(),
+            incoming.moderation.clone(),
+        ));
         self.refusal.lock().unwrap().map_or(Ok(()), Err)
     }
 
@@ -1545,6 +1559,107 @@ async fn the_room_secret_client_maps_success_and_refusals() {
         bounded(peer.send_room_secret(&secret)).await,
         Err(wire::BAD_REPLY)
     );
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+/// A hide in a shared room, as its home hands it over; whether the signature is good is the cache's to say.
+fn moderation_frame() -> serde_json::Value {
+    serde_json::json!({"type":"shared_moderation", "moderation":{"room":"garden-1", "records":[{
+        "body":{"network":"a".repeat(64), "signer":"b".repeat(64), "nonce":"c".repeat(32),
+            "act":{"kind":"hide", "room":"d".repeat(64), "seq":7, "message":"e".repeat(64)}},
+        "signature":"f".repeat(128)
+    }], "undone":["1".repeat(64)]}})
+}
+
+#[tokio::test]
+async fn a_shared_rooms_records_reach_the_cache_with_the_authenticated_sender_and_network() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, mut events) =
+        fixture_cache(Some(fake.clone()), true, true).await;
+    assert_eq!(
+        request(&connection, &moderation_frame()).await,
+        Ok(serde_json::json!({"type":"ok"}))
+    );
+    {
+        let calls = fake.moderation.lock().unwrap();
+        let [(from, network, moderation)] = &calls[..] else {
+            panic!("not one call: {}", calls.len())
+        };
+        assert_eq!((*from, network.as_str()), (sender.id(), common::FLEET));
+        let sent = serde_json::to_value(moderation).unwrap();
+        assert_eq!(sent, moderation_frame()["moderation"]);
+    }
+    common::empty(&mut events).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+#[tokio::test]
+async fn shared_records_are_refused_on_a_personal_link_when_malformed_and_without_a_cache() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
+    assert_reset(&connection, &moderation_frame()).await;
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+
+    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
+    let mut room = moderation_frame();
+    room["moderation"]["room"] = "garden/1".into();
+    let mut none = moderation_frame();
+    none["moderation"]["records"] = serde_json::json!([]);
+    none["moderation"]["undone"] = serde_json::json!([]);
+    let mut id = moderation_frame();
+    id["moderation"]["undone"] = serde_json::json!(["1".repeat(63)]);
+    let mut many = moderation_frame();
+    let record = many["moderation"]["records"][0].clone();
+    many["moderation"]["records"] = serde_json::json!(vec![record; wire::SHARED_RECORDS_MAX + 1]);
+    for invalid in [room, none, id, many] {
+        assert_reset(&connection, &invalid).await;
+    }
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+
+    for (cache, named) in [(false, true), (true, false)] {
+        let (target, sender, connection, _, _) = fixture_cache(
+            cache.then(|| fake.clone() as Arc<dyn radio_link::room::RoomCache>),
+            named,
+            true,
+        )
+        .await;
+        assert_eq!(
+            request(&connection, &moderation_frame()).await,
+            Ok(serde_json::json!({"type":"refused", "reason":"no_room"}))
+        );
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+    assert!(fake.moderation.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_shared_records_client_maps_success_and_refusals() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, _, _, _events) = fixture_cache(Some(fake.clone()), true, true).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let records: wire::SharedModeration =
+        serde_json::from_value(moderation_frame()["moderation"].clone()).unwrap();
+    assert_eq!(bounded(peer.send_shared_moderation(&records)).await, Ok(()));
+    for reason in [
+        wire::NOT_KEPT,
+        wire::NO_ROOM,
+        wire::BAD_POST,
+        wire::ROOM_STORE,
+    ] {
+        *fake.refusal.lock().unwrap() = Some(reason);
+        let answer = bounded(peer.send_shared_moderation(&records)).await;
+        assert_eq!(answer, Err(reason));
+    }
+    *fake.refusal.lock().unwrap() = Some("unknown");
+    let answer = bounded(peer.send_shared_moderation(&records)).await;
+    assert_eq!(answer, Err(wire::BAD_REPLY));
     bounded(target.close()).await;
     bounded(sender.close()).await;
 }

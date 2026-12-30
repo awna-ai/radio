@@ -5065,6 +5065,41 @@ fn an_older_radio_is_sent_a_status_line_without_the_computer_that_set_it() {
     }
 }
 
+/// It has no word for them, and goes on showing what it was sent before a hide.
+#[test]
+fn an_older_radio_is_not_handed_a_shared_rooms_records() {
+    use radio_link::{
+        moderation::Act,
+        wire::{NOT_KEPT, SharedModeration},
+    };
+    for (minor, sent) in [(26, false), (27, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let hide = Act::Hide {
+            room: "d".repeat(64),
+            seq: 1,
+            message: "e".repeat(64),
+        };
+        let record = founder.db().moderate(&founder.key, hide).unwrap();
+        let asked = answers_at(&network, cedar, minor, Duration::ZERO);
+        let node = network.starts(founder, ONCE);
+        let moderation = SharedModeration {
+            room: "porch".into(),
+            records: vec![record],
+            undone: vec![],
+        };
+        let answer = node
+            .room_pusher()
+            .moderation(cedar.key.public(), &moderation);
+        assert_eq!(answer == Err(NOT_KEPT), !sent, "minor {minor}");
+        let asked = asked.lock().unwrap();
+        let handed = asked
+            .iter()
+            .any(|request| request["type"] == "shared_moderation");
+        assert_eq!(handed, sent, "minor {minor}");
+    }
+}
+
 /// It has no word for the other network, so it would refuse each push as one it can't read.
 #[test]
 fn an_older_radio_is_sent_nothing_of_a_shared_room() {

@@ -72,6 +72,14 @@ pub struct IncomingLifted<'a> {
     pub message: &'a crate::wire::LiftedMessage,
 }
 
+pub struct IncomingModeration<'a> {
+    /// The room home's key, from the admitted link.
+    pub from: EndpointId,
+    /// The id of the network the link serves, from admission.
+    pub network: &'a str,
+    pub moderation: &'a crate::wire::SharedModeration,
+}
+
 pub trait RoomCache: Send + Sync + 'static {
     /// Answers this computer's proof, or a refusal phrase from wire.rs.
     fn check(&self, _incoming: &IncomingCheck<'_>) -> Result<Proof, &'static str> {
@@ -86,6 +94,12 @@ pub trait RoomCache: Send + Sync + 'static {
 
     /// Keeps a room's secret from its home, or answers a refusal phrase from wire.rs.
     fn secret(&self, _incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
+        Err(crate::wire::NO_ROOM)
+    }
+
+    /// Keeps what the moderators of a shared room's own network did there, handed over by its home, or
+    /// answers a refusal phrase from wire.rs: `NOT_KEPT` when one signer isn't known here as a moderator.
+    fn moderation(&self, _incoming: &IncomingModeration<'_>) -> Result<(), &'static str> {
         Err(crate::wire::NO_ROOM)
     }
 }

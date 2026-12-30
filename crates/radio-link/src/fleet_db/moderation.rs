@@ -52,6 +52,28 @@ const HIDDEN_MESSAGE: &str = "SELECT 1 FROM moderation AS acts
 const MUTE_SUBJECT: &str = "SELECT 1 FROM moderation AS acts
     WHERE kind = 'mute' AND room = ?1 AND target = ?2";
 
+const ROOM_ACTS: &str = "SELECT seq, record, 0 FROM moderation AS acts
+    WHERE kind IN ('hide', 'mute') AND room = ?1 AND seq > ?2";
+
+/// Those that somebody undid, in the place of the undo.
+const ROOM_UNDONE: &str = "UNION ALL
+    SELECT undo.seq, acts.record, 1 FROM moderation AS undo JOIN moderation AS acts ON acts.id = undo.target
+    WHERE undo.kind = 'lift' AND undo.room = '' AND undo.seq > ?2
+        AND acts.kind IN ('hide', 'mute') AND acts.room = ?1";
+
+/// What happened in one room, in the order this computer kept it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomModeration {
+    /// The hides and mutes that stand.
+    pub records: Vec<ModerationRecord>,
+    /// Those that were undone.
+    pub undone: Vec<ModerationRecord>,
+    /// The place to go on from.
+    pub through: u64,
+    /// Whether there is more after it.
+    pub more: bool,
+}
+
 impl FleetDb {
     /// One removal that counts here, the current founder's first, then the oldest kept.
     pub fn removal_notice(&self, key: &str) -> Result<Option<ModerationRecord>, &'static str> {
@@ -261,6 +283,66 @@ impl FleetDb {
                 .collect::<Result<_, _>>()?,
             more,
         })
+    }
+
+    /// Who moderates here now, the founder first: each named one whose computer is accepted.
+    pub fn moderators(&self) -> Result<Vec<String>, &'static str> {
+        let own = stored_own_key(&self.conn)?;
+        let body = network(&self.conn)?.body;
+        let mut keys = vec![];
+        for key in std::iter::once(body.founder).chain(body.moderators) {
+            if accepted(&self.conn, &key, own.as_deref())? {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// What was hidden, muted or undone in the room of this name and kept here after place `after`, at most
+    /// `most` of them.
+    pub fn room_moderation(
+        &self,
+        room: &str,
+        after: u64,
+        most: usize,
+    ) -> Result<RoomModeration, &'static str> {
+        let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
+        let newest: i64 = tx
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM moderation", [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| READ)?;
+        let sql = format!(
+            "{ROOM_ACTS} AND {NOTHING_UNDID} {ROOM_UNDONE} AND NOT {NOTHING_UNDID} ORDER BY 1 LIMIT ?3"
+        );
+        let mut kept: Vec<(i64, String, bool)> = tx
+            .prepare_cached(&sql)
+            .and_then(|mut stmt| {
+                let after = i64::try_from(after).unwrap_or(i64::MAX);
+                stmt.query_map(params![room, after, most as i64 + 1], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect()
+            })
+            .map_err(|_| READ)?;
+        let mut page = RoomModeration {
+            through: newest as u64,
+            more: kept.len() > most,
+            ..Default::default()
+        };
+        kept.truncate(most);
+        if let (Some((seq, ..)), true) = (kept.last(), page.more) {
+            page.through = *seq as u64;
+        }
+        for (_, text, undone) in kept {
+            let record = serde_json::from_str(&text).map_err(|_| READ)?;
+            if undone {
+                page.undone.push(record);
+            } else {
+                page.records.push(record);
+            }
+        }
+        Ok(page)
     }
 
     /// Who may sign, as the check here sees it: the founder and each moderator, and whether each is

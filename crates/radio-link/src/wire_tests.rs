@@ -165,7 +165,7 @@ fn record_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn computer_request_round_trips_and_refuses_unknown_fields() {
     );
     value["extra"] = json!(true);
     assert!(serde_json::from_value::<Request>(value).is_err());
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn file_wire_shapes_and_minor() {
     assert_eq!(serde_json::to_value(request).unwrap(), file);
     let answer: Answer = serde_json::from_value(refused.clone()).unwrap();
     assert_eq!(serde_json::to_value(answer).unwrap(), refused);
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn heartbeats_have_no_fields() {
     assert!(request.is_ok(), "the heartbeat request must decode");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
     assert!(serde_json::from_value::<Request>(json!({"type":"heartbeat","extra":true})).is_err());
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn network_version_ask_and_answer_round_trip_and_refuse_unknown_fields() {
             assert!(serde_json::from_value::<Answer>(extra).is_err(), "{at}");
         }
     }
-    assert_eq!((LINK_MINOR, EPOCHS_SINCE), (26, 24));
+    assert_eq!((LINK_MINOR, EPOCHS_SINCE), (27, 24));
 }
 
 #[test]
@@ -989,7 +989,7 @@ fn a_room_secret_round_trips_within_the_link_minor() {
         json!({"type":"room_secret", "secret":{"room":"garden-1", "secret":"b".repeat(64), "removed":[1, 3]}})
     );
     assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -1111,7 +1111,7 @@ fn a_lifted_message_round_trips_within_the_link_minor() {
     let request = serde_json::from_value::<Request>(value.clone());
     assert!(request.is_ok(), "a lifted message is part of the wire");
     assert_eq!(serde_json::to_value(request.unwrap()).unwrap(), value);
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 fn lifted_message() -> LiftedMessage {
@@ -1244,7 +1244,7 @@ fn a_room_check_round_trips_within_the_link_minor() {
         serde_json::to_value(&answer).unwrap()["proof"],
         "b".repeat(64)
     );
-    assert_eq!(LINK_MINOR, 26);
+    assert_eq!(LINK_MINOR, 27);
 }
 
 #[test]
@@ -1392,4 +1392,51 @@ fn name_and_vouch_frames_round_trip_and_refuse_unknown_fields() {
     assert_eq!(read.unwrap(), answer);
     value["page"]["extra"] = json!(true);
     assert!(serde_json::from_value::<Answer>(value).is_err());
+}
+
+#[test]
+fn a_shared_rooms_records_round_trip_and_a_full_message_fits_a_control_frame() {
+    use crate::moderation::{Act, ModerationBody, sign};
+    let key = iroh::SecretKey::from_bytes(&[7; 32]);
+    let largest = Act::Mute {
+        room: "d".repeat(64),
+        subject: "e".repeat(64),
+        after: i64::MAX as u64,
+    };
+    let body = ModerationBody {
+        network: "a".repeat(64),
+        signer: key.public().to_string(),
+        nonce: "c".repeat(32),
+        act: largest,
+    };
+    let record = sign(body, &key);
+    let moderation = |records| SharedModeration {
+        room: "r".repeat(64),
+        records,
+        undone: vec![],
+    };
+    let full = moderation(vec![record.clone(); SHARED_RECORDS_MAX]);
+    assert!(valid_shared_moderation(&full));
+    let request = Request::SharedModeration { moderation: full };
+    let bytes = serde_json::to_vec(&request).unwrap();
+    assert!(bytes.len() < crate::frame::CONTROL_CAP, "{}", bytes.len());
+    assert_eq!(serde_json::from_slice::<Request>(&bytes).unwrap(), request);
+    assert!(!valid_shared_moderation(&moderation(vec![])));
+    let past = vec![record.clone(); SHARED_RECORDS_MAX + 1];
+    assert!(!valid_shared_moderation(&moderation(past)));
+    let undone = |records: usize, ids: Vec<String>| SharedModeration {
+        undone: ids,
+        ..moderation(vec![record.clone(); records])
+    };
+    assert!(valid_shared_moderation(&undone(0, vec!["a".repeat(64)])));
+    let ids = vec!["a".repeat(64); SHARED_RECORDS_MAX];
+    assert!(valid_shared_moderation(&undone(0, ids.clone())));
+    assert!(!valid_shared_moderation(&undone(1, ids)));
+    assert!(!valid_shared_moderation(&undone(1, vec!["A".repeat(64)])));
+    let mut unknown = serde_json::to_value(Request::SharedModeration {
+        moderation: moderation(vec![record]),
+    })
+    .unwrap();
+    unknown["moderation"]["extra"] = true.into();
+    assert!(serde_json::from_value::<Request>(unknown).is_err());
 }

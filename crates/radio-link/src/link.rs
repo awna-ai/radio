@@ -1100,6 +1100,46 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
+            Request::SharedModeration { moderation } => {
+                if matches!(reach, Reach::Personal(_)) {
+                    return Err(UNANSWERED);
+                }
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                if !wire::valid_shared_moderation(&moderation) {
+                    return Err(UNANSWERED);
+                }
+                let answer = if let (Some(_), Some(cache)) =
+                    (gate.admission.name(&from), local.room_cache.as_ref())
+                {
+                    let network = gate.admission.fleet().unwrap_or_default();
+                    let cache = cache.clone();
+                    match crate::room::deliver(local.shared.clone(), gate.limits.frame, move || {
+                        cache.moderation(&crate::room::IncomingModeration {
+                            from,
+                            network: &network,
+                            moderation: &moderation,
+                        })
+                    })
+                    .await
+                    {
+                        Ok(()) => Answer::Ok,
+                        Err(reason) => Answer::Refused {
+                            reason: reason.into(),
+                        },
+                    }
+                } else {
+                    Answer::Refused {
+                        reason: wire::NO_ROOM.into(),
+                    }
+                };
+                if !gate.serving(&connection) {
+                    return gate.refuse(&connection);
+                }
+                frame::write(&mut send, &answer, CONTROL_CAP).await?;
+                send.finish().map_err(|_| UNANSWERED)?;
+            }
             Request::RoomPush { push } => {
                 if !gate.serving(&connection) {
                     return gate.refuse(&connection);
@@ -2273,6 +2313,26 @@ impl Peer {
         }
     }
 
+    /// Hands over at most [`wire::SHARED_RECORDS_MAX`] records of a shared room. A computer whose link is
+    /// older than [`wire::SHARED_MODERATION_SINCE`] is sent none, which counts as not kept.
+    pub async fn send_shared_moderation(
+        &self,
+        moderation: &wire::SharedModeration,
+    ) -> Result<(), &'static str> {
+        if !self.speaks(wire::SHARED_MODERATION_SINCE).await? {
+            return Err(wire::NOT_KEPT);
+        }
+        match self
+            .request(&Request::SharedModeration {
+                moderation: moderation.clone(),
+            })
+            .await?
+        {
+            Answer::Ok => Ok(()),
+            other => room_refusal(other),
+        }
+    }
+
     /// Sends a post to its room's home, without its quote to one that would refuse it: the room then
     /// keeps only the message that says there was one.
     pub async fn send_room_post(&self, post: &wire::RoomPost) -> Result<u64, &'static str> {
@@ -2673,6 +2733,7 @@ fn request_wait(request: &Request, limits: &Limits) -> std::time::Duration {
         | Request::RoomStatus { .. }
         | Request::RoomPush { .. }
         | Request::RoomSecret { .. }
+        | Request::SharedModeration { .. }
         | Request::RoomCheck { .. }
         | Request::Lifted { .. }
         | Request::CatchUp { .. }
@@ -2752,6 +2813,7 @@ fn room_refusal<T>(answer: Answer) -> Result<T, &'static str> {
             wire::ROOM_HELD => wire::ROOM_HELD,
             wire::BAD_POST => wire::BAD_POST,
             wire::ROOM_STORE => wire::ROOM_STORE,
+            wire::NOT_KEPT => wire::NOT_KEPT,
             wire::TOO_OLD => wire::TOO_OLD,
             wire::CLOCK => wire::CLOCK,
             wire::NO_HANDLER => wire::NO_HANDLER,

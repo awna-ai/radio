@@ -78,7 +78,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 26 takes `Request::MemberCardsFor`, `Request::MemberCards` and a push with `shared` on the
 /// personal link too, for a room shared between the personal network and one it links with. An older
 /// computer resets all three, so it is asked for no card and is sent nothing of such a room.
-pub const LINK_MINOR: u32 = 26;
+/// Minor 27 adds `Request::SharedModeration` on network links: a shared room's home hands the linked
+/// network's participants what the moderators of the room's own network signed there. It isn't sent to a
+/// computer whose hello says an older minor, which goes on showing what it was sent before a hide.
+pub const LINK_MINOR: u32 = 27;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
@@ -91,6 +94,8 @@ pub const EPOCHS_SINCE: u32 = 24;
 pub const SHARED_ROOMS_SINCE: u32 = 25;
 /// The first link minor that takes such a room, and member cards, on the personal link.
 pub const PERSONAL_SHARED_ROOMS_SINCE: u32 = 26;
+/// The first link minor that takes the moderation records of a room shared with a linked network.
+pub const SHARED_MODERATION_SINCE: u32 = 27;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -160,6 +165,9 @@ pub enum Request {
     },
     RoomSecret {
         secret: RoomSecret,
+    },
+    SharedModeration {
+        moderation: SharedModeration,
     },
     RoomPush {
         push: RoomPush,
@@ -655,6 +663,27 @@ pub fn valid_room_secret(secret: &RoomSecret) -> bool {
             .last()
             .is_none_or(|&place| place < ROOM_PARTICIPANTS)
         && secret.removed.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+/// The most records and undone ones in one [`SharedModeration`], so that it fits a control frame.
+pub const SHARED_RECORDS_MAX: usize = 64;
+
+/// Hides and mutes that the moderators of a shared room's own network signed for it, handed by its home to a
+/// participant from the linked one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedModeration {
+    pub room: String,
+    pub records: Vec<crate::moderation::ModerationRecord>,
+    /// The ids of records that somebody undid. The home's word, not the undos themselves: one of them may be
+    /// signed with the key the home has in the other network, which nobody here is told.
+    pub undone: Vec<String>,
+}
+
+pub fn valid_shared_moderation(moderation: &SharedModeration) -> bool {
+    room_id(&moderation.room)
+        && (1..=SHARED_RECORDS_MAX).contains(&(moderation.records.len() + moderation.undone.len()))
+        && moderation.undone.iter().all(|id| hex64(id))
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

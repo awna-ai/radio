@@ -906,6 +906,18 @@ impl RoomPusher {
         })
     }
 
+    /// Hands a participant from the linked network what was moderated in a shared room homed here.
+    pub fn moderation(
+        &self,
+        key: EndpointId,
+        moderation: &crate::wire::SharedModeration,
+    ) -> Result<(), &'static str> {
+        let moderation = moderation.clone();
+        self.request(key, move |peer| async move {
+            peer.send_shared_moderation(&moderation).await
+        })
+    }
+
     pub fn post(&self, key: EndpointId, post: &crate::wire::RoomPost) -> Result<u64, &'static str> {
         let post = post.clone();
         self.request(

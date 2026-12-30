@@ -1110,6 +1110,68 @@ fn a_page_reads_on_from_a_place_and_says_when_there_is_more() {
 }
 
 #[test]
+fn what_was_moderated_in_a_room_is_what_stands_and_what_was_undone_from_a_place_on() {
+    let mut garden = Garden::new();
+    let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
+    let of = |db: &FleetDb, after, most| db.room_moderation(&room(), after, most).unwrap();
+    assert_eq!(of(&garden.db, 0, 9), Default::default());
+    let mut keep = |act: Act| garden.db.moderate(&founder, act).unwrap();
+    let first = keep(hide(1));
+    let elsewhere = keep(Act::Hide {
+        room: "b".repeat(64),
+        seq: 1,
+        message: "c".repeat(64),
+    });
+    let muted = keep(mute(&cedar));
+    let lifted = keep(lift(&first));
+    keep(lift(&elsewhere));
+    let removed = keep(remove(&cedar));
+    let page = of(&garden.db, 0, 9);
+    assert_eq!((&page.records, &page.undone), (&vec![muted.clone()], &vec![first.clone()]));
+    let all = garden.db.moderation().unwrap();
+    assert!(all.contains(&lifted) && all.contains(&removed));
+    let all = all.len() as u64;
+    assert_eq!((page.through, page.more), (all, false), "past other rooms'");
+    let one = of(&garden.db, 0, 1);
+    assert_eq!((&one.records, &one.undone, one.more), (&vec![muted], &vec![], true));
+    let next = of(&garden.db, one.through, 1);
+    assert_eq!((next.records, next.undone), (vec![], vec![first]));
+    assert_eq!((next.through, next.more), (all, false));
+    let none = of(&garden.db, all, 1);
+    assert_eq!((none.records, none.undone, none.through), (vec![], vec![], all));
+}
+
+/// Nobody undoes a mute of their own, so its undo is no news to the room.
+#[test]
+fn an_undo_of_ones_own_mute_is_not_told_as_one() {
+    let mut garden = Garden::new();
+    let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
+    garden.name(&cedar, true);
+    let muted = garden.signed(mute(&cedar), &founder);
+    let own = garden.signed(lift(&muted), &cedar);
+    assert!(garden.apply(&muted, &founder));
+    garden.apply(&own, &cedar);
+    let page = garden.db.room_moderation(&room(), 0, 9).unwrap();
+    assert_eq!((page.records, page.undone), (vec![muted.clone()], vec![]));
+    garden.db.moderate(&founder, lift(&muted)).unwrap();
+    let page = garden.db.room_moderation(&room(), 0, 9).unwrap();
+    assert!(page.records.is_empty() && page.undone.contains(&muted));
+}
+
+#[test]
+fn the_moderators_are_the_founder_and_each_named_one_that_is_accepted() {
+    let mut garden = Garden::new();
+    let (founder, cedar) = (garden.founder.clone(), garden.cedar.clone());
+    let only = vec![public(&founder)];
+    assert_eq!(garden.db.moderators().unwrap(), only);
+    garden.name(&cedar, true);
+    let both = vec![public(&founder), public(&cedar)];
+    assert_eq!(garden.db.moderators().unwrap(), both);
+    garden.set_state(&cedar, "blocked");
+    assert_eq!(garden.db.moderators().unwrap(), only);
+}
+
+#[test]
 fn a_place_this_store_has_not_reached_reads_from_the_start() {
     let mut garden = Garden::new();
     // An empty store must not answer the place it was asked with: its first records come below it.
