@@ -550,6 +550,7 @@ fn a_home_hands_on_the_names_of_those_its_cards_show_and_of_the_other_founder() 
     assert_eq!(handed(&[&library.own()]), founder);
     // Someone in both under one key goes by the name they have in the room's network.
     assert_eq!(handed(&[&both.public()]), []);
+    assert_eq!(handed(&[&birch.public(), &both.public()]), named);
     let mut own_room = push(&library.id, &[&birch.public()]);
     own_room.shared = None;
     assert_eq!(links.names(&own_room, &[], &members), []);
