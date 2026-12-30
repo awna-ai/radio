@@ -1083,7 +1083,7 @@ fn many_records_go_in_messages_a_link_takes() {
         let at = (room.birch, name.map(str::to_owned));
         worker.handed_refused[&at].next
     };
-    assert!(until(Some("porch")) > until(None));
+    assert!(until(Some("porch")) >= until(None) + FIRST_BACKOFF);
 
     // One message with a signer birch's computer doesn't know yet holds back none after it.
     let (mut worker, line) = room.told();
