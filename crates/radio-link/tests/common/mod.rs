@@ -172,6 +172,16 @@ pub async fn closed(connection: &iroh::endpoint::Connection, code: u32) {
     }
 }
 
+/// Checks that a block closed this connection at once, and not only some time later.
+pub async fn cut_off(connection: &iroh::endpoint::Connection) {
+    timeout(
+        Duration::from_secs(5),
+        closed(connection, radio_link::link::REFUSED),
+    )
+    .await
+    .expect("the blocked computer stayed connected");
+}
+
 pub struct Raw {
     pub key: SecretKey,
     endpoint: iroh::Endpoint,

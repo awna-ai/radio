@@ -324,7 +324,7 @@ fn block_closes_the_keys_connections() {
         Err("that app takes no messages on that computer")
     );
     a.node.block(&b.node.id().to_string()).unwrap();
-    runtime.block_on(common::closed(peer.connection(), REFUSED));
+    runtime.block_on(common::cut_off(peer.connection()));
 }
 
 #[test]

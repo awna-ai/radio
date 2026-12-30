@@ -381,7 +381,7 @@ async fn a_blocked_computer_is_cut_off_and_never_dialed() {
         .unwrap();
     bounded(peer.hello(&hello(&c))).await.unwrap();
     join::block(&b.link, &b.db, &c.link.id().to_string()).unwrap();
-    closed(peer.connection(), REFUSED).await;
+    common::cut_off(peer.connection()).await;
     let next = bounded(c.link.dial(b.link.id(), &b.link.addrs()))
         .await
         .unwrap();
