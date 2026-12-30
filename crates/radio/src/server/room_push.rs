@@ -74,6 +74,14 @@ impl Audience {
         }
     }
 
+    /// The networks whose link with `network` counts here now, whether this computer is in them or not.
+    fn counted(&self, network: &str) -> Vec<String> {
+        match self {
+            Audience::Personal(_) => vec![],
+            Audience::Participants { members, links, .. } => links.counted(members, network),
+        }
+    }
+
     /// Whether `room` may go to `key` over this network's link now.
     fn carries(&self, store: &RoomStore, network: &str, room: &str, key: &EndpointId) -> bool {
         match self {
@@ -676,6 +684,7 @@ impl Pusher {
             &super::room_outbox::Homes {
                 network,
                 turn: self.turn,
+                links: &|| audience.counted(network),
             },
             now,
             Instant::now,

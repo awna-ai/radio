@@ -780,91 +780,116 @@ fn another_founders_network_under_a_known_id_shares_no_room() {
     }
 }
 
+fn links(server: &Server) -> shared_links::SharedLinks {
+    shared_links::SharedLinks::new(server.fleet_db_path.clone().unwrap())
+}
+
 #[test]
-fn a_shared_room_takes_nothing_over_a_link() {
+fn a_shared_room_takes_writes_over_the_link_of_the_network_each_is_in() {
     use radio_link::{
         room::{Incoming, IncomingStatus, RoomHome},
-        wire::{NO_ROOM, RoomStatusEdit},
+        wire::{BAD_POST, NO_ROOM, RoomStatusEdit},
     };
     let (fixture, mut server, garden, library) = porch();
-    let shed = room_network_open("create_room", "shed", &garden);
-    written(&mut server, shed).unwrap();
-    let invited = |server: &mut Server, network: &str, name: &str| {
-        let computer = network_waiter(server, network, name).public();
-        server
-            .dispatch(serde_json::json!({
-                "v":1,"op":"network_computer_accept","network":network,
-                "computer":computer.to_string()
-            }))
-            .unwrap();
-        computer
-    };
-    let cedar = invited(&mut server, &garden, "cedar");
-    let birch = invited(&mut server, &library, "birch");
-    show_card(&mut server, &library, &garden, &birch.to_string());
-    for (room, computer) in [("porch", cedar), ("porch", birch), ("shed", cedar)] {
-        invite(&mut server, room, &computer.to_string()).unwrap();
+    let cedar = accepted(&mut server, &garden, "cedar");
+    let birch = accepted(&mut server, &library, "birch");
+    show_card(&mut server, &library, &garden, &birch);
+    let larch = accepted(&mut server, &library, "larch");
+    for computer in [&cedar, &birch] {
+        invite(&mut server, "porch", computer).unwrap();
     }
-    for (network, from, room, taken) in [
-        (&garden, cedar, "porch", false),
-        (&library, birch, "porch", false),
-        (&garden, cedar, "shed", true),
-    ] {
-        let (wake, _woken) = std::sync::mpsc::sync_channel(4);
+    // A post and a status line of `kind`'s by `from` over `network`'s link, each with an id of its own.
+    let sent = std::cell::Cell::new(0);
+    let writes = |server: &Server, network: &str, from: &str, kind: &str| {
+        let (wake, woken) = std::sync::mpsc::sync_channel(4);
         let home = room_home::NetworkHome::open(
             room_home::LinkStore::new(&fixture.db(), None),
             "test-host".into(),
-            network.clone(),
-            key(&server, network),
+            network.into(),
+            key(server, network),
             wake,
-            members(&server, network),
+            members(server, network),
+            links(server),
         );
+        sent.set(sent.get() + 1);
         let mut post = member_room_post();
-        post.room = room.into();
-        post.author_kind = "helper".into();
+        post.room = "porch".into();
+        post.author_kind = kind.into();
+        post.id = format!("{:032x}", sent.get());
         let edit = RoomStatusEdit {
-            room: room.into(),
-            id: "cd".repeat(16),
-            author_kind: "helper".into(),
+            room: "porch".into(),
+            id: post.id.clone(),
+            author_kind: kind.into(),
             author: "wren".into(),
-            key: "work".into(),
+            key: format!("work-{}", sent.get()),
             line: Some("Digging".into()),
             expires: None,
             sent: post.sent,
             at: post.at,
         };
+        let from = from.parse().unwrap();
         let posted = home.post(&Incoming {
             from,
-            from_name: "cedar",
+            from_name: "elsewhere",
             network,
             post: &post,
         });
         let set = home.status(&IncomingStatus {
             from,
-            from_name: "cedar",
+            from_name: "elsewhere",
             network,
             edit: &edit,
         });
-        if taken {
-            assert!(posted.is_ok() && set.is_ok(), "{posted:?} {set:?}");
-        } else {
-            assert_eq!((posted, set), (Err(NO_ROOM), Err(NO_ROOM)));
-            assert!(messages(&server, room).is_empty());
-            assert!(
-                server
-                    .store
-                    .status(room, now().unwrap())
-                    .unwrap()
-                    .is_empty()
-            );
+        let woken = woken.try_iter().count();
+        match (posted, set) {
+            (Ok(_), Ok(Some(_))) => {
+                assert_eq!(woken, 2);
+                Ok(())
+            }
+            (Err(posted), Err(set)) => {
+                assert_eq!((posted, woken), (set, 0));
+                Err(posted)
+            }
+            other => panic!("{other:?}"),
         }
+    };
+    let held = |server: &Server| {
+        let lines = server.store.status("porch", now().unwrap()).unwrap();
+        (messages(server, "porch").len(), lines.len())
+    };
+    assert_eq!(writes(&server, &garden, &cedar, "helper"), Ok(()));
+    assert_eq!(writes(&server, &library, &birch, "helper"), Ok(()));
+    assert_eq!(held(&server), (4, 2));
+    for (network, from, kind, why) in [
+        (&library, &cedar, "helper", NO_ROOM),
+        (&garden, &birch, "helper", NO_ROOM),
+        (&library, &larch, "helper", NO_ROOM),
+        (&library, &birch, "human", BAD_POST),
+    ] {
+        assert_eq!(writes(&server, network, from, kind), Err(why));
     }
+    // The home's own marks decide, at each one.
+    mark(&mut server, &library, "external");
+    for (network, from) in [(&garden, &cedar), (&library, &birch)] {
+        assert_eq!(writes(&server, network, from, "helper"), Err(NO_ROOM));
+    }
+    mark(&mut server, &library, "internal");
+    assert_eq!(writes(&server, &library, &birch, "helper"), Ok(()));
+    let (mut store, founder) = server.network_store_and_key(&library).unwrap();
+    store.remove(&founder, &birch, now().unwrap()).unwrap();
+    assert_eq!(
+        writes(&server, &library, &birch, "helper"),
+        Err(NO_ROOM),
+        "removed there"
+    );
+    assert_eq!(writes(&server, &garden, &cedar, "helper"), Ok(()));
+    assert_eq!(held(&server), (8, 4));
 }
 
 /// Over a real link: the home founded the orchard, whose room it is, and is a plain member of the
-/// network the room is shared with, whose founder is the one it goes to.
+/// network the room is shared with, whose founder is the one it goes to and who writes there.
 #[test]
-fn a_shared_room_reaches_the_linked_network_and_stays_as_it_was_once_the_link_ends_there() {
+fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     let mut fixture = RecordPushFixture::with_relay_count(1);
     let network = fixture.network.clone();
     let orchard = linked_over_the_link(&mut fixture);
@@ -898,21 +923,64 @@ fn a_shared_room_reaches_the_linked_network_and_stays_as_it_was_once_the_link_en
     let held = secret(&fixture.member, &orchard).unwrap();
     fixture.wait_for(|| secret(&fixture.founder, &network).unwrap() == held);
 
+    // What a member bound to that network writes there goes to the home unheld, and comes back.
+    let app = |network: &str| {
+        serde_json::json!({
+            "v":1,"op":"register","app":"kettle","app_version":"1.0","members":[
+                {"kind":"helper","name":"juniper","network":network},
+                {"kind":"helper","name":"wren"}
+            ]
+        })
+    };
+    fixture.founder.dispatch(app(&network)).unwrap();
+    let answer = fixture.founder.dispatch(post("porch", "juniper")).unwrap();
+    assert_eq!((answer.queued, answer.held), (Some(true), None));
+    let status = |line: &str| {
+        serde_json::json!({
+            "v":1,"op":"status_set","room":"porch","networks":true,"key":"work","line":line,
+            "author":helper("juniper")
+        })
+    };
+    fixture.founder.dispatch(status("Digging")).unwrap();
     let mut write = post("porch", "birch");
     write["author"] = serde_json::json!({"kind":"human","name":"birch"});
-    let elsewhere = "a room shared with a linked network takes nothing from other computers yet";
-    let refused = written(&mut fixture.founder, write);
-    assert_eq!(refused.unwrap_err(), elsewhere);
+    written(&mut fixture.founder, write.clone()).unwrap();
+    let waiting = |fixture: &RecordPushFixture| fixture.founder.store.outbox("porch").unwrap();
+    fixture.wait_for(|| copy(&fixture).len() == 4 && waiting(&fixture).is_empty());
+    let there = fixture.member.store.tail("porch", 10).unwrap();
+    let authors = fixture.member.store.author_keys("porch", &there).unwrap();
+    let by_wren = authors.values().filter(|author| **author == wren).count();
+    assert_eq!((there.len(), by_wren), (4, 3));
+    let line = |server: &Server| server.store.status("porch", now().unwrap()).unwrap();
+    assert_eq!(line(&fixture.member)[0].line, "Digging");
+    fixture.wait_for(|| line(&fixture.founder).len() == 1);
 
-    // This one's own mark ends it here, whatever the home's says.
+    // This one's own mark ends it here, whatever the home's says. What waits then stays.
+    fixture.stop_founder_link();
+    fixture.founder.dispatch(post("porch", "juniper")).unwrap();
     mark(&mut fixture.founder, &network, "external");
+    fixture.start_founder_link();
+    for write in [post("porch", "juniper"), status("Resting"), write] {
+        let refused = written(&mut fixture.founder, write);
+        assert_eq!(refused.unwrap_err(), READ_ONLY);
+    }
     fixture.member.dispatch(post("porch", "maple")).unwrap();
     let shed = room_network_open("create_room", "shed", &network);
     written(&mut fixture.member, shed).unwrap();
     invite(&mut fixture.member, "shed", &wren).unwrap();
     let arrived = |fixture: &RecordPushFixture| fixture.founder.store.room("shed").unwrap();
     fixture.wait_for(|| arrived(&fixture).is_some());
-    assert_eq!(copy(&fixture).len(), 1);
+    assert_eq!(copy(&fixture).len(), 4);
+    let left = waiting(&fixture);
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].seq, left[0].failed_at), (None, None));
+    let at_home = |fixture: &RecordPushFixture| fixture.member.store.tail("porch", 10).unwrap();
+    assert_eq!(at_home(&fixture).len(), 5);
+
+    // Marked as one kind again, it goes.
+    mark(&mut fixture.founder, &network, "internal");
+    fixture.wait_for(|| waiting(&fixture).iter().all(|row| row.seq == Some(6)));
+    assert_eq!(at_home(&fixture).len(), 6);
 }
 
 /// A moderator's record goes to every member of the room's network.

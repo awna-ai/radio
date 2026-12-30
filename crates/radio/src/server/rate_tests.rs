@@ -149,6 +149,7 @@ fn a_participant_past_its_rate_is_asked_to_try_again() {
         opener,
         wake,
         members(&server, &network),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut post = member_room_post();
     post.room = "garden".into();
@@ -558,6 +559,7 @@ fn a_home_takes_what_the_founders_rate_allows_and_no_record_goes_past_the_ceilin
         opener,
         wake,
         members(&server, &network),
+        crate::server::shared_links::SharedLinks::none(),
     );
     assert_eq!(posts_taken(&home, &network, &cedar, 0), 20);
     network_rate(&mut server, &network, Some((25, 600)));

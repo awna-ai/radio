@@ -706,6 +706,7 @@ fn a_home_refuses_what_it_would_not_serve_and_a_copy_keeps_the_message_without_i
         own.clone(),
         wake,
         members.clone(),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let sent = |id: &str, kind: &str, quote: &str| {
         let mut post = member_room_post();

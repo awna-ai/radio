@@ -338,6 +338,7 @@ impl NetworkSync {
                 own.to_string(),
                 wake.clone(),
                 db.clone(),
+                links.clone(),
             )) as Arc<dyn radio_link::room::RoomHome>
         });
         let cache = path.map(|path| {

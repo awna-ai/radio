@@ -267,7 +267,8 @@ impl RoomStore {
     }
 
     /// Holds what members not bound to `network`, and to it alone, have queued for its rooms, so
-    /// that it waits for the person instead of its room's home, answering how many it held. A held
+    /// that it waits for the person instead of its room's home, answering how many it held. In a room
+    /// shared with a linked network a member bound to that one alone is not held either. A held
     /// write keeps its queued id. A quote that still waits is given up as unreachable: it goes only
     /// into a network the person trusts more than where it is from. Past [`HELD_MAX`] a write is given
     /// up as unreachable, and a clear stays queued only for a line its room shows, since any other key
@@ -275,10 +276,9 @@ impl RoomStore {
     pub fn hold_queued(&mut self, network: &str, now: f64) -> Result<usize, String> {
         const NOT_BOUND_HERE: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
             AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)
-            AND (NOT EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
-                    AND m.name = outbox.author AND m.network = ?1)
-                OR EXISTS(SELECT 1 FROM members m WHERE m.kind = outbox.author_kind
-                    AND m.name = outbox.author AND m.network <> ?1))";
+            AND (SELECT COUNT(DISTINCT m.network) = 1 AND (MAX(m.network) = ?1
+                    OR MAX(m.network) = (SELECT shared_with FROM rooms r WHERE r.id = outbox.room))
+                FROM members m WHERE m.kind = outbox.author_kind AND m.name = outbox.author) IS NOT TRUE";
         let now = finite(now)?;
         let tx = self
             .conn

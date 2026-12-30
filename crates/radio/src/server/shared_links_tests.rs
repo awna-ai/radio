@@ -7,7 +7,7 @@ use radio_link::{
     membership,
 };
 use radio_rooms::{Author, Batch, Belongs, Message, Over, SharedRoom, StatusLine};
-use std::path::Path;
+use std::{path::Path, slice};
 
 /// One of the two networks, whose founder is the home itself.
 pub(in crate::server) struct Side {
@@ -104,12 +104,17 @@ impl Linked {
 
     /// A computer accepted into `side`'s network.
     pub(in crate::server) fn member(&self, side: &Side, name: &str) -> EndpointId {
-        let (mut store, newcomer) = (self.store(side), SecretKey::generate());
+        self.admit(side, name, &SecretKey::generate())
+    }
+
+    /// The same for the computer that holds `newcomer`.
+    fn admit(&self, side: &Side, name: &str, newcomer: &SecretKey) -> EndpointId {
+        let mut store = self.store(side);
         let (code, _) = store
             .create_network_code(&side.key, None, None, None, now())
             .unwrap();
         let founder = side.own().to_string();
-        let consent = membership::consent(&newcomer, &side.id, &founder, name, &[]);
+        let consent = membership::consent(newcomer, &side.id, &founder, name, &[]);
         let own = newcomer.public();
         store
             .admit_network(&side.key, &code, &own, name, &[], &consent, now())
@@ -612,4 +617,116 @@ fn a_rooms_secret_and_lifted_messages_need_the_link_and_a_shown_author() {
     let links = SharedLinks::none();
     let other = links.require_held(&rooms, &members, &library.id, (&own, &from), ("shed", None));
     assert_eq!(other, Ok(()), "a room that isn't shared, or isn't here");
+}
+
+#[test]
+fn a_shared_room_is_written_into_only_by_members_of_the_links_network_while_it_counts() {
+    let linked = Linked::new();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
+    let cedar = linked.member(garden, "cedar");
+    let birch = linked.member(library, "birch");
+    let rooms = linked.porch(&[&cedar, &birch]);
+    linked.show(library, garden, &birch);
+    linked.show(garden, library, &cedar);
+    let takes = |side: &Side, room: &str, from: &EndpointId| {
+        let members = Mutex::new(linked.store(side));
+        links.require_writer(&rooms, &members, &side.id, room, from)
+    };
+    assert_eq!(takes(garden, "porch", &cedar), Ok(()));
+    assert_eq!(takes(library, "porch", &birch), Ok(()));
+    // Over the other one's link a card is not enough.
+    assert_eq!(takes(garden, "porch", &birch), Err(NO_ROOM));
+    assert_eq!(takes(library, "porch", &cedar), Err(NO_ROOM));
+    let stranger = SecretKey::generate().public();
+    assert_eq!(takes(library, "porch", &stranger), Err(NO_ROOM));
+    assert_eq!(takes(library, "shed", &stranger), Ok(()), "not for this");
+
+    linked.mark(library, Scope::External);
+    assert_eq!(takes(garden, "porch", &cedar), Err(NO_ROOM));
+    assert_eq!(takes(library, "porch", &birch), Err(NO_ROOM));
+    linked.mark(library, Scope::Internal);
+    assert_eq!(takes(library, "porch", &birch), Ok(()));
+    linked
+        .store(library)
+        .remove(&library.key, &birch.to_string(), now())
+        .unwrap();
+    assert_eq!(takes(library, "porch", &birch), Err(NO_ROOM));
+}
+
+/// One key in both networks, which no Radio makes for itself.
+#[test]
+fn a_key_the_other_network_removed_writes_into_no_shared_room() {
+    let linked = Linked::new();
+    let (garden, library, links) = (&linked.garden, &linked.library, linked.links());
+    let twin = SecretKey::generate();
+    for side in [garden, library] {
+        linked.admit(side, "twin", &twin);
+    }
+    let twin = twin.public();
+    let rooms = linked.porch(&[&twin]);
+    let takes = |side: &Side| {
+        let members = Mutex::new(linked.store(side));
+        links.require_writer(&rooms, &members, &side.id, "porch", &twin)
+    };
+    assert_eq!((takes(garden), takes(library)), (Ok(()), Ok(())));
+    linked
+        .store(library)
+        .remove(&library.key, &twin.to_string(), now())
+        .unwrap();
+    assert_eq!(
+        (takes(garden), takes(library)),
+        (Err(NO_ROOM), Err(NO_ROOM))
+    );
+}
+
+#[test]
+fn a_computer_in_one_network_counts_a_link_it_sends_no_room_of_its_own_over() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let alone = Alone::new(&linked);
+    let members = Mutex::new(alone.store());
+    let counted = || alone.links().counted(&members, &library.id);
+    assert_eq!(counted(), slice::from_ref(&garden.id));
+    assert!(alone.links().sent_with(&members, &library.id).is_empty());
+    alone.mark(&linked, Scope::External);
+    assert!(counted().is_empty());
+}
+
+/// Its own key has no row in its own store of the network.
+#[test]
+fn what_this_computer_wrote_itself_comes_back_to_it() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let home = linked.member(library, "maple");
+    let alone = Alone::new(&linked);
+    let own = SecretKey::generate().public();
+    let mut rooms = RoomStore::open(&alone.folder.join("rooms.db")).unwrap();
+    let rate = radio_rooms::Rate {
+        minute: 30,
+        day: 1000,
+    };
+    let [from, own_key] = [&home, &own].map(ToString::to_string);
+    let members = Mutex::new(alone.store());
+    let mut pushed = push(&garden.id, &[&home, &own]);
+    alone
+        .links()
+        .require_shown(&mut pushed, &members, &library.id, &own_key, &from)
+        .unwrap();
+    rooms
+        .cache_participant_push(
+            &library.id,
+            &own_key,
+            "maple",
+            &from,
+            &pushed,
+            |_| None,
+            rate,
+            now(),
+        )
+        .unwrap();
+    let asked = ("porch", Some(2));
+    let held = alone
+        .links()
+        .require_held(&rooms, &members, &library.id, (&own_key, &from), asked);
+    assert_eq!(held, Ok(()));
 }

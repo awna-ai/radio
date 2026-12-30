@@ -1,4 +1,4 @@
-use super::rate_ops::stored_rate;
+use super::{rate_ops::stored_rate, shared_links::SharedLinks};
 use radio_link::{
     admit::Standing,
     fleet::FleetBody,
@@ -202,8 +202,9 @@ impl LinkStore {
     }
 }
 
-/// The room home a network link serves: rooms of that one network, homed here, take posts and status
-/// edits from their participants only. Any other answers `no_room`, so nobody else learns a room exists.
+/// The room home a network link serves: rooms of that one network, homed here, and those shared with it
+/// take posts and status edits from their participants only. Any other answers `no_room`, so nobody
+/// else learns a room exists.
 pub(super) struct NetworkHome {
     store: Mutex<LinkStore>,
     host: String,
@@ -214,6 +215,8 @@ pub(super) struct NetworkHome {
     wake: SyncSender<()>,
     /// The network's own store, for membership and the rate its founder set.
     members: Arc<Mutex<FleetDb>>,
+    /// Which rooms shared with a linked network take what comes over this one's link.
+    links: SharedLinks,
 }
 
 impl NetworkHome {
@@ -224,6 +227,7 @@ impl NetworkHome {
         opener: String,
         wake: SyncSender<()>,
         members: Arc<Mutex<FleetDb>>,
+        links: SharedLinks,
     ) -> Self {
         Self {
             store: Mutex::new(store),
@@ -232,6 +236,7 @@ impl NetworkHome {
             opener,
             wake,
             members,
+            links,
         }
     }
 
@@ -279,6 +284,13 @@ impl RoomHome for NetworkHome {
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = store.get()?;
+        self.links.require_writer(
+            store,
+            &self.members,
+            &self.network,
+            &post.room,
+            &incoming.from,
+        )?;
         let muted = self.is_muted(store, &post.room, &incoming.from.to_string())?;
         let seq = store
             .post_from_participant(
@@ -309,6 +321,13 @@ impl RoomHome for NetworkHome {
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = store.get()?;
+        self.links.require_writer(
+            store,
+            &self.members,
+            &self.network,
+            &edit.room,
+            &incoming.from,
+        )?;
         let muted = self.is_muted(store, &edit.room, &incoming.from.to_string())?;
         let seq = store
             .status_from_participant(

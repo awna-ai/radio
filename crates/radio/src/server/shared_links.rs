@@ -74,7 +74,17 @@ impl SharedLinks {
     /// The networks linked with `network`, whose store is `members`, whose shared rooms this computer
     /// sends over its link: it is in both, and the link counts. What can't be read sends none.
     pub(super) fn sent_with(&self, members: &Mutex<FleetDb>, network: &str) -> Vec<String> {
-        let sent = || {
+        self.linked(members, network, true)
+    }
+
+    /// The networks whose link with `network`, whose store is `members`, counts here, whether this
+    /// computer is in them or not. What can't be read counts none.
+    pub(super) fn counted(&self, members: &Mutex<FleetDb>, network: &str) -> Vec<String> {
+        self.linked(members, network, false)
+    }
+
+    fn linked(&self, members: &Mutex<FleetDb>, network: &str, in_both: bool) -> Vec<String> {
+        let counting = || {
             let linked = members.lock().map_err(|_| ROOM_STORE)?.linked_networks()?;
             if linked.is_empty() {
                 return Ok(vec![]);
@@ -83,13 +93,13 @@ impl SharedLinks {
             let marks = self.marks(&index);
             let mut others = vec![];
             for other in marks.all_counting(network)? {
-                if marks.own_store(&other)?.is_some() {
+                if !in_both || marks.own_store(&other)?.is_some() {
                     others.push(other);
                 }
             }
             Ok::<_, &str>(others)
         };
-        sent().unwrap_or_default()
+        counting().unwrap_or_default()
     }
 
     /// Whether what belongs to `room` may go to `member` over `network`'s link: a shared room's only while
@@ -108,6 +118,32 @@ impl SharedLinks {
         let standing = members.lock().map_err(|_| ROOM_STORE)?.standing(member)?;
         let counting = self.counting(network, &other)?;
         Ok(standing == Standing::Accepted && counting.is_some_and(|it| it.theirs.is_some()))
+    }
+
+    /// Refuses, as a missing room, what `from` writes over `network`'s link into a shared room homed here,
+    /// unless the link counts, this computer is in both networks, `from` is a member of that one, and
+    /// neither removed it. Whether it is in the room is the store's to say.
+    pub(super) fn require_writer(
+        &self,
+        store: &RoomStore,
+        members: &Mutex<FleetDb>,
+        network: &str,
+        room: &str,
+        from: &EndpointId,
+    ) -> Result<(), &'static str> {
+        let other = store.shared_room(network, room).map_err(|_| ROOM_STORE)?;
+        let Some(other) = other else {
+            return Ok(());
+        };
+        let counting = self.counting(network, &other)?;
+        let theirs = counting.and_then(|it| it.theirs).ok_or(NO_ROOM)?;
+        let there = theirs.standing(from)?;
+        let here = members.lock().map_err(|_| ROOM_STORE)?.standing(from)?;
+        if here == Standing::Accepted && there != Standing::Refused {
+            Ok(())
+        } else {
+            Err(NO_ROOM)
+        }
     }
 
     fn counting(&self, network: &str, other: &str) -> Result<Option<Counting>, &'static str> {
@@ -221,7 +257,8 @@ impl SharedLinks {
                 let Some(held) = held.filter(|held| held.home == home) else {
                     return Ok(());
                 };
-                Some(held.author).filter(|author| author != home)
+                // This computer has no row of its own key, and what it wrote needs no showing.
+                Some(held.author).filter(|author| author != home && author != own)
             }
             None => None,
         };

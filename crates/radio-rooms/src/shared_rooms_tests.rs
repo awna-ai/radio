@@ -238,16 +238,6 @@ fn what_someone_neither_network_shows_any_more_wrote_is_left_out_of_a_copy() {
             RATE,
             false,
         )
-        .unwrap_err();
-    // Nothing comes in over a link yet, so the row is made as one that did.
-    store
-        .conn
-        .execute(
-            "INSERT INTO messages (room, seq, kind, author_host, author_kind, author, body, sent_at, author_key)
-             SELECT room, 3, kind, author_host, author_kind, author, 'from birch', sent_at, ?1
-             FROM messages WHERE room = 'porch' AND seq = 1",
-            [key('b')],
-        )
         .unwrap();
     let mut push = over_the_library(&store);
     assert_eq!(push.batch.messages[2].author_host, key('b'));
@@ -330,4 +320,284 @@ fn a_store_from_before_copies_of_shared_rooms_keeps_whose_each_room_is() {
         owed(&store, 'b', &garden()).unwrap().shared,
         Some(shared(false))
     );
+}
+
+/// A post of `from`'s into the home's `porch`, over the link of `network`, where the home is `home`.
+fn posts(
+    store: &mut RoomStore,
+    network: &str,
+    (home, from): (char, char),
+    id: u32,
+    rate: Rate,
+) -> Result<u64, String> {
+    store.post_from_participant(
+        "porch",
+        network,
+        "maple",
+        &key(from),
+        &format!("{id:032x}"),
+        "elsewhere",
+        &Author::member("helper", "juniper"),
+        "from afar",
+        NOW,
+        NOW,
+        &key(home),
+        rate,
+        false,
+    )
+}
+
+/// The same for a status line; no line clears it.
+fn sets(
+    store: &mut RoomStore,
+    network: &str,
+    (home, from): (char, char),
+    id: u32,
+    line: Option<&str>,
+) -> Result<Option<u64>, String> {
+    let key_of = |line: &str| (line.to_owned(), "mood".to_owned());
+    let edit = match line.map(key_of) {
+        Some((line, key)) => StatusEdit::Set {
+            key,
+            line,
+            expires_at: None,
+        },
+        None => StatusEdit::Clear { key: "mood".into() },
+    };
+    store.status_from_participant(
+        "porch",
+        network,
+        "maple",
+        &key(from),
+        &format!("{id:032x}"),
+        "elsewhere",
+        &Author::member("helper", "juniper"),
+        edit,
+        NOW,
+        &key(home),
+        RATE,
+        false,
+    )
+}
+
+#[test]
+fn a_shared_room_takes_writes_over_either_networks_link_from_those_in_it() {
+    let fixture = Store::new("shared-writes");
+    let mut store = porch(&fixture);
+    let missing = || Err("no such room".to_owned());
+    for (network, who, id) in [(garden(), ('a', 'b'), 1), (library(), ('d', 'c'), 2)] {
+        let seq = posts(&mut store, &network, who, id, RATE).unwrap();
+        assert_eq!(posts(&mut store, &network, who, id, RATE), Ok(seq), "once");
+        let seq = sets(&mut store, &network, who, id, Some("Busy")).unwrap();
+        assert!(seq.is_some());
+        let line = &store.status("porch", NOW).unwrap()[0];
+        assert_eq!((line.key.as_str(), line.line.as_str()), ("mood", "Busy"));
+        let cleared = sets(&mut store, &network, who, id + 10, None).unwrap();
+        assert!(cleared.is_some());
+
+        let stranger = (who.0, '9');
+        assert_eq!(posts(&mut store, &network, stranger, 9, RATE), missing());
+        let set = sets(&mut store, &network, stranger, 9, Some("Busy"));
+        assert_eq!(set, Err("no such room".into()));
+    }
+    let messages = store.tail("porch", 20).unwrap();
+    let authors = store.author_keys("porch", &messages).unwrap();
+    let wrote = |key: String| authors.values().filter(|author| **author == key).count();
+    assert_eq!((wrote(key('b')), wrote(key('c'))), (3, 3));
+
+    // A third network's link, and somebody taken out of the room.
+    assert_eq!(posts(&mut store, &key('8'), ('d', 'c'), 5, RATE), missing());
+    let set = sets(&mut store, &key('8'), ('d', 'c'), 5, Some("Busy"));
+    assert_eq!(set, Err("no such room".into()));
+    store
+        .remove_participant("porch", &garden(), "maple", &key('a'), &key('c'))
+        .unwrap();
+    assert_eq!(
+        posts(&mut store, &library(), ('d', 'c'), 6, RATE),
+        missing()
+    );
+}
+
+/// The personal network's writes go by no list of who is in a room, and no room of it is shared.
+#[test]
+fn the_persons_own_computers_write_into_no_shared_room() {
+    let fixture = Store::new("shared-personal-writes");
+    let mut store = porch(&fixture);
+    let taken = store.post_from_member(
+        "porch",
+        &library(),
+        "maple",
+        &key('c'),
+        &format!("{:032x}", 1),
+        "elsewhere",
+        &Author::member("helper", "juniper"),
+        "from afar",
+        NOW,
+        NOW,
+    );
+    assert_eq!(taken, Err("no such room".into()));
+}
+
+#[test]
+fn a_linked_members_writes_count_in_its_own_network_and_take_the_rooms_space() {
+    let fixture = Store::new("shared-rate");
+    let mut store = porch(&fixture);
+    let once = Rate { minute: 2, day: 2 };
+    store
+        .create_room("shed", "maple", "Shed", NOW, &library())
+        .unwrap();
+    store
+        .add_participant("shed", &library(), "maple", &key('d'), &key('c'))
+        .unwrap();
+    let over = |store: &mut RoomStore, id| posts(store, &library(), ('d', 'c'), id, once);
+    over(&mut store, 1).unwrap();
+    let shed = |store: &mut RoomStore, id: u32| {
+        store.post_from_participant(
+            "shed",
+            &library(),
+            "maple",
+            &key('c'),
+            &format!("{id:032x}"),
+            "elsewhere",
+            &Author::member("helper", "juniper"),
+            "from afar",
+            NOW,
+            NOW,
+            &key('d'),
+            once,
+            false,
+        )
+    };
+    shed(&mut store, 2).unwrap();
+    assert_eq!(over(&mut store, 3), Err(RATE_REACHED.into()));
+    assert_eq!(shed(&mut store, 4), Err(RATE_REACHED.into()));
+    // Another's are their own.
+    posts(&mut store, &garden(), ('a', 'b'), 5, once).unwrap();
+
+    let fills = |store: &RoomStore, network: String, size: i64| {
+        let sql = "UPDATE network_space SET size = ?2 WHERE network = ?1";
+        store.conn.execute(sql, params![network, size]).unwrap();
+    };
+    fills(&store, library(), 1 << 40);
+    posts(&mut store, &library(), ('d', 'c'), 6, RATE).unwrap();
+    fills(&store, garden(), 1 << 40);
+    let full = Err(ROOMS_FULL.to_owned());
+    assert_eq!(posts(&mut store, &library(), ('d', 'c'), 7, RATE), full);
+    let set = sets(&mut store, &library(), ('d', 'c'), 7, Some("Busy"));
+    assert_eq!(set, Err(ROOMS_FULL.into()));
+}
+
+/// The copy `c` has of `porch`, through the library.
+fn library_copy(fixture: &Store, home: &RoomStore) -> RoomStore {
+    let mut copy = fixture.open();
+    let push = over_the_library(home);
+    takes(&mut copy, &library(), 'd', 'c', &push).unwrap();
+    copy
+}
+
+#[test]
+fn what_waits_for_a_shared_room_goes_only_while_the_link_counts_and_holds_up_no_other() {
+    let (home, away) = (Store::new("shared-out"), Store::new("shared-out-c"));
+    let mut store = porch(&home);
+    store
+        .create_room("shed", "maple", "Shed", NOW, &library())
+        .unwrap();
+    store
+        .add_participant("shed", &library(), "maple", &key('d'), &key('c'))
+        .unwrap();
+    let mut copy = library_copy(&away, &store);
+    let shed = store
+        .participant_batch(&key('c'), over(&library(), &[]), "maple", NOW, 32, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(shed.batch.room, "shed");
+    takes(&mut copy, &library(), 'd', 'c', &shed).unwrap();
+    let wren = Author::member("helper", "wren");
+    for (id, room) in [(1, "porch"), (2, "porch"), (3, "shed")] {
+        copy.queue_post(room, "birch", &wren, "A post", &format!("{id:032x}"), NOW)
+            .unwrap();
+    }
+    let goes = |links: &[String], most: usize| {
+        let rows = copy.waiting(over(&library(), links), most).unwrap();
+        let row = |row: Queued| (row.room, row.home_key, row.shared_with);
+        rows.into_iter().map(row).collect::<Vec<_>>()
+    };
+    let porch = || ("porch".to_owned(), key('d'), Some(garden()));
+    let shed = || ("shed".to_owned(), key('d'), None);
+    assert_eq!(goes(&[garden()], 9), [porch(), porch(), shed()]);
+    assert_eq!(goes(&[], 9), [shed()]);
+    assert_eq!(goes(&[key('8')], 1), [shed()], "none of the others' places");
+    let shown = copy.outbox("porch").unwrap();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].shared_with, Some(garden()));
+}
+
+/// N5, on a computer in both networks: the garden's room, kept on another computer.
+#[test]
+fn a_member_bound_to_either_network_keeps_its_queued_writes_in_a_shared_room() {
+    let (home, away) = (Store::new("shared-held"), Store::new("shared-held-b"));
+    let store = porch(&home);
+    let mut copy = away.open();
+    let push = owed(&store, 'b', &garden()).unwrap();
+    takes(&mut copy, &garden(), 'a', 'b', &push).unwrap();
+    let helper = |name: &str| Author::member("helper", name);
+    let bound = |name: &str, network: Option<String>| (helper(name), network);
+    let members = [
+        bound("wren", None),
+        bound("maple", Some(garden())),
+        bound("juniper", Some(library())),
+        bound("ash", Some(key('8'))),
+        bound("rowan", Some(garden())),
+    ];
+    copy.register_bound("lantern", "1.0", &members, NOW)
+        .unwrap();
+    let twice = [
+        bound("rowan", Some(library())),
+        bound("juniper", Some(library())),
+    ];
+    copy.register_bound("kettle", "1.0", &twice, NOW).unwrap();
+    for (id, name) in ["wren", "maple", "juniper", "ash", "rowan"]
+        .iter()
+        .enumerate()
+    {
+        let id = format!("{id:032x}");
+        copy.queue_post("porch", "birch", &helper(name), "A post", &id, NOW)
+            .unwrap();
+    }
+    assert_eq!(copy.hold_queued(&garden(), NOW), Ok(3));
+    let names = |rows: Vec<Author>| rows.into_iter().map(|it| it.name).collect::<Vec<_>>();
+    let held = copy.held_list(None).unwrap();
+    let held = names(held.into_iter().map(|row| row.author).collect());
+    assert_eq!(held, ["wren", "ash", "rowan"]);
+    let left = copy.waiting(over(&garden(), &both()), 9).unwrap();
+    let left = names(left.into_iter().map(|row| row.author).collect());
+    assert_eq!(left, ["maple", "juniper"]);
+}
+
+/// The room check works for a copy that came through the linked network, among its members there.
+#[test]
+fn members_of_the_linked_network_compare_a_shared_rooms_secret() {
+    let (home, away) = (Store::new("shared-check"), Store::new("shared-check-c"));
+    let mut store = porch(&home);
+    store
+        .add_participant("porch", &garden(), "maple", &key('a'), &key('9'))
+        .unwrap();
+    let mut copy = library_copy(&away, &store);
+    let secret = key('5');
+    copy.keep_secret(&library(), &key('d'), "porch", &secret)
+        .unwrap();
+    let there = [key('9')].into_iter().collect();
+    let members = copy.unchecked_members(&library(), &key('c'), &there);
+    assert_eq!(members, Ok(vec![key('9')]));
+    let next = copy.next_unchecked(&key('9'), &library(), "").unwrap();
+    let next = next.expect("one to compare");
+    assert_eq!((next.home, next.secret), (key('d'), secret.clone()));
+    let asked = |network: &str, home: char, member: char| {
+        copy.check_secret(network, &key(home), "porch", &key(member))
+            .unwrap()
+    };
+    assert_eq!(asked(&library(), 'd', '9'), Some(secret));
+    assert_eq!(asked(&garden(), 'd', '9'), None);
+    assert_eq!(asked(&library(), 'a', '9'), None);
+    assert_eq!(asked(&library(), 'd', '8'), None);
 }

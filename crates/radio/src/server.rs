@@ -73,8 +73,6 @@ pub const SHARED_NO_ROOMS: &str = "a shared computer holds no rooms of its own";
 pub const NO_INVITATIONS: &str = "the room takes no invitations";
 const SHARED_READ_ONLY: &str =
     "the link between the room's two networks doesn't count here, so the room is read only";
-const SHARED_ELSEWHERE: &str =
-    "a room shared with a linked network takes nothing from other computers yet";
 pub const NO_PARTICIPANTS: &str = "the room has no participants";
 pub const NOT_COMPUTER_ID: &str = "not a computer id";
 pub const NOT_NETWORK_MEMBER: &str = "that computer is not a member of the network";
@@ -3538,10 +3536,8 @@ impl Server {
     fn queued_write(&mut self, room: &str, author: &radio_rooms::Author) -> Result<String, String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
         self.require_room_network(&row.network)?;
-        // Its home takes nothing over a link yet, so nothing waits for it either.
-        if row.shared_with.is_some() {
-            return Err(SHARED_ELSEWHERE.into());
-        }
+        // Its home is another computer, so this one need not be in both networks.
+        self.require_counting(&row)?;
         // The home's link counts a name in bytes; refuse here what it would refuse, so one
         // write never holds the queue behind it.
         if radio_rooms::clean_author(author)?.name.len() > NAME_MAX_BYTES {
@@ -3664,8 +3660,18 @@ impl Server {
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
         let row = self.require_own_room(room, networks)?;
         if let Some(other) = &row.shared_with
-            && (self.require_room_network(other).is_err()
-                || self.counting_link(&row.network, other)?.is_err())
+            && self.require_room_network(other).is_err()
+        {
+            return Err(SHARED_READ_ONLY.into());
+        }
+        self.require_counting(&row)
+    }
+
+    /// Refuses a write into a room shared with a linked network while their link doesn't count here,
+    /// for a room homed here and for one another computer keeps.
+    fn require_counting(&mut self, row: &RoomRow) -> Result<(), String> {
+        if let Some(other) = &row.shared_with
+            && self.counting_link(&row.network, other)?.is_err()
         {
             return Err(SHARED_READ_ONLY.into());
         }

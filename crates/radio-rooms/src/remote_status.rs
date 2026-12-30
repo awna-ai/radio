@@ -270,10 +270,15 @@ impl RoomStore {
             StatusEdit::Clear { key } => key.len(),
         };
         let applied = |conn: &Connection| {
-            require_member_room(conn, room, network, home)?;
-            if let Some((opener, _, _)) = people {
-                require_participant(conn, room, network, home, sender, opener)?;
-            }
+            let belongs = match people {
+                Some((opener, _, _)) => {
+                    require_participant(conn, room, network, home, sender, opener)?
+                }
+                None => {
+                    require_member_room(conn, room, network, home)?;
+                    network.to_owned()
+                }
+            };
             let previous = applied_edit(conn, room, sender, id)?;
             if previous.is_none()
                 && let Some((_, rate, muted)) = people
@@ -285,7 +290,7 @@ impl RoomStore {
                 rates::require_edit_rate(conn, sender, rate, at)?;
                 // The edits remembered are dropped by age; the messages they left are kept.
                 rates::require_rate(conn, network, Some(sender), Counted::Status, text, rate, at)?;
-                space::require_space(conn, network)?;
+                space::require_space(conn, &belongs)?;
             }
             Ok::<_, String>(previous)
         };

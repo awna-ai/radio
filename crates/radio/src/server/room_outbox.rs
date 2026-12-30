@@ -3,7 +3,7 @@ use radio_link::{
     EndpointId,
     wire::{BAD_POST, NO_ROOM, RoomPost, RoomStatusEdit, valid_room_post, valid_room_status_edit},
 };
-use radio_rooms::{QueuedKind, RoomStore};
+use radio_rooms::{Over, QueuedKind, RoomStore};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -30,6 +30,9 @@ pub(super) struct Homes<'a> {
     /// How long one home may keep the worker, when the homes are other people's computers; the
     /// person's own have no such limit.
     pub(super) turn: Option<Duration>,
+    /// The networks whose link with this one counts here, asked again before each write into a room
+    /// shared with one.
+    pub(super) links: &'a dyn Fn() -> Vec<String>,
 }
 
 impl Outbox {
@@ -50,7 +53,12 @@ impl Outbox {
         let strangers = homes.turn.is_some();
         let mut queues: Vec<(EndpointId, Vec<radio_rooms::Queued>)> = Vec::new();
         let mut indices = HashMap::new();
-        for row in store.waiting(homes.network, PER_HOME)? {
+        let links = (homes.links)();
+        let over = Over {
+            network: homes.network,
+            links: &links,
+        };
+        for row in store.waiting(over, PER_HOME)? {
             let Ok(key) = row.home_key.parse::<EndpointId>() else {
                 store.refuse_queued(&row.post_id, now)?;
                 continue;
@@ -81,6 +89,12 @@ impl Outbox {
                 }
                 // The rows were read before the earlier sends; the person may have held one since.
                 if !store.is_waiting(&row.post_id)? {
+                    continue;
+                }
+                // Nor does one into a shared room go once the link stopped counting: it waits.
+                if let Some(other) = &row.shared_with
+                    && !(homes.links)().contains(other)
+                {
                     continue;
                 }
                 if strangers {
@@ -183,6 +197,7 @@ mod tests {
     const OWN: Homes<'_> = Homes {
         network: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         turn: None,
+        links: &Vec::new,
     };
     /// Other people's, on the same network.
     const STRANGERS: Homes<'_> = Homes {
@@ -1099,6 +1114,94 @@ mod tests {
                 .unwrap();
             assert_eq!(sent, [home]);
         }
+    }
+
+    /// A copy of a room of `other`'s that the garden's home shares with [`OWN`]'s network, with two posts
+    /// that wait and one more behind them for a room of that network alone.
+    fn shared_queue(store: &mut RoomStore, other: &str) {
+        let own = radio_link::SecretKey::from_bytes(&[74; 32]).public();
+        let keys = vec![key().to_string(), own.to_string()];
+        let push = radio_rooms::ParticipantPush {
+            batch: radio_rooms::Batch {
+                room: "porch".into(),
+                title: "Porch".into(),
+                created: NOW,
+                after: 0,
+                from_start: true,
+                messages: vec![],
+                status: vec![],
+                quotes: Default::default(),
+            },
+            after: 0,
+            keys,
+            shared: Some(radio_rooms::SharedRoom {
+                network: other.into(),
+                theirs: true,
+                ended: vec![],
+            }),
+        };
+        let rate = radio_rooms::Rate { minute: 9, day: 99 };
+        let (own, home) = (own.to_string(), key().to_string());
+        store
+            .cache_participant_push(OWN.network, &own, "home", &home, &push, |_| None, rate, NOW)
+            .unwrap();
+        let author = Author::member("helper", "juniper");
+        for id in [1, 2] {
+            let id = format!("{id:032x}");
+            store
+                .queue_post("porch", "member", &author, "A post", &id, NOW)
+                .unwrap();
+        }
+        queue(store, 3, NOW);
+    }
+
+    #[test]
+    fn a_shared_rooms_writes_wait_while_its_link_does_not_count() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        let other = "c".repeat(64);
+        shared_queue(&mut store, &other);
+        // How many more times the link counts when it is asked.
+        let counts = std::cell::Cell::new(0);
+        let links = || {
+            let left = counts.get();
+            counts.set(left - 1);
+            if left > 0 {
+                vec![other.clone()]
+            } else {
+                vec![]
+            }
+        };
+        let homes = Homes {
+            links: &links,
+            ..STRANGERS
+        };
+        let mut worker = Outbox::default();
+        let mut step = |times: i32| {
+            counts.set(times);
+            let mut sent = vec![];
+            worker
+                .step(
+                    &mut store,
+                    &homes,
+                    NOW,
+                    frozen(),
+                    posts(|_, post| {
+                        sent.push(post.room.clone());
+                        Ok(10)
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            sent
+        };
+        assert_eq!(step(0), ["garden"]);
+        // It stops counting after the first of them went.
+        assert_eq!(step(2), ["porch"]);
+        assert_eq!(step(0), [""; 0]);
+        assert_eq!(step(9), ["porch"], "it was neither sent nor given up");
+        let rows = store.outbox("porch").unwrap();
+        assert!(rows.iter().all(|row| row.seq == Some(10)));
     }
 
     #[test]

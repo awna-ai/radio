@@ -53,9 +53,10 @@ macro_rules! sent {
         )
     };
 }
-/// One author's messages in the rooms of a network homed here; no key is this home's own.
+/// One author's messages in the rooms of a network homed here, those shared with it among them; no key
+/// is this home's own.
 const SENT_HERE: &str = sent!(
-    "EXISTS(SELECT 1 FROM rooms r WHERE r.id = m.room AND r.network = ?5)
+    "EXISTS(SELECT 1 FROM rooms r WHERE r.id = m.room AND (r.network = ?5 OR r.shared_with = ?5))
         AND NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room)"
 );
 /// One author's messages in the rooms one home sends, the room being filled among them.

@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D83. Everyone in a shared room writes there, over the network they share with its home
+
+A shared room went to both sides (D81), and only the computer that opened it could write there.
+
+- **A write goes to the home over the network the two have in common,** as the room came. No computer passes one on for another.
+- **The home asks again at each write.** The one who writes is a member of the network the write came over at that moment, and not removed from the other as far as the home knows; the home is in both networks; and the link counts by its own marks. A card isn't asked for: the home is a member of the network the write comes over and has its record, which is stronger and newer than a card. Anything else is answered as a missing room, so nobody learns more than that.
+- **What the link stops waits, and isn't held.** A write into a shared room whose link doesn't count here is refused when asked for, and one that waits already stays in the queue, for the 24 hours any write has. It goes when the link counts again, and it holds up no other room's. Holding it would ask the person about something that only a mark or the two founders can change.
+- **A member bound to either network writes unheld,** also on a computer that is in one of the two alone. The room's own copy says which two these are.
+- **A linked network's member counts in its own network,** against the rate that network's founder set, over all the rooms here that it reaches. What it writes takes the space of the network the room belongs to, as the room does.
+- **What the home refuses is given up, as in any room.** The home's marks may say no where the writer's say yes. Then the writer's app is told that the write was refused, and not why, since an answer that says more would show the home's marks to the others.
+- **No link minor.** Nothing new is sent. A home from before this minor answers a missing room, as it does today.
+
 ## 2026-12-29: D82. A relay is asked again about its refused records in turn
 
 A founder's computer asks a relay about at most 256 membership records in a request. Those it refused filled what was left, always the

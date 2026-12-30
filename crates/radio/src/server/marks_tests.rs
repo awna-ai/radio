@@ -704,6 +704,7 @@ fn sent_by_a_step(fixture: &Fixture, network: &str) -> Vec<String> {
     let homes = Homes {
         network,
         turn: Some(Duration::from_secs(10)),
+        links: &Vec::new,
     };
     Outbox::default()
         .step(

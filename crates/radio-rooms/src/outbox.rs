@@ -72,6 +72,8 @@ pub struct Queued {
     pub delivered_at: Option<f64>,
     /// When delivery became unreachable.
     pub failed_at: Option<f64>,
+    /// The other network of a room shared with a linked one.
+    pub shared_with: Option<String>,
 }
 
 /// A room's messages, its outbox when it is another computer's, and the key of the computer that wrote
@@ -280,14 +282,20 @@ impl RoomStore {
     }
     /// Lists every retained outbox state for a room in queue order.
     pub fn outbox(&self, room: &str) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
+        self.conn.prepare_cached("SELECT o.post_id, o.room, o.home, COALESCE(c.home_key, ''), o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote, (SELECT shared_with FROM rooms WHERE id = o.room) FROM outbox o LEFT JOIN room_cache c ON c.room = o.room WHERE o.room = ?1 ORDER BY o.id")
             .and_then(|mut stmt| stmt.query_map([room], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
-    /// Lists the writes waiting for rooms of `network`, in queue order, at most `per_home` for each
-    /// home key.
-    pub fn waiting(&self, network: &str, per_home: usize) -> Result<Vec<Queued>, String> {
-        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at, quote FROM (SELECT o.id, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
-            .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, network], queued)?.collect()).map_err(|_| UNREADABLE.into())
+    /// Lists the writes waiting for the rooms that came over one network's link, in queue order, at most
+    /// `per_home` for each home key. Those for a room shared with a linked network are left out, and
+    /// wait on, unless `over` names that one.
+    pub fn waiting<'a>(
+        &self,
+        over: impl Into<Over<'a>>,
+        per_home: usize,
+    ) -> Result<Vec<Queued>, String> {
+        let over = over.into();
+        self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at, quote, shared_with FROM (SELECT o.id, r.shared_with, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND (r.shared_with IS NULL OR instr(?3, r.shared_with) > 0) AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
+            .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, over.network, over.linked()], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Whether the write `post_id` still waits to be sent: one held or given up since does not.
     pub fn is_waiting(&self, post_id: &str) -> Result<bool, String> {
@@ -380,6 +388,7 @@ fn queued(row: &Row<'_>) -> rusqlite::Result<Queued> {
         seq,
         delivered_at: row.get(10)?,
         failed_at: row.get(11)?,
+        shared_with: row.get(16)?,
     })
 }
 

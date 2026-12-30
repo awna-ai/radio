@@ -397,8 +397,8 @@ Protocol minor 68 lets both take `shared_with` too: the id of a network linked w
 members may be in the room as well. It needs a computer in both networks, on which their link counts
 (`CONTRACT.md` § *Links between networks*). From protocol minor 70 `room_invite` takes any member of the linked
 network; Radio may have to ask that network first, and then says to invite it again. From protocol
-minor 72 the computer that opened the room sends it to its members in both networks. Only that computer writes there so far, and
-only while the link counts on it.
+minor 72 the computer that opened the room sends it to its members in both networks. Before minor
+73 only that computer writes there; since then everyone in the room does, while the link counts on their computer and on that one.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean

@@ -609,7 +609,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":72},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":73},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -15319,6 +15319,7 @@ fn a_network_room_takes_posts_from_its_participants_only() {
         opener,
         wake,
         members(&server, &network),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut post = member_room_post();
     post.author_kind = "helper".into();
@@ -15424,6 +15425,7 @@ fn a_network_room_takes_status_edits_from_its_participants_only() {
         opener,
         wake,
         members(&server, &network),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let stranger = radio_link::SecretKey::generate().public();
     let time = (now().unwrap() * 1000.0) as u64;
@@ -15529,6 +15531,7 @@ fn a_network_home_whose_store_does_not_open_asks_for_a_retry() {
         own.to_string(),
         wake,
         Arc::new(Mutex::new(members)),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut post = member_room_post();
     post.author_kind = "helper".into();

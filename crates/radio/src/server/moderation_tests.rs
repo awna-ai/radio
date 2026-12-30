@@ -115,6 +115,7 @@ fn network_room_handlers_refuse_a_removed_sender_before_reading_the_room() {
         own.clone(),
         wake,
         members.clone(),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let cache = room_cache::NetworkCache::open(
         &fixture.db(),
@@ -2316,6 +2317,7 @@ fn a_removed_network_home_numbers_nothing_until_named_a_moderator() {
         own.clone(),
         wake,
         members(&fixture.member, &network),
+        crate::server::shared_links::SharedLinks::none(),
     );
     let mut post = member_room_post();
     post.room = "birch".into();

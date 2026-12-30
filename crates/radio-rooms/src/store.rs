@@ -972,10 +972,15 @@ impl RoomStore {
         people: Option<(&str, Rate, bool)>,
     ) -> Result<u64, String> {
         let numbered = |conn: &Connection| {
-            require_member_room(conn, room, network, home)?;
-            if let Some((opener, _, _)) = people {
-                require_participant(conn, room, network, home, sender, opener)?;
-            }
+            let belongs = match people {
+                Some((opener, _, _)) => {
+                    require_participant(conn, room, network, home, sender, opener)?
+                }
+                None => {
+                    require_member_room(conn, room, network, home)?;
+                    network.to_owned()
+                }
+            };
             let previous = numbered_post(conn, room, sender, id)?;
             if previous.is_none()
                 && let Some((_, rate, muted)) = people
@@ -994,7 +999,7 @@ impl RoomStore {
                     rate,
                     at,
                 )?;
-                space::require_space(conn, network)?;
+                space::require_space(conn, &belongs)?;
             }
             Ok::<_, String>(previous)
         };
@@ -1914,8 +1919,9 @@ fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Resu
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the
-/// room has none stored, not its opener. So is anyone in a room shared with a linked network:
-/// its home sends it, and takes nothing for it over a link yet.
+/// room has none stored, not its opener, and a room that is neither `network`'s nor shared with it.
+/// Answers the network the room belongs to. Whether a shared one takes anything over `network`'s link
+/// now is for the caller to ask first.
 fn require_participant(
     conn: &Connection,
     room: &str,
@@ -1923,23 +1929,24 @@ fn require_participant(
     home: &str,
     sender: &str,
     opener: &str,
-) -> Result<(), String> {
-    require_member_room(conn, room, network, home)?;
-    let admitted: bool = conn
-        .prepare_cached(
-            "SELECT NOT EXISTS(SELECT 1 FROM rooms WHERE id = ?1 AND shared_with IS NOT NULL)
-                AND CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
-                THEN EXISTS(SELECT 1 FROM room_participants
-                    WHERE room = ?1 AND key = ?2 AND removed = 0)
-                ELSE ?2 = ?3 END",
-        )
-        .and_then(|mut stmt| stmt.query_row(params![room, sender, opener], |row| row.get(0)))
-        .map_err(|_| UNREADABLE)?;
-    if admitted {
-        Ok(())
-    } else {
-        Err("no such room".into())
-    }
+) -> Result<String, String> {
+    cache::require_home(conn, room)?;
+    conn.prepare_cached(
+        "SELECT network FROM rooms WHERE id = ?1 AND home = ?5 AND network <> 'local'
+            AND (network = ?4 OR shared_with = ?4)
+            AND CASE WHEN EXISTS(SELECT 1 FROM room_participants WHERE room = ?1)
+            THEN EXISTS(SELECT 1 FROM room_participants
+                WHERE room = ?1 AND key = ?2 AND removed = 0)
+            ELSE ?2 = ?3 END",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row(params![room, sender, opener, network, home], |row| {
+            row.get(0)
+        })
+        .optional()
+    })
+    .map_err(|_| UNREADABLE)?
+    .ok_or_else(|| "no such room".into())
 }
 
 fn insert_participant(
