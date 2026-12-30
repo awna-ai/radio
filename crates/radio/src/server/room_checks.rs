@@ -3,7 +3,7 @@
 use super::room_push::{Failure, may_send, opened};
 use radio_link::{
     EndpointId,
-    fleet_db::FleetDb,
+    fleet_db::{FleetDb, State},
     node::{RoomChecks, RoomPusher},
     wire::{BAD_POST, BUSY, NO_ROOM, Proof, RoomCheck},
 };
@@ -69,7 +69,7 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn start(
         path: &Path,
-        network: String,
+        network: Option<String>,
         members: Arc<Mutex<FleetDb>>,
         own: EndpointId,
         link: RoomPusher,
@@ -133,7 +133,8 @@ struct Attempt {
 
 struct Checker {
     store: RoomStore,
-    network: String,
+    /// None for the personal one, whose id `members` tells: that one comes and goes under its link.
+    network: Option<String>,
     members: Arc<Mutex<FleetDb>>,
     own: EndpointId,
     link: Box<dyn Line>,
@@ -159,18 +160,13 @@ impl Checker {
     }
 
     fn cycle(&mut self) {
-        let Some(accepted) = self
-            .members
-            .lock()
-            .ok()
-            .and_then(|db| db.network_peers(&self.own).ok())
-            .map(|peers| peers.into_iter().map(|(key, _)| key.to_string()).collect())
-        else {
+        let Some((network, accepted)) = self.members() else {
             return;
         };
-        let Ok(members) =
-            self.store
-                .unchecked_members(&self.network, &self.own.to_string(), &accepted)
+        let network = network.as_str();
+        let Ok(members) = self
+            .store
+            .unchecked_members(network, &self.own.to_string(), &accepted)
         else {
             return;
         };
@@ -210,7 +206,10 @@ impl Checker {
                 continue;
             }
             let mut attempt = self.attempts.remove(&key).unwrap_or_default();
-            if self.turn(key, &mut attempt, &mut dials).unwrap_or(false) {
+            if self
+                .turn(key, network, &mut attempt, &mut dials)
+                .unwrap_or(false)
+            {
                 attempt.continued = Some((self.clock)());
                 self.attempts.insert(key, attempt);
                 continue;
@@ -219,7 +218,7 @@ impl Checker {
             attempt.continued = None;
             if self
                 .store
-                .next_unchecked(&key.to_string(), &self.network, "")
+                .next_unchecked(&key.to_string(), network, "")
                 .is_ok_and(|room| room.is_none())
             {
                 continue;
@@ -237,10 +236,27 @@ impl Checker {
         }
     }
 
+    /// The network whose copies are compared, and the keys of the computers in it. None while there is
+    /// no such network.
+    fn members(&self) -> Option<(String, HashSet<String>)> {
+        let members = self.members.lock().ok()?;
+        let network = match &self.network {
+            Some(network) => network.clone(),
+            None => {
+                let personal = members.personal_network().ok()??;
+                (personal.state == "member").then_some(personal.id)?
+            }
+        };
+        let accepted = members.computers().ok()?.into_iter();
+        let accepted = accepted.filter(|computer| computer.state == State::Accepted);
+        Some((network, accepted.map(|computer| computer.key).collect()))
+    }
+
     /// Answers whether this turn needs to continue from its cursor next cycle.
     fn turn(
         &mut self,
         key: EndpointId,
+        network: &str,
         attempt: &mut Attempt,
         dials: &mut usize,
     ) -> Result<bool, String> {
@@ -255,14 +271,14 @@ impl Checker {
             }
             let Some(room) = self
                 .store
-                .next_unchecked(&member, &self.network, &attempt.after)?
+                .next_unchecked(&member, network, &attempt.after)?
             else {
                 return Ok(false);
             };
             let check = RoomCheck {
                 proof: radio_link::room_check::proof(
                     &room.secret,
-                    &self.network,
+                    network,
                     &room.home,
                     &room.room,
                     &own,
@@ -288,7 +304,7 @@ impl Checker {
                 Ok(answer) => {
                     let expected = radio_link::room_check::proof(
                         &room.secret,
-                        &self.network,
+                        network,
                         &room.home,
                         &room.room,
                         &member,

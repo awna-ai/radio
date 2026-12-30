@@ -49,6 +49,34 @@ impl Cache {
         })
     }
 
+    /// The personal network's id, when it is `named` and this computer is in it.
+    fn network(&self, named: &str) -> Result<String, &'static str> {
+        let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
+        let row = fleet
+            .personal_network()
+            .map_err(|_| ROOM_STORE)?
+            .ok_or(NO_ROOM)?;
+        if row.state != "member" || row.id != named {
+            return Err(NO_ROOM);
+        }
+        Ok(row.id)
+    }
+
+    /// What takes the secret of `room`, its hides and its mutes: only of one shared with a linked network.
+    /// None for the person's own rooms, which have none of them, as for a room that isn't here.
+    fn of_shared(
+        &self,
+        network: &str,
+        room: &str,
+    ) -> Result<Option<Arc<NetworkCache>>, &'static str> {
+        let network = self.network(network)?;
+        let held = {
+            let store = self.store.lock().map_err(|_| ROOM_STORE)?;
+            store.shared_room(&network, room).map_err(|_| ROOM_STORE)?
+        };
+        held.map(|_| self.shared(&network)).transpose()
+    }
+
     /// What takes a push of a room shared with a linked network, as over any other network's link. A
     /// shared computer takes none (SECURITY N8), and says so of that room alone.
     fn shared(&self, network: &str) -> Result<Arc<NetworkCache>, &'static str> {
@@ -70,18 +98,34 @@ impl Cache {
 }
 
 impl RoomCache for Cache {
+    fn moderation(&self, incoming: &IncomingModeration<'_>) -> Result<(), &'static str> {
+        self.of_shared(incoming.network, &incoming.moderation.room)?
+            .ok_or(NO_ROOM)?
+            .moderation(incoming)
+    }
+
+    fn check(&self, incoming: &IncomingCheck<'_>) -> Result<Proof, &'static str> {
+        self.of_shared(incoming.network, &incoming.check.room)?
+            .ok_or(NO_ROOM)?
+            .check(incoming)
+    }
+
+    fn lifted(&self, incoming: &IncomingLifted<'_>) -> Result<(), &'static str> {
+        match self.of_shared(incoming.network, &incoming.message.room)? {
+            Some(cache) => cache.lifted(incoming),
+            // As when it has the room and no stand-in there, so nobody learns which it has.
+            None => Ok(()),
+        }
+    }
+
+    fn secret(&self, incoming: &IncomingSecret<'_>) -> Result<(), &'static str> {
+        self.of_shared(incoming.network, &incoming.secret.room)?
+            .ok_or(NO_ROOM)?
+            .secret(incoming)
+    }
+
     fn push(&self, incoming: &IncomingPush<'_>) -> Result<Cached, &'static str> {
-        let network = {
-            let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
-            let row = fleet
-                .personal_network()
-                .map_err(|_| ROOM_STORE)?
-                .ok_or(NO_ROOM)?;
-            if row.state != "member" || row.id != incoming.network {
-                return Err(NO_ROOM);
-            }
-            row.id
-        };
+        let network = self.network(incoming.network)?;
         if incoming.push.shared.is_some() {
             return self.shared(&network)?.push(incoming);
         }
@@ -669,6 +713,87 @@ mod tests {
         assert_eq!(refusal(radio_rooms::ROOMS_FULL), ROOM_STORE);
     }
 
+    /// The four requests a network's link takes of a room, as `from` sends them over the personal one.
+    fn of_a_room(cache: &Cache, network: &str, room: &str) -> [Result<(), &'static str>; 4] {
+        let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+        let (home, room) = (from.to_string(), room.to_owned());
+        let secret = radio_link::wire::RoomSecret {
+            room: room.clone(),
+            secret: "cd".repeat(32),
+            removed: vec![],
+        };
+        let message = radio_link::wire::LiftedMessage {
+            room: room.clone(),
+            seq: 1,
+            author_kind: "human".into(),
+            author: "Ada".into(),
+            body: "Hello".into(),
+            quote: None,
+        };
+        let moderation = radio_link::wire::SharedModeration {
+            room: room.clone(),
+            records: vec![],
+            undone: vec!["ab".repeat(32)],
+        };
+        let check = radio_link::wire::RoomCheck {
+            room,
+            home,
+            proof: Proof("ef".repeat(32)),
+        };
+        [
+            cache.secret(&IncomingSecret {
+                from,
+                network,
+                secret: &secret,
+            }),
+            cache.lifted(&IncomingLifted {
+                from,
+                network,
+                message: &message,
+            }),
+            cache.moderation(&IncomingModeration {
+                from,
+                network,
+                moderation: &moderation,
+            }),
+            cache
+                .check(&IncomingCheck {
+                    from,
+                    network,
+                    check: &check,
+                })
+                .map(|_| ()),
+        ]
+    }
+
+    #[test]
+    fn a_persons_own_room_takes_no_secret_and_nothing_of_a_hide() {
+        let fixture = Fixture::new();
+        let fleet = fixture.fleet();
+        let network = fixture.found(&fleet);
+        let links = SharedLinks::none();
+        let cache = Cache::open(&fixture.rooms(), "aspen".into(), fleet.clone(), links).unwrap();
+        let push = crate::server::tests::pushed_room();
+        let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
+        let pushed = cache.push(&IncomingPush {
+            from,
+            from_name: "birch",
+            network: &network,
+            push: &push,
+        });
+        assert_eq!(pushed, Ok(ONE));
+        // A lifted message is answered as one with nothing to replace, whichever room it names.
+        let refused = [Err(NO_ROOM), Ok(()), Err(NO_ROOM), Err(NO_ROOM)];
+        assert_eq!(of_a_room(&cache, &network, &push.room), refused);
+        assert_eq!(of_a_room(&cache, &network, "nowhere"), refused);
+        let elsewhere = of_a_room(&cache, &"ab".repeat(32), &push.room);
+        assert_eq!(elsewhere, [Err(NO_ROOM); 4]);
+        let store = RoomStore::open(&fixture.rooms()).unwrap();
+        assert_eq!(store.held_secret(&network, &push.room), Ok(None));
+        let kept = store.tail(&push.room, 1).unwrap();
+        assert_eq!(kept[0].body, push.messages[0].body);
+    }
+
     #[test]
     fn a_shared_computer_applies_its_personal_room_cache() {
         let fixture = Fixture::new();
@@ -709,5 +834,13 @@ mod tests {
             Err(BAD_POST),
             "and no room shared with a linked network, whose others still arrive"
         );
+        // One it held from before it was shared takes nothing more either.
+        let rooms = rusqlite::Connection::open(fixture.rooms()).unwrap();
+        let fixed = "DROP TRIGGER room_share_immutable";
+        rooms.execute_batch(fixed).unwrap();
+        let shares = "UPDATE rooms SET shared_with = ?1";
+        rooms.execute(shares, ["ab".repeat(32)]).unwrap();
+        let held = crate::server::tests::pushed_room().room;
+        assert_eq!(of_a_room(&cache, &network, &held), [Err(BAD_POST); 4]);
     }
 }

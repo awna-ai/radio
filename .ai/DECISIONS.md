@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D92. The personal link carries what a hide and its undo need in a shared room
+
+A room shared between the personal network and a linked one went over the personal link without its secret, who was taken out, lifted
+messages, the linked network's records and the comparing of copies (D88). So a computer of the person's that was sent a stand-in kept it
+after the hide was undone, and one that had the message before a hide went on showing it.
+
+- **All of it goes, by the rules of a network's link** (D50, D87, D89). This takes back D88's "no secret, no list, no lifted message, no comparing". The home sends the linked side its own secret, hands over the hides and mutes that somebody in the room signed, and sends the message once a hide is undone. The computer of the person's checks them as a linked network's member does.
+- **Only for a room that is shared.** The receiver looks at its copy, not at the message: a room it doesn't hold as shared with a linked network is answered as one that isn't here. The person's own rooms have no participants and need no secret, and a computer of the person's can't give them one.
+- **A shared computer resets all four** (N8), as it does the requests about cards and names. It holds no such room.
+- **The person's own rooms go first.** What follows them stops at 10 seconds for each kind, or when the request it is in then ends, and a computer that doesn't take it waits with that alone. A computer that has no connection isn't dialed for the secret, the records or a lifted message, which on a network's link is worth a dial; it gets them once something connects the two. Copies are compared on a thread of their own, which dials as on a network's link. So a computer of the person's that is off holds up nothing for the others.
+- **What the home's own key signed still isn't handed over** (D89). The person's computers know that computer, yet the record would show them its key in the other network, which the home tells nobody on this side. One rule for every link is easier to keep than one with an exception for the person.
+- **An older Radio is sent none of it,** by the link minor its hello says, since it would reset the connection's request each time.
+
 ## 2026-12-30: D91. A mute of the linked network's member names them by a hash
 
 Nobody could mute a member of the linked network in a shared room (D87). A mute names its subject by key and goes to every member of the
@@ -55,7 +68,7 @@ room, and nobody signed cards for those computers.
 - **Only the computers invited get it.** The person's other computers could be trusted with it, but the linked network's members see who is in the room and can't see the rest. A room that goes where nobody was told is what N1 rules out.
 - **It counts as internal, everywhere the scope is asked.** People other than the person read it. So the person confirms their own writes (N15), a draft from the personal network is held (N4), a quote goes out of it only into the person's own rooms (N6), and this computer goes by its key there (N12). An app is told `internal` too: one that shows `personal` as "only you" would be wrong. `network` still says which network it is.
 - **The personal network's founder signs the cards for its computers.** That narrows D75's "nobody signs who they are": it is the network's founder, as in any network, and the personal network has no admitters. While that computer is off, no other of the person's can be shown for the first time. Any of the others could sign as well, since they are one person's, but the linked network could check none of them against the record it has.
-- **No secret, no list of who was taken out, no lifted message, no comparing of copies.** They serve hides and mutes. The home applies those of a linked network's room (D87) to what it sends over the personal link too, and that needs none of them. The personal network has no moderators, so nobody hides or mutes in a room of its own. The personal link resets the four as before; carrying them is a later step.
+- **No secret, no list of who was taken out, no lifted message, no comparing of copies.** They serve hides and mutes. The home applies those of a linked network's room (D87) to what it sends over the personal link too, and that needs none of them. The personal network has no moderators, so nobody hides or mutes in a room of its own. The personal link resets the four as before; carrying them is a later step (done in D92).
 - **One round for both kinds of room.** The worker of the personal link takes a computer's rooms in one order by id, ordinary and shared, so a computer that is off has one backoff and a room that is refused is passed over like any other. Between other people's computers `room_store` holds back everything for that one, as a rate and a full store concern all of a network's rooms. Here they concern the shared room alone, so on the personal link it holds back that room alone, in what is sent and in what waits to be sent home.
 - **An ordinary room has no rate, and doesn't use up a shared one's.** The count toward the personal network's rate takes the shared rooms alone. Else a busy evening of the person's own agents would keep them from writing to others.
 - **A shared computer keeps and shows nothing of it** (N8). The others don't know which of them is one, so it can be invited, and may be sent the room; its Radio refuses it and takes the rest.

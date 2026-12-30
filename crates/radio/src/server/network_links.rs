@@ -391,7 +391,13 @@ impl NetworkSync {
         let checks = path.and_then(|path| {
             self.rooms_on(
                 id,
-                super::room_checks::Worker::start(path, id.to_owned(), db, own, node.room_pusher()),
+                super::room_checks::Worker::start(
+                    path,
+                    Some(id.to_owned()),
+                    db,
+                    own,
+                    node.room_pusher(),
+                ),
             )
         });
         Ok((node, pushes, checks))

@@ -183,6 +183,8 @@ pub struct Server {
     fleet_db: Option<Arc<Mutex<radio_link::fleet_db::FleetDb>>>,
     link: Option<radio_link::node::Node>,
     room_push: Option<room_push::Worker>,
+    /// Compares the secrets of the rooms shared between the personal network and a linked one.
+    room_checks: Option<room_checks::Worker>,
     room_push_wake: Option<std::sync::mpsc::SyncSender<()>>,
     rooms_tidied: Option<Instant>,
     networks_linked: Option<Instant>,
@@ -388,6 +390,7 @@ impl Server {
             fleet_db: None,
             link: None,
             room_push: None,
+            room_checks: None,
             room_push_wake: None,
             rooms_tidied: None,
             networks_linked: None,
@@ -639,6 +642,12 @@ impl Server {
                 Some(hook),
                 Some(signs),
             )?;
+            let checks = (!shared)
+                .then(|| {
+                    let (fleet, link) = (db.clone(), node.room_pusher());
+                    room_checks::Worker::start(&self.rooms_db_path, None, fleet, node.id(), link)
+                })
+                .transpose()?;
             let worker = room_push::Worker::start(
                 &self.rooms_db_path,
                 room_push::Audience::Personal { fleet: db, links },
@@ -648,13 +657,14 @@ impl Server {
                 wake,
                 receiver,
             )?;
-            Ok((node, worker, addrs.len()))
+            Ok((node, (worker, checks), addrs.len()))
         })();
         match result {
-            Ok((node, worker, count)) => {
+            Ok((node, (worker, checks), count)) => {
                 self.set_linking(Some(node.linking()));
                 self.link = Some(node);
                 self.room_push = Some(worker);
+                self.room_checks = checks;
                 self.log.event(
                     "link",
                     "start",
@@ -686,14 +696,17 @@ impl Server {
     }
 
     fn stop_link(&mut self) {
-        let worker = self.room_push.take();
+        let (worker, checks) = (self.room_push.take(), self.room_checks.take());
         if let Some(worker) = &worker {
             worker.stop();
+        }
+        if let Some(checks) = &checks {
+            checks.stop();
         }
         self.room_push_wake.take();
         self.set_linking(None);
         self.link.take();
-        drop(worker);
+        drop((worker, checks));
     }
 
     fn set_linking(&self, linking: Option<radio_link::node::Linking>) {

@@ -3,7 +3,7 @@
 use super::*;
 use crate::server::room_cache::NetworkCache;
 use crate::server::shared_links::tests::{Alone, Linked, Side, now};
-use crate::server::tests::shared_personal_tests::Homes;
+use crate::server::tests::shared_personal_tests::{Homes, hides, moderates};
 use radio_link::{
     SecretKey,
     fleet_db::{FleetDb, Role, Scope},
@@ -37,12 +37,18 @@ struct Noted {
     refuses: Arc<AtomicBool>,
     /// What a room shared with a linked network is refused with.
     refuses_shared: Arc<Mutex<Option<&'static str>>>,
+    /// What a room's secret is refused with.
+    refuses_secrets: Arc<Mutex<Option<&'static str>>>,
     /// How moderation records are answered; taken for none.
     keeps_no_record: Arc<Mutex<Option<&'static str>>>,
     /// Whether moderation records are answered late.
     slow: Arc<AtomicBool>,
     /// Whether a lifted message of `porch` is answered as of a room that isn't there.
     no_porch: Arc<AtomicBool>,
+    /// Who isn't connected.
+    off: Arc<Mutex<HashSet<EndpointId>>>,
+    /// Whose connections end when the next lifted message is sent, which fails then.
+    ends_at_lifted: Arc<Mutex<Vec<EndpointId>>>,
 }
 
 impl Noted {
@@ -59,8 +65,8 @@ impl Line for Noted {
     fn running(&self) -> bool {
         true
     }
-    fn connected(&self, _: &EndpointId) -> bool {
-        !self.ends_at_names.load(Ordering::Relaxed)
+    fn connected(&self, key: &EndpointId) -> bool {
+        !self.ends_at_names.load(Ordering::Relaxed) && !self.off.lock().unwrap().contains(key)
     }
     fn record(&self, _: EndpointId, _: &FleetRecord) -> Result<(), &'static str> {
         unreachable!("no founder set a rate")
@@ -99,7 +105,7 @@ impl Line for Noted {
     }
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.note(key, Sent::Secret(secret.clone()));
-        Ok(())
+        self.refuses_secrets.lock().unwrap().map_or(Ok(()), Err)
     }
     fn moderation(
         &self,
@@ -114,6 +120,11 @@ impl Line for Noted {
     }
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
         self.note(key, Sent::Lifted(message.clone()));
+        let ends = std::mem::take(&mut *self.ends_at_lifted.lock().unwrap());
+        if !ends.is_empty() {
+            self.off.lock().unwrap().extend(ends);
+            return Err(BAD_REPLY);
+        }
         if message.room == "porch" && self.no_porch.load(Ordering::Relaxed) {
             return Err(NO_ROOM);
         }
@@ -797,7 +808,8 @@ fn the_personal_link_carries_a_shared_room_to_its_participants_alone() {
     let (mut worker, line) = personal(&homes);
     let mut rooms = || {
         worker.cycle();
-        let sent = line.take();
+        let mut sent = line.take();
+        sent.retain(|(_, sent)| !matches!(sent, Sent::Secret(_)));
         assert!(sent.iter().all(|(to, _)| [birch, cedar].contains(to)));
         let to = |computer| {
             let mine = sent.iter().filter(move |(to, _)| *to == computer);
@@ -895,11 +907,12 @@ fn the_personal_link_carries_the_names_of_a_shared_rooms_people() {
         worker.cycle();
         let sent = line.take();
         let card = (birch, Sent::Cards(vec![larch.to_string()]));
-        assert_eq!(sent.len(), 5);
+        assert_eq!(sent.len(), 6);
         assert_eq!(pushed(&sent[0]).room, "attic");
         assert_eq!(sent[1..3], [card, (birch, names(&["Larch Elm"]))]);
         assert_eq!(pushed(&sent[3]).room, "porch", "with its names or without");
         assert_eq!(pushed(&sent[4]).room, "yard");
+        assert!(matches!(&sent[5].1, Sent::Secret(secret) if secret.room == "porch"));
         assert_eq!(worker.names_refused.is_empty(), taken);
         assert!(worker.refused.is_empty() && worker.failures.is_empty());
 
@@ -949,6 +962,176 @@ fn a_hide_in_a_linked_networks_room_holds_over_the_personal_link() {
         bodies,
         expected.map(|(room, body)| (room.into(), body.into()))
     );
+}
+
+/// The person's own rooms have none of it, and a computer that isn't in a shared one hears nothing.
+#[test]
+fn the_personal_link_carries_what_a_hide_and_its_undo_need_for_shared_rooms_alone() {
+    let mut homes = Homes::porch();
+    let (home, garden) = (homes.home.clone(), homes.garden.clone());
+    homes.open("create_room", "shed", &garden, Some(&home));
+    let [birch, cedar] = ["birch", "cedar"].map(|name| homes.computer(name));
+    let larch = homes.admitted("larch");
+    homes.invite("porch", &birch).unwrap();
+    for inside in [&birch, &cedar, &larch.public()] {
+        homes.invite("shed", inside).unwrap();
+    }
+    for room in ["attic", "porch", "shed"] {
+        homes.says(room, "helper", None).unwrap();
+    }
+    let hide = hides(&homes.server, &garden, "shed", &home, 1);
+    let hide = moderates(&mut homes.server, &garden, &larch, hide);
+    homes.round();
+    let secret = |network: &str, room: &str| {
+        let secret = homes.server.store.room_secret(network, room);
+        secret.unwrap().unwrap()
+    };
+    let porch = secret(&home, "porch");
+    let shed = radio_link::moderation::linked_secret(&secret(&garden, "shed"), &home);
+
+    let (mut worker, line) = personal(&homes);
+    // What goes besides the rooms, their cards and names, in order for each computer.
+    let mut besides = || {
+        worker.cycle();
+        let mut sent = line.take();
+        sent.retain(|(_, sent)| !matches!(sent, Sent::Push(_) | Sent::Cards(_) | Sent::Names(_)));
+        sent.sort_by_key(|(to, _)| *to != birch);
+        sent
+    };
+    let given = |room: &str, secret: &str, removed: Vec<u64>| {
+        Sent::Secret(RoomSecret {
+            room: room.into(),
+            secret: secret.into(),
+            removed,
+        })
+    };
+    let records = |records: &[&ModerationRecord], undone: &[&ModerationRecord]| {
+        Sent::Moderation(SharedModeration {
+            room: "shed".into(),
+            records: records.iter().copied().cloned().collect(),
+            undone: undone.iter().map(|record| record.id()).collect(),
+        })
+    };
+    let hidden = records(&[&hide], &[]);
+    let expected = [
+        (birch, given("porch", &porch, vec![])),
+        (birch, given("shed", &shed, vec![])),
+        (birch, hidden.clone()),
+        (cedar, given("shed", &shed, vec![])),
+        (cedar, hidden),
+    ];
+    assert_eq!(besides(), expected);
+    assert_eq!(besides(), []);
+
+    // Undone, the message goes in place of its stand-in to whoever was sent that.
+    let lift = lifts(&hide);
+    moderates(&mut homes.server, &garden, &larch, lift);
+    let sent = besides();
+    let [birchs, cedars] = [&sent[..2], &sent[2..]];
+    for (to, sent) in [(birch, birchs), (cedar, cedars)] {
+        let [(first, Sent::Lifted(message)), second] = sent else {
+            panic!("not a message and an undo: {sent:?}")
+        };
+        assert_eq!(
+            (*first, message.room.as_str(), message.seq),
+            (to, "shed", 1)
+        );
+        assert_eq!(message.body, "In the shed");
+        assert_eq!(*second, (to, records(&[], &[&hide])));
+    }
+
+    // Who is left in a room is told that somebody is out of it, and what is undone goes with that again.
+    homes.removes("shed", &cedar);
+    let expected = [
+        (birch, given("shed", &shed, vec![2])),
+        (birch, records(&[], &[&hide])),
+    ];
+    assert_eq!(besides(), expected);
+
+    // None of it goes once the link doesn't count.
+    let hide = hides(&homes.server, &garden, "shed", &home, 1);
+    moderates(&mut homes.server, &garden, &larch, hide);
+    homes.unlink();
+    let (mut worker, line) = personal(&homes);
+    worker.cycle();
+    assert_eq!(line.take(), []);
+}
+
+/// Such a room is a small part of what goes over that link.
+#[test]
+fn a_computer_that_takes_no_secret_gets_the_persons_rooms_all_the_same() {
+    let mut homes = Homes::porch();
+    let birch = homes.computer("birch");
+    homes.invite("porch", &birch).unwrap();
+    homes.says("porch", "helper", None).unwrap();
+    let (mut worker, line) = personal(&homes);
+    *line.refuses_secrets.lock().unwrap() = Some(BAD_REPLY);
+    worker.cycle();
+    assert_eq!(line.take().len(), 2, "the room and its secret");
+    homes.says("attic", "helper", None).unwrap();
+    worker.cycle();
+    let sent = line.take();
+    assert_eq!(sent.len(), 1, "the secret waits its time");
+    assert_eq!(pushed(&sent[0]).room, "attic");
+    assert!(worker.failures.is_empty());
+}
+
+#[test]
+fn a_lifted_message_waits_until_the_persons_computer_is_connected() {
+    let mut homes = Homes::porch();
+    let (home, garden) = (homes.home.clone(), homes.garden.clone());
+    homes.open("create_room", "shed", &garden, Some(&home));
+    let larch = homes.admitted("larch");
+    let mut both = ["birch", "cedar"].map(|name| homes.computer(name));
+    // As the worker takes them.
+    both.sort_by_key(ToString::to_string);
+    let [first, second] = both;
+    for inside in &both {
+        homes.invite("shed", inside).unwrap();
+    }
+    homes.says("shed", "helper", None).unwrap();
+    let hide = hides(&homes.server, &garden, "shed", &home, 1);
+    let hide = moderates(&mut homes.server, &garden, &larch, hide);
+    homes.round();
+    let (mut worker, line) = personal(&homes);
+    worker.cycle();
+    moderates(&mut homes.server, &garden, &larch, lifts(&hide));
+    line.take();
+
+    line.off.lock().unwrap().extend(both);
+    assert!(!worker.cycle());
+    assert_eq!(line.take(), [], "nothing is dialed for it");
+
+    // Nor is anybody whose connection ended since the turn began.
+    line.off.lock().unwrap().clear();
+    line.ends_at_lifted.lock().unwrap().extend(both);
+    let lifted = |line: &Noted| -> Vec<EndpointId> {
+        let sent = line.take().into_iter();
+        let lifted = sent.filter(|(_, sent)| matches!(sent, Sent::Lifted(_)));
+        lifted.map(|(to, _)| to).collect()
+    };
+    assert!(!worker.cycle());
+    assert_eq!(lifted(&line), [first]);
+    assert_eq!(worker.lifted_refused[&first].delay, FIRST_BACKOFF);
+    assert!(!worker.lifted_refused.contains_key(&second));
+
+    // That one waits, longer each time, and neither the other nor the person's own rooms do.
+    line.off.lock().unwrap().clear();
+    worker.lifted_refused.get_mut(&first).unwrap().next = Instant::now();
+    line.ends_at_lifted.lock().unwrap().push(first);
+    worker.cycle();
+    assert_eq!(lifted(&line), both);
+    assert_eq!(worker.lifted_refused[&first].delay, FIRST_BACKOFF * 2);
+    line.off.lock().unwrap().clear();
+    homes.says("attic", "helper", None).unwrap();
+    worker.cycle();
+    let sent = line.take();
+    let rooms = sent
+        .iter()
+        .filter(|(_, sent)| matches!(sent, Sent::Push(_)));
+    assert_eq!(rooms.count(), 2, "attic, to both");
+    assert!((sent.iter()).all(|(_, sent)| !matches!(sent, Sent::Lifted(_))));
+    assert!(worker.failures.is_empty());
 }
 
 /// A rate or a full store there is for all of a network's rooms.

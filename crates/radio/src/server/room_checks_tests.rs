@@ -40,6 +40,7 @@ impl Checks for FakeChecks {
 
 struct Fixture {
     path: PathBuf,
+    network: String,
     checker: Checker,
     line: FakeLine,
     home: SecretKey,
@@ -85,7 +86,7 @@ impl Fixture {
         let time = clock.clone();
         let checker = Checker {
             store,
-            network,
+            network: Some(network.clone()),
             members,
             own,
             link: Box::new(line.clone()),
@@ -96,6 +97,7 @@ impl Fixture {
         };
         Self {
             path,
+            network,
             checker,
             line,
             home,
@@ -126,7 +128,7 @@ impl Fixture {
         self.checker
             .store
             .cache_participant_push(
-                &self.checker.network,
+                &self.network,
                 &self.checker.own.to_string(),
                 "maple",
                 &self.home.public().to_string(),
@@ -143,7 +145,7 @@ impl Fixture {
             self.checker
                 .store
                 .keep_secret(
-                    &self.checker.network,
+                    &self.network,
                     &self.home.public().to_string(),
                     room,
                     &"cd".repeat(32),
@@ -165,7 +167,7 @@ impl Fixture {
     }
     fn remove(&self, key: EndpointId) {
         let body = ModerationBody {
-            network: self.checker.network.clone(),
+            network: self.network.clone(),
             signer: self.home.public().to_string(),
             nonce: "ab".repeat(16),
             act: Act::Remove {
@@ -206,7 +208,7 @@ fn same_secrets_settle_once_and_the_home_is_never_asked() {
         f.checker
             .store
             .unchecked_members(
-                &f.checker.network,
+                &f.network,
                 &f.checker.own.to_string(),
                 &HashSet::from([f.member.to_string()])
             )
@@ -218,12 +220,45 @@ fn same_secrets_settle_once_and_the_home_is_never_asked() {
     assert!(f.checker.attempts.is_empty());
 }
 
+/// The personal network's id isn't given to the worker, whose link is up without one too.
+#[test]
+fn the_persons_computers_compare_the_secrets_of_their_personal_network() {
+    let mut f = Fixture::new();
+    f.room("garden", &[f.member], true);
+    let store = f.path.join("personal");
+    let mut personal = FleetDb::open(&store.join("fleet.db")).unwrap();
+    f.checker.network = None;
+    std::mem::swap(&mut *f.checker.members.lock().unwrap(), &mut personal);
+    f.checker.cycle();
+    assert_eq!(f.sent(), [], "in no network");
+
+    personal = FleetDb::open(&store.join("fleet.db")).unwrap();
+    personal.found(&f.home, "maple", &store).unwrap();
+    let network = personal.personal_network().unwrap().unwrap().id;
+    let member = f.member;
+    let accept = |state: &str| {
+        let db = rusqlite::Connection::open(store.join("fleet.db")).unwrap();
+        let key = member.to_string();
+        db.execute("INSERT OR REPLACE INTO computers (key, name, state, trusted, addrs, added) VALUES (?1, 'birch', ?2, 0, '[]', 1)", [key.as_str(), state]).unwrap();
+    };
+    accept("pending");
+    drop(personal);
+    f.checker.cycle();
+    f.network = network;
+    f.room("porch", &[f.member], true);
+    f.checker.cycle();
+    assert_eq!(f.sent(), [], "a computer that isn't in it yet");
+    accept("accepted");
+    f.checker.cycle();
+    assert_eq!(f.sent(), [(f.member, "porch".into())]);
+}
+
 #[test]
 fn different_wrong_and_echoed_answers_are_mismatches() {
     for kind in 0..3 {
         let mut f = Fixture::new();
         f.room("garden", &[f.member], true);
-        let network = f.checker.network.clone();
+        let network = f.network.clone();
         let own = f.checker.own.to_string();
         *f.line.answer.lock().unwrap() = Box::new(move |key, check| {
             Ok(match kind {
@@ -386,7 +421,7 @@ fn membership_is_checked_again_between_rooms() {
     }
     let members = f.checker.members.clone();
     let home = f.home.clone();
-    let network = f.checker.network.clone();
+    let network = f.network.clone();
     *f.line.answer.lock().unwrap() = Box::new(move |key, _| {
         let body = ModerationBody {
             network: network.clone(),
@@ -655,7 +690,7 @@ fn stop_wakes_the_worker_waiting_between_cycles() {
     let stop = f.checker.stop.clone();
     let mut checker = Checker {
         store: RoomStore::open(&f.path.join("rooms.db")).unwrap(),
-        network: f.checker.network.clone(),
+        network: Some(f.network.clone()),
         members: f.checker.members.clone(),
         own: f.checker.own,
         link: Box::new(f.line.clone()),
@@ -696,7 +731,7 @@ fn a_local_copy_is_never_asked() {
         INSERT INTO room_cache (room, home_key, through, cached_at) SELECT 'local-copy', home_key, through, cached_at FROM room_cache WHERE room = 'garden';
         INSERT INTO room_secrets SELECT 'local-copy', secret FROM room_secrets WHERE room = 'garden';
         INSERT INTO room_participants SELECT 'local-copy', key, position, removed FROM room_participants WHERE room = 'garden';").unwrap();
-    f.checker.network = "local".into();
+    f.checker.network = Some("local".into());
     f.checker.cycle();
     assert!(f.sent().is_empty());
 }
@@ -738,7 +773,7 @@ fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
         };
         other
             .cache_participant_push(
-                &f.checker.network,
+                &f.network,
                 &f.member.to_string(),
                 "birch",
                 &f.home.public().to_string(),
@@ -752,29 +787,24 @@ fn checker_and_real_cache_agree_after_answers_and_a_lost_answer() {
             )
             .unwrap();
         other
-            .keep_secret(
-                &f.checker.network,
-                &f.home.public().to_string(),
-                "garden",
-                &secret,
-            )
+            .keep_secret(&f.network, &f.home.public().to_string(), "garden", &secret)
             .unwrap();
         let index = Arc::new(Mutex::new(FleetDb::open(&f.path.join("index.db")).unwrap()));
         index
             .lock()
             .unwrap()
-            .add_network(&f.checker.network, "garden", Scope::Internal)
+            .add_network(&f.network, "garden", Scope::Internal)
             .unwrap();
         let cache = super::super::room_cache::NetworkCache::open(
             &other_path,
             index,
             f.checker.members.clone(),
-            f.checker.network.clone(),
+            f.network.clone(),
             (f.member.to_string(), "birch".into()),
             crate::server::shared_links::SharedLinks::none(),
         );
         let own = f.checker.own;
-        let network = f.checker.network.clone();
+        let network = f.network.clone();
         let mut lost = lose;
         *f.line.answer.lock().unwrap() = Box::new(move |_, check| {
             let answer = cache.check(&IncomingCheck {

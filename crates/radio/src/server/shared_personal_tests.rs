@@ -6,9 +6,11 @@ use super::link_ops_tests::{
 };
 use super::shared_room_tests::{CARD_ASKED, accepted, admitted};
 use super::*;
+use crate::server::{hides::message_hash, mutes::ModeratedRoom};
 use radio_link::{
     EndpointId, SecretKey,
-    fleet_db::FleetDb,
+    fleet_db::{FleetDb, Role},
+    moderation::{Act, ModerationBody, ModerationRecord, linked_secret},
     participant::{Record, own_name},
     room::{Incoming, RoomHome},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomPost},
@@ -81,10 +83,16 @@ impl Homes {
         accepted(&mut self.server, &garden, name).parse().unwrap()
     }
 
+    /// The same, with the key it signs with.
+    pub(in crate::server) fn admitted(&mut self, name: &str) -> SecretKey {
+        let garden = self.garden.clone();
+        admitted(&mut self.server, &garden, name)
+    }
+
     /// The same, who goes by the name `called` there.
     pub(in crate::server) fn gardener_called(&mut self, name: &str, called: &str) -> EndpointId {
         let garden = self.garden.clone();
-        let key = admitted(&mut self.server, &garden, name);
+        let key = self.admitted(name);
         signs_its_name(&self.server, &garden, &key, called);
         key.public()
     }
@@ -121,11 +129,12 @@ impl Homes {
 
     /// Takes `computer` out of `room`; answers who is left in it.
     pub(in crate::server) fn removes(&mut self, room: &str, computer: &EndpointId) -> Vec<String> {
-        let remove = json!({
-            "v":1,"op":"room_remove","room":room,"computer":computer.to_string(),"networks":true
-        });
-        let left = self.server.dispatch(remove).unwrap().participants;
-        left.unwrap()
+        room_remove(&mut self.server, room, &computer.to_string())
+    }
+
+    /// One round of what linked networks do between them.
+    pub(in crate::server) fn round(&mut self) {
+        round(&mut self.server);
     }
 
     pub(in crate::server) fn unlink(&mut self) {
@@ -141,6 +150,65 @@ impl Homes {
         let home = self.server.room_home().unwrap().unwrap();
         post(&*home, &self.home, room, from, nth)
     }
+}
+
+fn room_remove(server: &mut Server, room: &str, computer: &str) -> Vec<String> {
+    let remove = json!({
+        "v":1,"op":"room_remove","room":room,"computer":computer,"networks":true
+    });
+    server.dispatch(remove).unwrap().participants.unwrap()
+}
+
+/// `room` of `network`, homed at `server` and shared with `other`, as a moderation record names it.
+fn moderated(server: &Server, network: &str, room: &str, other: &str) -> ModeratedRoom {
+    let secret = server.store.room_secret(network, room).unwrap().unwrap();
+    ModeratedRoom::new(network, &key(server, network), room, secret, Some(other))
+}
+
+/// A hide of message `seq` there.
+pub(in crate::server) fn hides(
+    server: &Server,
+    network: &str,
+    room: &str,
+    other: &str,
+    seq: u64,
+) -> Act {
+    let held = (server.store).numbered(network, &key(server, network), room, seq);
+    let moderated = moderated(server, network, room, other);
+    let message = message_hash(&moderated, room, seq, &held.unwrap().unwrap());
+    Act::Hide {
+        room: moderated.name,
+        seq,
+        message,
+    }
+}
+
+/// `act` as `moderator`, whom the founder of `network` names one first, signs it, kept at `server`.
+pub(in crate::server) fn moderates(
+    server: &mut Server,
+    network: &str,
+    moderator: &SecretKey,
+    act: Act,
+) -> ModerationRecord {
+    static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (mut store, founder) = server.network_store_and_key(network).unwrap();
+    let signer = moderator.public().to_string();
+    if !store.moderators().unwrap().contains(&signer) {
+        store
+            .change_role(&founder, &signer, Role::Moderator, true)
+            .unwrap();
+    }
+    let nonce = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let body = ModerationBody {
+        network: network.into(),
+        signer,
+        nonce: format!("{nonce:032x}"),
+        act,
+    };
+    let record = radio_link::moderation::sign(body, moderator);
+    let kept = store.apply_moderation(&record, &moderator.public());
+    assert_eq!(kept, Ok(true));
+    record
 }
 
 /// `key`'s owner signs their name for `network`, and `server` hears of it.
@@ -320,6 +388,41 @@ fn a_shared_room_takes_only_invited_computers_writes_over_the_personal_link() {
     assert_eq!(refused, Err(ROOM_STORE));
 }
 
+/// The linked network's moderators decide for a room of its, whoever writes there over which link.
+#[test]
+fn a_muted_computer_of_the_person_writes_nothing_over_the_personal_link() {
+    let mut homes = Homes::porch();
+    let (home, garden) = (homes.home.clone(), homes.garden.clone());
+    homes.open("create_room", "shed", &garden, Some(&home));
+    let birch = homes.computer("birch");
+    for room in ["porch", "shed"] {
+        homes.invite(room, &birch).unwrap();
+    }
+    assert_eq!(homes.write("shed", &birch, 1), Ok(1));
+    let larch = homes.admitted("larch");
+    let mute = Act::Mute {
+        room: moderated(&homes.server, &garden, "shed", &home).name,
+        subject: birch.to_string(),
+        after: 1,
+    };
+    let mute = moderates(&mut homes.server, &garden, &larch, mute);
+    assert_eq!(homes.write("shed", &birch, 2), Err(BAD_POST));
+    assert_eq!(homes.write("porch", &birch, 3), Ok(1), "of that room alone");
+    let lift = Act::Lift { record: mute.id() };
+    moderates(&mut homes.server, &garden, &larch, lift);
+    assert_eq!(homes.write("shed", &birch, 4), Ok(2));
+
+    // Nobody can tell whether it is muted, so it asks again later.
+    let index = homes.server.fleet_db_path.clone().unwrap();
+    let path = radio_link::fleet_db::network_store_path(&index, &garden).unwrap();
+    let store = rusqlite::Connection::open(path).unwrap();
+    let hide = "ALTER TABLE moderation RENAME TO elsewhere";
+    store.execute_batch(hide).unwrap();
+    assert_eq!(homes.write("shed", &birch, 5), Err(ROOM_STORE));
+    let own = homes.write("attic", &birch, 6);
+    assert_eq!(own, Ok(1), "nothing of it concerns the person's own rooms");
+}
+
 #[test]
 fn a_shared_room_of_the_personal_network_is_guarded_as_one_with_others_in_it() {
     let mut homes = Homes::porch();
@@ -435,6 +538,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     let (home_files, _files, mut birch, mut cedar, home) = two_computers();
     let wakes = |server: &Server| server.network_links_for_test().personal_rooms.is_some();
     assert!(wakes(&cedar), "a card signed here wakes the link's worker");
+    assert!(cedar.room_checks.is_some(), "and copies are compared");
     let garden = founded(&mut cedar, "garden", "internal");
     let asking = entry(&cedar, &garden);
     let index = || FleetDb::open_existing(&home_files.0.join("fleet.db")).unwrap();
@@ -508,6 +612,36 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     let theirs = copy(&cedar).pop().unwrap().author;
     assert_eq!(theirs, Author::member("person", "person"));
 
+    // What a moderator of the garden does counts there too, in what was sent already, and is undone.
+    let secret = cedar.store.room_secret(&garden, "porch").unwrap().unwrap();
+    let theirs = Some(linked_secret(&secret, &home));
+    reaches(|| birch.store.held_secret(&home, "porch").unwrap() == theirs);
+    let hide = hides(&cedar, &garden, "porch", &home, 1);
+    let hide = moderates(&mut cedar, &garden, &key, hide);
+    let record = cedar.network_store(&garden).unwrap().fleet().unwrap();
+    // It hears who moderates there when a round compares the linked networks' records.
+    assert_eq!(index().apply_linked_record(&record.unwrap()), Ok(true));
+    cedar.wake_rooms();
+    let first = |server: &mut Server| {
+        let read = json!({"v":1,"op":"read","room":"porch","networks":true});
+        let first = server.dispatch(read).unwrap().messages.unwrap().remove(0);
+        (first.body, first.hidden)
+    };
+    let hidden = ("A moderator hid this message.".to_owned(), Some(true));
+    let mut waits = |is: (String, Option<bool>)| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while first(&mut birch) != is {
+            assert!(Instant::now() < deadline, "it still isn't {is:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    waits(hidden);
+    let lift = Act::Lift { record: hide.id() };
+    let (mut store, founder) = cedar.network_store_and_key(&garden).unwrap();
+    store.moderate(&founder, lift).unwrap();
+    cedar.wake_rooms();
+    waits(("Hello".into(), None));
+
     // Only the personal network's founder can show one of its computers, so it is asked over the link.
     let hazel = SecretKey::generate().public().to_string();
     for server in [&birch, &cedar] {
@@ -523,6 +657,8 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     reaches(shown);
     room_invite(&mut cedar, "porch", &hazel, true).unwrap();
     reaches(|| birch.store.everyone("porch").unwrap().contains(&hazel));
+    room_remove(&mut cedar, "porch", &hazel);
+    reaches(|| !birch.store.is_participant("porch", &hazel).unwrap());
     cedar.stop_link();
-    assert!(!wakes(&cedar));
+    assert!(!wakes(&cedar) && cedar.room_checks.is_none());
 }

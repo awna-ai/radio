@@ -35,8 +35,8 @@ const PRUNE: Duration = Duration::from_secs(3600);
 const FIRST_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const FRAME_MAX: usize = 48 * 1024;
-/// How long one participant's turn may last before the next has theirs, and the whole pass over
-/// lifted messages.
+/// How long one participant's turn may last before the next has theirs, and each whole pass over lifted
+/// messages, secrets and moderation records.
 const TURN: Duration = Duration::from_secs(10);
 /// A refusal slower than this backs off all of a member's secrets, and any answer slower than this
 /// its lifted messages.
@@ -370,7 +370,7 @@ struct Pusher {
     /// The networks linked with this one whose shared rooms went along when last asked.
     linked: Vec<String>,
     pruned: Instant,
-    /// How long one participant's turn may last; the person's own computers have no such limit.
+    /// How long one participant's turn with the rooms may last; the person's own computers have no such limit.
     turn: Option<Duration>,
 }
 
@@ -417,9 +417,22 @@ impl Pusher {
             .ok()
             .and_then(|fleet| fleet.personal_network().ok()?)
             .map(|network| network.id);
+        // Only a room shared with a linked network has any of these: the person's own have no participants.
+        let mut more = false;
+        if let Some(network) = network.as_deref().filter(|_| !self.linked.is_empty()) {
+            more = self.lifted_cycle(network);
+            self.secret_cycle(network);
+            self.moderation_cycle(network);
+        }
         // With no network to send to, what waited too long is still given up.
         self.outbox_step(&network.unwrap_or_default());
-        false
+        self.running() && more
+    }
+
+    /// Whether a pass over what follows the rooms, begun at `started`, has had its time. The personal link's
+    /// too, so that what it owes of shared rooms can't hold up the person's own for long.
+    fn passed(&self, started: Instant) -> bool {
+        started.elapsed() >= self.turn.unwrap_or(TURN)
     }
 
     /// What is owed over `network`'s link: its own rooms, and those shared with the networks last found
@@ -489,25 +502,36 @@ impl Pusher {
         !connected
     }
 
-    /// Sends lifted messages after every participant's rooms, sharing one turn for the pass.
+    /// Sends lifted messages after every participant's rooms, sharing one turn for the pass. Over the
+    /// personal link only to those connected, as secrets go.
     fn lifted_cycle(&mut self, network: &str) -> bool {
         let Ok(owed) = self.lifted_page(network) else {
             return false;
         };
         let started = Instant::now();
+        let personal = matches!(self.audience, Audience::Personal { .. });
         for (connected, key) in self.owed_members(owed.keys().copied()) {
-            if !self.running() {
+            // The connected come first; the rest aren't dialed on the personal link.
+            if !self.running() || personal && !connected {
                 return false;
             }
-            if self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+            if self.passed(started) {
                 return true;
             }
             let sent = self.send_lifted(key, network, &owed[&key], started);
+            if personal {
+                // The person's own rooms go on to one whose connection ended here.
+                if sent.is_err() {
+                    let failure = Failure::advance(self.lifted_refused.get(&key), Instant::now());
+                    self.lifted_refused.insert(key, failure);
+                }
+                continue;
+            }
             if self.member_finished(key, connected, sent) {
                 return true;
             }
         }
-        self.turn.is_some_and(|turn| started.elapsed() >= turn)
+        self.passed(started)
     }
 
     /// Checks one page per cycle, including hidden numbers, so none hold up later rooms.
@@ -580,15 +604,16 @@ impl Pusher {
             return Ok(());
         }
         let member = key.to_string();
+        let personal = matches!(self.audience, Audience::Personal { .. });
         for (room, seq) in owed {
             let of_room = (key, room.clone());
             if !waited(self.lifted_rooms_refused.get(&of_room)) {
                 continue;
             }
-            if !self.running()
-                || !self.audience.may_send(&self.own, &key)
-                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
-            {
+            if personal && !self.link.connected(&key) {
+                break;
+            }
+            if !self.running() || !self.audience.may_send(&self.own, &key) || self.passed(started) {
                 break;
             }
             let Some(message) = self
@@ -605,7 +630,7 @@ impl Pusher {
                 || !self.audience.carries(&self.store, network, room, &key)
                 || !self.running()
                 || !self.audience.may_send(&self.own, &key)
-                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+                || self.passed(started)
             {
                 continue;
             }
@@ -667,7 +692,7 @@ impl Pusher {
             return;
         };
         for member in owed {
-            if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+            if !self.running() || self.passed(started) {
                 return;
             }
             let Ok(key) = member.parse::<EndpointId>() else {
@@ -700,7 +725,7 @@ impl Pusher {
             if !self.running()
                 || !self.audience.may_send(&self.own, &key)
                 || !self.link.connected(&key)
-                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+                || self.passed(started)
             {
                 break;
             }
@@ -777,7 +802,7 @@ impl Pusher {
                 continue;
             };
             for (_, member, _) in people {
-                if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+                if !self.running() || self.passed(started) {
                     return;
                 }
                 if let Ok(key) = member.parse::<EndpointId>() {
@@ -831,7 +856,7 @@ impl Pusher {
             if !self.running()
                 || !self.link.connected(&key)
                 || !self.audience.may_send(&self.own, &key)
-                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+                || self.passed(started)
                 || !self.audience.carries(&self.store, network, room, &key)
             {
                 return;
@@ -978,6 +1003,7 @@ impl Pusher {
     }
 
     fn push_cycle(&mut self, fleet: &Mutex<FleetDb>) {
+        self.linked.clear();
         let Ok(now) = super::now() else { return };
         if self.pruned.elapsed() >= PRUNE && self.store.prune_cache(now).is_ok() {
             self.pruned = Instant::now();
