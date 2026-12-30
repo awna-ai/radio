@@ -49,7 +49,7 @@ pub use linked_members::LINKED_MEMBERS_MAX;
 pub use moderation::{MODERATION_MAX, MODERATION_PER_SIGNER, MODERATION_SIGNERS};
 
 pub const DB_FILE: &str = "fleet.db";
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 42;
 pub const JOIN_RECORDS_MAX: usize = 256 * 1024;
 pub const CODES_MAX: usize = 64;
 pub const CODE_USES_MAX: u32 = 1_000;
@@ -448,6 +448,14 @@ CREATE TABLE IF NOT EXISTS relay_turns (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// The epoch of the network's record that each relay took last; none counts as the first epoch.
+const SCHEMA_42: &str = "
+CREATE TABLE IF NOT EXISTS relay_epochs (
+    relay TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0)
+) STRICT, WITHOUT ROWID;
+";
+
 /// Refused for a join whose record is under a left personal network's id and not that network's.
 pub const OTHER_KEYS: &str =
     "that network has the id of a personal network this computer left, but other keys";
@@ -505,7 +513,7 @@ pub const DIRECT_PORT_TAKEN: &str = "another network holds that port";
 const BEFORE_RECOVERY_MAX: i64 = 4_096;
 
 /// The records that wait for a relay, by sequence, and where the turn of the refused ones ends. That
-/// is not the highest of them when the turn has started over.
+/// may not be the highest of them when the turn has started over.
 type Waiting = (Vec<(i64, SignedRecord)>, Option<i64>);
 
 #[derive(Debug, Clone)]
@@ -1392,6 +1400,7 @@ impl FleetDb {
                 .execute("DELETE FROM relay_outbox WHERE relay = ?1", [relay])
                 .map_err(|_| WRITE)?
                 > 0;
+            forget_answers(&tx, relay)?;
             progress |= tx
                 .execute(
                     "UPDATE relay_push SET record_due = 0 WHERE relay = ?1 AND record_due = 1",
@@ -1414,6 +1423,8 @@ impl FleetDb {
                     )
                     .map_err(|_| WRITE)?
                     > 0;
+                let taken = matches!(outcome.put, Some(Ok(PutAnswer::Taken)));
+                ask_again_since_recovery(&tx, relay, stored_epoch(&current), taken)?;
             }
             if let Some(Ok(answers)) = &outcome.post
                 && answers.len() == sent.records.len()
@@ -4616,6 +4627,41 @@ fn relay_out_hash(out: &[String], epoch: u64, record: u64) -> Result<String, &'s
     Ok(data_encoding::HEXLOWER.encode(&Sha256::digest(bytes)))
 }
 
+/// Counts what was kept since the recovery as not answered yet, where the relay goes by it from now on:
+/// until then it refused whatever the new founder signed. A relay that refuses the record answers as
+/// one that already has it, so only `taken` settles the epoch.
+fn ask_again_since_recovery(
+    conn: &Connection,
+    relay: &str,
+    epoch: i64,
+    taken: bool,
+) -> Result<(), &'static str> {
+    conn.execute(
+        "UPDATE relay_outbox SET answered = 0 WHERE relay = ?1 AND answered = 1
+         AND ?2 > COALESCE((SELECT e.epoch FROM relay_epochs e WHERE e.relay = ?1), 0)
+         AND seq IN (SELECT m.seq FROM membership_records m JOIN fleet_records f ON f.seq = m.under WHERE f.epoch = ?2)",
+        params![relay, epoch],
+    )
+    .map_err(|_| WRITE)?;
+    if taken {
+        conn.execute(
+            "INSERT INTO relay_epochs (relay, epoch) VALUES (?1, ?2) ON CONFLICT(relay) DO UPDATE SET epoch = excluded.epoch",
+            params![relay, epoch],
+        )
+        .map_err(|_| WRITE)?;
+    }
+    Ok(())
+}
+
+/// Drops how far a relay's turns have come and which epoch it took.
+fn forget_answers(conn: &Connection, relay: &str) -> Result<(), &'static str> {
+    for table in ["relay_turns", "relay_epochs"] {
+        conn.execute(&format!("DELETE FROM {table} WHERE relay = ?1"), [relay])
+            .map_err(|_| WRITE)?;
+    }
+    Ok(())
+}
+
 fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'static str> {
     let old = load_fleet(conn)?.ok_or(READ)?;
     let was_founder = is_founder_store(conn)?;
@@ -4646,8 +4692,7 @@ fn write_fleet_record(conn: &Connection, record: &FleetRecord) -> Result<(), &'s
                     .map_err(|_| WRITE)?;
                 conn.execute("DELETE FROM relay_push WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
-                conn.execute("DELETE FROM relay_turns WHERE relay = ?1", [relay])
-                    .map_err(|_| WRITE)?;
+                forget_answers(conn, relay)?;
                 conn.execute("DELETE FROM relay_out WHERE relay = ?1", [relay])
                     .map_err(|_| WRITE)?;
             }
@@ -4844,7 +4889,7 @@ fn clear_fleet(tx: &Transaction<'_>) -> Result<(), &'static str> {
     // A removed computer keeps its rooms, so it keeps what was hidden in them.
     tx.execute_batch("DELETE FROM work_together; DELETE FROM participant_records; DELETE FROM join_names; DELETE FROM join_requests; DELETE FROM announcements; DELETE FROM computer_records; DELETE FROM local; DELETE FROM computers; DELETE FROM tombstones; DELETE FROM held;").map_err(|_| WRITE)?;
     drop_discarded_holds(tx)?;
-    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_turns; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
+    tx.execute_batch("DELETE FROM out_notice; DELETE FROM relay_outbox; DELETE FROM relay_push; DELETE FROM relay_turns; DELETE FROM relay_epochs; DELETE FROM relay_out; DELETE FROM membership_records; DELETE FROM fleet_records; DELETE FROM records; DELETE FROM codes; DELETE FROM linked_networks; DELETE FROM linked_members; DELETE FROM link_asks; DELETE FROM open_link_asks; DELETE FROM fleet; DELETE FROM networks WHERE scope = 'personal';").map_err(|_| WRITE)
 }
 
 fn resolve(conn: &Connection, target: &str) -> Result<Computer, &'static str> {
@@ -5182,7 +5227,7 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
             tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?;
         }
         2 => tx.execute_batch(SCHEMA_3).map_err(|_| WRITE)?,
-        3..=40 => {}
+        3..=41 => {}
         SCHEMA_VERSION => return Ok(()),
         value if value > SCHEMA_VERSION => return Err("fleet.db is newer than this build"),
         _ => return Err(READ),
@@ -5319,6 +5364,9 @@ fn migrate(conn: &mut Connection) -> Result<(), &'static str> {
     }
     if version < 41 {
         tx.execute_batch(SCHEMA_41).map_err(|_| WRITE)?;
+    }
+    if version < 42 {
+        tx.execute_batch(SCHEMA_42).map_err(|_| WRITE)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|_| WRITE)?;

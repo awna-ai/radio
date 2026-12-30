@@ -752,3 +752,49 @@ fn a_refused_introduction_behind_300_others_gets_in_once_a_place_is_free() {
     assert!(!missed.allows(&elm));
     assert!(missed.allows(&pine));
 }
+
+#[test]
+fn what_the_new_founder_signed_goes_first_once_a_full_relay_takes_the_recovery() {
+    let (oak, elm, fir) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let mut missed = Missed::new(&[&oak, &elm], 3);
+    let id = missed.transport.network.clone();
+    // The replaced founder left the relay, and fir took the place.
+    let introduced = introduction(&id, &oak, 1, &fir);
+    let left = removal(&id, &missed.old, 99, &missed.old);
+    missed
+        .transport
+        .registry
+        .apply_records(&id, &[left, introduced.clone()], 100)
+        .unwrap();
+    assert!(missed.allows(&fir));
+    let mut before: Vec<_> = (100..2000)
+        .map(|counter| removal(&id, &missed.old, counter, &SecretKey::generate()))
+        .collect();
+    before.push(introduced);
+    missed.hears(&before);
+    missed.recover();
+    missed
+        .db
+        .remove(&missed.new, &fir.public().to_string(), 101.0)
+        .unwrap();
+    missed.push_all(102.0);
+    assert!(
+        !missed.settled() && missed.allows(&fir),
+        "the relay is full"
+    );
+    // Elm leaves, so a place comes free.
+    missed.hears(&[removal(&id, &elm, 1, &elm)]);
+    let mut now = 1000.0;
+    while !missed.settled() {
+        push(&mut missed.db, &missed.index, &missed.transport, now);
+        now += 1.0;
+        assert!(now < 1010.0, "the relay doesn't take the recovery");
+    }
+    assert!(missed.allows(&missed.new) && missed.allows(&fir));
+    push(&mut missed.db, &missed.index, &missed.transport, now);
+    assert!(!missed.allows(&fir));
+}

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     moderation::{self, Act, ModerationBody},
-    relay_client::{Fail, OutAnswer, PushOutcome, RecordAnswer},
+    relay_client::{Fail, OutAnswer, PushOutcome, PutAnswer, RecordAnswer},
 };
 
 const RELAY: &str = "https://first.example";
@@ -700,4 +700,59 @@ fn changed_record_does_not_resend_an_empty_list() {
     db.store_record(&record).unwrap();
     records_taken(&mut db);
     assert!(db.relay_out_due(20.0).unwrap().is_empty());
+}
+
+#[test]
+fn a_relay_that_takes_a_recovery_is_asked_again_before_it_gets_the_list() {
+    let (temp, mut db, founder, admitter) = attached();
+    let key = admitter.public().to_string();
+    db.change_role(&founder, &key, Role::Admitter, true).unwrap();
+    let recovery: iroh::SecretKey = fs::read_to_string(temp.link().join("network-recovery.key"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut body = db.fleet().unwrap().unwrap().body;
+    body.epoch += 1;
+    let network = body.id.clone();
+    db.store_record(&fleet::sign(body, fleet::Signer::Recovery, &recovery))
+        .unwrap();
+    let newcomer = iroh::SecretKey::generate();
+    let introduction = membership::sign(
+        RecordBody::Introduction {
+            fleet: network.clone(),
+            inviter: key.clone(),
+            counter: 100,
+            newcomer: newcomer.public().to_string(),
+            name: "maple".into(),
+            addrs: vec![],
+            consent: membership::consent(&newcomer, &network, &key, "maple", &[]),
+        },
+        &admitter,
+    );
+    db.apply(&founder.public(), "birch", &introduction, 12.0)
+        .unwrap();
+    remove(&mut db, &founder, &admitter);
+    let answer = |db: &mut FleetDb, sent: &RelayPush, put, refused: bool, now| {
+        let refused = refused.then(|| vec![RecordAnswer::Refused; sent.records.len()]);
+        let outcome = PushOutcome {
+            put: sent.record.as_ref().map(|_| Ok(put)),
+            post: Some(refused.ok_or(Fail::Unreachable)),
+        };
+        db.relay_push_done(RELAY, sent, &outcome, now, 0.0, RelayBackoff::default())
+            .unwrap();
+    };
+    // It refuses the recovery, and what the admitter signed too.
+    while let Some(sent) = db.relay_push_due(20.0).unwrap().pop() {
+        answer(&mut db, &sent, PutAnswer::Full, true, 20.0);
+    }
+    let sent = db.relay_push_due(1000.0).unwrap().remove(0);
+    assert!(sent.record.is_some());
+    answer(&mut db, &sent, PutAnswer::Taken, false, 1000.0);
+    // Once it has the list, it takes nothing that a computer on it signed.
+    assert!(db.relay_out_due(1000.0).unwrap().is_empty());
+    let sent = db.relay_push_due(1000.0).unwrap().remove(0);
+    assert!(sent.records.iter().any(|(_, record)| *record == introduction));
+    answer(&mut db, &sent, PutAnswer::Taken, true, 1000.0);
+    assert_eq!(due(&db, 1000.0).out, vec![key]);
 }
