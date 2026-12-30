@@ -9,19 +9,23 @@ pub(super) struct ModeratedRoom {
     pub name: String,
     pub secret: String,
     pub home: String,
+    /// Whether it is shared with a linked network, whose members know the home by another key.
+    pub shared: bool,
 }
 
 impl ModeratedRoom {
-    pub fn new(network: &str, home: &str, room: &str, secret: String) -> Self {
+    pub fn new(network: &str, home: &str, room: &str, secret: String, shared: bool) -> Self {
         Self {
             name: radio_link::moderation::room_name(&secret, network, home, room),
             secret,
             home: home.to_owned(),
+            shared,
         }
     }
 }
 
-/// None for a room not held, and for a copy whose secret has not come yet: no record can name it.
+/// None for a room not held, for a copy whose secret has not come yet, as no record can name it, and
+/// for one that came through a linked network, whose own moderators have no say in it.
 fn moderated_room(
     rooms: &RoomStore,
     network: &str,
@@ -31,10 +35,16 @@ fn moderated_room(
     let Some(home) = rooms.room_home(network, own, room)? else {
         return Ok(None);
     };
+    let shared = match rooms.came_through_linked(room)? {
+        Some(true) => return Ok(None),
+        shared => shared.is_some(),
+    };
     let Some(secret) = rooms.held_secret(network, room)? else {
         return Ok(None);
     };
-    Ok(Some(ModeratedRoom::new(network, &home, room, secret)))
+    Ok(Some(ModeratedRoom::new(
+        network, &home, room, secret, shared,
+    )))
 }
 
 /// The room's identity without needing this computer's key file.

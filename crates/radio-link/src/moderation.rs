@@ -49,7 +49,8 @@ pub fn room_name(secret: &str, network: &str, home: &str, room: &str) -> String 
 pub struct SharedMessage<'a> {
     /// The room's secret, known to current and former participants.
     pub secret: &'a str,
-    /// The key of the room's home, and the room's id.
+    /// The key of the room's home, and the room's id. In a room shared with a linked network the
+    /// `room_name` stands for that key, here and as `author`: each side knows the home by another.
     pub home: &'a str,
     pub room: &'a str,
     pub seq: u64,

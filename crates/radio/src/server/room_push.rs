@@ -91,6 +91,27 @@ impl Audience {
         }
     }
 
+    /// Asks the moderation records that count in `room`: those of the network it belongs to, whichever
+    /// of its two the link is of. None when they are the other one's and can't be read, so the room waits.
+    fn records<T>(
+        &self,
+        store: &RoomStore,
+        network: &str,
+        room: &str,
+        ask: impl FnOnce(&FleetDb, &str) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let Audience::Participants { members, links, .. } = self else {
+            return Ok(None);
+        };
+        match store.room(room)?.map(|row| row.network) {
+            Some(own) if own != network => {
+                let members = links.own_store(&own).ok().flatten();
+                Ok(members.and_then(|members| ask(&members, &own).ok()))
+            }
+            _ => ask(&*members.lock().map_err(|_| ROOM_STORE)?, network).map(Some),
+        }
+    }
+
     /// Whether `room` may go to `key` over this network's link now.
     fn carries(&self, store: &RoomStore, network: &str, room: &str, key: &EndpointId) -> bool {
         match self {
@@ -203,6 +224,7 @@ impl Worker {
                 refused: HashMap::new(),
                 secrets_refused: HashMap::new(),
                 lifted_refused: HashMap::new(),
+                lifted_rooms_refused: HashMap::new(),
                 lifted_after: None,
                 forgot_secrets: false,
                 went_back: HashMap::new(),
@@ -293,6 +315,8 @@ struct Pusher {
     secrets_refused: HashMap<(EndpointId, Option<String>), Failure>,
     /// Refusals that back off only this participant's lifted messages.
     lifted_refused: HashMap<EndpointId, Failure>,
+    /// The same for one room, which a participant answered it does not have.
+    lifted_rooms_refused: HashMap<(EndpointId, String), Failure>,
     lifted_after: Option<(String, u64)>,
     /// Whether this link's start has made every secret owed again.
     forgot_secrets: bool,
@@ -463,15 +487,11 @@ impl Pusher {
         } else {
             page.last().cloned()
         };
-        let Audience::Participants { members, .. } = &self.audience else {
-            return Ok(HashMap::new());
-        };
         let mut owed = HashMap::<EndpointId, Vec<(String, u64)>>::new();
         for room in page.chunk_by(|a, b| a.0 == b.0) {
             let numbers: Vec<_> = room.iter().map(|(_, seq)| *seq).collect();
-            let hidden = {
-                let members = members.lock().map_err(|_| ROOM_STORE)?;
-                super::hides::classify(&self.store, &members, network, &room[0].0, &numbers)?
+            let Some(hidden) = self.hidden(network, &room[0].0, &numbers)? else {
+                continue;
             };
             for (room, seq) in room {
                 if hidden.iter().any(|(number, hide)| {
@@ -483,10 +503,8 @@ impl Pusher {
                     let Ok(key) = member.parse::<EndpointId>() else {
                         continue;
                     };
-                    if self
-                        .lifted_refused
-                        .get(&key)
-                        .is_none_or(|failure| Instant::now() >= failure.next)
+                    if waited(self.lifted_refused.get(&key))
+                        && waited(self.lifted_rooms_refused.get(&(key, room.clone())))
                     {
                         owed.entry(key).or_default().push((room.clone(), *seq));
                     }
@@ -496,6 +514,19 @@ impl Pusher {
         Ok(owed)
     }
 
+    /// Which of these messages of `room` are hidden. None when that can't be known now.
+    fn hidden(
+        &self,
+        network: &str,
+        room: &str,
+        seqs: &[u64],
+    ) -> Result<Option<Vec<(u64, super::hides::Hide)>>, String> {
+        let store = &self.store;
+        self.audience.records(store, network, room, |members, own| {
+            super::hides::classify(store, members, own, room, seqs)
+        })
+    }
+
     fn send_lifted(
         &mut self,
         key: EndpointId,
@@ -503,15 +534,15 @@ impl Pusher {
         owed: &[(String, u64)],
         started: Instant,
     ) -> Result<(), String> {
-        if self
-            .lifted_refused
-            .get(&key)
-            .is_some_and(|failure| Instant::now() < failure.next)
-        {
+        if !waited(self.lifted_refused.get(&key)) {
             return Ok(());
         }
         let member = key.to_string();
         for (room, seq) in owed {
+            let of_room = (key, room.clone());
+            if !waited(self.lifted_rooms_refused.get(&of_room)) {
+                continue;
+            }
             if !self.running()
                 || !self.audience.may_send(&self.own, &key)
                 || self.turn.is_some_and(|turn| started.elapsed() >= turn)
@@ -524,15 +555,10 @@ impl Pusher {
             else {
                 continue;
             };
-            let hidden = match &self.audience {
-                Audience::Participants { members, .. } => {
-                    let members = members.lock().map_err(|_| ROOM_STORE)?;
-                    super::hides::classify(&self.store, &members, network, room, &[*seq])?
-                        .iter()
-                        .any(|(_, hide)| matches!(hide, super::hides::Hide::Hidden))
-                }
-                Audience::Personal(_) => true,
-            };
+            let hidden = self.hidden(network, room, &[*seq])?.is_none_or(|hides| {
+                let mut hides = hides.iter();
+                hides.any(|(_, hide)| matches!(hide, super::hides::Hide::Hidden))
+            });
             if hidden
                 || !self.audience.carries(&self.store, network, room, &key)
                 || !self.running()
@@ -560,7 +586,16 @@ impl Pusher {
             {
                 return Err(reason.into());
             }
-            if sending.elapsed() > SLOW || answer.is_err_and(|reason| reason != BAD_POST) {
+            // It has no such room, or its marks don't count the room's link: that says nothing of others.
+            if answer == Err(NO_ROOM) {
+                let before = self.lifted_rooms_refused.get(&of_room);
+                let failure = Failure::advance(before, Instant::now());
+                self.lifted_rooms_refused.insert(of_room, failure);
+            } else {
+                self.lifted_rooms_refused.remove(&of_room);
+            }
+            let whole = |reason| reason != BAD_POST && reason != NO_ROOM;
+            if sending.elapsed() > SLOW || answer.is_err_and(whole) {
                 let failure = Failure::advance(self.lifted_refused.get(&key), Instant::now());
                 self.lifted_refused.insert(key, failure);
                 break;
@@ -937,16 +972,19 @@ impl Pusher {
             }
             // One that can't be read holds up no other room.
             let ready = links.ready(&mut push, members, network, &self.own);
-            let Ok(Some(cards)) = ready else {
-                after_room = push.batch.room;
+            let cards = ready.ok().flatten();
+            let room = push.batch.room.clone();
+            let replaced = self
+                .audience
+                .records(store, network, &room, |members, own| {
+                    super::hides::for_push(store, members, own, &mut push.batch)
+                })?;
+            let (Some(cards), Some(replaced)) = (cards, replaced) else {
+                after_room = room;
                 if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
                     break;
                 }
                 continue;
-            };
-            let replaced = {
-                let members = members.lock().map_err(|_| ROOM_STORE)?;
-                super::hides::for_push(store, &members, network, &mut push.batch)?
             };
             let people = PushedParticipants {
                 after: push.after,
@@ -1098,6 +1136,12 @@ impl Failure {
         }
     }
 }
+
+/// Whether what failed may be tried again now.
+fn waited(failure: Option<&Failure>) -> bool {
+    failure.is_none_or(|failure| Instant::now() >= failure.next)
+}
+
 #[cfg(test)]
 #[path = "shared_push_tests.rs"]
 mod shared_tests;
@@ -1332,6 +1376,7 @@ mod tests {
             refused: HashMap::new(),
             secrets_refused: HashMap::new(),
             lifted_refused: HashMap::new(),
+            lifted_rooms_refused: HashMap::new(),
             lifted_after: None,
             forgot_secrets: false,
             went_back: HashMap::new(),
@@ -2432,13 +2477,15 @@ mod tests {
             .numbered(&network, &home, "garden", seq)
             .unwrap()
             .unwrap();
+        let moderated =
+            crate::server::mutes::ModeratedRoom::new(&network, &home, "garden", secret, false);
         members_of(worker)
             .moderate(
                 founder,
                 radio_link::moderation::Act::Hide {
-                    room: radio_link::moderation::room_name(&secret, &network, &home, "garden"),
+                    room: moderated.name.clone(),
                     seq,
-                    message: super::super::hides::message_hash(&secret, "garden", seq, &held),
+                    message: super::super::hides::message_hash(&moderated, "garden", seq, &held),
                 },
             )
             .unwrap()

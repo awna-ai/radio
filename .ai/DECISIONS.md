@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D87. A shared room is moderated by the network it belongs to
+
+A room shared with a linked network could be moderated by nobody. Its two sides keep it under different networks and know its home by
+different keys, a record goes to every member of the network it is signed in, and a mute names its subject by key.
+
+- **The founder and the moderators of the room's own network, over everyone's messages.** The person who opened the room chose that network, and its founder sets the rules there. The linked network's have no say, also in the copies of its own members: a record signed there for such a room counts for nothing.
+- **The home applies the records for both sides.** It holds them as a member of the room's network. Before it sends anything over the linked network's link it asks those records, not that network's. When it can't read them the room waits, so a fault there never sends what may be hidden.
+- **A message's hash has the room's name in place of the home's key,** as the home and as the author of what the home wrote. The two networks know that key differently and neither is told the other (D81), so with a key in it only one side could ever check a hide. The name is a hash of the secret, the network, the home's key and the room, and shows none of them. Rooms that aren't shared are hashed as before. No release signs a record yet, so none changes.
+- **The room's own name stays as it was,** with the home's key in it. Without that, somebody dishonest in the room could open another with the same secret and id, and have a moderator sign there what counts in the first. The linked side can't work the name out, so the home will hand it over with the records.
+- **Nobody mutes a member of the linked network yet.** The record would show their key to every member of the room's network, most of whom are not in the room. A mute that names its subject by a hash that only the room's participants can work out is a later step, and so is handing the records to the linked side. Until then the linked network's members keep what they were sent before a hide.
+- **A lifted message that is answered `no_room` holds back only that room's.** A participant whose marks don't count the link answers so, and the lifted messages of its other rooms waited for minutes behind it.
+
 ## 2026-12-30: D86. A shared room says which of its two networks everyone is from
 
 Everyone in a shared room writes there (D83), and an answer about it showed whoever is of the other network as a former member of this

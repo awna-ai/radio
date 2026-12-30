@@ -1,6 +1,6 @@
 //! Which hides have an effect in a room, and how hidden messages appear in reads and pushes.
 //! Records stay in the network's store; each read and push checks them against the held message.
-use super::mutes::room_for_records;
+use super::mutes::{ModeratedRoom, room_for_records};
 use radio_link::{fleet_db::FleetDb, moderation::SharedMessage};
 use radio_rooms::{
     Author, Batch, HIDDEN, Message, Numbered, RoomStore, STATUS_MAX_BYTES, StatusLine,
@@ -26,14 +26,24 @@ pub(super) enum Hide {
     Another,
 }
 
-/// Hashes the held message with the room secret for comparison with a hide.
-pub(super) fn message_hash(secret: &str, room: &str, seq: u64, held: &Numbered) -> String {
+/// Hashes the held message with the room secret for comparison with a hide. In a shared room the room's
+/// name stands for its home, which each network knows by another key and neither is told the other's.
+pub(super) fn message_hash(
+    moderated: &ModeratedRoom,
+    room: &str,
+    seq: u64,
+    held: &Numbered,
+) -> String {
+    let known = |key| match key == &held.home && moderated.shared {
+        true => &moderated.name,
+        false => key,
+    };
     SharedMessage {
-        secret,
-        home: &held.home,
+        secret: &moderated.secret,
+        home: known(&held.home),
         room,
         seq,
-        author: &held.author,
+        author: known(&held.author),
         kind: held.kind,
         sent_at: held.sent_at,
         body: &held.body,
@@ -61,7 +71,7 @@ pub(super) fn classify(
                     if !members.hides(
                         &moderated.name,
                         seq,
-                        &message_hash(&moderated.secret, room, seq, &held),
+                        &message_hash(&moderated, room, seq, &held),
                     )? =>
                 {
                     Hide::Another

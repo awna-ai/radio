@@ -1,12 +1,18 @@
 use super::mutes::ModeratedRoom;
 use super::*;
 use radio_client::{Moderation, ModerationAct};
-use radio_link::moderation::{Act, Target};
+use radio_link::{
+    admit::Standing,
+    fleet_db::FleetDb,
+    moderation::{Act, Target},
+};
 
 const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
 pub(super) const NOT_COMPUTER_KEY: &str = "not a computer key";
-const SHARED_ROOM: &str = "a room shared with a linked network can't be moderated yet";
+const NOT_ITS_NETWORK: &str = "a shared room is moderated only on the network it belongs to, by a computer that has it through that one";
+const LINKED_MEMBER: &str =
+    "that computer is not a member of this network, and a linked network's can't be muted yet";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
 
 impl Server {
@@ -29,7 +35,7 @@ impl Server {
         let records = if undo {
             db.undo_moderation(&key, &target)?
         } else {
-            let act = self.moderation_act(id, &own, act)?;
+            let act = self.moderation_act(id, &db, &own, act)?;
             let known = db.moderation_signed(&own, &act)?;
             let record = db.moderate(&key, act)?;
             // Handing over again what was already signed would only use up what the members take
@@ -75,7 +81,13 @@ impl Server {
     }
 
     /// The act as it is signed. A hide needs the message itself, whose hash it carries.
-    fn moderation_act(&self, network: &str, own: &str, act: &ModerationAct) -> Result<Act, String> {
+    fn moderation_act(
+        &self,
+        network: &str,
+        members: &FleetDb,
+        own: &str,
+        act: &ModerationAct,
+    ) -> Result<Act, String> {
         Ok(match act {
             ModerationAct::Remove { computer } => Act::Remove {
                 subject: computer.clone(),
@@ -95,18 +107,28 @@ impl Server {
                 {
                     return Err("this computer only has that message as hidden".into());
                 }
-                let message = hides::message_hash(&moderated.secret, room, *seq, &held);
+                let message = hides::message_hash(&moderated, room, *seq, &held);
                 Act::Hide {
                     room: moderated.name,
                     seq: *seq,
                     message,
                 }
             }
-            ModerationAct::Mute { room, computer } => Act::Mute {
-                room: self.moderated_room(network, own, room)?.name,
-                subject: computer.clone(),
-                after: self.store.last_number(room)?,
-            },
+            ModerationAct::Mute { room, computer } => {
+                let moderated = self.moderated_room(network, own, room)?;
+                // The record goes to every member of the network, and names whom it mutes by key.
+                if moderated.shared
+                    && computer != own
+                    && members.standing(&computer_id(computer)?)? == Standing::Unknown
+                {
+                    return Err(LINKED_MEMBER.into());
+                }
+                Act::Mute {
+                    room: moderated.name,
+                    subject: computer.clone(),
+                    after: self.store.last_number(room)?,
+                }
+            }
         })
     }
 
@@ -116,19 +138,16 @@ impl Server {
         own: &str,
         room: &str,
     ) -> Result<ModeratedRoom, String> {
-        let home = self
-            .store
-            .room_home(network, own, room)?
-            .ok_or(NO_SUCH_ROOM)?;
-        // The record would go to every member of the room's network, and name the linked one's by key.
-        let row = self.store.room(room)?;
-        if row.is_some_and(|row| row.shared_with.is_some()) {
-            return Err(SHARED_ROOM.into());
+        let shared = self.store.shared_room(network, room)?.is_some();
+        let home = self.store.room_home(network, own, room)?;
+        if shared && (home.is_none() || self.store.came_through_linked(room)? == Some(true)) {
+            return Err(NOT_ITS_NETWORK.into());
         }
+        let home = home.ok_or(NO_SUCH_ROOM)?;
         let secret = self
             .store
             .room_secret(network, room)?
             .ok_or(SECRET_MISSING)?;
-        Ok(ModeratedRoom::new(network, &home, room, secret))
+        Ok(ModeratedRoom::new(network, &home, room, secret, shared))
     }
 }

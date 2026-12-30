@@ -362,6 +362,15 @@ impl RoomStore {
         }))
     }
 
+    /// Whether a room shared with a linked network came here through that one; none for a room that is
+    /// not shared, or not here.
+    pub fn came_through_linked(&self, room: &str) -> Result<Option<bool>, String> {
+        self.conn
+            .prepare_cached("SELECT theirs FROM rooms WHERE id = ?1 AND shared_with IS NOT NULL")
+            .and_then(|mut stmt| stmt.query_map([room], |row| row.get(0))?.next().transpose())
+            .map_err(|_| UNREADABLE.into())
+    }
+
     /// The key by which a room's own network knows its home, once the room has participants.
     pub fn opener(&self, room: &str) -> Result<Option<String>, String> {
         Ok(places(&self.conn, room)?.into_iter().next())

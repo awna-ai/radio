@@ -101,6 +101,7 @@ fn worker(linked: &Linked, side: &Side) -> (Pusher, Noted) {
         refused: HashMap::new(),
         secrets_refused: HashMap::new(),
         lifted_refused: HashMap::new(),
+        lifted_rooms_refused: HashMap::new(),
         lifted_after: None,
         forgot_secrets: false,
         went_back: HashMap::new(),
@@ -471,4 +472,18 @@ fn a_lifted_message_of_a_refused_room_holds_back_no_other_rooms() {
     assert_eq!(bodies(), ["hello", "spade"]);
     worker.lifted_cycle(&garden.id);
     assert_eq!(bodies(), [""; 0], "the room waits its time");
+    assert!(worker.lifted_refused.is_empty());
+
+    let refused = (cedar, "porch".to_owned());
+    let waiting = worker.lifted_rooms_refused.get_mut(&refused);
+    waiting.unwrap().next = Instant::now();
+    worker.lifted_cycle(&garden.id);
+    assert_eq!(bodies(), ["hello"]);
+    let waiting = worker.lifted_rooms_refused.get_mut(&refused).unwrap();
+    assert_eq!(waiting.delay, FIRST_BACKOFF * 2);
+    waiting.next = Instant::now();
+    line.no_porch.store(false, Ordering::Relaxed);
+    worker.lifted_cycle(&garden.id);
+    assert_eq!(bodies(), ["hello", "again"]);
+    assert!(worker.lifted_rooms_refused.is_empty());
 }

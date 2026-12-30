@@ -80,6 +80,11 @@ impl SharedLinks {
         signs().unwrap_or(false)
     }
 
+    /// This computer's own store of `network`, to read; none when it is not a member there now.
+    pub(super) fn own_store(&self, network: &str) -> Result<Option<FleetDb>, &'static str> {
+        self.marks(&self.index()?).own_store(network)
+    }
+
     fn marks<'a>(&'a self, index: &'a FleetDb) -> Marks<'a> {
         Marks {
             index,
