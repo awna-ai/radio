@@ -15,7 +15,7 @@ one: a fingerprint and nothing more. A quote from it named the room's own networ
 - **Names are compared across the two among the room's own people.** Within a network the flag compares all its members. Across both it would flag everybody who is in the two networks under one name, with nobody else in the room by it.
 - **A shared room is as trusted as the less trusted of the two,** for what leaves it. While the link counts both marks are the same. Once they differ, what is quoted says the lower one, and goes only where a quote from either may, so an internal network's messages don't reach another internal one because the room's other network is external. One that this computer has no mark of counts as unknown.
 - **A quote in a shared room is shown while this computer marks both internal.** Members of either bring quotes in there, and a quote in an external network's room could be anyone's words made up (D70). For a network this computer isn't in, the mark the person made counts, whichever founder they made it for: it says what they take the network for, not whether a link counts.
-- **No link minor.** Nothing new goes over a link. An older Radio that is sent a quote with the new labels shows it without them, and so puts everyone's name and vouch down to the room's own network, as it did before.
+- **No link minor.** Nothing new goes over a link. An older Radio that is sent a quote with the new labels shows it without them. The quote has the names of the other network's people now, so that Radio puts them, and who vouches for them, down to the room's own network; until now they had none. No release can share a room yet.
 
 ## 2026-12-30: D85. What members write into a shared room whose link stopped is held
 

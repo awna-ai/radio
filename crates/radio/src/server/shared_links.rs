@@ -354,9 +354,12 @@ impl Sides {
         if ours == Standing::Accepted {
             return Ok(one);
         }
+        // A card outlasts a removal; what this computer knows of one counts at once.
         let carded = || match &self.entry {
-            Some(entry) => members.linked_member(entry, key, self.at),
-            None => Ok(false),
+            Some(entry) if theirs == Standing::Unknown => {
+                members.linked_member(entry, key, self.at)
+            }
+            _ => Ok(false),
         };
         if theirs == Standing::Accepted || carded()? {
             return Ok(other);

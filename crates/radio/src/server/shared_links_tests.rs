@@ -359,6 +359,8 @@ fn each_computer_is_put_to_the_network_this_computer_itself_knows_it_in() {
     assert_eq!(home(&cedar), in_garden);
 
     // A network can remove a key that never was its member. Where it is a member now says more.
+    linked.mark(library, Scope::Internal);
+    linked.show(library, garden, &birch);
     let birch_key = birch.to_string();
     let act = Act::Remove {
         subject: birch_key.clone(),
@@ -367,7 +369,11 @@ fn each_computer_is_put_to_the_network_this_computer_itself_knows_it_in() {
     assert_eq!(home(&birch), in_library);
     let mut store = linked.store(library);
     store.remove(&library.key, &birch_key, now()).unwrap();
-    assert_eq!(home(&birch), None, "removed from both, so from either");
+    assert_eq!(
+        home(&birch),
+        None,
+        "removed from both, whatever its card says"
+    );
 }
 
 #[test]
