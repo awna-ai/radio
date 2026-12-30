@@ -408,7 +408,8 @@ room, at the same point in each op's checks, and listings contain only local roo
 every `list_rooms` entry carries `network` and `scope`; every successful existing-room answer
 carries top-level `room_network` and `room_scope`. The id is `local` for a local room, and its
 scope is `local`, otherwise `personal`, `internal` or `external` from the index, or `unknown`
-if the index no longer holds that network. Local answers without the opt-in keep their existing
+if the index no longer holds that network. A room the personal network shares with a linked one is
+`internal`. Local answers without the opt-in keep their existing
 shape. Room ids are shared across networks, so opening an id another network's room holds is
 refused even when that room is not shown. The room under an id may then not be the one you mean: name the
 network you expect in `network` on `post`, `status_set` and `status_clear` (minor 56), and a room of
@@ -638,6 +639,9 @@ section per app.
 - Link minor 25 carries a room shared with a linked network to its members in both. Each of them is
   first shown who else is in it, by a card that the other network's founder or an admitter signed. An
   older computer gets nothing of the room until it is updated.
+- Link minor 26 carries a room your personal network shares with a linked one to those of your
+  computers that you invited, and the cards that show who they are. An older computer, and one marked
+  shared, gets nothing of such a room.
 
 ### Sending files
 
@@ -1174,8 +1178,8 @@ if answer.get("held"):
     radio({"v": 1, "op": "outbox_approve", "id": answer["held_id"]})
 ```
 
-The person's own post (a `human` author) into a room of any network but the personal one waits for
-the same alert (minor 44): the answer is `confirming: true`, and only Post there sends it. Nothing
+The person's own post (a `human` author) into a room of any network but the personal one, or into one
+the personal network shares with a linked network, waits for the same alert (minor 44): the answer is `confirming: true`, and only Post there sends it. Nothing
 is kept if they cancel, so keep their text until you `read` it back in the room. So do their status
 lines, clears and turns there, and a room or deliberation they open (minor 55): read `status`,
 `deliberation_state` or `list_rooms` to see that it was made before you build on it.
@@ -1197,7 +1201,7 @@ approves it. `CONTRACT.md` § *Posts held for review* has the rules.
 | Forgetting a left non-personal network (`network_forget`) | built |
 | Deleting what a network that is gone left here (`network_left_list`, `network_left_delete`) | built |
 | Bringing messages of another network's room, or its deliberation's result, into a room of this computer, the personal network or an internal one as a quote (`quote_post`) | built |
-| Linking two networks (`network_link_*`) | built: asking and agreeing, each once you confirm it, and ending a link, with your personal network too, marking the other network from a computer that isn't in it, and opening a room the two share on a computer in both; not yet sending that room to anyone |
+| Linking two networks (`network_link_*`) | built: asking and agreeing, each once you confirm it, and ending a link, with your personal network too, marking the other network from a computer that isn't in it, and rooms the two share, opened on a computer in both and kept in step on the computers invited, your own among them |
 | Sending files (`send`, `delivery_folder_*`, `deliveries`) and app messages (`message`) | built |
 | Personal-network rooms kept in step on the person's other computers (`networks: true`, the outbox) | built |
 | The rest of the link | being built |

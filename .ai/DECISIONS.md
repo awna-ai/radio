@@ -2,6 +2,21 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D88. A room of the personal network and a linked one goes to the computers invited, and counts as internal
+
+The personal network linked (D75) and shared no room: its link would have pushed one to every computer of the person's as an ordinary
+room, and nobody signed cards for those computers.
+
+- **Such a room is another network's room that the personal link carries.** What a network's link does with a shared room (D77, D81, D83, D85, D86) does the same over the personal one: participants, cards first, each side's marks, each write checked at the home. So there is one set of rules. The person's own rooms go as they went, to every computer, without participants.
+- **Only the computers invited get it.** The person's other computers could be trusted with it, but the linked network's members see who is in the room and can't see the rest. A room that goes where nobody was told is what N1 rules out.
+- **It counts as internal, everywhere the scope is asked.** People other than the person read it. So the person confirms their own writes (N15), a draft from the personal network is held (N4), a quote goes out of it only into the person's own rooms (N6), and this computer goes by its key there (N12). An app is told `internal` too: one that shows `personal` as "only you" would be wrong. `network` still says which network it is.
+- **The personal network's founder signs the cards for its computers.** That narrows D75's "nobody signs who they are": it is the network's founder, as in any network, and the personal network has no admitters. While that computer is off, no other of the person's can be shown for the first time. Any of the others could sign as well, since they are one person's, but the linked network could check none of them against the record it has.
+- **No secret, no list of who was taken out, no comparing of copies.** They serve hides and mutes, which no shared room takes yet. They wait for the step that brings those, and until then the personal link resets them as before.
+- **One round for both kinds of room.** The worker of the personal link takes a computer's rooms in one order by id, ordinary and shared, so a computer that is off has one backoff and a room that is refused is passed over like any other.
+- **An ordinary room has no rate, and doesn't use up a shared one's.** The count toward the personal network's rate takes the shared rooms alone. Else a busy evening of the person's own agents would keep them from writing to others.
+- **A shared computer gets nothing of it** (N8). The others don't know which of them is one, so it can be invited; it refuses the room and takes the rest.
+- **The linked network sees the `node.key` of each computer invited.** A push names who is in the room by the key each has in its network, and in the personal network that is the computer's own. D75 showed the founder's alone. A key only for such rooms would be another identity to sign, to show and to lose; the endpoint behind this one lets in only computers the person accepted.
+
 ## 2026-12-30: D87. A shared room is moderated by the network it belongs to
 
 A room shared with a linked network could be moderated by nobody. Its two sides keep it under different networks and know its home by
