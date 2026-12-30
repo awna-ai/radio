@@ -1310,6 +1310,14 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
     }
     let answer = moderate(&mut server, MODERATIONS[0], &garden, &mute(&birch));
     assert_eq!(answer.unwrap_err(), LINKED_MEMBER);
+    let own = server.network_store_and_key(&garden).unwrap().1.public();
+    let answer = moderate(
+        &mut server,
+        MODERATIONS[0],
+        &garden,
+        &mute(&own.to_string()),
+    );
+    assert_eq!(answer.unwrap_err(), "the founder can't be moderated");
     let records = |server: &Server, network: &str| {
         let (db, _) = server.network_store_and_key(network).unwrap();
         db.moderation().unwrap()
@@ -1318,7 +1326,6 @@ fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
 
     assert_eq!(moderate(&mut server, MODERATIONS[0], &garden, HIDE), Ok(1));
     assert_eq!(first_message(&mut server)["hidden"], true);
-    let own = server.network_store_and_key(&garden).unwrap().1.public();
     let (own, store) = (own.to_string(), &server.store);
     let secret = store.room_secret(&garden, "porch").unwrap().unwrap();
     let held = store.numbered(&garden, &own, "porch", 1).unwrap().unwrap();

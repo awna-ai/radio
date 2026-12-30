@@ -118,6 +118,7 @@ impl Server {
                 let moderated = self.moderated_room(network, own, room)?;
                 // The record goes to every member of the network, and names whom it mutes by key.
                 if moderated.linked.is_some()
+                    && computer != own
                     && members.standing(&computer_id(computer)?)? == Standing::Unknown
                 {
                     return Err(LINKED_MEMBER.into());
