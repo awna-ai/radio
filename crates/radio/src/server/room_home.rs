@@ -249,8 +249,8 @@ impl NetworkHome {
         from: &radio_link::EndpointId,
     ) -> Result<radio_rooms::Rate, &'static str> {
         let links = &self.links;
-        let theirs = links.require_writer(store, &self.members, &self.network, room, from)?;
         let ours = stored_rate(&self.members, FleetBody::rate)?;
+        let theirs = links.require_writer(store, &self.members, &self.network, room, from)?;
         Ok(theirs.map_or(ours, |theirs| ours.lower(theirs)))
     }
 

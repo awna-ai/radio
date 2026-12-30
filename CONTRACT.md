@@ -625,7 +625,8 @@ Asked again when a room that waited is approved or confirmed.
   elsewhere, and goes over the network the two have in common. That computer takes it only while it is in both networks, the link counts by its own marks,
   and the one who writes is in the room, is a member of that network and was removed from neither as far as it knows; anything else it answers as a room it doesn't have, and the
   write is refused for good. A new write on a computer where the link doesn't count is refused there (*Who writes there*, above). One that waits already
-  goes on waiting, for up to 24 hours, and goes once the link counts again. What a computer of one network writes reaches the other within seconds.
+  goes on waiting, for up to 24 hours, and goes once the link counts again. What a computer of one network writes reaches the other within seconds. The lower of the two networks' rates holds in the room, for everyone, so an app may be held to less than
+  `network_rate` says of its own network.
 - **What doesn't work yet.** `network_moderate` answers `a room shared with a linked network can't be moderated yet` to a hide or a mute there. Only what the person quotes
   elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.
 

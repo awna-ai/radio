@@ -124,7 +124,7 @@ impl SharedLinks {
     /// Refuses, as a missing room, what `from` writes over `network`'s link into a shared room homed here,
     /// unless it is in the room and a member of that network, the other hasn't removed it, the link counts,
     /// and this computer is in both. Answers the other network's rate; none for a room that isn't shared.
-    /// Who is not in the room is refused before any store is opened, so the time taken tells them nothing.
+    /// Who is not in the room is refused before any other store is opened for them.
     pub(super) fn require_writer(
         &self,
         store: &RoomStore,
@@ -142,8 +142,12 @@ impl SharedLinks {
         if here.map_err(|_| ROOM_STORE)? != Standing::Accepted || !inside.map_err(|_| ROOM_STORE)? {
             return Err(NO_ROOM);
         }
+        // A link whose store can't be read reads as one that doesn't count, which would refuse for good.
+        let index = self.index().map_err(|_| ROOM_STORE)?;
+        let theirs = self.marks(&index).own_store(&other);
+        let theirs = theirs.map_err(|_| ROOM_STORE)?.ok_or(NO_ROOM)?;
         let counting = self.counting(network, &other).map_err(|_| ROOM_STORE)?;
-        let theirs = counting.and_then(|it| it.theirs).ok_or(NO_ROOM)?;
+        counting.ok_or(NO_ROOM)?;
         if theirs.standing(from).map_err(|_| ROOM_STORE)? == Standing::Refused {
             return Err(NO_ROOM);
         }

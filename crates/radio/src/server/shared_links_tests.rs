@@ -629,6 +629,7 @@ fn a_shared_room_is_written_into_only_by_members_of_the_links_network_while_it_c
     linked.show(library, garden, &birch);
     linked.show(garden, library, &cedar);
     let larch = linked.member(library, "larch");
+    let hazel = linked.member(garden, "hazel");
     // The other network's rate, which its founder set or not.
     let other = Some(radio_rooms::Rate {
         minute: 20,
@@ -658,6 +659,13 @@ fn a_shared_room_is_written_into_only_by_members_of_the_links_network_while_it_c
         .remove(&library.key, &birch.to_string(), now())
         .unwrap();
     assert_eq!(takes(library, "porch", &birch), Err(NO_ROOM));
+
+    // A store that can't be read refuses nothing for good, and only for those in the room.
+    let path = network_store_path(&linked.folder.join("fleet.db"), &library.id).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(takes(garden, "porch", &cedar), Err(ROOM_STORE));
+    assert_eq!(takes(garden, "porch", &hazel), Err(NO_ROOM));
 }
 
 /// It left the other one, or was never in it, and the link still counts here.
