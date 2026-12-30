@@ -758,7 +758,7 @@ impl Link {
             topic.close().await;
         }
         // Every connection is told of the close at once; only the wait for the answers is cut
-        // short. The port is then free at the latest when the runtime ends.
+        // short. What is left of the endpoint then ends with the runtime.
         let _ = timeout(self.gate.limits.close, self.endpoint.close()).await;
     }
 }

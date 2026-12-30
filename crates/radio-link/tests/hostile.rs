@@ -123,8 +123,8 @@ async fn a_close_does_not_wait_for_a_slow_computer_that_stopped_answering() {
         .connection()
         .rtt(iroh::endpoint::PathId::ZERO)
         .unwrap();
-    assert!(round_trip > Duration::from_secs(1), "{round_trip:?}");
-    timeout(Duration::from_secs(9), link.close())
+    assert!(round_trip > Duration::from_millis(500), "{round_trip:?}");
+    timeout(Duration::from_secs(4), link.close())
         .await
         .expect("the close waited for the other computer");
 }

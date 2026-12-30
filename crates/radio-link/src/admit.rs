@@ -332,8 +332,8 @@ pub struct Limits {
     pub dial: Duration,
     pub handshake: Duration,
     /// How long a closing link waits for the other computers to answer the close. QUIC alone
-    /// waits three times its probe timeout, which has no upper bound and which the other
-    /// computer can stretch by answering slowly.
+    /// waits three times its probe timeout, which the other computer can stretch by answering
+    /// slowly or by naming a long acknowledgement delay.
     pub close: Duration,
     /// How often a member asks for a newer network record, and how often each answerer
     /// answers one member.
