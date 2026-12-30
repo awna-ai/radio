@@ -274,11 +274,31 @@ impl RoomStore {
     /// up as unreachable, and a clear stays queued only for a line its room shows, since any other key
     /// would carry the member's own text unseen.
     pub fn hold_queued(&mut self, network: &str, now: f64) -> Result<usize, String> {
-        const NOT_BOUND_HERE: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
-            AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)
-            AND (SELECT COUNT(DISTINCT m.network) = 1 AND (MAX(m.network) = ?1
+        self.hold_waiting(network, None, now)
+    }
+
+    /// Holds what members have queued for the rooms `network` and `other` share, once the link between
+    /// the two stopped counting here, as [`Self::hold_queued`] does. A member bound to either is held too:
+    /// nobody writes there without the person until it counts again. The person's own writes, quotes
+    /// among them, stay queued.
+    pub fn hold_stopped(&mut self, network: &str, other: &str, now: f64) -> Result<usize, String> {
+        self.hold_waiting(network, Some(other), now)
+    }
+
+    /// Holds what waits for `network`'s rooms and isn't its own members', or what any member wrote into
+    /// those shared with `stopped`.
+    fn hold_waiting(
+        &mut self,
+        network: &str,
+        stopped: Option<&str>,
+        now: f64,
+    ) -> Result<usize, String> {
+        const HELD_NOW: &str = "seq IS NULL AND failed_at IS NULL AND author_kind <> 'human'
+            AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1
+                AND (?2 IS NULL OR r.shared_with = ?2))
+            AND (?2 IS NOT NULL OR (SELECT COUNT(DISTINCT m.network) = 1 AND (MAX(m.network) = ?1
                     OR MAX(m.network) = (SELECT shared_with FROM rooms r WHERE r.id = outbox.room))
-                FROM members m WHERE m.kind = outbox.author_kind AND m.name = outbox.author) IS NOT TRUE";
+                FROM members m WHERE m.kind = outbox.author_kind AND m.name = outbox.author) IS NOT TRUE)";
         let now = finite(now)?;
         let tx = self
             .conn
@@ -289,39 +309,39 @@ impl RoomStore {
         let write = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
             tx.execute(sql, values).map_err(|_| UNWRITABLE)
         };
-        write(
-            "UPDATE outbox SET failed_at = ?2 WHERE seq IS NULL AND failed_at IS NULL AND quote IS NOT NULL
-                AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)",
-            &[&network, &now],
-        )?;
+        if stopped.is_none() {
+            write(
+                "UPDATE outbox SET failed_at = ?2 WHERE seq IS NULL AND failed_at IS NULL AND quote IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM rooms r WHERE r.id = outbox.room AND r.network = ?1)",
+                &[&network, &now],
+            )?;
+        }
         write(
             &format!(
-                "DELETE FROM outbox WHERE {NOT_BOUND_HERE} AND kind = 'status_clear'
+                "DELETE FROM outbox WHERE {HELD_NOW} AND kind = 'status_clear'
                  AND NOT EXISTS(SELECT 1 FROM room_status s WHERE s.room = outbox.room
-                     AND s.key = outbox.status_key AND (s.expires_at IS NULL OR s.expires_at > ?2))"
+                     AND s.key = outbox.status_key AND (s.expires_at IS NULL OR s.expires_at > ?3))"
             ),
-            &[&network, &now],
+            &[&network, &stopped, &now],
         )?;
         let held = write(
             &format!(
                 "INSERT INTO held (id, room, author_host, author_kind, author, body, kind, status_key, expires_at, leak_check, held_at)
                  SELECT post_id, room, author_host, author_kind, author, body,
-                     CASE kind WHEN 'post' THEN 'post' ELSE 'status' END, status_key, expires_at, 'not_run', ?2
-                 FROM outbox WHERE {NOT_BOUND_HERE} AND kind <> 'status_clear' ORDER BY id LIMIT ?3"
+                     CASE kind WHEN 'post' THEN 'post' ELSE 'status' END, status_key, expires_at, 'not_run', ?3
+                 FROM outbox WHERE {HELD_NOW} AND kind <> 'status_clear' ORDER BY id LIMIT ?4"
             ),
-            &[&network, &now, &left.max(0)],
+            &[&network, &stopped, &now, &left.max(0)],
+        )?;
+        write(
+            &format!("DELETE FROM outbox WHERE {HELD_NOW} AND post_id IN (SELECT id FROM held)"),
+            &[&network, &stopped],
         )?;
         write(
             &format!(
-                "DELETE FROM outbox WHERE {NOT_BOUND_HERE} AND post_id IN (SELECT id FROM held)"
+                "UPDATE outbox SET failed_at = ?3 WHERE {HELD_NOW} AND kind <> 'status_clear'"
             ),
-            &[&network],
-        )?;
-        write(
-            &format!(
-                "UPDATE outbox SET failed_at = ?2 WHERE {NOT_BOUND_HERE} AND kind <> 'status_clear'"
-            ),
-            &[&network, &now],
+            &[&network, &stopped, &now],
         )?;
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(held)

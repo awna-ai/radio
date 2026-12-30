@@ -33,6 +33,8 @@ pub(super) struct Homes<'a> {
     /// The networks whose link with this one counts here, asked again before each write into a room
     /// shared with one.
     pub(super) links: &'a dyn Fn() -> Vec<String>,
+    /// Whether the link with one of them is known not to count here; an error where it can't be read.
+    pub(super) stopped: &'a dyn Fn(&str) -> Result<bool, &'static str>,
 }
 
 impl Outbox {
@@ -50,6 +52,12 @@ impl Outbox {
     ) -> Result<bool, String> {
         let started = clock();
         store.expire_outbox(now)?;
+        // Of a link that can't be read now, what waits just waits.
+        for other in store.waiting_links(homes.network)? {
+            if (homes.stopped)(&other) == Ok(true) {
+                store.hold_stopped(homes.network, &other, now)?;
+            }
+        }
         let strangers = homes.turn.is_some();
         let mut queues: Vec<(EndpointId, Vec<radio_rooms::Queued>)> = Vec::new();
         let mut indices = HashMap::new();
@@ -92,8 +100,8 @@ impl Outbox {
                 if !store.is_waiting(&row.post_id)? {
                     continue;
                 }
-                // Nor does one into a shared room go once the link stopped counting: it waits, and
-                // those behind it wait with it, so they stay in order.
+                // Nor does one into a shared room go once the link stopped counting: it waits for the
+                // next step, and those behind it wait with it, so they stay in order.
                 if let Some(other) = &row.shared_with
                     && (stopped.contains(&row.room) || !(homes.links)().contains(other))
                 {
@@ -201,6 +209,7 @@ mod tests {
         network: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         turn: None,
         links: &Vec::new,
+        stopped: &|_| Err("the fleet store is busy"),
     };
     /// Other people's, on the same network.
     const STRANGERS: Homes<'_> = Homes {
@@ -1158,8 +1167,9 @@ mod tests {
         queue(store, 3, NOW);
     }
 
+    /// What can't be read may be a link that still counts, so nothing is held for it.
     #[test]
-    fn a_shared_rooms_writes_wait_while_its_link_does_not_count() {
+    fn a_shared_rooms_writes_wait_while_its_link_can_not_be_read() {
         let files = Fixture::new();
         let mut store = files.store();
         let other = "c".repeat(64);
@@ -1201,6 +1211,52 @@ mod tests {
         assert_eq!(step(&[true; 9]), ["porch"], "neither sent nor given up");
         let rows = store.outbox("porch").unwrap();
         assert!(rows.iter().all(|row| row.seq == Some(10)));
+    }
+
+    #[test]
+    fn what_members_queued_for_a_shared_room_is_held_once_its_link_stopped() {
+        let files = Fixture::new();
+        let mut store = files.store();
+        let other = "c".repeat(64);
+        shared_queue(&mut store, &other);
+        let id = format!("{:032x}", 4);
+        let person = Author::human("member");
+        store
+            .queue_post("porch", "member", &person, "Mine", &id, NOW)
+            .unwrap();
+        let counts = std::cell::Cell::new(false);
+        let links = || counts.get().then(|| other.clone()).into_iter().collect();
+        let stopped = |asked: &str| {
+            assert_eq!(asked, other);
+            Ok(!counts.get())
+        };
+        let homes = Homes {
+            links: &links,
+            stopped: &stopped,
+            ..STRANGERS
+        };
+        let mut step = || {
+            let mut sent = vec![];
+            Outbox::default()
+                .step(
+                    &mut store,
+                    &homes,
+                    NOW,
+                    frozen(),
+                    posts(|_, post| {
+                        sent.push((post.room.clone(), post.author_kind.clone()));
+                        Ok(10)
+                    }),
+                    |_| true,
+                )
+                .unwrap();
+            (sent, store.held_list(None).unwrap().len())
+        };
+        let went = |room: &str| vec![(room.to_owned(), "person".to_owned())];
+        assert_eq!(step(), (went("garden"), 2), "no other room's is held");
+        // The person's own waited; what is held needs their word, whatever counts now.
+        counts.set(true);
+        assert_eq!(step(), (went("porch"), 2));
     }
 
     #[test]

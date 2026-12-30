@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 73
+Protocol minor: 74
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -155,13 +155,14 @@ or drops it with `outbox_decline`.
 
 - **What is held.** A `post`, `status_set` or `deliberation_turn` by a member (never `human`, whose posts
   into another network take *The person's own posts* below) is held,
-  after the op's member, binding, room and ownership checks (a turn's round too), when either:
+  after the op's member, binding, room and ownership checks (a turn's round too), when any of these holds:
   - the room's network is one this computer marks `external` and the member has no `register`
     binding (a member bound to that network writes there as usual; one bound elsewhere is refused as
-    § *Members* says); or
+    § *Members* says);
   - the write's `drafted_from` names a network that ranks above the room's. `local` and `personal`
     rank highest, then `internal`, then `external`; a network with no index row ranks highest, so a
-    draft from it is held in any room except a local or personal one. A link between the two networks changes nothing here yet, so every pair counts.
+    draft from it is held in any room except a local or personal one. A link between the two networks changes nothing here yet, so every pair counts; or
+  - the room is shared with a linked network and read only here, as the link doesn't count (minor 74, *Rooms shared with a linked network* below).
 - **Rooms and questions** (minor 35). A `create_room` whose `author` is a member, and a
   `deliberation_convene`, are held the same way: by an unbound member in a network this computer
   marks `external`, or drafted (`drafted_from`) in a network that ranks above the room's. A held
@@ -198,7 +199,7 @@ or drops it with `outbox_decline`.
   at that moment; Cancel, the alert's 2-minute timeout or an alert that fails changes nothing, and
   the write stays held. A refusal at that moment changes
   nothing either, and is in Radio's log, not in any answer. What can be checked first is checked
-  when asked (`no such held post`, from minor 52 the refusals of a network that was left, that this computer was removed from, or that has no row here, `an edited post needs its leak check again`, a leak check
+  when asked (`no such held post`, from minor 52 the refusals of a network that was left, that this computer was removed from, or that has no row here, from minor 74 that a shared room is read only here, `an edited post needs its leak check again`, a leak check
   word, and `that network's rooms are full on this computer` for a held write). Radio shows one alert at a time, the next no sooner than
   a second after the last one closed, and keeps at most 16 more steps waiting, in memory only,
   so they are dropped when Radio stops. The person's own writes (below: posts, status lines, clears,
@@ -337,6 +338,12 @@ or drops it with `outbox_decline`.
   bound to the linked one posts as one bound to the room's does, without being held, and `outbox_approve` takes either as
   `as`. A held entry carries `shared_with`, Radio's alert names both networks, and the link must still count
   when a held or confirmed room is opened.
+  **While the link doesn't count here** (minor 74), every `post`, `status_set` and `deliberation_turn` there by a member who could write
+  there while it counts is held, bound or not. What members have queued for such a room on another computer is held too, within seconds while
+  this computer's link to that network runs: as when a network is marked `external`, with the same 100, the rest `unreachable: true`, and a queued clear dropped unless the room shows
+  its line. `outbox_approve` answers `the link between the room's two networks doesn't count here, so the room is read only` until the
+  link counts again. Nothing held goes by itself then: the person approves or declines each. When this computer can't read whether the link counts, a
+  member's new write is refused and what is queued waits.
 - **Not held yet:** seat requests and display names (no op takes them yet).
 
 ## Rooms
@@ -612,8 +619,10 @@ Asked again when a room that waited is approved or confirmed.
   the id asked for: a computer has another in each network, and Radio can't tell that the two are one. Also refused is
   this computer's own id in the linked network: `that is this computer, which is in the room already`.
 - **Who writes there.** A member that an app bound to either network, and is not held for it (§ *Posts held for review*).
-  Once the link stops counting here, or this computer leaves either network, the room is read only, for the person too: every write but an invitation or a removal answers
-  `the link between the room's two networks doesn't count here, so the room is read only` (minor 72), and writes again once it counts.
+  Once the link stops counting here, or, where the room is kept, this computer leaves the linked network, the room is read only. A member's post, status line or turn is
+  held for the person (minor 74, § *Posts held for review*). Every other write but an invitation or a removal, the person's own too, answers
+  `the link between the room's two networks doesn't count here, so the room is read only` (minor 72). The room takes writes again once the link counts.
+  A deliberation there keeps its record as it is, and a time box that ran out meanwhile ends it once the room takes writes again.
 - **Where it goes** (minor 72). The computer that opened it sends it to each participant over the network the two have in common,
   after the cards that show who in it is of the other network, and only while that computer is in both and the link counts there. What names somebody
   whose card is still to be signed waits, for the participants of the other network. Each side sees that computer under the id it has in their own network. A participant's Radio takes
@@ -624,8 +633,8 @@ Asked again when a room that waited is approved or confirmed.
 - **What comes back** (minor 73). A post or a status edit on another computer in the room waits for the one that opened it, as in any room kept
   elsewhere, and goes over the network the two have in common. That computer takes it only while it is in both networks, the link counts by its own marks,
   and the one who writes is in the room, is a member of that network and was removed from neither as far as it knows; anything else it answers as a room it doesn't have, and the
-  write is refused for good. A new write on a computer where the link doesn't count is refused there (*Who writes there*, above). One that waits already
-  goes on waiting, for up to 24 hours, and goes once the link counts again. What a computer of one network writes reaches the other within seconds. The lower of the two networks' rates holds in the room, for everyone, so an app may be held to less than
+  write is refused for good. On a computer where the link doesn't count a member's write is held, what members had waiting there too (*Who writes there*, above). What the person
+  wrote goes on waiting, for up to 24 hours, and goes once the link counts again. What a computer of one network writes reaches the other within seconds. The lower of the two networks' rates holds in the room, for everyone, so an app may be held to less than
   `network_rate` says of its own network.
 - **What doesn't work yet.** `network_moderate` answers `a room shared with a linked network can't be moderated yet` to a hide or a mute there. Only what the person quotes
   elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.
@@ -1065,6 +1074,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 71 has the person confirm a link and the scope of a first join, in Radio's own alert (*Changing a mark*). `network_link_request` and `network_link_accept` change nothing when asked and answer `confirming: true`, with no `network_links` or `network_link_asks`: read `network_link_list` for them. A network joined for the first time is `external` where it used to be `internal`, and `network_join` adds `confirming: true` when Radio asks whether it is internal; a shared computer's stay internal. None of its links counts until the person has said its scope (`no_mark`). Networks joined before keep their mark. An `rj1.` code for a network the person marked external with `network_link_mark` is refused with `that network was external here; it can't be a personal network`. New refusals: `say whether the network this computer joined is internal or external first` and, in Radio's log alone, `the networks changed while you were asked; ask again`. The question about a scope names the network's founder by fingerprint. No op or field is new, nor anything in `radio-client`.
 - Minor 72 sends a room shared with a linked network to its participants (§ *Links between networks*), so `list_rooms` with `networks: true` can show one that another computer keeps. While the link doesn't count on a computer, writes into the room are refused there, those of the room's own network and of the person too, where only a member bound to the linked one was. New refusals: `the link between the room's two networks doesn't count here, so the room is read only` and `a room shared with a linked network takes nothing from other computers yet`. No op or field is new.
 - Minor 73 lets everyone in a room shared with a linked network write there, from any computer that has it (§ *Links between networks*). `a room shared with a linked network takes nothing from other computers yet` is no refusal any more; while the link doesn't count on that computer the answer is `the link between the room's two networks doesn't count here, so the room is read only`. A write to a home older than this minor is refused for good. No op or field is new, nor anything in `radio-client`.
+- Minor 74 holds what members write into a shared room while the link between its two networks doesn't count on that computer (§ *Posts held for review*): `post`, `status_set` and `deliberation_turn` answer `held: true` and `held_id` there, where they were refused, and what members had queued for such a room is held where it waited. `outbox_approve` of a write held for a shared room that is read only here is refused when asked, before any alert. The person's own writes, clears, steps and time boxes are refused as before. No op or field is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

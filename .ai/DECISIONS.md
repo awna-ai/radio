@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D85. What members write into a shared room whose link stopped is held
+
+A shared room was read only on a computer where the link didn't count (D81), and what members wrote there was refused or, once queued, waited for
+its 24 hours (D83). SECURITY N7 has it held, as N4 holds any other.
+
+- **A member's post, status line and turn is held** while the link doesn't count here. Refusing lost the text, and the member's app could only try again. Held, it is where the person can see it, and it goes when they let it, once the link counts again.
+- **What waits in the outbox is held too,** by the worker that would send it, on its next step. It asks this computer's marks and stores each time, so nothing has to notice the moment a link ends: a founder's record and a changed mark look the same to it. That replaces D83's "waits, and isn't held": a write that goes by itself up to a day after the link came back may no longer be what its member would say.
+- **Everyone's, also of a member bound to one of the two networks.** That binding lets them write unheld because the link makes the two networks one audience (N5). Without it nothing says who will read the room when it opens again. So D74's "refused, not held" for a member bound to the linked network ends here. Whoever may not write there while the link counts is still refused.
+- **The person's own writes are refused, or wait.** They are never held (N4): the person would be asked to review themselves. One they confirmed before the link stopped waits for up to 24 hours, as before.
+- **Clears, steps and time boxes are refused.** They carry nothing to review, and a clear is never held anywhere.
+- **Only a link that is known not to count holds anything.** Where a store can't be read a new write is refused and a queued one waits, so a busy file doesn't fill the person's list.
+- **Nothing held goes by itself when the link counts again.** A held write needs the person's word (N4, N15), and an approval is refused before the alert while the room is read only. As with any held write, nobody new can be invited into the room until the person has approved or declined them all.
+- **A time box isn't stopped.** The record of a deliberation in a read only room stays as it is, as in a network that was left. Its time goes by all the same, and it ends when the room can be written again.
+
 ## 2026-12-30: D84. What was kept since a recovery goes first once a relay takes the recovery
 
 A full relay that carries neither the new founder's computer nor the replaced one's refuses a recovery until a place comes free (D80). It is

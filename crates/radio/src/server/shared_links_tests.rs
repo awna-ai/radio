@@ -728,6 +728,40 @@ fn a_computer_in_one_network_counts_a_link_it_sends_no_room_of_its_own_over() {
 
 /// Its own key has no row in its own store of the network.
 #[test]
+fn a_shared_room_is_read_only_only_where_its_link_is_known_not_to_count() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let stopped = |homed: bool| linked.links().stopped(&garden.id, &library.id, homed);
+    assert_eq!((stopped(true), stopped(false)), (Ok(false), Ok(false)));
+    linked.mark(library, Scope::External);
+    assert_eq!((stopped(true), stopped(false)), (Ok(true), Ok(true)));
+    linked.mark(library, Scope::Internal);
+    assert_eq!(stopped(true), Ok(false), "asked anew each time");
+
+    // Of a store that can't be read nobody knows whether the link ended.
+    for side in [garden, library] {
+        let path = network_store_path(&linked.folder.join("fleet.db"), &side.id).unwrap();
+        let kept = std::fs::read(&path).unwrap();
+        for ending in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+        }
+        std::fs::write(&path, "not a store").unwrap();
+        assert!(stopped(true).is_err());
+        assert!(stopped(false).is_err());
+        std::fs::write(&path, kept).unwrap();
+    }
+
+    // Marked from outside the link counts for a copy; a home has to be in both.
+    let entry = linked.entry(library);
+    let mut db = index(&linked.folder);
+    db.leave_network(&library.id).unwrap();
+    db.set_link_mark(&library.id, &entry, Scope::Internal)
+        .unwrap();
+    drop(db);
+    assert_eq!((stopped(true), stopped(false)), (Ok(true), Ok(false)));
+}
+
+#[test]
 fn what_this_computer_wrote_itself_comes_back_to_it() {
     let linked = Linked::new();
     let (garden, library) = (&linked.garden, &linked.library);

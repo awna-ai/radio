@@ -705,6 +705,7 @@ fn sent_by_a_step(fixture: &Fixture, network: &str) -> Vec<String> {
         network,
         turn: Some(Duration::from_secs(10)),
         links: &Vec::new,
+        stopped: &|_| Ok(true),
     };
     Outbox::default()
         .step(

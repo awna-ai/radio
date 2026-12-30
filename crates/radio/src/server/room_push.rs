@@ -82,6 +82,15 @@ impl Audience {
         }
     }
 
+    /// Whether what waits for the rooms shared with `other` is held: the link between the two is known
+    /// not to count here.
+    fn stopped(&self, network: &str, other: &str) -> Result<bool, &'static str> {
+        match self {
+            Audience::Personal(_) => Ok(false),
+            Audience::Participants { links, .. } => links.stopped(network, other, false),
+        }
+    }
+
     /// Whether `room` may go to `key` over this network's link now.
     fn carries(&self, store: &RoomStore, network: &str, room: &str, key: &EndpointId) -> bool {
         match self {
@@ -685,6 +694,7 @@ impl Pusher {
                 network,
                 turn: self.turn,
                 links: &|| audience.counted(network),
+                stopped: &|other| audience.stopped(network, other),
             },
             now,
             Instant::now,

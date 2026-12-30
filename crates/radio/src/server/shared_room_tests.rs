@@ -2,6 +2,7 @@
 //! and which members write there.
 use super::link_ops_tests::{both, entry, founded, key, linked, linked_over_the_link, mark, round};
 use super::*;
+use radio_link::fleet_db::Scope;
 
 const NOTHING_LINKED: &str = "those two networks aren't linked";
 const NO_ROOMS: &str = "a shared computer holds no rooms of its own";
@@ -514,48 +515,191 @@ fn a_member_bound_to_either_network_writes_and_an_unbound_one_is_held() {
     assert_eq!(elsewhere.unwrap_err(), ELSEWHERE);
 }
 
+fn by_the_person(mut write: serde_json::Value) -> serde_json::Value {
+    write["author"] = serde_json::json!({"kind":"human","name":"ash"});
+    write
+}
+
+fn status(room: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v":1,"op":"status_set","room":room,"networks":true,"author":helper(name),
+        "key":"work","line":"Digging"
+    })
+}
+
+fn clear(room: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "v":1,"op":"status_clear","room":room,"networks":true,"author":helper(name),"key":"work"
+    })
+}
+
+/// Asks for a held write to go, as `name` when there is one, and answers what came of it.
+fn approve(server: &mut Server, id: &str, name: Option<&str>) -> Result<Response, String> {
+    let mut request = serde_json::json!({"v":1,"op":"outbox_approve","id":id});
+    if let Some(name) = name {
+        request["as"] = helper(name);
+    }
+    written(server, request)
+}
+
 #[test]
-fn a_shared_room_is_read_only_while_the_link_does_not_count() {
+fn a_members_write_is_held_while_the_link_does_not_count() {
     let (_fixture, mut server, _garden, library) = porch();
     let posted = server.dispatch(post("porch", "juniper")).unwrap();
     assert_eq!(posted.room_shared_with.as_ref(), Some(&library));
     mark(&mut server, &library, "external");
-    let write = [
+    // Nobody could be sent it, so its own network's member writes there no more than the other's.
+    let mut ids = vec![];
+    for write in [
         post("porch", "juniper"),
-        serde_json::json!({
-            "v":1,"op":"status_set","room":"porch","networks":true,"author":helper("juniper"),
-            "key":"work","line":"Digging"
-        }),
-        serde_json::json!({
-            "v":1,"op":"status_clear","room":"porch","networks":true,"author":helper("juniper"),
-            "key":"work"
-        }),
-    ];
-    for request in &write {
-        let answer = server.dispatch(request.clone());
-        assert_eq!(answer.unwrap_err(), READ_ONLY, "{request}");
+        post("porch", "maple"),
+        post("porch", "wren"),
+        status("porch", "juniper"),
+    ] {
+        ids.push(held_id(server.dispatch(write).unwrap()));
     }
-    // Nobody could be sent it, so its own network's member writes there no more than the other's, and
-    // everybody still reads it.
-    let own = server.dispatch(post("porch", "maple"));
-    assert_eq!(own.unwrap_err(), READ_ONLY);
-    assert_eq!(messages(&server, "porch").len(), 1);
+    let held = held_list(&mut server);
+    assert_eq!(held.len(), ids.len());
+    assert!(held.iter().all(|row| row["shared_with"] == *library));
+    // A clear is never held, and the person's own writes aren't either.
+    let clear = clear("porch", "juniper");
+    for write in [clear.clone(), by_the_person(post("porch", "ash"))] {
+        let answer = server.dispatch(write.clone());
+        assert_eq!(answer.unwrap_err(), READ_ONLY, "{write}");
+    }
+    assert_eq!(messages(&server, "porch").len(), 1, "everybody still reads");
+
+    // Refused before the person is asked anything.
+    let asked = alerts(&mut server);
+    let request = serde_json::json!({"v":1,"op":"outbox_approve","id":ids[0]});
+    assert_eq!(server.dispatch(request).unwrap_err(), READ_ONLY);
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(held_list(&mut server), held);
+
+    // Once it counts again members write at once, and what is held goes as the person lets it.
     mark(&mut server, &library, "internal");
-    for request in &write {
-        assert!(server.dispatch(request.clone()).unwrap().ok);
+    let answer = server.dispatch(post("porch", "juniper")).unwrap();
+    assert!(answer.seq.is_some());
+    approve(&mut server, &ids[0], Some("juniper")).unwrap();
+    approve(&mut server, &ids[3], Some("juniper")).unwrap();
+    assert!(server.dispatch(clear).unwrap().ok);
+    let wrote: Vec<_> = messages(&server, "porch")
+        .into_iter()
+        .map(|message| message.author.name)
+        .collect();
+    assert_eq!(wrote[..3], ["juniper", "juniper", "juniper"]);
+    assert_eq!(held_list(&mut server).len(), 2);
+}
+
+/// What can't be read may be a link that counts, so the person's list doesn't fill up with it.
+#[test]
+fn nothing_is_held_or_written_while_nobody_can_tell_whether_the_link_counts() {
+    let (fixture, mut server, _garden, library) = porch();
+    let path =
+        radio_link::fleet_db::network_store_path(&server.index_file().unwrap(), &library).unwrap();
+    for ending in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
     }
-    // Out of the other network this computer sends that one nothing, whatever it marks it from outside.
+    std::fs::write(&path, "not a store").unwrap();
+    for name in ["maple", "juniper", "wren"] {
+        assert!(server.dispatch(post("porch", name)).is_err(), "{name}");
+        assert!(server.dispatch(status("porch", name)).is_err(), "{name}");
+    }
+    let refused = server.dispatch(by_the_person(post("porch", "ash")));
+    assert_eq!(refused.unwrap_err(), READ_ONLY);
+    assert!(held_list(&mut server).is_empty());
+    assert!(messages(&server, "porch").is_empty());
+    drop(fixture);
+}
+
+/// The person may take a while to answer the alert.
+#[test]
+fn an_approved_write_stays_held_when_the_link_stops_before_the_answer() {
+    let (_fixture, mut server, _garden, library) = porch();
+    mark(&mut server, &library, "external");
+    let id = held_id(server.dispatch(post("porch", "maple")).unwrap());
+    mark(&mut server, &library, "internal");
+    let _asked = alerts(&mut server);
+    let request = serde_json::json!({"v":1,"op":"outbox_approve","id":id});
+    assert_eq!(server.dispatch(request).unwrap().confirming, Some(true));
+    set_scope(&mut server, &library, Scope::External);
+    let answers = server.settle_confirmations();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].as_ref().unwrap_err(), READ_ONLY);
+    assert_eq!(held_list(&mut server).len(), 1);
+    assert!(messages(&server, "porch").is_empty());
+}
+
+/// Marks `network` in the store alone, where a step still waits for the person.
+fn set_scope(server: &mut Server, network: &str, scope: Scope) {
+    let mut index = server.fleet_db().unwrap();
+    index.set_network_scope(network, scope).unwrap();
+}
+
+/// Out of the other network this computer sends that one nothing, whatever it marks it from outside.
+#[test]
+fn a_room_homed_here_is_read_only_once_this_computer_left_the_linked_network() {
+    let (_fixture, mut server, _garden, library) = porch();
     let entry = entry(&server, &library);
     let mut index = server.fleet_db().unwrap();
     index.leave_network(&library).unwrap();
     index
-        .set_link_mark(&library, &entry, radio_link::fleet_db::Scope::Internal)
+        .set_link_mark(&library, &entry, Scope::Internal)
         .unwrap();
     drop(index);
-    for request in write {
-        let answer = server.dispatch(request.clone());
-        assert_eq!(answer.unwrap_err(), READ_ONLY, "{request}");
+    let id = held_id(server.dispatch(post("porch", "maple")).unwrap());
+    let refused = approve(&mut server, &id, None);
+    assert_eq!(refused.unwrap_err(), READ_ONLY);
+    let refused = server.dispatch(by_the_person(post("porch", "ash")));
+    assert_eq!(refused.unwrap_err(), READ_ONLY);
+    assert!(messages(&server, "porch").is_empty());
+}
+
+/// Who may not write there while the link counts is refused, not held, once it doesn't.
+#[test]
+fn a_member_bound_to_a_third_network_is_refused_whatever_the_link_does() {
+    let (_fixture, mut server, _garden, library) = porch();
+    let third = founded(&mut server, "orchard", "internal");
+    let app = serde_json::json!({
+        "v":1,"op":"register","app":"notes","app_version":"1.0","members":[
+            {"kind":"helper","name":"rowan","network":third}
+        ]
+    });
+    server.dispatch(app).unwrap();
+    for scope in ["internal", "external"] {
+        mark(&mut server, &library, scope);
+        for write in [post("porch", "rowan"), status("porch", "rowan")] {
+            assert_eq!(server.dispatch(write).unwrap_err(), ELSEWHERE, "{scope}");
+        }
     }
+    assert!(held_list(&mut server).is_empty());
+}
+
+#[test]
+fn a_time_box_stands_still_in_a_room_whose_link_does_not_count() {
+    let (_fixture, mut server, garden, library) = porch();
+    let mut convene = open("deliberation_convene", "jury", &garden, &library);
+    convene["author"] = helper("maple");
+    convene["seats"] = serde_json::json!([helper("maple"), helper("juniper")]);
+    convene["time_box"] = "15m".into();
+    server.dispatch(convene).unwrap();
+    let kept = |server: &Server| server.store.deliberation("jury").unwrap().unwrap();
+    let begun = kept(&server);
+    let over = now().unwrap() + 3600.0;
+    mark(&mut server, &library, "external");
+    let read = server.deliberation("jury", over, true).unwrap();
+    assert!(!read.view().expired);
+    assert_eq!(kept(&server), begun, "reading it changes nothing");
+    // Its time went by all the same, so it ends as soon as the room can be written.
+    mark(&mut server, &library, "internal");
+    assert!(
+        server
+            .deliberation("jury", over, true)
+            .unwrap()
+            .view()
+            .expired
+    );
+    assert_ne!(kept(&server), begun);
 }
 
 #[test]
@@ -648,9 +792,9 @@ fn a_held_post_goes_in_as_a_member_of_either_network() {
     let unbound = approve(&mut server, &id, "wren").unwrap_err();
     assert_ne!(unbound, READ_ONLY);
     mark(&mut server, &library, "internal");
-    for (name, why) in [("maple", READ_ONLY), ("juniper", &unbound)] {
+    for name in ["maple", "juniper"] {
         let refused = approve(&mut server, &id, name).unwrap_err();
-        assert_eq!(refused, why, "{name}");
+        assert_eq!(refused, READ_ONLY, "{name}");
     }
     mark(&mut server, &library, "external");
     approve(&mut server, &id, "juniper").unwrap();
@@ -680,7 +824,7 @@ fn the_persons_alert_names_the_linked_network_and_the_link_is_checked_again() {
     server
         .fleet_db()
         .unwrap()
-        .set_network_scope(&library, radio_link::fleet_db::Scope::External)
+        .set_network_scope(&library, Scope::External)
         .unwrap();
     let answers = server.settle_confirmations();
     assert_eq!(answers.len(), 1);
@@ -718,7 +862,7 @@ fn a_deliberation_seats_members_of_both_and_its_result_says_which_is_whose() {
 }
 
 #[test]
-fn a_seat_of_the_linked_network_does_nothing_more_once_either_founder_unlinks() {
+fn nothing_a_seat_of_the_linked_network_does_counts_once_either_founder_unlinks() {
     for by_the_linked_one in [false, true] {
         let (_fixture, mut server, garden, library) = porch();
         let (by, with) = if by_the_linked_one {
@@ -740,16 +884,24 @@ fn a_seat_of_the_linked_network_does_nothing_more_once_either_founder_unlinks() 
                 "body",
                 "Mine\n```deliberation\nposition: propose\ndraft: \"Oaks\"\n```",
             ),
+            ("post", "body", "Hello"),
             ("deliberation_time_box", "time_box", "15m"),
             ("deliberation_step", "room", "jury"),
-            ("post", "body", "Hello"),
         ] {
             let mut request = serde_json::json!({
                 "v":1,"op":op,"room":"jury","networks":true,"author":helper("juniper")
             });
             request[field] = value.into();
-            assert_eq!(server.dispatch(request).unwrap_err(), READ_ONLY, "{op}");
+            let answer = server.dispatch(request);
+            if op.ends_with("_box") || op.ends_with("_step") {
+                assert_eq!(answer.unwrap_err(), READ_ONLY, "{op}");
+            } else {
+                let id = held_id(answer.unwrap());
+                let refused = approve(&mut server, &id, None);
+                assert_eq!(refused.unwrap_err(), READ_ONLY, "{op}");
+            }
         }
+        assert!(messages(&server, "jury").is_empty());
         let shed = written(&mut server, open("create_room", "shed", &garden, &library));
         assert_eq!(shed.unwrap_err(), NOTHING_LINKED);
     }
@@ -983,22 +1135,31 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     assert_eq!(line(&fixture.member)[0].line, "Digging");
     fixture.wait_for(|| line(&fixture.founder).len() == 1);
 
-    // This one's own mark ends it here, whatever the home's says. What waits then stays.
+    // This one's own mark ends it here, whatever the home's says. What waits then is held, but for what
+    // the person wrote.
     fixture.stop_founder_link();
-    for name in ["juniper", "wren"] {
-        fixture.founder.dispatch(post("porch", name)).unwrap();
-    }
+    fixture.founder.dispatch(post("porch", "juniper")).unwrap();
+    written(&mut fixture.founder, write.clone()).unwrap();
+    // The mark itself holds nothing of a member bound to the network it marks; the worker does.
     mark(&mut fixture.founder, &network, "external");
+    assert!(held_list(&mut fixture.founder).is_empty());
     fixture.start_founder_link();
-    for write in [post("porch", "juniper"), status("Resting"), write] {
+    fixture.wait_for(|| waiting(&fixture).len() == 1);
+    for write in [
+        post("porch", "juniper"),
+        status("Resting"),
+        post("porch", "wren"),
+    ] {
+        held_id(fixture.founder.dispatch(write).unwrap());
+    }
+    for write in [write, clear("porch", "juniper")] {
         let refused = written(&mut fixture.founder, write);
         assert_eq!(refused.unwrap_err(), READ_ONLY);
     }
-    // Nor does the person let one go that was held, of a member bound to no network.
+    // Nor does the person let one go that was held.
     let held = held_list(&mut fixture.founder);
-    assert_eq!(held.len(), 1);
-    let approve = serde_json::json!({"v":1,"op":"outbox_approve","id":held[0]["id"]});
-    let refused = written(&mut fixture.founder, approve);
+    assert_eq!(held.len(), 4);
+    let refused = approve(&mut fixture.founder, held[0]["id"].as_str().unwrap(), None);
     assert_eq!(refused.unwrap_err(), READ_ONLY);
     assert_eq!(held_list(&mut fixture.founder), held);
     fixture.member.dispatch(post("porch", "maple")).unwrap();
@@ -1011,13 +1172,32 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     let left = waiting(&fixture);
     assert_eq!(left.len(), 1);
     assert_eq!((left[0].seq, left[0].failed_at), (None, None));
+    assert!(left[0].author.is_human());
     let at_home = |fixture: &RecordPushFixture| fixture.member.store.tail("porch", 10).unwrap();
     assert_eq!(at_home(&fixture).len(), 5);
 
-    // Marked as one kind again, it goes.
+    // Marked as one kind again, it goes, and what was held as the person lets it.
     mark(&mut fixture.founder, &network, "internal");
     fixture.wait_for(|| waiting(&fixture).iter().all(|row| row.seq == Some(6)));
     assert_eq!(at_home(&fixture).len(), 6);
+    let first = held[0]["id"].as_str().unwrap();
+    approve(&mut fixture.founder, first, Some("juniper")).unwrap();
+    fixture.wait_for(|| at_home(&fixture).len() == 7);
+    assert_eq!(held_list(&mut fixture.founder).len(), 3);
+
+    // It stops counting while the person is asked: neither goes.
+    let _asked = alerts(&mut fixture.founder);
+    let approval = serde_json::json!({"v":1,"op":"outbox_approve","id":held[1]["id"]});
+    for request in [approval, by_the_person(clear("porch", "birch"))] {
+        let answer = fixture.founder.dispatch(request).unwrap();
+        assert_eq!(answer.confirming, Some(true));
+    }
+    set_scope(&mut fixture.founder, &network, Scope::External);
+    for answer in fixture.founder.settle_confirmations() {
+        assert_eq!(answer.unwrap_err(), READ_ONLY);
+    }
+    assert_eq!(held_list(&mut fixture.founder).len(), 3);
+    assert!(waiting(&fixture).iter().all(|row| row.seq.is_some()));
 }
 
 /// A moderator's record goes to every member of the room's network.

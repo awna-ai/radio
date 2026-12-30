@@ -1847,7 +1847,8 @@ impl Server {
                 let held = held_write(HeldKind::Turn, drafted_from.as_deref(), leak_check)?;
                 // Parse the text the room keeps, so the counted block is the one the room shows.
                 let body = radio_rooms::clean_body(&body);
-                self.require_writable_room(&room, networks)?;
+                self.require_own_room(&room, networks)?;
+                self.require_open_to(&room, &author)?;
                 self.require_bound_here(&room, &author)?;
                 self.require_unmuted(&room)?;
                 let mut record = self.deliberation(&room, now, networks)?;
@@ -1956,6 +1957,7 @@ impl Server {
                     held.kind,
                     HeldKind::Post | HeldKind::Status | HeldKind::Turn
                 ) {
+                    self.require_link(&held.room)?;
                     self.require_unmuted(&held.room)?;
                 }
                 // A held room or deliberation may still open in a full network.
@@ -2005,6 +2007,7 @@ impl Server {
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
                 self.require_in_network(&room, networks, network.as_deref())?;
                 if networks && self.store.is_cached(&room)? {
+                    self.require_link(&room)?;
                     let post_id = self.queued_write(&room, &author)?;
                     self.require_bound_here(&room, &author)?;
                     self.require_unmuted(&room)?;
@@ -3536,8 +3539,6 @@ impl Server {
     fn queued_write(&mut self, room: &str, author: &radio_rooms::Author) -> Result<String, String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
         self.require_room_network(&row.network)?;
-        // Its home is another computer, so this one need not be in both networks.
-        self.require_counting(&row)?;
         // The home's link counts a name in bytes; refuse here what it would refuse, so one
         // write never holds the queue behind it.
         if radio_rooms::clean_author(author)?.name.len() > NAME_MAX_BYTES {
@@ -3655,25 +3656,38 @@ impl Server {
         Ok(row)
     }
 
-    /// [`Self::require_own_room`] for a write: a room shared with a linked network is read only once
-    /// this computer is not in both, and while their link doesn't count here (SECURITY N7).
+    /// [`Self::require_own_room`] for a write that is never held.
     fn require_writable_room(&mut self, room: &str, networks: bool) -> Result<(), String> {
-        let row = self.require_own_room(room, networks)?;
-        if let Some(other) = &row.shared_with
-            && self.require_room_network(other).is_err()
-        {
-            return Err(SHARED_READ_ONLY.into());
-        }
-        self.require_counting(&row)
+        self.require_own_room(room, networks)?;
+        self.require_link(room)
     }
 
-    /// Refuses a write into a room shared with a linked network while their link doesn't count here,
-    /// for a room homed here and for one another computer keeps.
-    fn require_counting(&mut self, row: &RoomRow) -> Result<(), String> {
-        if let Some(other) = &row.shared_with
-            && self.counting_link(&row.network, other)?.is_err()
-        {
+    /// Whether `room` is shared with a linked network and read only here: their link doesn't count, or
+    /// it is homed here and this computer is not in both (SECURITY N7).
+    fn link_stopped(&mut self, room: &str) -> Result<bool, String> {
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        let Some(other) = &row.shared_with else {
+            return Ok(false);
+        };
+        let homed = !self.store.is_cached(room)?;
+        let links = shared_links::SharedLinks::new(self.index_file()?);
+        Ok(links.stopped(&row.network, other, homed)?)
+    }
+
+    /// Refuses what is written into a shared room that is read only here, or whose link can't be read.
+    fn require_link(&mut self, room: &str) -> Result<(), String> {
+        self.require_room(room, true)?;
+        if self.link_stopped(room).unwrap_or(true) {
             return Err(SHARED_READ_ONLY.into());
+        }
+        Ok(())
+    }
+
+    /// [`Self::require_link`] for the person, whose writes are never held: a member's is, by
+    /// [`Self::must_hold`].
+    fn require_open_to(&mut self, room: &str, author: &Author) -> Result<(), String> {
+        if author.is_human() {
+            self.require_link(room)?;
         }
         Ok(())
     }
@@ -3690,17 +3704,14 @@ impl Server {
         }
     }
 
-    /// Refuses a member that registered apps bind to another network than the room's, or than the
-    /// linked one it is shared with while their link counts here. A member with two bindings matches
-    /// no room, and a bound member writes in no local room.
+    /// Refuses a member that registered apps bind to another network than the room's or the linked one
+    /// it is shared with. While their link doesn't count nobody writes there, which every caller sees
+    /// to. A member with two bindings matches no room, and a bound member writes in no local room.
     fn require_bound_to(&mut self, author: &Author, belongs: Belongs) -> Result<(), String> {
         let bindings = self.store.bindings(author)?;
-        let here = match (bindings.as_slice(), belongs.shared_with) {
-            ([], _) => true,
-            ([bound], _) if bound == belongs.network => true,
-            ([bound], Some(other)) if bound == other => {
-                self.counting_link(belongs.network, other)?.is_ok()
-            }
+        let here = match bindings.as_slice() {
+            [] => true,
+            [bound] => bound == belongs.network || Some(bound.as_str()) == belongs.shared_with,
             _ => false,
         };
         if here {
@@ -3720,13 +3731,17 @@ impl Server {
     /// Whether a member's write into `room` waits for the person (SECURITY N4), asked after the
     /// bound check: a member with no binding writing into an external room, or into a room of a
     /// network with no index row, is held, and so is a write drafted in a network that ranks
-    /// above the room's. The person's own writes never are.
+    /// above the room's, and every member's into a shared room that is read only here (N7). The
+    /// person's own writes never are.
     fn must_hold(
         &mut self,
         room: &str,
         author: &Author,
         held: &HeldWrite<'_>,
     ) -> Result<bool, String> {
+        if !author.is_human() && self.link_stopped(room)? {
+            return Ok(true);
+        }
         let network = self.store.room(room)?.ok_or("no such room")?.network;
         self.must_hold_in(&network, author, held)
     }
@@ -3940,6 +3955,7 @@ impl Server {
                 )
             }
             HumanText::StatusClear { key } if self.store.is_cached(room)? => {
+                self.require_link(room)?;
                 let post_id = self.queued_write(room, &author)?;
                 self.require_unmuted(room)?;
                 self.store
@@ -4124,10 +4140,12 @@ impl Server {
     ) -> Result<Option<String>, String> {
         let post_id = if networks && self.store.is_cached(room)? {
             let post_id = self.queued_write(room, author)?;
+            self.require_open_to(room, author)?;
             self.require_cache_space(room)?;
             Some(post_id)
         } else {
-            self.require_writable_room(room, networks)?;
+            self.require_own_room(room, networks)?;
+            self.require_open_to(room, author)?;
             None
         };
         self.require_bound_here(room, author)?;
@@ -4507,8 +4525,7 @@ impl Server {
         let room = held.room.as_str();
         if self.store.is_cached(room)? {
             self.require_room_network(&held.network)?;
-            let row = self.store.room(room)?.ok_or("no such room")?;
-            self.require_counting(&row)?;
+            self.require_link(room)?;
             self.require_unmuted(room)?;
             // The home's link counts a name in bytes; refuse here what it would refuse.
             if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {

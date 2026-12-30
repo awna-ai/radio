@@ -596,6 +596,111 @@ fn a_member_bound_to_either_network_keeps_its_queued_writes_in_a_shared_room() {
     assert_eq!(left, ["maple", "juniper"]);
 }
 
+#[test]
+fn every_members_queued_writes_are_held_once_a_rooms_link_stopped() {
+    let (home, away) = (Store::new("shared-stop"), Store::new("shared-stop-c"));
+    let mut store = porch(&home);
+    store
+        .create_room("shed", "maple", "Shed", NOW, &library())
+        .unwrap();
+    store
+        .add_participant("shed", &library(), "maple", &key('d'), &key('c'))
+        .unwrap();
+    let mut copy = library_copy(&away, &store);
+    let shed = store
+        .participant_batch(&key('c'), over(&library(), &[]), "maple", NOW, 32, "")
+        .unwrap()
+        .unwrap();
+    takes(&mut copy, &library(), 'd', 'c', &shed).unwrap();
+    let helper = |name: &str| Author::member("helper", name);
+    let members = [
+        (helper("wren"), None),
+        (helper("juniper"), Some(library())),
+        (helper("maple"), Some(garden())),
+    ];
+    copy.register_bound("lantern", "1.0", &members, NOW)
+        .unwrap();
+    let id = |n: usize| format!("{n:032x}");
+    let person = Author::human("birch");
+    for (n, (room, author)) in [
+        ("porch", helper("wren")),
+        ("porch", helper("juniper")),
+        ("porch", helper("maple")),
+        ("porch", person.clone()),
+        ("shed", helper("wren")),
+    ]
+    .iter()
+    .enumerate()
+    {
+        copy.queue_post(room, "birch", author, "A post", &id(n), NOW)
+            .unwrap();
+    }
+    copy.queue_status_set(
+        "porch",
+        "birch",
+        &helper("juniper"),
+        "door",
+        "Open",
+        None,
+        &id(5),
+        NOW,
+    )
+    .unwrap();
+    let quote = Text::Quote("{\"text\":\"Sorrel\"}");
+    copy.queue_post("porch", "birch", &person, quote, &id(8), NOW)
+        .unwrap();
+    // The room shows a line under `work` and none under `door`.
+    for (n, line) in [(6, "work"), (7, "door")] {
+        copy.queue_status_clear("porch", "birch", &helper("juniper"), line, &id(n), NOW)
+            .unwrap();
+    }
+    assert_eq!(copy.waiting_links(&library()), Ok(vec![garden()]));
+    assert_eq!(copy.waiting_links(&garden()), Ok(vec![]));
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    let held = |copy: &RoomStore| {
+        let rows = copy.held_list(None).unwrap();
+        sorted(rows.into_iter().map(|row| row.id).collect())
+    };
+    assert_eq!(copy.hold_stopped(&library(), &key('8'), NOW), Ok(0));
+    assert_eq!(copy.hold_stopped(&garden(), &library(), NOW), Ok(0));
+    assert!(held(&copy).is_empty());
+    assert_eq!(copy.hold_stopped(&library(), &garden(), NOW), Ok(4));
+    assert_eq!(held(&copy), [id(0), id(1), id(2), id(5)]);
+    let left = copy.waiting(over(&library(), &both()), 9).unwrap();
+    let left = sorted(left.into_iter().map(|row| row.post_id).collect());
+    assert_eq!(left, [id(3), id(4), id(6), id(8)]);
+    // Neither sent nor told as given up: each is where the person can see it.
+    let shown = copy.outbox("porch").unwrap();
+    assert!(shown.iter().all(|row| row.failed_at.is_none()));
+}
+
+#[test]
+fn what_a_stopped_link_leaves_past_the_networks_cap_is_given_up() {
+    let (home, away) = (Store::new("shared-cap"), Store::new("shared-cap-c"));
+    let store = porch(&home);
+    let mut copy = library_copy(&away, &store);
+    let wren = Author::member("helper", "wren");
+    let id = |n: usize| format!("{n:032x}");
+    for n in 0..HELD_MAX + 2 {
+        copy.queue_post("porch", "birch", &wren, "A post", &id(n), NOW)
+            .unwrap();
+    }
+    assert_eq!(
+        copy.hold_stopped(&library(), &garden(), NOW + 1.0),
+        Ok(HELD_MAX)
+    );
+    let left = copy.outbox("porch").unwrap();
+    let left: Vec<_> = left
+        .into_iter()
+        .map(|row| (row.post_id, row.failed_at))
+        .collect();
+    let given_up = |n: usize| (id(n), Some(NOW + 1.0));
+    assert_eq!(left, [given_up(HELD_MAX), given_up(HELD_MAX + 1)]);
+}
+
 /// The room check works for a copy that came through the linked network, among its members there.
 #[test]
 fn members_of_the_linked_network_compare_a_shared_rooms_secret() {
