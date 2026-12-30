@@ -575,7 +575,8 @@ fn received(kept_text: &str, others: bool) -> Option<Quote> {
         && quote.messages.is_sorted_by(|a, b| a.seq < b.seq)
         && last - first < ROOM_MAX as u64
         && quote.left_out <= last - first;
-    // Only in a room of two networks is anybody said to be from one, and then from one of those.
+    // Only in a room of two networks is anybody said to be from one, and then from one of those. A name
+    // is of the network it was signed in. Seats say theirs in any quote.
     let shared = quote.shared_with.as_ref();
     let of_the_two =
         |network: &String| shared.is_some_and(|other| [other, &quote.network].contains(&network));
@@ -584,8 +585,15 @@ fn received(kept_text: &str, others: bool) -> Option<Quote> {
         && (quote.shared_with_name.as_deref())
             .is_none_or(|name| shared.is_some() && radio_link::wire::member_name(name))
         && (quote.messages.iter())
-            .filter_map(|message| message.participant.as_ref()?.network.as_ref())
-            .all(of_the_two);
+            .filter_map(|message| message.participant.as_ref())
+            .all(|one| match &one.network {
+                Some(network) => of_the_two(network),
+                None => shared.is_none() || one.name.is_none() && one.vouched_by.is_none(),
+            })
+        && (shared.is_none()
+            || (quote.result.iter())
+                .flat_map(|result| &result.authors)
+                .all(|seat| of_the_two(&seat.network)));
     if !labelled || !numbered || !sided {
         return None;
     }

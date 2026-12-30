@@ -332,27 +332,38 @@ impl SharedLinks {
 
 impl Sides {
     /// Which of the two networks `key` is a member of, or was, as far as this computer knows. `members` is
-    /// the store of the room's network. None when it can't tell.
+    /// the store of the room's network. None when it can't tell. A removal says least: a network can remove
+    /// a key that never was its member.
     pub(super) fn network_of(
         &self,
         members: &FleetDb,
         key: &str,
     ) -> Result<Option<&str>, &'static str> {
         let known = |db: &FleetDb| {
-            Ok::<_, &str>(
-                standing(db, key)? != Standing::Unknown
-                    || db.own_network_key()?.as_deref() == Some(key),
-            )
+            let own = db.own_network_key()?.as_deref() == Some(key);
+            Ok::<_, &str>(if own {
+                Standing::Accepted
+            } else {
+                standing(db, key)?
+            })
         };
-        if known(members)? {
-            return Ok(Some(&self.network));
+        let ours = known(members)?;
+        let theirs = self.theirs.as_ref().map(known);
+        let theirs = theirs.and_then(Result::ok).unwrap_or(Standing::Unknown);
+        let (one, other) = (Some(&*self.network), Some(&*self.other));
+        if ours == Standing::Accepted {
+            return Ok(one);
         }
-        let theirs = self.theirs.as_ref();
-        if theirs.is_some_and(|theirs| known(theirs).unwrap_or(false)) {
-            return Ok(Some(&self.other));
+        let carded = || match &self.entry {
+            Some(entry) => members.linked_member(entry, key, self.at),
+            None => Ok(false),
+        };
+        if theirs == Standing::Accepted || carded()? {
+            return Ok(other);
         }
-        Ok(match &self.entry {
-            Some(entry) if members.linked_member(entry, key, self.at)? => Some(&self.other),
+        Ok(match (ours, theirs) {
+            (Standing::Refused, Standing::Unknown) => one,
+            (Standing::Unknown, Standing::Refused) => other,
             _ => None,
         })
     }

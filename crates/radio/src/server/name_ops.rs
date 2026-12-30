@@ -256,9 +256,10 @@ pub(super) fn named(
     let members = by_key(listed(db, Some(keys))?);
     // What can't be read there names nobody: the room itself can be read.
     let theirs = sides.and_then(|sides| sides.theirs.as_ref());
-    let theirs = by_key(theirs.map_or_else(Vec::new, |theirs| {
+    let mut theirs = by_key(theirs.map_or_else(Vec::new, |theirs| {
         listed(theirs, Some(keys)).unwrap_or_default()
     }));
+    theirs.retain(|key, _| !members.contains_key(key));
     let own = db.own_network_key()?;
     // A copy has no place for this computer itself.
     let people = sides.map_or(&[][..], |sides| &sides.people);
@@ -266,7 +267,8 @@ pub(super) fn named(
     let [ours, others] = [&members, &theirs].map(|side| -> HashSet<String> {
         people.iter().filter_map(|key| name_in(side, key)).collect()
     });
-    let everyone: BTreeSet<&String> = members.keys().chain(theirs.keys()).chain(keys).collect();
+    let listed = members.keys().chain(theirs.keys());
+    let everyone: BTreeSet<&String> = listed.chain(people).chain(keys).collect();
     let mut starts: HashMap<&str, usize> = HashMap::new();
     for key in everyone {
         *starts.entry(fingerprint(key)).or_default() += 1;

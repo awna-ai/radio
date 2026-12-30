@@ -643,7 +643,7 @@ Asked again when a room that waited is approved or confirmed.
   `network_rate` says of its own network.
 - **Who is from which** (minor 75). In `read`, `status` and the answers of `room_invite` and `room_remove`, each `participant` of such a room says its `network`.
   This computer goes by its own lists of members and, for a network it isn't in, by the cards its founder and admitters signed, never by what the room's home says. So `network` is
-  absent when neither shows that computer: of the network this computer isn't in, once the link stops counting here or a card ended. A name and its vouch are there for the network this computer
+  absent when neither shows that computer, or both networks removed it: of the network this computer isn't in, once the link stops counting here or a card ended. A name and its vouch are there for the network this computer
   is in; of somebody in the other one alone it has the fingerprint and no name yet, unless it is in both. `same_fingerprint` and `duplicate_name` compare the people of both.
 - **What doesn't work yet.** `network_moderate` answers `a room shared with a linked network can't be moderated yet` to a hide or a mute there. Only what the person quotes
   elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.

@@ -5,6 +5,7 @@ use radio_link::{
     SecretKey,
     fleet_db::{Scope, network_store_path},
     membership,
+    moderation::Act,
 };
 use radio_rooms::{Author, Batch, Belongs, Message, Over, SharedRoom, StatusLine};
 use std::{path::Path, slice};
@@ -356,6 +357,54 @@ fn each_computer_is_put_to_the_network_this_computer_itself_knows_it_in() {
         .remove(&garden.key, &cedar.to_string(), now())
         .unwrap();
     assert_eq!(home(&cedar), in_garden);
+
+    // A network can remove a key that never was its member. Where it is a member now says more.
+    let birch_key = birch.to_string();
+    let act = Act::Remove {
+        subject: birch_key.clone(),
+    };
+    store.moderate(&garden.key, act).unwrap();
+    assert_eq!(home(&birch), in_library);
+    let mut store = linked.store(library);
+    store.remove(&library.key, &birch_key, now()).unwrap();
+    assert_eq!(home(&birch), None, "removed from both, so from either");
+}
+
+#[test]
+fn someone_of_a_network_this_computer_is_not_in_has_a_fingerprint_and_no_name() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let alone = Alone::new(&linked);
+    let cedar = linked.member(garden, "cedar").to_string();
+    linked.show_at(&mut alone.store(), garden, &cedar.parse().unwrap());
+    let named = |links: &SharedLinks, store: &FleetDb, key: &str, people: &[&str]| {
+        let people = people.iter().map(|one| (*one).to_owned()).collect();
+        let sides = links.sides(&library.id, &garden.id, people);
+        let named = crate::server::name_ops::named(store, &[key.to_owned()], Some(&sides));
+        named.unwrap().remove(0).participant
+    };
+    let one = named(&alone.links(), &alone.store(), &cedar, &[&cedar]);
+    assert_eq!(one.network.as_deref(), Some(garden.id.as_str()));
+    assert_eq!((one.name, one.vouched_by), (None, None));
+    assert_eq!((one.fingerprint.len(), one.same_fingerprint), (16, false));
+
+    // One that starts the same is told apart, though the answer doesn't show it: another of the
+    // room's people, or a member of the other network.
+    let twin = format!("{}{}", &cedar[..16], "0".repeat(48));
+    let one = named(&alone.links(), &alone.store(), &cedar, &[&cedar, &twin]);
+    assert_eq!(
+        (one.fingerprint, one.same_fingerprint),
+        (cedar.clone(), true)
+    );
+    let both = named(&linked.links(), &linked.store(library), &twin, &[]);
+    assert_eq!((both.fingerprint, both.same_fingerprint), (twin, true));
+
+    // With no store to read there is still a fingerprint.
+    let one = named(&SharedLinks::none(), &alone.store(), &cedar, &[]);
+    assert_eq!(
+        (one.fingerprint.as_str(), one.network),
+        (&cedar[..16], None)
+    );
 }
 
 #[test]

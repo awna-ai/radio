@@ -629,12 +629,17 @@ fn only_a_quote_radio_could_have_made_is_taken_from_another_computer() {
     let orchard = "ab".repeat(32);
     assert!(from(shared(), Some("library"), Some(&library)));
     assert!(from(shared(), None, Some(&orchard)));
-    assert!(from(shared(), None, None));
+    let mut nameless = sent_quote();
+    nameless["shared_with"] = json!(library);
+    nameless["messages"][0]["participant"] = json!({"fingerprint":"0123456789abcdef"});
+    assert!(taken(&nameless, "person", true));
     for (with, name, network) in [
         (Some(json!("library")), None, None),
         (Some(json!(orchard)), None, None),
-        (shared(), Some("library), internal"), None),
+        (shared(), Some("library), internal"), Some(library.clone())),
         (shared(), None, Some("cd".repeat(32))),
+        // A name and its vouch are always of one of the two.
+        (shared(), None, None),
         (None, Some("library"), None),
         (None, None, Some(library.clone())),
         (None, None, Some(orchard.clone())),
@@ -715,6 +720,13 @@ fn only_a_result_radio_could_have_quoted_is_taken_from_another_computer() {
         "human",
         false
     ));
+    // In a room of two networks every seat is of one of them.
+    for (other, seated) in [(&two, true), (&"ef".repeat(32), false)] {
+        let mut quote = with("", result.clone());
+        quote["shared_with"] = json!(other);
+        quote["messages"][0]["participant"]["network"] = json!(one);
+        assert_eq!(taken(&quote, "person", true), seated, "{quote}");
+    }
     // It takes its room as the messages do.
     assert!(!taken(
         &with("/answer", json!("a".repeat(12_000))),

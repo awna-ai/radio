@@ -9,13 +9,13 @@ one: a fingerprint and nothing more. A quote from it named the room's own networ
 
 - **What this computer knows itself decides, never the home's word.** A push names who is in the room and what the other network is, not who is from which. This computer's own lists of members say it, and for a network it isn't in the cards (D72) do. The home could tell it more often, and it could lie.
 - **Nobody is guessed.** Whoever none of these shows is of no `network` in the answer. "Not in ours, so in theirs" would be right most of the time, and wrong for a member this computer hasn't heard of yet: it would show one of the private network's own as somebody from outside.
-- **A former member keeps its network.** What it wrote it wrote as a member there.
+- **A former member keeps its network, where nothing says more.** What it wrote it wrote as a member there. But a moderator can remove a key that never was the network's member, as a way to keep it out, so a network it is a member of now comes first, and whom both removed is said to be of neither.
 - **Cards count for this only while the link counts here,** as for everything else. This computer's own lists need no link.
 - **A name comes from the network its owner signed it for,** so a computer in both networks shows everybody's. One in a single network has no name for the other's people yet; the home will have to hand those on, signed.
 - **Names are compared across the two among the room's own people.** Within a network the flag compares all its members. Across both it would flag everybody who is in the two networks under one name, with nobody else in the room by it.
 - **A shared room is as trusted as the less trusted of the two,** for what leaves it. While the link counts both marks are the same. Once they differ, what is quoted says the lower one, and goes only where a quote from either may, so an internal network's messages don't reach another internal one because the room's other network is external. One that this computer has no mark of counts as unknown.
 - **A quote in a shared room is shown while this computer marks both internal.** Members of either bring quotes in there, and a quote in an external network's room could be anyone's words made up (D70). For a network this computer isn't in, the mark the person made counts, whichever founder they made it for: it says what they take the network for, not whether a link counts.
-- **No link minor.** Nothing new goes over a link. An older Radio that is sent a quote with the new labels shows it without them.
+- **No link minor.** Nothing new goes over a link. An older Radio that is sent a quote with the new labels shows it without them, and so puts everyone's name and vouch down to the room's own network, as it did before.
 
 ## 2026-12-30: D85. What members write into a shared room whose link stopped is held
 

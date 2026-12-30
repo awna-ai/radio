@@ -189,6 +189,22 @@ fn everyone_in_a_shared_room_is_shown_with_their_own_network_and_name() {
     store.remove(&key, &birch, now().unwrap()).unwrap();
     let gone = json!({"fingerprint":birch[..16],"network":library});
     assert_eq!(porch.participants()[2], gone);
+
+    // The garden removes a key that never was its member: still the library's, by its name there.
+    let remove = json!({"kind":"remove","computer":hazel});
+    act(&mut porch.server, &garden, remove).unwrap();
+    assert_eq!(porch.participants()[3], shown[3]);
+
+    let remove = json!({
+        "v":1,"op":"room_remove","room":"porch","computer":birch,"networks":true
+    });
+    let left = porch.server.dispatch(remove).unwrap().room_participants;
+    let left = serde_json::to_value(left).unwrap();
+    let left: Vec<_> = left.as_array().unwrap().iter().collect();
+    let left: Vec<_> = left.iter().map(|one| &one["participant"]).collect();
+    let mut cedars = shown[1].clone();
+    cedars.as_object_mut().unwrap().remove("duplicate_name");
+    assert_eq!(left, [&shown[0], &cedars, &shown[3]]);
 }
 
 #[test]
@@ -300,6 +316,29 @@ fn a_shared_room_whose_other_network_has_no_mark_is_of_an_unknown_scope() {
         .create_room("thorn", &host, "Thorn", at, belongs)
         .unwrap();
     store.post("thorn", &host, &wren, "Mint", at).unwrap();
+    // Somebody of the other network, whom nothing here shows.
+    let (stranger, id) = ("12".repeat(32), "0".repeat(32));
+    let rate = radio_rooms::Rate {
+        minute: 20,
+        day: 600,
+    };
+    store
+        .post_from_participant(
+            "thorn",
+            &other,
+            &host,
+            &stranger,
+            &id,
+            "elsewhere",
+            &wren,
+            "Sage",
+            at,
+            at,
+            &stranger,
+            rate,
+            false,
+        )
+        .unwrap();
     for (mark, scope) in [
         (None, "unknown"),
         (Some(radio_link::fleet_db::Scope::External), "external"),
@@ -309,7 +348,12 @@ fn a_shared_room_whose_other_network_has_no_mark_is_of_an_unknown_scope() {
             let mut index = porch.server.fleet_db().unwrap();
             index.set_link_mark(&other, &"ab".repeat(32), mark).unwrap();
         }
-        porch.quote("thorn", "hearth", None).unwrap();
+        let alert = porch.quote("thorn", "hearth", None).unwrap();
+        let whose = format!(
+            "fingerprint {} of a network that isn't known, which has no name",
+            &stranger[..16]
+        );
+        assert!(alert.contains(&whose), "{alert}");
         let read = read_as(&mut porch.server, Some(person()));
         let quote = &read.last().unwrap()["quote"];
         assert_eq!(
@@ -317,6 +361,7 @@ fn a_shared_room_whose_other_network_has_no_mark_is_of_an_unknown_scope() {
             (&json!(scope), &json!(other))
         );
         assert_eq!(quote.get("shared_with_name"), None);
+        assert_eq!(quote["messages"][1]["participant"].get("network"), None);
     }
 }
 
@@ -342,4 +387,9 @@ fn a_quote_in_a_shared_room_is_shown_only_while_both_networks_are_internal_here(
             }
         }
     }
+    // Nobody is asked to bring one in that would not be shown.
+    porch.marks("internal", "external");
+    let refused = porch.quote("grove", "porch", Some(&garden));
+    let error = refused.unwrap_err();
+    assert!(error.contains("the room is read only"), "{error}");
 }
