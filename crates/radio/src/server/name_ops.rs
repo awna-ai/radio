@@ -1,10 +1,13 @@
 //! The name this computer shows in a network, its vouches for the others' names, and the list an app
 //! shows them from. What may be signed, and which vouch counts, is the network store's to say.
-use super::*;
+use super::{
+    shared_links::{SharedLinks, Sides},
+    *,
+};
 use radio_client::{NetworkParticipant, Participant};
 use radio_link::{
     fleet_db::FleetDb,
-    participant::{Record, fingerprint},
+    participant::{Record, compared, fingerprint},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -141,7 +144,24 @@ impl Server {
         keys: &[String],
     ) -> Option<Vec<NetworkParticipant>> {
         let (_, members) = self.moderation_store(room).ok()??;
-        named(&members, keys).ok()
+        let sides = self.sides(room).ok()?;
+        named(&members, keys, sides.as_ref()).ok()
+    }
+
+    /// The two networks of a room shared with a linked one; none for any other room.
+    pub(super) fn sides(&self, room: &str) -> Result<Option<Sides>, String> {
+        let Some(row) = self.store.room(room)? else {
+            return Ok(None);
+        };
+        let (Some(other), Some(index)) = (row.shared_with, &self.fleet_db_path) else {
+            return Ok(None);
+        };
+        let people = self.store.everyone(room)?;
+        Ok(Some(SharedLinks::new(index.clone()).sides(
+            &row.network,
+            &other,
+            people,
+        )))
     }
 
     /// Refuses a change to a line someone else set, as its home would: in another computer's room
@@ -211,9 +231,10 @@ pub(super) fn own_name(db: Option<&FleetDb>) -> String {
 pub(super) fn shown<'a>(
     db: &FleetDb,
     keys: impl Iterator<Item = &'a String>,
+    sides: Option<&Sides>,
 ) -> Result<HashMap<String, Participant>, &'static str> {
     let keys: Vec<_> = keys.collect::<BTreeSet<_>>().into_iter().cloned().collect();
-    Ok(named(db, &keys)?
+    Ok(named(db, &keys, sides)?
         .into_iter()
         .map(|one| (one.computer, one.participant))
         .collect())
@@ -221,26 +242,36 @@ pub(super) fn shown<'a>(
 
 /// These computers as the network knows them now, in the order given. One that is no member any more
 /// has its fingerprint and no name, and is told apart from a member whose key starts the same.
-/// Every name in the network is compared for the flags, so an answer asks once for all it shows.
+/// Every name in the network is compared for the flags, so an answer asks once for all it shows. In a
+/// room of two networks, whose `sides` these are, each is said to be of its own, with the name it has
+/// there when this computer is in that one too, and the names of the room's people are compared across both.
 pub(super) fn named(
     db: &FleetDb,
     keys: &[String],
+    sides: Option<&Sides>,
 ) -> Result<Vec<NetworkParticipant>, &'static str> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let members: HashMap<_, _> = listed(db, Some(keys))?
-        .into_iter()
-        .map(|one| (one.computer.clone(), one))
-        .collect();
+    let members = by_key(listed(db, Some(keys))?);
+    // What can't be read there names nobody: the room itself can be read.
+    let theirs = sides.and_then(|sides| sides.theirs.as_ref());
+    let theirs = by_key(theirs.map_or_else(Vec::new, |theirs| {
+        listed(theirs, Some(keys)).unwrap_or_default()
+    }));
     let own = db.own_network_key()?;
-    let everyone: BTreeSet<&String> = members.keys().chain(keys).collect();
+    // A copy has no place for this computer itself.
+    let people = sides.map_or(&[][..], |sides| &sides.people);
+    let people: BTreeSet<&String> = people.iter().chain(&own).collect();
+    let [ours, others] = [&members, &theirs].map(|side| -> HashSet<String> {
+        people.iter().filter_map(|key| name_in(side, key)).collect()
+    });
+    let everyone: BTreeSet<&String> = members.keys().chain(theirs.keys()).chain(keys).collect();
     let mut starts: HashMap<&str, usize> = HashMap::new();
     for key in everyone {
         *starts.entry(fingerprint(key)).or_default() += 1;
     }
-    Ok(keys
-        .iter()
+    keys.iter()
         .map(|key| {
             let same_fingerprint = starts[fingerprint(key)] > 1;
             let fingerprint = if same_fingerprint {
@@ -248,8 +279,14 @@ pub(super) fn named(
             } else {
                 fingerprint(key)
             };
-            let member = members.get(key).map(|one| &one.participant);
-            NetworkParticipant {
+            let member = members.get(key).or_else(|| theirs.get(key));
+            let across = name_in(&members, key).is_some_and(|name| others.contains(&name))
+                || name_in(&theirs, key).is_some_and(|name| ours.contains(&name));
+            let network = match sides {
+                Some(sides) => sides.network_of(db, key)?,
+                None => None,
+            };
+            Ok(NetworkParticipant {
                 computer: key.clone(),
                 own: own.as_ref() == Some(key),
                 participant: Participant {
@@ -257,11 +294,22 @@ pub(super) fn named(
                     same_fingerprint,
                     name: member.and_then(|one| one.name.clone()),
                     vouched_by: member.and_then(|one| one.vouched_by.clone()),
-                    duplicate_name: member.is_some_and(|one| one.duplicate_name),
+                    duplicate_name: across || member.is_some_and(|one| one.duplicate_name),
+                    network: network.map(str::to_owned),
                 },
-            }
+            })
         })
-        .collect())
+        .collect()
+}
+
+fn by_key(listed: Vec<NetworkParticipant>) -> HashMap<String, Participant> {
+    let pairs = listed.into_iter();
+    pairs.map(|one| (one.computer, one.participant)).collect()
+}
+
+/// The name `key` has in one network, as names are compared.
+fn name_in(network: &HashMap<String, Participant>, key: &String) -> Option<String> {
+    network.get(key)?.name.as_deref().map(compared)
 }
 
 /// Nobody, once a removal took the network's record and members off this computer. With `vouched`,
@@ -293,5 +341,6 @@ pub(super) fn participant(one: radio_link::participant::Participant) -> Particip
         name: one.name,
         vouched_by: one.vouched_by,
         duplicate_name: one.duplicate_name,
+        network: None,
     }
 }

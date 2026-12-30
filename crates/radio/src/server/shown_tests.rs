@@ -48,6 +48,7 @@ fn stranger(key: &str) -> Participant {
         name: None,
         vouched_by: None,
         duplicate_name: false,
+        network: None,
     }
 }
 
@@ -160,7 +161,7 @@ fn a_former_member_with_the_same_first_digits_is_shown_whole_beside_the_other() 
     );
     let db = server.network_store(&network).unwrap();
     let keys = [&cedars, &cedar, &own, &gone, &too].map(String::clone);
-    let named = name_ops::named(&db, &keys).unwrap();
+    let named = name_ops::named(&db, &keys, None).unwrap();
     let computers: Vec<_> = named.iter().map(|one| &one.computer).collect();
     assert_eq!(
         computers,
@@ -173,14 +174,14 @@ fn a_former_member_with_the_same_first_digits_is_shown_whole_beside_the_other() 
         assert_eq!(one.participant.fingerprint, one.computer[..whole]);
         assert_eq!(one.own, one.computer == own);
     }
-    let former = name_ops::named(&db, &[cedars]).unwrap();
+    let former = name_ops::named(&db, &[cedars], None).unwrap();
     assert!(
         former[0].participant.same_fingerprint,
         "a member it does not ask of counts"
     );
-    let alone = name_ops::named(&db, std::slice::from_ref(&cedar)).unwrap();
+    let alone = name_ops::named(&db, std::slice::from_ref(&cedar), None).unwrap();
     assert!(!alone[0].participant.same_fingerprint);
-    assert_eq!(name_ops::named(&db, &[]), Ok(vec![]));
+    assert_eq!(name_ops::named(&db, &[], None), Ok(vec![]));
 }
 
 #[test]

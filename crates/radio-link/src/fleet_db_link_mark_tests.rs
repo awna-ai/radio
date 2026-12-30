@@ -23,6 +23,9 @@ fn a_mark_is_of_one_network_under_one_founder() {
     let mut db = index(&temp);
     assert_eq!(db.link_mark(LIBRARY, &entry(1)), Ok(Some(Scope::Internal)));
     assert_eq!(db.check_link_mark(ORCHARD, &entry(2), Scope::Internal), Ok(Some((entry(2), Scope::External))));
+    // Whichever founder it was made for, it says what this computer takes the network for.
+    assert_eq!(db.link_mark_of(LIBRARY), Ok(Some(Scope::Internal)));
+    assert_eq!(db.link_mark_of(ORCHARD), Ok(Some(Scope::External)));
     // A new founder's entry, and one entry under the other's id.
     assert_eq!(db.link_mark(LIBRARY, &entry(3)), Ok(None));
     assert_eq!(db.link_mark(LIBRARY, &entry(2)), Ok(None));
@@ -54,6 +57,7 @@ fn a_network_this_computer_is_in_has_only_its_own_mark() {
     db.set_link_mark(ORCHARD, &entry(2), Scope::Internal).unwrap();
     db.add_network(LIBRARY, "library", Scope::External).unwrap();
     assert_eq!(db.link_mark(LIBRARY, &entry(1)), Ok(None));
+    assert_eq!(db.link_mark_of(LIBRARY), Ok(None));
     assert_eq!(db.check_link_mark(LIBRARY, &entry(1), Scope::Internal), Err(OWN));
     assert_eq!(db.set_link_mark(LIBRARY, &entry(1), Scope::Internal), Err(OWN));
     db.leave_network(LIBRARY).unwrap();

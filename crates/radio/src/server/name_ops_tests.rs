@@ -80,7 +80,7 @@ fn signed(server: &Server, network: &str) -> Vec<Record> {
     db.participant_page(0).unwrap().records
 }
 
-fn put_name(server: &Server, network: &str, key: &radio_link::SecretKey, name: &str) {
+pub(super) fn put_name(server: &Server, network: &str, key: &radio_link::SecretKey, name: &str) {
     let body = radio_link::participant::NameBody {
         network: network.into(),
         key: key.public().to_string(),
@@ -217,6 +217,7 @@ fn the_largest_page_of_participants_fits_the_client_cap() {
             name: Some("\"".repeat(radio_link::participant::NAME_MAX)),
             vouched_by: Some("a".repeat(64)),
             duplicate_name: true,
+            network: Some("a".repeat(64)),
         },
     };
     let answer = Response {

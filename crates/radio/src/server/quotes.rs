@@ -268,10 +268,12 @@ impl Server {
         now: f64,
     ) -> Result<Quote, String> {
         let row = self.store.room(room)?.ok_or("no such room")?;
-        let scope = self.room_scope(&row.network)?;
-        if !target.takes(&scope) {
+        let scopes = self.room_scopes(&row)?;
+        if !scopes.iter().all(|scope| target.takes(scope)) {
             return Err(FROM_BELOW.into());
         }
+        let shared_with_name =
+            (row.shared_with.as_ref()).and_then(|other| self.network_name(other));
         let (mut result, picked) = match picked {
             Picked::Room => (None, None),
             Picked::Messages(numbers) => (None, Some(numbers.to_vec())),
@@ -351,7 +353,9 @@ impl Server {
         Ok(Quote {
             network_name: self.network_name(&row.network),
             network: row.network,
-            scope,
+            shared_with: row.shared_with,
+            shared_with_name,
+            scope: least_trusted(&scopes).to_owned(),
             room: row.id,
             title: row.title,
             result,
@@ -360,6 +364,23 @@ impl Server {
             note: None,
             assistants_may_read: false,
         })
+    }
+
+    /// This computer's marks of a room's network and, when it is shared with a linked one, of that too:
+    /// its own when it is in that network, else the one the person made for it from outside.
+    fn room_scopes(&mut self, row: &radio_rooms::RoomRow) -> Result<Vec<String>, String> {
+        let mut scopes = vec![self.room_scope(&row.network)?];
+        if let Some(other) = &row.shared_with {
+            let marked = self
+                .fleet_db()
+                .and_then(|db| db.link_mark_of(other).map_err(String::from))
+                .map_err(|error| network_phrase(&error).to_owned())?;
+            scopes.push(match marked {
+                Some(scope) => scope.as_str().into(),
+                None => self.room_scope(other)?,
+            });
+        }
+        Ok(scopes)
     }
 
     /// What `room`'s deliberation has come to, refused as `deliberation_result` refuses it, and the
@@ -452,7 +473,8 @@ impl Server {
     /// Puts into a `read`'s messages the quotes kept beside them: whole for the person, and for
     /// anyone else only the fenced text of one that assistants may read. One that a moderator hid is
     /// nobody's, and one this Radio can't read stays the message that says there is a quote. So does
-    /// any in a room that takes none by this computer's own mark, where anyone could have made it up.
+    /// any in a room that takes none by this computer's own mark, where anyone could have made it up; of
+    /// a shared room, by its mark of either network.
     pub(super) fn answer_quotes(
         &mut self,
         room: &str,
@@ -466,8 +488,8 @@ impl Server {
         if quotes.is_empty() {
             return Ok(());
         }
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
-        let others = match self.room_scope(&network)?.as_str() {
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        let others = match least_trusted(&self.room_scopes(&row)?) {
             "local" | "personal" => false,
             "internal" => true,
             _ => return Ok(()),
@@ -492,6 +514,15 @@ impl Server {
         }
         Ok(())
     }
+}
+
+/// What a room of networks with these marks counts as: the less trusted, and one this computer knows
+/// nothing of before one that is internal.
+fn least_trusted(scopes: &[String]) -> &str {
+    ["external", "unknown"]
+        .into_iter()
+        .find(|low| scopes.iter().any(|scope| scope == low))
+        .unwrap_or(&scopes[0])
 }
 
 /// Leaves every name of this computer's `own` out of who wrote a part of a quote.
@@ -544,7 +575,18 @@ fn received(kept_text: &str, others: bool) -> Option<Quote> {
         && quote.messages.is_sorted_by(|a, b| a.seq < b.seq)
         && last - first < ROOM_MAX as u64
         && quote.left_out <= last - first;
-    if !labelled || !numbered {
+    // Only in a room of two networks is anybody said to be from one, and then from one of those.
+    let shared = quote.shared_with.as_ref();
+    let of_the_two =
+        |network: &String| shared.is_some_and(|other| [other, &quote.network].contains(&network));
+    let sided = shared
+        .is_none_or(|other| radio_rooms::is_network_id(other) && *other != quote.network)
+        && (quote.shared_with_name.as_deref())
+            .is_none_or(|name| shared.is_some() && radio_link::wire::member_name(name))
+        && (quote.messages.iter())
+            .filter_map(|message| message.participant.as_ref()?.network.as_ref())
+            .all(of_the_two);
+    if !labelled || !numbered || !sided {
         return None;
     }
     if let Some(result) = &mut quote.result {
@@ -700,19 +742,23 @@ fn note_line(quote: &Quote) -> Option<String> {
     quote.note.as_ref().map(|note| format!("Note: {note}"))
 }
 
-fn source_lines(quote: &Quote) -> [String; 2] {
-    let name = quote
-        .network_name
-        .as_ref()
-        .map_or_else(String::new, |name| format!(" ({name})"));
-    [
-        format!("From: network {}{name}, {}", quote.network, quote.scope),
-        format!(
-            "From: room {}, titled {}",
-            quote.room,
-            in_quotes(&quote.title)
-        ),
-    ]
+fn source_lines(quote: &Quote) -> Vec<String> {
+    let named = |network: &str, name: &Option<String>| {
+        let name = (name.as_ref()).map_or_else(String::new, |name| format!(" ({name})"));
+        format!("network {network}{name}")
+    };
+    let network = named(&quote.network, &quote.network_name);
+    let mut lines = vec![format!("From: {network}, {}", quote.scope)];
+    lines.extend(quote.shared_with.as_ref().map(|other| {
+        let other = named(other, &quote.shared_with_name);
+        format!("From: shared with {other}")
+    }));
+    lines.push(format!(
+        "From: room {}, titled {}",
+        quote.room,
+        in_quotes(&quote.title)
+    ));
+    lines
 }
 
 /// What a deliberation came to, when its result is quoted; each message's own line, then its text;
@@ -732,7 +778,7 @@ fn push_messages(lines: &mut Vec<String>, quote: &Quote, shown: impl Fn(&str) ->
             "Message {}, {}, {}, by {}, kind {}:",
             message.seq,
             crate::log::utc(message.sent_at.max(0.0) as u64),
-            computer(message),
+            computer(message, quote.shared_with.is_some()),
             in_quotes(&message.author.name),
             in_quotes(&message.author.kind)
         ));
@@ -792,14 +838,16 @@ fn push_result(lines: &mut Vec<String>, result: &QuotedResult, text: impl Fn(&st
     lines.push("The last turn of each seat:".into());
 }
 
-/// Whose computer a message came from. What Radio knows comes first, and every name stays in its
-/// quotes: a name is only its own claim unless somebody vouches for it.
-fn computer(message: &QuotedMessage) -> String {
+/// Whose computer a message came from, and in a room `shared` by two networks which of them it is of. What
+/// Radio knows comes first, and every name stays in its quotes: a name is only its own claim unless
+/// somebody vouches for it.
+fn computer(message: &QuotedMessage, shared: bool) -> String {
     let Some(Participant {
         fingerprint,
         name,
         vouched_by,
         duplicate_name,
+        network,
         ..
     }) = &message.participant
     else {
@@ -808,7 +856,12 @@ fn computer(message: &QuotedMessage) -> String {
             in_quotes(&message.author_host)
         );
     };
-    let from = format!("from the computer with fingerprint {fingerprint}");
+    let of = match network {
+        Some(network) => format!(" of network {network}"),
+        None if shared => " of a network that isn't known".into(),
+        None => String::new(),
+    };
+    let from = format!("from the computer with fingerprint {fingerprint}{of}");
     let Some(name) = name else {
         return format!("{from}, which has no name");
     };

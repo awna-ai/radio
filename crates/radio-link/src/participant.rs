@@ -276,7 +276,7 @@ pub fn is_invisible(c: char) -> bool {
 
 /// What two names that read the same have in common: compatibility spelling (NFKC), case, spaces
 /// and common punctuation aside. Look-alike letters stay different.
-pub(crate) fn compared(name: &str) -> String {
+pub fn compared(name: &str) -> String {
     let nfkc = ComposingNormalizerBorrowed::new_nfkc();
     // Up, then down: it brings together what lowercase alone keeps apart, as a final sigma.
     let folded: String = nfkc

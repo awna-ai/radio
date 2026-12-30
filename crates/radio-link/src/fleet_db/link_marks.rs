@@ -28,6 +28,15 @@ impl FleetDb {
         })
     }
 
+    /// The person's mark of the network `id`, whichever founder of it they marked: what this computer
+    /// takes it for, and never whether a link with it counts.
+    pub fn link_mark_of(&self, id: &str) -> Result<Option<Scope>, &'static str> {
+        Ok(match refused(&self.conn, id)? {
+            Some(_) => None,
+            None => load(&self.conn, id)?.map(|(_, scope)| scope),
+        })
+    }
+
     /// Checks what `set_link_mark` would refuse, changing nothing, and answers the mark that goes: its
     /// entry, which may be another one, and its scope.
     pub fn check_link_mark(

@@ -303,6 +303,62 @@ fn a_computer_signs_cards_only_while_a_link_counts_by_its_own_marks() {
 }
 
 #[test]
+fn each_computer_is_put_to_the_network_this_computer_itself_knows_it_in() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let cedar = linked.member(garden, "cedar");
+    let birch = linked.member(library, "birch");
+    let stranger = SecretKey::generate().public();
+    fn of(
+        links: &SharedLinks,
+        store: &FleetDb,
+        (one, other): (&Side, &Side),
+        key: &EndpointId,
+    ) -> Option<String> {
+        let sides = links.sides(&one.id, &other.id, vec![]);
+        let network = sides.network_of(store, &key.to_string()).unwrap();
+        network.map(str::to_owned)
+    }
+    let (in_garden, in_library) = (Some(garden.id.clone()), Some(library.id.clone()));
+    // The home is in both, so it needs no card, and its own two keys are each of their own network.
+    let home = |key: &EndpointId| {
+        let networks = (garden, library);
+        of(&linked.links(), &linked.store(garden), networks, key)
+    };
+    assert_eq!(home(&cedar), in_garden);
+    assert_eq!(home(&birch), in_library);
+    assert_eq!(home(&garden.own()), in_garden);
+    assert_eq!(home(&library.own()), in_library);
+    assert_eq!(home(&stranger), None);
+    linked.mark(library, Scope::External);
+    assert_eq!(
+        home(&birch),
+        in_library,
+        "its own lists say so, whatever the link does"
+    );
+
+    // One in the library alone goes by the cards, and only while the link counts there.
+    let alone = Alone::new(&linked);
+    let copy = |key: &EndpointId| of(&alone.links(), &alone.store(), (library, garden), key);
+    assert_eq!(copy(&birch), in_library);
+    assert_eq!(copy(&garden.own()), in_garden, "its founder needs no card");
+    assert_eq!(copy(&cedar), None);
+    linked.show_at(&mut alone.store(), garden, &cedar);
+    assert_eq!(copy(&cedar), in_garden);
+    alone.mark(&linked, Scope::External);
+    assert_eq!((copy(&cedar), copy(&birch)), (None, in_library.clone()));
+    alone.mark(&linked, Scope::Internal);
+    assert_eq!(copy(&cedar), in_garden);
+
+    // Who was removed was a member there.
+    let mut store = linked.store(garden);
+    store
+        .remove(&garden.key, &cedar.to_string(), now())
+        .unwrap();
+    assert_eq!(home(&cedar), in_garden);
+}
+
+#[test]
 fn a_shared_room_goes_only_to_members_of_the_links_network_and_while_it_counts() {
     let linked = Linked::new();
     let (garden, library) = (&linked.garden, &linked.library);

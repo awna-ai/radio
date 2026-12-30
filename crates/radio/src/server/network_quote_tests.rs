@@ -610,6 +610,41 @@ fn only_a_quote_radio_could_have_made_is_taken_from_another_computer() {
     ] {
         same(at, value, true);
     }
+    // One from a room shared with a linked network says which of the two each computer is from.
+    let library = "ef".repeat(32);
+    let from = |with: Option<Value>, name: Option<&str>, network: Option<&str>| {
+        let mut quote = sent_quote();
+        if let Some(with) = with {
+            quote["shared_with"] = with;
+        }
+        if let Some(name) = name {
+            quote["shared_with_name"] = name.into();
+        }
+        if let Some(network) = network {
+            quote["messages"][0]["participant"]["network"] = network.into();
+        }
+        taken(&quote, "person", true)
+    };
+    let shared = || Some(json!(library));
+    let orchard = "ab".repeat(32);
+    assert!(from(shared(), Some("library"), Some(&library)));
+    assert!(from(shared(), None, Some(&orchard)));
+    assert!(from(shared(), None, None));
+    for (with, name, network) in [
+        (Some(json!("library")), None, None),
+        (Some(json!(orchard)), None, None),
+        (shared(), Some("library), internal"), None),
+        (shared(), None, Some("cd".repeat(32))),
+        (None, Some("library"), None),
+        (None, None, Some(library.clone())),
+        (None, None, Some(orchard.clone())),
+    ] {
+        let network = network.as_deref();
+        assert!(
+            !from(with.clone(), name, network),
+            "{with:?} {name:?} {network:?}"
+        );
+    }
     for scope in ["internal", "external", "unknown"] {
         let mut own = sent_quote();
         own["scope"] = scope.into();

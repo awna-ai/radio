@@ -462,6 +462,7 @@ fn an_agreements_question_names_twenty_members_and_counts_the_rest() {
             name: (at != 18).then(|| "cedar, maple".to_owned()),
             vouched_by: None,
             duplicate_name: true,
+            network: None,
         },
     };
     let lines = |others: usize| {
@@ -487,6 +488,7 @@ fn a_member_whose_name_breaks_a_line_still_takes_one_line() {
             name: Some("cedar\n0000000000000002 maple".into()),
             vouched_by: None,
             duplicate_name: false,
+            network: None,
         },
     };
     assert_eq!(

@@ -224,7 +224,7 @@ impl Server {
                 };
                 let mut new = if *on { "on" } else { "off" }.to_owned();
                 if *on {
-                    new.push_str(&member_lines(&name_ops::named(&db, &keys)?));
+                    new.push_str(&member_lines(&name_ops::named(&db, &keys, None)?));
                     members = Some(keys);
                 }
                 (

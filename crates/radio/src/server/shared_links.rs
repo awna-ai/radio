@@ -29,6 +29,21 @@ struct Counting {
     at: f64,
 }
 
+/// The two networks of a shared room, to say which of them somebody in it is from (SECURITY N12). Only
+/// what this computer's own stores show counts, never the word of the room's home.
+pub(super) struct Sides {
+    /// The room's network as this computer has it, whose store the answers about the room read.
+    network: String,
+    other: String,
+    /// This computer's own store of the other one, when it is in that too.
+    pub(super) theirs: Option<FleetDb>,
+    /// The link's entry, under which the room's network keeps the other one's cards, while the link counts.
+    entry: Option<String>,
+    at: f64,
+    /// Everyone who has had a place in the room.
+    pub(super) people: Vec<String>,
+}
+
 /// How a computer of a shared room is known.
 enum Shown {
     /// By the member list of the network whose link carries the room, or as the other one's founder.
@@ -168,6 +183,26 @@ impl SharedLinks {
         rate_in(&theirs, FleetBody::rate).map(Some)
     }
 
+    /// The two networks of a room of `network` shared with `other`, with these `people` in it. A store
+    /// that can't be read shows nobody: the room is still there to read.
+    pub(super) fn sides(&self, network: &str, other: &str, people: Vec<String>) -> Sides {
+        let index = self.index().ok();
+        let marks = index.as_ref().map(|index| self.marks(index));
+        let read = marks.map(|marks| (marks.own_store(other), marks.entry(network, other)));
+        let (theirs, entry) = read.map_or((None, None), |(theirs, entry)| {
+            (theirs.ok().flatten(), entry.ok().flatten())
+        });
+        Sides {
+            network: network.to_owned(),
+            other: other.to_owned(),
+            theirs,
+            entry,
+            // Without a clock no card counts.
+            at: super::now().unwrap_or_default(),
+            people,
+        }
+    }
+
     fn counting(&self, network: &str, other: &str) -> Result<Option<Counting>, &'static str> {
         let index = self.index()?;
         let marks = self.marks(&index);
@@ -292,6 +327,34 @@ impl SharedLinks {
         } else {
             Err(BAD_POST)
         }
+    }
+}
+
+impl Sides {
+    /// Which of the two networks `key` is a member of, or was, as far as this computer knows. `members` is
+    /// the store of the room's network. None when it can't tell.
+    pub(super) fn network_of(
+        &self,
+        members: &FleetDb,
+        key: &str,
+    ) -> Result<Option<&str>, &'static str> {
+        let known = |db: &FleetDb| {
+            Ok::<_, &str>(
+                standing(db, key)? != Standing::Unknown
+                    || db.own_network_key()?.as_deref() == Some(key),
+            )
+        };
+        if known(members)? {
+            return Ok(Some(&self.network));
+        }
+        let theirs = self.theirs.as_ref();
+        if theirs.is_some_and(|theirs| known(theirs).unwrap_or(false)) {
+            return Ok(Some(&self.other));
+        }
+        Ok(match &self.entry {
+            Some(entry) if members.linked_member(entry, key, self.at)? => Some(&self.other),
+            _ => None,
+        })
     }
 }
 

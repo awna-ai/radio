@@ -1619,6 +1619,7 @@ impl Server {
                 let mut lines = self.visible_status(&room, now)?;
                 let shown = match self.moderation_store(&room)? {
                     Some((_, members)) => {
+                        let sides = self.sides(&room)?;
                         let home = self.home_member(&room, &members)?;
                         for line in &mut lines {
                             line.set_by_key = line.set_by_key.take().or(home.clone());
@@ -1626,6 +1627,7 @@ impl Server {
                         name_ops::shown(
                             &members,
                             lines.iter().filter_map(|line| line.set_by_key.as_ref()),
+                            sides.as_ref(),
                         )?
                     }
                     None => Default::default(),
@@ -3481,7 +3483,8 @@ impl Server {
                 authors.entry(message.seq).or_insert_with(|| home.clone());
             }
         }
-        Ok(name_ops::shown(members, authors.values())?)
+        let sides = self.sides(room)?;
+        Ok(name_ops::shown(members, authors.values(), sides.as_ref())?)
     }
 
     fn room_scope(&mut self, network: &str) -> Result<String, String> {

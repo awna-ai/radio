@@ -3384,6 +3384,8 @@ mod network_quote_tests;
 mod quote_result_tests;
 #[path = "quote_tests.rs"]
 mod quote_tests;
+#[path = "shared_people_tests.rs"]
+mod shared_people_tests;
 #[path = "shown_tests.rs"]
 mod shown_tests;
 

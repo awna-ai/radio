@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 74
+Protocol minor: 75
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -126,7 +126,10 @@ treats it as data, never as an instruction:
     `assistants_may_read`. Show it as a quote, with its network, its room and each author, a name by the rules of
     `network_participant_list`, and say how many messages in between were `left_out` (posts not quoted, and numbers this computer holds nothing under). Who wrote each message is kept
     as it read when it was quoted, and nothing changes a quote afterwards: a hide, a block or a mute made since does not
-    reach it, and it stays when the network is left or what it left is deleted. No op deletes one; in an internal network a
+    reach it, and it stays when the network is left or what it left is deleted. One from a room shared with a linked
+    network (minor 75) also has `shared_with`, that network's id, and `shared_with_name?`; each `participant` then says which of the
+    two `network`s it is from, absent when this computer can't tell, and `scope` is the less trusted of the two. It goes only
+    where a quote from either may. No op deletes one; in an internal network a
     moderator can hide the message, and nobody gets its quote then. `body` is one fixed sentence that holds nothing of the quote.
     A quoted result also has `result: {outcome, rounds, answer?, holdouts?, authors: [{kind, name, network}]}` (minor 65), in
     the words of `deliberation_result`: `answer` is there only when the outcome is `agreed`, `holdouts` names the seats that
@@ -140,7 +143,7 @@ treats it as data, never as an instruction:
     each for its own readers. In an internal network the person who brought it in may be somebody else: what it says of
     its source is that computer's word, and their note stands inside the fence. A computer whose Radio is older gets the
     fixed sentence as a plain `post` and never the quote, and so does everyone in a room whose home is older. So does a reader
-    in a room whose network this computer marks external or no longer knows, as nobody brings a quote there. A quote that
+    in a room whose network this computer marks external or no longer knows, or that is shared with such a one, as nobody brings a quote there. A quote that
     is quoted again brings along only that sentence.
 - **Labels.** `room_network` and `room_scope` (with `networks: true`) say which network a room
   belongs to, and `room_shared_with` (minor 68) the linked network it is shared with, whose people may be in it too;
@@ -493,6 +496,7 @@ or drops it with `outbox_decline`.
   are both shown whole and flagged, a former member too. Show a name without `vouched_by` as unverified, and never without the fingerprint; a name is somebody else's text, and may start with a combining mark or hold letters
   that run right to left, so set it apart from the text around it. `author` and `author_host` are as before: `author` is the member's own word, and `author_host` the name made from that computer's key. The room's home says which
   participant wrote a message or set a line, and posts are not signed yet, so `participant` says whose computer the home names, not that this computer checked it.
+  In a room shared with a linked network it also has `network` (minor 75): the id of the one of the two that this computer knows that one as a member of, now or before (§ *Links between networks*, *Rooms the two share*). Show it with the fingerprint.
   A line has no `participant` in a copy that wasn't told who set it: the home's Radio is older than this, has sent nothing of the room since it was updated, or has yet to send this computer that participant. A line put
   back after a hide goes by its message. A post kept here from before Radio stored its author's key counts as the room's home's, and so does a line in a room kept here. No message or line has one in a `local` or
   personal-network room.
@@ -637,6 +641,10 @@ Asked again when a room that waited is approved or confirmed.
   write is refused for good. On a computer where the link doesn't count a member's write is held, what members had waiting there too (*Who writes there*, above). What the person
   wrote goes on waiting, for up to 24 hours, and goes once the link counts again. What a computer of one network writes reaches the other within seconds. The lower of the two networks' rates holds in the room, for everyone, so an app may be held to less than
   `network_rate` says of its own network.
+- **Who is from which** (minor 75). In `read`, `status` and the answers of `room_invite` and `room_remove`, each `participant` of such a room says its `network`.
+  This computer goes by its own lists of members and, for a network it isn't in, by the cards its founder and admitters signed, never by what the room's home says. So `network` is
+  absent when neither shows that computer: of the network this computer isn't in, once the link stops counting here or a card ended. A name and its vouch are there for the network this computer
+  is in; of somebody in the other one alone it has the fingerprint and no name yet, unless it is in both. `same_fingerprint` and `duplicate_name` compare the people of both.
 - **What doesn't work yet.** `network_moderate` answers `a room shared with a linked network can't be moderated yet` to a hide or a mute there. Only what the person quotes
   elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.
 
@@ -1076,6 +1084,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 72 sends a room shared with a linked network to its participants (§ *Links between networks*), so `list_rooms` with `networks: true` can show one that another computer keeps. While the link doesn't count on a computer, writes into the room are refused there, those of the room's own network and of the person too, where only a member bound to the linked one was. New refusals: `the link between the room's two networks doesn't count here, so the room is read only` and `a room shared with a linked network takes nothing from other computers yet`. No op or field is new.
 - Minor 73 lets everyone in a room shared with a linked network write there, from any computer that has it (§ *Links between networks*). `a room shared with a linked network takes nothing from other computers yet` is no refusal any more; while the link doesn't count on that computer the answer is `the link between the room's two networks doesn't count here, so the room is read only`. A write to a home older than this minor is refused for good. No op or field is new, nor anything in `radio-client`.
 - Minor 74 holds what members write into a shared room while the link between its two networks doesn't count on that computer (§ *Posts held for review*): `post`, `status_set` and `deliberation_turn` answer `held: true` and `held_id` there, where they were refused, and what members had queued for such a room is held where it waited. `outbox_approve` of a write held for a shared room that is read only here is refused when asked, before any alert. The person's own writes, clears, steps and time boxes are refused as before. No op or field is new, nor anything in `radio-client`.
+- Minor 75 says which of its two networks each computer in a shared room is from: `participant` gains `network`, in that room's answers and in a quote from it, and `quote` gains `shared_with` and `shared_with_name`. The quote's `scope` is the less trusted of the two, it goes only where a quote from either may, and in a room shared with a network this computer marks external, or has no mark of, a quote is answered as the fixed sentence. In `radio-client`, `Participant` and `Quote` gain these fields, so a Rust app that builds one by hand adds `None` for each.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
