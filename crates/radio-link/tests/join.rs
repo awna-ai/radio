@@ -1893,16 +1893,25 @@ fn seat(conn: &rusqlite::Connection, key: EndpointId, addrs: &str) {
 /// The most first contacts one try gives the topic.
 const FIRST_CONTACTS: u64 = 5;
 
-/// Waits until the topic has started this many dials, and checks it starts no more.
-async fn dials(computer: &Computer, expected: u64) {
+/// Waits until the topic, which started after `since`, has started the fewest of these dials, and
+/// checks it starts no more than the most.
+async fn dials(computer: &Computer, expected: std::ops::RangeInclusive<u64>, since: Instant) {
     bounded(async {
-        while computer.link.topic_dials() < expected {
+        while computer.link.topic_dials() < *expected.start() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(computer.link.topic_dials(), expected);
+    let started = computer.link.topic_dials();
+    // While nobody answers, gossip dials again every 5 seconds, at most two tries' worth at a time.
+    // The time is read after the count, so it covers every dial counted.
+    let again = since.elapsed().as_secs() / 5 * 2 * FIRST_CONTACTS;
+    assert!(
+        started <= expected.end() + again,
+        "{started} dials, more than {} and {again} again",
+        expected.end()
+    );
 }
 
 #[tokio::test]
@@ -1915,6 +1924,7 @@ async fn a_newcomer_to_a_large_fleet_dials_a_few_computers_and_the_inviter_is_on
     let b = computer("birch", limits).await;
     found(&a);
     add_accepted(&a, 3000, &[]);
+    let since = Instant::now();
     timeout(
         Duration::from_secs(120),
         join::join(&b.link, &b.key, &b.db, &code(&a), now()),
@@ -1923,16 +1933,9 @@ async fn a_newcomer_to_a_large_fleet_dials_a_few_computers_and_the_inviter_is_on
     .unwrap()
     .unwrap();
     // Counted before the wait below, since gossip dials again from 5 seconds on while nobody answers.
-    dials(&b, FIRST_CONTACTS).await;
+    dials(&b, FIRST_CONTACTS..=FIRST_CONTACTS, since).await;
     // The newcomer may reach the inviter first, which leaves the inviter one dial fewer.
-    bounded(async {
-        while a.link.topic_dials() < FIRST_CONTACTS - 1 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(a.link.topic_dials() <= FIRST_CONTACTS);
+    dials(&a, FIRST_CONTACTS - 1..=FIRST_CONTACTS, since).await;
     let joined = Instant::now();
     while !a.link.topic_neighbors().contains(&b.link.id())
         || !b.link.topic_neighbors().contains(&a.link.id())
@@ -1954,8 +1957,9 @@ async fn the_topic_reaches_the_one_computer_awake_after_a_first_pick_that_is_all
     // A bound socket nobody reads: a dial to it gets no answer, as with a sleeping computer.
     let asleep = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     add_accepted(&a, 20, &[asleep.local_addr().unwrap()]);
+    let since = Instant::now();
     bounded(a.link.sync_topic()).await.unwrap();
-    dials(&a, FIRST_CONTACTS).await;
+    dials(&a, FIRST_CONTACTS..=FIRST_CONTACTS, since).await;
     // `b` holds the same fleet but no address for `a`, so only `a` can start the connection.
     let fleet = a.db.lock().unwrap().fleet().unwrap().unwrap();
     let conn = rusqlite::Connection::open(b._dir.0.join("fleet.db")).unwrap();
@@ -2001,12 +2005,14 @@ async fn a_neighbor_counts_toward_the_first_contacts() {
     let a = computer("garden", Limits::default()).await;
     let b = computer("birch", Limits::default()).await;
     found(&a);
+    let since = Instant::now();
     enter(&a, &b).await;
     add_accepted(&a, 20, &[]);
     let before = a.link.topic_dials();
     bounded(a.link.sync_topic()).await.unwrap();
     // The neighbor is one of the five.
-    dials(&a, before + FIRST_CONTACTS - 1).await;
+    let expected = before + FIRST_CONTACTS - 1;
+    dials(&a, expected..=expected, since).await;
     stop(&[&a, &b]).await;
 }
 
