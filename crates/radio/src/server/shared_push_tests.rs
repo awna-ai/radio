@@ -1586,6 +1586,30 @@ fn a_mute_of_a_linked_networks_member_stands_once_they_join_the_rooms_own_too() 
     assert_eq!(sent, [(vec![], vec![mute.id()])]);
 }
 
+/// As by key. The store can't tell whom a hash is of.
+#[test]
+fn nobody_undoes_their_own_mute_by_hash() {
+    let room = Moderated::new();
+    let larch = room.larch.public().to_string();
+    let act = room.mutes_linked(&larch, 1);
+    let targets = [room.mutes(&room.larch.public(), 1).target(), act.target()];
+    room.by_home(act);
+    let undoes = |key: &SecretKey| {
+        let mut store = room.linked.store(&room.linked.garden);
+        let muted = radio_client::ModerationAct::Mute {
+            room: "porch".into(),
+            computer: larch.clone(),
+        };
+        let undone = super::super::moderation_ops::undo_all(&mut store, key, &targets, &muted);
+        undone.map(|undos| undos.len())
+    };
+    let own = undoes(&room.larch);
+    assert_eq!(own, Err("nobody undoes their own mute".into()));
+    assert_eq!(room.muted_at_home(), [(larch.clone(), 1)]);
+    assert_eq!(undoes(&room.linked.garden.key), Ok(1));
+    assert_eq!(room.muted_at_home(), []);
+}
+
 /// Else a moderator could mute the founder, or another moderator, whom only the founder mutes.
 #[test]
 fn a_mute_by_hash_counts_against_whom_one_by_key_does() {

@@ -183,7 +183,7 @@ impl Server {
 }
 
 /// Undoes what stands against any of `targets`, the names that records have for one `act`.
-fn undo_all(
+pub(super) fn undo_all(
     db: &mut FleetDb,
     key: &radio_link::SecretKey,
     targets: &[Target],

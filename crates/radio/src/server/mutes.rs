@@ -83,17 +83,31 @@ impl ModeratedRoom {
         members: &FleetDb,
         room: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        let (by_key, moderators, others) = match &self.handed {
+        let by_key = match self.handed {
+            Some(_) => vec![],
+            None => members.mutes(&self.name)?,
+        };
+        let others = self.other_mutes(rooms, members, room)?;
+        Ok(earliest(by_key.into_iter().chain(others)))
+    }
+
+    /// The same, but for the mutes by key in the store of the room's own network.
+    fn other_mutes(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let (moderators, mutes): (Vec<String>, Vec<_>) = match &self.handed {
             // Once the link has ended nobody here knows who moderates.
             Some(network) => (
-                vec![],
                 linked_moderators(members, network)?,
                 (rooms.handed_mutes(room)?.into_iter())
                     .map(|mute| (mute.subject, mute.signer, mute.after))
                     .collect(),
             ),
+            None if self.linked.is_none() => return Ok(vec![]),
             None => (
-                members.mutes(&self.name)?,
                 (members.fleet()?.into_iter())
                     .flat_map(|fleet| {
                         std::iter::once(fleet.body.founder).chain(fleet.body.moderators)
@@ -107,10 +121,10 @@ impl ModeratedRoom {
             moderators.first() != Some(subject)
                 && (moderators.first() == Some(signer) || !moderators.contains(subject))
         };
-        let others = (others.into_iter())
+        Ok((mutes.into_iter())
             .filter(|(subject, signer, _)| counts(subject, signer))
-            .map(|(subject, _, after)| (subject, after));
-        Ok(earliest(by_key.into_iter().chain(others)))
+            .map(|(subject, _, after)| (subject, after))
+            .collect())
     }
 
     /// The mutes by hash that stand in this room of the network whose store `members` is, each with the key it
@@ -268,10 +282,11 @@ pub(super) fn is_muted(
     let Some(room_id) = room_for_records(rooms, members, network, room)? else {
         return Ok(false);
     };
+    // Asked for each write, so not for every mute of the room's own network.
     if room_id.handed.is_none() && members.muted(&room_id.name, subject)? {
         return Ok(true);
     }
-    let mutes = room_id.mutes(rooms, members, room)?;
+    let mutes = room_id.other_mutes(rooms, members, room)?;
     Ok(mutes.iter().any(|(key, _)| key == subject))
 }
 
