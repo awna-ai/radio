@@ -109,7 +109,12 @@ impl Linked {
     }
 
     /// The same for the computer that holds `newcomer`.
-    fn admit(&self, side: &Side, name: &str, newcomer: &SecretKey) -> EndpointId {
+    pub(in crate::server) fn admit(
+        &self,
+        side: &Side,
+        name: &str,
+        newcomer: &SecretKey,
+    ) -> EndpointId {
         let mut store = self.store(side);
         let (code, _) = store
             .create_network_code(&side.key, None, None, None, now())
@@ -186,8 +191,8 @@ impl Linked {
 
 /// A computer in the library alone, marking the garden internal: its own index and its store of the
 /// library, as the library's founder has it.
-struct Alone {
-    folder: PathBuf,
+pub(in crate::server) struct Alone {
+    pub(in crate::server) folder: PathBuf,
     library: String,
 }
 
@@ -198,7 +203,7 @@ impl Drop for Alone {
 }
 
 impl Alone {
-    fn new(linked: &Linked) -> Self {
+    pub(in crate::server) fn new(linked: &Linked) -> Self {
         let alone = Self {
             folder: folder(),
             library: linked.library.id.clone(),
@@ -215,17 +220,17 @@ impl Alone {
         alone
     }
 
-    fn mark(&self, linked: &Linked, scope: Scope) {
+    pub(in crate::server) fn mark(&self, linked: &Linked, scope: Scope) {
         index(&self.folder)
             .set_link_mark(&linked.garden.id, &linked.entry(&linked.garden), scope)
             .unwrap();
     }
 
-    fn links(&self) -> SharedLinks {
+    pub(in crate::server) fn links(&self) -> SharedLinks {
         SharedLinks::new(self.folder.join("fleet.db"))
     }
 
-    fn store(&self) -> FleetDb {
+    pub(in crate::server) fn store(&self) -> FleetDb {
         let path = network_store_path(&self.folder.join("fleet.db"), &self.library).unwrap();
         FleetDb::open_existing(&path).unwrap()
     }

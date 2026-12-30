@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 77
+Protocol minor: 78
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -649,8 +649,10 @@ Asked again when a room that waited is approved or confirmed.
   is in; of somebody in the other one alone it has the fingerprint and no name yet, unless it is in both. `same_fingerprint` and `duplicate_name` compare the people of both.
 - **Hiding and muting** (minor 76). The founder and the moderators of the network the room belongs to do both there, on any computer that has the room through that
   network; named with the linked network's id, or on a computer that has the room through that one, both answer `a shared room is moderated only on the network it belongs to, by a computer that has it through that one`. A hide covers
-  anybody's message: the computer that opened the room sends the stand-in instead to both networks, and the message to both once the hide is undone. **Not yet:** somebody of
-  the linked network who was sent a message before it was hidden goes on seeing it, and what a mute's record leaves out of `read` (`network_moderate`) stays there; and nobody of the linked network can be muted (`that computer is not a member of this network, and a linked network's can't be muted yet`).
+  anybody's message: the computer that opened the room sends the stand-in instead to both networks, and the message to both once the hide is undone. From minor 78 it also hands the linked network's
+  participants the hides and mutes themselves, so both count there for what they were already sent, in `read`, `status` and quotes, and a muted member of theirs is refused as anywhere (`network_moderate`). **What doesn't reach them:** a hide or a mute signed on the computer that opened
+  the room, as it would show them which key that computer has in the other network, so somebody there who was already sent the message goes on seeing it until another moderator in the room hides it too; one by somebody who lost the role before it arrived; any, on a computer whose Radio is older than this minor; and any, on the person's own computers where the linked network is the personal one (below). An undo reaches them, whoever did it. **Not yet:**
+  nobody of the linked network can be muted (`that computer is not a member of this network, and a linked network's can't be muted yet`).
 - **The personal network's** (minor 77). Either of the two may be the personal network, and all of the above holds, with these differences. Only the
   computers invited take part: such a room goes to no other computer of the person's, and the personal network's own rooms still go to all of them and take no invitations.
   Its `scope` and `room_scope` are `internal`, since others are in it: the person confirms what they write there (§ *Posts held for review*), what a member drafted in
@@ -1104,6 +1106,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 75 says which of its two networks each computer in a shared room is from: `participant` gains `network`, in that room's answers and in a quote from it, and `quote` gains `shared_with` and `shared_with_name`. The quote's `scope` is the less trusted of the two, it goes only where a quote from either may, and in a room shared with a network this computer marks external, or has no mark of, a quote is answered as the fixed sentence. In `radio-client`, `Participant` and `Quote` gain these fields, so a Rust app that builds one by hand adds `None` for each.
 - Minor 76 lets the founder and the moderators of the network a shared room belongs to hide messages and mute its members there (§ *Links between networks*). `a room shared with a linked network can't be moderated yet` is no refusal any more; two take its place, for the linked network's id and for muting one of its members. No op or field is new, nor anything in `radio-client`.
 - Minor 77 lets a room be shared between the personal network and one it links with (§ *Links between networks*, *The personal network's*): `create_room` and `deliberation_convene` take either as `network` and the other as `shared_with`, and `the personal network shares no rooms yet` is no refusal any more. `room_invite` and `room_remove` take such a room, and still refuse the personal network's other rooms. Its `scope` and `room_scope` are `internal`, so an app that goes by `personal` to tell who reads a room goes on being right. No op or field is new, nor anything in `radio-client`.
+- Minor 78 has a hide and a mute in a shared room count for the linked network's participants too, also for what they were already sent (§ *Links between networks*, which says what doesn't reach them). No op, field or refusal is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.

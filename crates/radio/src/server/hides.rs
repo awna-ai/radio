@@ -63,14 +63,16 @@ pub(super) fn classify(
     let Some(moderated) = room_for_records(rooms, members, network, room)? else {
         return Ok(Vec::new());
     };
-    members
-        .hidden_numbers(&moderated.name, seqs)?
+    moderated
+        .hidden_numbers(rooms, members, room, seqs)?
         .into_iter()
         .map(|seq| {
             let hide = match rooms.numbered(network, &moderated.home, room, seq)? {
                 Some(held)
-                    if !members.hides(
-                        &moderated.name,
+                    if !moderated.hides(
+                        rooms,
+                        members,
+                        room,
                         seq,
                         &message_hash(&moderated, room, seq, &held),
                     )? =>
@@ -157,7 +159,7 @@ pub(super) fn require_visible_turns(
     let Some(moderated) = room_for_records(rooms, members, network, room)? else {
         return Ok(());
     };
-    let mut numbers = members.all_hidden_numbers(&moderated.name)?;
+    let mut numbers = moderated.all_hidden_numbers(rooms, members, room)?;
     numbers.retain(|seq| record.may_be_turn_number(*seq));
     for (seq, hide) in classify(rooms, members, network, room, &numbers)? {
         if matches!(hide, Hide::Hidden)
@@ -188,7 +190,7 @@ fn hidden_status(
     let Some(moderated) = room_for_records(rooms, members, network, room)? else {
         return Ok(Vec::new());
     };
-    let numbers = members.all_hidden_numbers(&moderated.name)?;
+    let numbers = moderated.all_hidden_numbers(rooms, members, room)?;
     let times: Vec<_> = lines.iter().map(|line| line.set_at).collect();
     let events = rooms.status_events(room, &numbers, &times)?;
     let numbers: Vec<_> = events.iter().map(|event| event.seq).collect();

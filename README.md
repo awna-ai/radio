@@ -399,7 +399,8 @@ members may be in the room as well. It needs a computer in both networks, on whi
 network; Radio may have to ask that network first, and then says to invite it again. From protocol
 minor 72 the computer that opened the room sends it to its members in both networks. Before minor
 73 only that computer writes there; since then everyone in the room does, while the link counts on their computer and on that one. From minor
-76 the founder and the moderators of the room's own network can hide messages and mute that network's members there.
+76 the founder and the moderators of the room's own network can hide messages and mute that network's members there, and from
+minor 78 that counts for the linked network's members too, but for what the computer that opened the room signed itself.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean

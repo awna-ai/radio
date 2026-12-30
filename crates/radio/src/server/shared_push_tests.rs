@@ -1,9 +1,14 @@
 //! What a home in two linked networks sends of a room the two share: over each network's link, to its
 //! own members, with the cards that show who else is in it first.
 use super::*;
-use crate::server::shared_links::tests::{Linked, Side, now};
+use crate::server::room_cache::NetworkCache;
+use crate::server::shared_links::tests::{Alone, Linked, Side, now};
 use crate::server::tests::shared_personal_tests::Homes;
-use radio_link::fleet_db::Scope;
+use radio_link::{
+    SecretKey,
+    fleet_db::{FleetDb, Role, Scope},
+    moderation::{Act, ModerationRecord},
+};
 use radio_rooms::{Author, Belongs};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +17,7 @@ enum Sent {
     Cards(Vec<String>),
     Push(Box<RoomPush>),
     Secret(RoomSecret),
+    Moderation(SharedModeration),
     Lifted(LiftedMessage),
 }
 
@@ -25,6 +31,8 @@ struct Noted {
     refuses: Arc<AtomicBool>,
     /// What a room shared with a linked network is refused with.
     refuses_shared: Arc<Mutex<Option<&'static str>>>,
+    /// How moderation records are answered; taken for none.
+    keeps_no_record: Arc<Mutex<Option<&'static str>>>,
     /// Whether a lifted message of `porch` is answered as of a room that isn't there.
     no_porch: Arc<AtomicBool>,
 }
@@ -73,6 +81,14 @@ impl Line for Noted {
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.note(key, Sent::Secret(secret.clone()));
         Ok(())
+    }
+    fn moderation(
+        &self,
+        key: EndpointId,
+        moderation: &SharedModeration,
+    ) -> Result<(), &'static str> {
+        self.note(key, Sent::Moderation(moderation.clone()));
+        self.keeps_no_record.lock().unwrap().map_or(Ok(()), Err)
     }
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
         self.note(key, Sent::Lifted(message.clone()));
@@ -134,6 +150,8 @@ fn pushes(
         lifted_refused: HashMap::new(),
         lifted_rooms_refused: HashMap::new(),
         lifted_after: None,
+        handed: HashMap::new(),
+        handed_refused: HashMap::new(),
         forgot_secrets: false,
         went_back: HashMap::new(),
         told: HashMap::new(),
@@ -386,14 +404,29 @@ fn a_shared_room_that_waits_for_a_card_holds_up_no_other() {
 
 /// Signs, as the founder of the garden, whose room it is, a hide of what the home said first there.
 fn hide(linked: &Linked) -> String {
-    use radio_link::moderation::{Act, SharedMessage, linked_secret, room_name};
+    let act = hides_the_first(linked);
+    let garden = &linked.garden;
+    let record = linked.store(garden).moderate(&garden.key, act);
+    record.unwrap().id()
+}
+
+/// What moderation records of the garden call `porch`.
+fn porch_name(linked: &Linked) -> String {
+    let garden = &linked.garden;
+    let rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    let secret = rooms.room_secret(&garden.id, "porch").unwrap().unwrap();
+    radio_link::moderation::room_name(&secret, &garden.id, &garden.own().to_string(), "porch")
+}
+
+fn hides_the_first(linked: &Linked) -> Act {
+    use radio_link::moderation::{SharedMessage, linked_secret};
     let garden = &linked.garden;
     let own = garden.own().to_string();
     let rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
     let secret = rooms.room_secret(&garden.id, "porch").unwrap().unwrap();
     let held = rooms.numbered(&garden.id, &own, "porch", 1);
     let held = held.unwrap().unwrap();
-    let room = room_name(&secret, &garden.id, &own, "porch");
+    let room = porch_name(linked);
     let message = SharedMessage {
         secret: &linked_secret(&secret, &linked.library.id),
         home: &room,
@@ -405,13 +438,11 @@ fn hide(linked: &Linked) -> String {
         body: &held.body,
     }
     .hash();
-    let act = Act::Hide {
+    Act::Hide {
         room,
         seq: 1,
         message,
-    };
-    let record = linked.store(garden).moderate(&garden.key, act);
-    record.unwrap().id()
+    }
 }
 
 #[test]
@@ -431,7 +462,7 @@ fn a_hide_counts_for_both_networks_and_its_undo_sends_both_the_message() {
         assert_eq!(message.author, "Hidden");
         workers.push((side, to, worker, line));
     }
-    let undo = radio_link::moderation::Act::Lift { record };
+    let undo = Act::Lift { record };
     let mut store = linked.store(garden);
     store.moderate(&garden.key, undo).unwrap();
     for (side, to, worker, line) in &mut workers {
@@ -685,4 +716,523 @@ fn another_persons_computer_that_takes_nothing_now_waits_with_all_its_rooms() {
     worker.participant_cycle(&linked.garden.id);
     assert!(worker.refused.is_empty());
     assert!(worker.failures.contains_key(&cedar));
+}
+
+/// `porch` with larch in it too, a moderator of the garden.
+struct Moderated {
+    linked: Linked,
+    larch: SecretKey,
+    cedar: EndpointId,
+    birch: EndpointId,
+}
+
+impl Moderated {
+    fn new() -> Self {
+        let linked = Linked::new();
+        let (garden, library) = (&linked.garden, &linked.library);
+        let larch = SecretKey::generate();
+        linked.admit(garden, "larch", &larch);
+        let cedar = linked.member(garden, "cedar");
+        let birch = linked.member(library, "birch");
+        linked.porch(&[&cedar, &birch, &larch.public()]);
+        linked.show(library, garden, &birch);
+        linked.show(garden, library, &cedar);
+        linked.show(garden, library, &larch.public());
+        let moderated = Self {
+            linked,
+            larch,
+            cedar,
+            birch,
+        };
+        moderated.names(&moderated.larch.public(), true);
+        moderated
+    }
+
+    /// The garden's founder, the home, names a moderator or takes the role back, and the library hears.
+    fn names(&self, moderator: &EndpointId, add: bool) {
+        let garden = &self.linked.garden;
+        let mut store = self.linked.store(garden);
+        let key = moderator.to_string();
+        store
+            .change_role(&garden.key, &key, Role::Moderator, add)
+            .unwrap();
+        let mut library = self.linked.store(&self.linked.library);
+        assert_eq!(library.apply_linked_record(&self.record()), Ok(true));
+    }
+
+    fn record(&self) -> FleetRecord {
+        let store = self.linked.store(&self.linked.garden);
+        store.fleet().unwrap().unwrap()
+    }
+
+    /// An act of the garden's as larch signs it, that its members hold.
+    fn by_larch(&self, act: Act) -> ModerationRecord {
+        let garden = &self.linked.garden;
+        let record = sign(&self.larch, &garden.id, act);
+        let mut store = self.linked.store(garden);
+        let kept = store.apply_moderation(&record, &self.larch.public());
+        assert_eq!(kept, Ok(true));
+        record
+    }
+
+    /// The same by its founder, on the home.
+    fn by_home(&self, act: Act) -> ModerationRecord {
+        let garden = &self.linked.garden;
+        let mut store = self.linked.store(garden);
+        store.moderate(&garden.key, act).unwrap()
+    }
+
+    fn hides(&self) -> Act {
+        hides_the_first(&self.linked)
+    }
+
+    fn mutes(&self, subject: &EndpointId, after: u64) -> Act {
+        Act::Mute {
+            room: porch_name(&self.linked),
+            subject: subject.to_string(),
+            after,
+        }
+    }
+
+    /// The library's worker once birch holds `porch` and its secret, and its line.
+    fn told(&self) -> (Pusher, Noted) {
+        let library = &self.linked.library;
+        let (mut worker, line) = worker(&self.linked, library);
+        worker.participant_cycle(&library.id);
+        worker.secret_cycle(&library.id);
+        line.take();
+        (worker, line)
+    }
+}
+
+fn sign(key: &SecretKey, network: &str, act: Act) -> ModerationRecord {
+    static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+    let body = radio_link::moderation::ModerationBody {
+        network: network.into(),
+        signer: key.public().to_string(),
+        nonce: format!("{nonce:032x}"),
+        act,
+    };
+    radio_link::moderation::sign(body, key)
+}
+
+fn lifts(record: &ModerationRecord) -> Act {
+    Act::Lift {
+        record: record.id(),
+    }
+}
+
+/// What the worker hands over in one turn, as the records and the ids of those undone in each message.
+#[track_caller]
+fn handed(
+    worker: &mut Pusher,
+    line: &Noted,
+    to: &EndpointId,
+) -> Vec<(Vec<ModerationRecord>, Vec<String>)> {
+    let Audience::Participants { network, .. } = &worker.audience else {
+        unreachable!()
+    };
+    let network = network.clone();
+    worker.moderation_cycle(&network);
+    let of = |(key, sent)| match sent {
+        Sent::Moderation(moderation) => {
+            assert_eq!((&key, moderation.room.as_str()), (to, "porch"));
+            (moderation.records, moderation.undone)
+        }
+        other => panic!("not records: {other:?}"),
+    };
+    line.take().into_iter().map(of).collect()
+}
+
+#[test]
+fn the_linked_networks_members_get_what_was_moderated_once_they_have_the_rooms_secret() {
+    let room = Moderated::new();
+    let (garden, library) = (&room.linked.garden, &room.linked.library);
+    let hide = room.by_larch(room.hides());
+    let mute = room.by_larch(room.mutes(&room.cedar, 1));
+    let (mut worker_, line) = worker(&room.linked, library);
+    worker_.participant_cycle(&library.id);
+    line.take();
+    let hands = |worker_: &mut Pusher| handed(worker_, &line, &room.birch);
+    assert_eq!(
+        hands(&mut worker_),
+        [],
+        "it couldn't tell what they are about"
+    );
+    worker_.secret_cycle(&library.id);
+    line.take();
+    let both = (vec![hide.clone(), mute.clone()], vec![]);
+    assert_eq!(hands(&mut worker_), [both]);
+    assert_eq!(hands(&mut worker_), [], "it has those");
+    room.by_larch(lifts(&hide));
+    assert_eq!(hands(&mut worker_), [(vec![], vec![hide.id()])]);
+    // The secret goes again to one that may have lost the room, and what stands with it.
+    worker_.store.forget_sent_secrets(&library.id).unwrap();
+    worker_.secret_cycle(&library.id);
+    line.take();
+    assert_eq!(hands(&mut worker_), [(vec![mute], vec![hide.id()])]);
+
+    // The garden's own have their network's records.
+    let (mut own, line) = worker(&room.linked, garden);
+    own.participant_cycle(&garden.id);
+    own.secret_cycle(&garden.id);
+    line.take();
+    own.moderation_cycle(&garden.id);
+    assert_eq!(line.take(), []);
+}
+
+/// Only who is in the room can sign for it, so a signer who isn't among its participants is the home.
+#[test]
+fn nothing_handed_to_the_linked_network_has_the_homes_key_in_the_rooms_own() {
+    let room = Moderated::new();
+    let home = room.linked.garden.own();
+    let (mut worker, line) = room.told();
+    room.by_home(room.hides());
+    room.by_home(room.mutes(&room.cedar, 1));
+    let own = room.by_home(room.mutes(&room.larch.public(), 1));
+    room.by_home(lifts(&own));
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
+    let hide = room.by_larch(room.hides());
+    room.by_home(lifts(&hide));
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [(vec![], vec![hide.id()])], "undone, not by whom");
+    let text = format!("{sent:?}");
+    assert!(!text.contains(&home.to_string()));
+}
+
+#[test]
+fn only_what_the_linked_network_can_check_is_handed_over() {
+    let room = Moderated::new();
+    let garden = &room.linked.garden;
+    let aspen = room.linked.member(garden, "aspen");
+    let hide = room.by_larch(room.hides());
+    let unknown = room.by_larch(room.mutes(&aspen, 1));
+    let mute = room.by_larch(room.mutes(&room.cedar, 1));
+    let (mut worker, line) = room.told();
+    let mut hands = || handed(&mut worker, &line, &room.birch);
+    let known = || (vec![hide.clone(), mute.clone()], vec![]);
+    assert_eq!(hands(), [known()], "aspen never was in the room");
+    // What a former moderator signed can't be checked there; the role given back, it goes.
+    room.names(&room.larch.public(), false);
+    assert_eq!(hands(), []);
+    room.names(&room.larch.public(), true);
+    assert_eq!(hands(), [known()]);
+    let mut rooms = RoomStore::open(&room.linked.folder.join("rooms.db")).unwrap();
+    let (own, key) = (garden.own().to_string(), aspen.to_string());
+    rooms
+        .add_participant("porch", &garden.id, "maple", &own, &key)
+        .unwrap();
+    let all = (vec![hide.clone(), unknown, mute.clone()], vec![]);
+    assert_eq!(hands(), [all], "now birch hears of aspen anyway");
+}
+
+#[test]
+fn an_undo_is_told_also_of_what_a_former_moderator_did() {
+    let room = Moderated::new();
+    let hide = room.by_larch(room.hides());
+    let (mut worker, line) = room.told();
+    assert_eq!(handed(&mut worker, &line, &room.birch).len(), 1);
+    room.names(&room.larch.public(), false);
+    room.by_home(lifts(&hide));
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [(vec![], vec![hide.id()])]);
+}
+
+#[test]
+fn records_that_are_not_kept_wait_their_time_and_go_whole_again() {
+    let room = Moderated::new();
+    let library = &room.linked.library;
+    room.by_larch(room.hides());
+    let (mut worker, line) = room.told();
+    for (answer, whole) in [
+        (NOT_KEPT, false),
+        (NO_ROOM, false),
+        (BAD_POST, false),
+        (BAD_REPLY, true),
+    ] {
+        *line.keeps_no_record.lock().unwrap() = Some(answer);
+        assert_eq!(handed(&mut worker, &line, &room.birch).len(), 1);
+        let again = handed(&mut worker, &line, &room.birch);
+        assert_eq!(again, [], "{answer}: it waits");
+        let rooms: Vec<_> = worker.handed_refused.keys().map(|(_, room)| room).collect();
+        let expected = (!whole).then(|| "porch".to_owned());
+        assert_eq!(rooms, [&expected], "{answer}");
+        worker.handed_refused.clear();
+    }
+    *line.keeps_no_record.lock().unwrap() = None;
+    room.linked.mark(library, Scope::External);
+    let sent = handed(&mut worker, &line, &room.birch);
+    assert_eq!(sent, [], "the link doesn't count now");
+    room.linked.mark(library, Scope::Internal);
+    assert_eq!(handed(&mut worker, &line, &room.birch).len(), 1);
+    assert!(worker.handed_refused.is_empty());
+}
+
+#[test]
+fn many_records_go_in_messages_a_link_takes() {
+    let room = Moderated::new();
+    for seq in 1..=SHARED_RECORDS_MAX as u64 + 3 {
+        room.by_larch(Act::Hide {
+            room: porch_name(&room.linked),
+            seq,
+            message: "7".repeat(64),
+        });
+    }
+    let (mut worker, line) = room.told();
+    let sent = handed(&mut worker, &line, &room.birch);
+    let sizes: Vec<_> = sent.iter().map(|(records, _)| records.len()).collect();
+    assert_eq!(sizes, [SHARED_RECORDS_MAX, 3]);
+}
+
+/// Birch's own computer, in the library alone, with what the home's worker sent it.
+struct Birch {
+    alone: Alone,
+    cache: NetworkCache,
+    own: String,
+    from: EndpointId,
+}
+
+impl Birch {
+    fn new(linked: &Linked, birch: &EndpointId) -> Self {
+        let alone = Alone::new(linked);
+        let index = FleetDb::open(&alone.folder.join("fleet.db")).unwrap();
+        let own = birch.to_string();
+        let cache = NetworkCache::open(
+            &alone.folder.join("rooms.db"),
+            Arc::new(Mutex::new(index)),
+            Arc::new(Mutex::new(alone.store())),
+            linked.library.id.clone(),
+            (own.clone(), "birch".into()),
+            alone.links(),
+        );
+        Self {
+            alone,
+            cache,
+            own,
+            from: linked.library.own(),
+        }
+    }
+
+    /// Takes what was sent, answering how the last of it went.
+    fn takes(&self, sent: Vec<(EndpointId, Sent)>) -> Result<(), &'static str> {
+        use radio_link::room::{IncomingPush, IncomingSecret, RoomCache};
+        let (from, network) = (self.from, self.cache_network());
+        let mut last = Ok(());
+        for (_, sent) in sent {
+            last = match sent {
+                Sent::Cards(_) => Ok(()),
+                Sent::Push(push) => self
+                    .cache
+                    .push(&IncomingPush {
+                        from,
+                        from_name: "maple",
+                        network: &network,
+                        push: &push,
+                    })
+                    .map(|_| ()),
+                Sent::Secret(secret) => self.cache.secret(&IncomingSecret {
+                    from,
+                    network: &network,
+                    secret: &secret,
+                }),
+                Sent::Moderation(moderation) => self.hands(&moderation),
+                Sent::Lifted(_) => unreachable!("nothing went as a stand-in"),
+            };
+        }
+        last
+    }
+
+    fn cache_network(&self) -> String {
+        self.alone.store().fleet().unwrap().unwrap().body.id
+    }
+
+    fn hands(&self, moderation: &SharedModeration) -> Result<(), &'static str> {
+        use radio_link::room::{IncomingModeration, RoomCache};
+        self.cache.moderation(&IncomingModeration {
+            from: self.from,
+            network: &self.cache_network(),
+            moderation,
+        })
+    }
+
+    /// Hands these over as the home would.
+    fn given(&self, records: &[&ModerationRecord]) -> Result<(), &'static str> {
+        self.hands(&SharedModeration {
+            room: "porch".into(),
+            records: records.iter().copied().cloned().collect(),
+            undone: vec![],
+        })
+    }
+
+    /// Hears of a newer record of the garden, as the catch-up between linked networks brings it.
+    fn learns(&self, record: &FleetRecord) {
+        let mut store = self.alone.store();
+        assert_eq!(store.apply_linked_record(record), Ok(true));
+    }
+
+    /// The numbers hidden here, of the first three, and who is muted after which number.
+    fn shows(&self) -> (Vec<u64>, Vec<(String, u64)>) {
+        let rooms = RoomStore::open(&self.alone.folder.join("rooms.db")).unwrap();
+        let (members, network) = (self.alone.store(), self.cache_network());
+        let hides =
+            super::super::hides::classify(&rooms, &members, &network, "porch", &[1, 2, 3]).unwrap();
+        let hidden = hides
+            .into_iter()
+            .filter(|(_, hide)| matches!(hide, super::super::hides::Hide::Hidden))
+            .map(|(seq, _)| seq)
+            .collect();
+        let mutes = super::super::mutes::room_mutes(&rooms, &members, &network, "porch").unwrap();
+        for key in rooms.everyone("porch").unwrap() {
+            let muted = super::super::mutes::is_muted(&rooms, &members, &network, "porch", &key);
+            assert_eq!(muted, Ok(mutes.iter().any(|(subject, _)| *subject == key)));
+        }
+        (hidden, mutes)
+    }
+}
+
+/// `porch` on the home and on birch's own computer, which has it, its secret and no record yet.
+fn on_both() -> (Moderated, Birch, Pusher, Noted) {
+    let room = Moderated::new();
+    let computer = Birch::new(&room.linked, &room.birch);
+    let library = &room.linked.library;
+    let (mut worker, line) = worker(&room.linked, library);
+    worker.participant_cycle(&library.id);
+    worker.secret_cycle(&library.id);
+    assert_eq!(computer.takes(line.take()), Ok(()));
+    (room, computer, worker, line)
+}
+
+#[test]
+fn a_hide_a_mute_and_their_undos_reach_what_the_linked_networks_member_was_already_sent() {
+    let (room, birch, mut worker, line) = on_both();
+    let library = &room.linked.library;
+    let muted = |after| vec![(room.cedar.to_string(), after)];
+    assert_eq!(birch.shows(), (vec![], vec![]));
+    let hide = room.by_larch(room.hides());
+    let mute = room.by_larch(room.mutes(&room.cedar, 1));
+    let mut hands_over = || {
+        worker.moderation_cycle(&library.id);
+        let sent = line.take();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(birch.takes(sent), Ok(()));
+        birch.shows()
+    };
+    assert_eq!(hands_over(), (vec![1], muted(1)));
+    room.by_home(lifts(&hide));
+    assert_eq!(hands_over(), (vec![], muted(1)));
+    room.by_larch(lifts(&mute));
+    assert_eq!(hands_over(), (vec![], vec![]));
+    // What was undone comes again, and doesn't stand again.
+    assert_eq!(birch.given(&[&hide, &mute]), Ok(()));
+    assert_eq!(birch.shows(), (vec![], vec![]));
+}
+
+/// The home is trusted with the room, not with who moderates the garden.
+#[test]
+fn a_member_of_the_linked_network_keeps_only_what_a_moderator_of_the_rooms_own_signed() {
+    let (room, birch, ..) = on_both();
+    let (garden, library) = (&room.linked.garden, &room.linked.library);
+    let aspen = SecretKey::generate();
+    room.linked.admit(garden, "aspen", &aspen);
+    let nothing = (vec![], vec![]);
+    let mute = || room.mutes(&room.cedar, 1);
+
+    let mut forged = sign(&room.larch, &garden.id, room.hides());
+    forged.signature = sign(&aspen, &garden.id, room.hides()).signature;
+    assert_eq!(
+        birch.given(&[&forged]),
+        Err(BAD_POST),
+        "another's signature"
+    );
+    let theirs = sign(&library.key, &library.id, room.hides());
+    assert_eq!(birch.given(&[&theirs]), Err(BAD_POST), "another network's");
+    let good = sign(&room.larch, &garden.id, room.hides());
+    let removes = Act::Remove {
+        subject: room.cedar.to_string(),
+    };
+    for act in [removes, lifts(&good)] {
+        let record = sign(&room.larch, &garden.id, act);
+        assert_eq!(birch.given(&[&record]), Err(BAD_POST), "not of a room");
+    }
+    let elsewhere = Act::Mute {
+        room: "7".repeat(64),
+        subject: room.cedar.to_string(),
+        after: 0,
+    };
+    let other = sign(&room.larch, &garden.id, elsewhere);
+    assert_eq!(birch.given(&[&good, &other]), Err(BAD_POST), "two rooms");
+    assert_eq!(birch.shows(), nothing, "all or nothing of it");
+    let unknown = sign(&aspen, &garden.id, mute());
+    for record in [&unknown, &sign(&library.key, &garden.id, mute())] {
+        assert_eq!(birch.given(&[record]), Err(NOT_KEPT));
+        assert_eq!(birch.shows(), nothing);
+    }
+
+    // One it can't check holds back none of the others, and counts once the garden's record names them.
+    assert_eq!(birch.given(&[&unknown, &good]), Err(NOT_KEPT));
+    assert_eq!(birch.shows(), (vec![1], vec![]));
+    assert_eq!(birch.given(&[&other]), Err(BAD_POST), "the name stays");
+    room.names(&aspen.public(), true);
+    birch.learns(&room.record());
+    assert_eq!(birch.given(&[&unknown]), Ok(()));
+    let both = (vec![1], vec![(room.cedar.to_string(), 1)]);
+    assert_eq!(birch.shows(), both);
+
+    // What counted goes on counting, and nothing new of a former moderator's does.
+    room.names(&aspen.public(), false);
+    birch.learns(&room.record());
+    assert_eq!(birch.given(&[&unknown]), Ok(()), "it has that");
+    let late = sign(&aspen, &garden.id, room.mutes(&room.larch.public(), 0));
+    assert_eq!(birch.given(&[&late]), Err(NOT_KEPT));
+    assert_eq!(birch.shows(), both);
+}
+
+#[test]
+fn a_mute_counts_as_in_the_rooms_own_network_for_its_founder_and_its_moderators() {
+    let (room, birch, ..) = on_both();
+    let garden = &room.linked.garden;
+    let by = |key: &SecretKey, subject: &EndpointId, after| {
+        let record = sign(key, &garden.id, room.mutes(subject, after));
+        assert_eq!(birch.given(&[&record]), Ok(()));
+    };
+    let muted = |after| (vec![], vec![(room.cedar.to_string(), after)]);
+    by(&room.larch, &room.cedar, 3);
+    assert_eq!(birch.shows(), muted(3));
+    // The same one named a moderator: only the founder's counts against them.
+    room.names(&room.cedar, true);
+    birch.learns(&room.record());
+    assert_eq!(birch.shows(), (vec![], vec![]));
+    by(&garden.key, &room.cedar, 5);
+    assert_eq!(birch.shows(), muted(5));
+    room.names(&room.cedar, false);
+    birch.learns(&room.record());
+    assert_eq!(birch.shows(), muted(3), "the first number of the two");
+}
+
+#[test]
+fn records_are_taken_only_from_the_home_of_a_room_here_and_while_the_link_counts() {
+    let (room, mut birch, ..) = on_both();
+    let record = room.by_larch(room.hides());
+    let hands = |birch: &Birch, name: &str| {
+        birch.hands(&SharedModeration {
+            room: name.into(),
+            records: vec![record.clone()],
+            undone: vec![],
+        })
+    };
+    assert_eq!(hands(&birch, "attic"), Err(NO_ROOM));
+    birch.alone.mark(&room.linked, Scope::External);
+    assert_eq!(hands(&birch, "porch"), Err(NO_ROOM));
+    birch.alone.mark(&room.linked, Scope::Internal);
+    let home = birch.from;
+    birch.from = birch.own.parse().unwrap();
+    assert_eq!(hands(&birch, "porch"), Err(NO_ROOM), "not its home");
+    birch.from = home;
+    assert_eq!(birch.shows().0, [0; 0]);
+    assert_eq!(hands(&birch, "porch"), Ok(()));
+    assert_eq!(birch.shows().0, [1]);
+    // The copy stays when the link stops counting, and so does what was hidden in it.
+    birch.alone.mark(&room.linked, Scope::External);
+    assert_eq!(birch.shows().0, [1]);
 }

@@ -6,12 +6,16 @@ use super::{
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
-    room::{Cached, IncomingCheck, IncomingLifted, IncomingPush, IncomingSecret, RoomCache},
-    wire::{BAD_POST, NO_ROOM, Proof, ROOM_HELD, ROOM_STORE, RoomPush},
+    moderation::{Act, ModerationRecord},
+    room::{
+        Cached, IncomingCheck, IncomingLifted, IncomingModeration, IncomingPush, IncomingSecret,
+        RoomCache,
+    },
+    wire::{BAD_POST, NO_ROOM, NOT_KEPT, Proof, ROOM_HELD, ROOM_STORE, RoomPush},
 };
 use radio_rooms::{
-    Author, CachedPush, MESSAGE_INVALID, Message, MessageKind, ParticipantPush, RoomStore,
-    SECRET_DIFFERS, SharedRoom, StatusLine, Text,
+    Author, CachedPush, Handed, HandedAct, MESSAGE_INVALID, Message, MessageKind, ParticipantPush,
+    RoomStore, SECRET_DIFFERS, SharedRoom, StatusLine, Text,
 };
 use std::{
     collections::HashMap,
@@ -185,7 +189,87 @@ impl NetworkCache {
     }
 }
 
+/// Those of one message's records that this computer is to keep for a room.
+struct Sorted {
+    /// What the records call the room; none when there is none and there was none.
+    name: Option<String>,
+    acts: Vec<Handed>,
+    /// Whether each signer moderates in the network's record held here.
+    known: bool,
+}
+
+/// Checks `records`, handed over by the home of `room`, one of `network`: each is a hide or a mute that says
+/// that network and the one name the room has had here, signed by the founder or a moderator of now, which
+/// `moderators` are. What is held already isn't checked again.
+fn sort(
+    store: &RoomStore,
+    network: &str,
+    room: &str,
+    moderators: &[String],
+    records: &[ModerationRecord],
+) -> Result<Sorted, &'static str> {
+    let mut sorted = Sorted {
+        name: store.handed_name(room).map_err(|_| ROOM_STORE)?,
+        acts: vec![],
+        known: true,
+    };
+    for record in records {
+        let body = &record.body;
+        let (name, act) = match body.act.clone() {
+            Act::Hide { room, seq, message } => (room, HandedAct::Hide { seq, message }),
+            Act::Mute {
+                room,
+                subject,
+                after,
+            } => (room, HandedAct::Mute { subject, after }),
+            Act::Remove { .. } | Act::Lift { .. } => return Err(BAD_POST),
+        };
+        if body.network != network || *sorted.name.get_or_insert_with(|| name.clone()) != name {
+            return Err(BAD_POST);
+        }
+        let id = record.id();
+        if store.knows_handed(room, &id).map_err(|_| ROOM_STORE)? {
+            continue;
+        }
+        if !moderators.contains(&body.signer) {
+            sorted.known = false;
+            continue;
+        }
+        record.verify().map_err(|_| BAD_POST)?;
+        let signer = body.signer.clone();
+        sorted.acts.push(Handed { id, signer, act });
+    }
+    Ok(sorted)
+}
+
 impl RoomCache for NetworkCache {
+    fn moderation(&self, incoming: &IncomingModeration<'_>) -> Result<(), &'static str> {
+        self.require_member(incoming.network, &incoming.from)?;
+        let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let store = held.get()?;
+        let (home, handed) = (incoming.from.to_string(), incoming.moderation);
+        let room = handed.room.as_str();
+        // One answer for every room it doesn't hold from the sender as another network's.
+        let takes = store.takes_handed(&self.network, &home, room);
+        if !takes.map_err(|_| ROOM_STORE)? {
+            return Err(NO_ROOM);
+        }
+        self.require_held(store, &home, room, None)?;
+        let other = store.shared_room(&self.network, room);
+        let other = other.map_err(|_| ROOM_STORE)?.ok_or(NO_ROOM)?;
+        let moderators = {
+            let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+            super::mutes::linked_moderators(&members, &other).map_err(|_| ROOM_STORE)?
+        };
+        let sorted = sort(store, &other, room, &moderators, &handed.records)?;
+        if let Some(name) = &sorted.name {
+            store
+                .keep_handed(room, name, &sorted.acts, &handed.undone)
+                .map_err(|_| ROOM_STORE)?;
+        }
+        sorted.known.then_some(()).ok_or(NOT_KEPT)
+    }
+
     fn check(&self, incoming: &IncomingCheck<'_>) -> Result<Proof, &'static str> {
         self.require_member(incoming.network, &incoming.from)?;
         let mut held = self.store.lock().map_err(|_| ROOM_STORE)?;

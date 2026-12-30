@@ -1,6 +1,7 @@
 //! Which mutes have an effect in a room. The records are in the network's store and the room's home
 //! and secret in the rooms store. Asked at every read and write and kept nowhere, so the order a
-//! record and a message arrive in changes nothing.
+//! record and a message arrive in changes nothing. For a room that came through a linked network, whose
+//! own network's store this computer may not have, the rooms store has the records its home handed over.
 use super::*;
 use radio_link::fleet_db::FleetDb;
 
@@ -11,6 +12,9 @@ pub(super) struct ModeratedRoom {
     pub home: String,
     /// The secret both sides have of a room shared with a linked network.
     pub linked: Option<String>,
+    /// The network the room belongs to, for one that came through the linked one: what counts there is
+    /// what its home handed over.
+    handed: Option<String>,
 }
 
 impl ModeratedRoom {
@@ -26,12 +30,98 @@ impl ModeratedRoom {
             linked: shared_with.map(|other| radio_link::moderation::linked_secret(&secret, other)),
             secret,
             home: home.to_owned(),
+            handed: None,
         }
+    }
+
+    /// Which of these numbers have a standing hide, whatever its message hash.
+    pub fn hidden_numbers(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+        seqs: &[u64],
+    ) -> Result<Vec<u64>, String> {
+        match self.handed {
+            Some(_) => rooms.handed_numbers(room, Some(seqs)),
+            None => Ok(members.hidden_numbers(&self.name, seqs)?),
+        }
+    }
+
+    /// Every number with a standing hide.
+    pub fn all_hidden_numbers(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+    ) -> Result<Vec<u64>, String> {
+        match self.handed {
+            Some(_) => rooms.handed_numbers(room, None),
+            None => Ok(members.all_hidden_numbers(&self.name)?),
+        }
+    }
+
+    /// Whether a standing hide names this exact message under this number.
+    pub fn hides(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+        seq: u64,
+        message: &str,
+    ) -> Result<bool, String> {
+        match self.handed {
+            Some(_) => rooms.handed_hides(room, seq, message),
+            None => Ok(members.hides(&self.name, seq, message)?),
+        }
+    }
+
+    /// Whom a standing mute counts against, and the number after which their messages don't count.
+    fn mutes(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        let Some(network) = &self.handed else {
+            return Ok(members.mutes(&self.name)?);
+        };
+        let moderators = linked_moderators(members, network)?;
+        // As in a network's own store: never against the founder, and against a moderator only the
+        // founder's. Once the link has ended nobody here knows who they are.
+        let counts = |subject: &String, signer: &String| {
+            moderators.first() != Some(subject)
+                && (moderators.first() == Some(signer) || !moderators.contains(subject))
+        };
+        let mut mutes = std::collections::BTreeMap::new();
+        for mute in rooms.handed_mutes(room)? {
+            if counts(&mute.subject, &mute.signer) {
+                let after = mutes.entry(mute.subject).or_insert(mute.after);
+                *after = mute.after.min(*after);
+            }
+        }
+        Ok(mutes.into_iter().collect())
     }
 }
 
-/// None for a room not held, for a copy whose secret has not come yet, as no record can name it, and
-/// for one that came through a linked network, whose own moderators have no say in it.
+/// The founder and then the moderators of `network` in the newest record this computer holds of it, as one
+/// linked with the network whose store `members` is; none when it holds none.
+pub(super) fn linked_moderators(
+    members: &FleetDb,
+    network: &str,
+) -> Result<Vec<String>, &'static str> {
+    let mut linked = members.linked_networks()?.into_iter();
+    let record = linked.find_map(|link| link.record.filter(|record| record.body.id == network));
+    Ok(record.map_or(vec![], |record| {
+        let body = record.body;
+        std::iter::once(body.founder)
+            .chain(body.moderators)
+            .collect()
+    }))
+}
+
+/// None for a room not held, for a copy whose secret has not come yet, as no record can name it, and for
+/// one that came through a linked network while its home has handed over no record.
 fn moderated_room(
     rooms: &RoomStore,
     network: &str,
@@ -41,13 +131,21 @@ fn moderated_room(
     let Some(home) = rooms.room_home(network, own, room)? else {
         return Ok(None);
     };
-    let other = match rooms.shared_with(room)? {
-        Some((_, true)) => return Ok(None),
-        shared => shared.map(|(other, _)| other),
-    };
+    let shared = rooms.shared_with(room)?;
     let Some(secret) = rooms.held_secret(network, room)? else {
         return Ok(None);
     };
+    if let Some((other, true)) = shared {
+        // The secret such a copy has is the one made for its side.
+        return Ok(rooms.handed_name(room)?.map(|name| ModeratedRoom {
+            name,
+            linked: Some(secret.clone()),
+            secret,
+            home,
+            handed: Some(other),
+        }));
+    }
+    let other = shared.map(|(other, _)| other);
     Ok(Some(ModeratedRoom::new(
         network,
         &home,
@@ -84,7 +182,11 @@ pub(super) fn is_muted(
     let Some(room_id) = room_for_records(rooms, members, network, room)? else {
         return Ok(false);
     };
-    Ok(members.muted(&room_id.name, subject)?)
+    if room_id.handed.is_none() {
+        return Ok(members.muted(&room_id.name, subject)?);
+    }
+    let mutes = room_id.mutes(rooms, members, room)?;
+    Ok(mutes.iter().any(|(key, _)| key == subject))
 }
 
 /// Each muted participant of `room`, one removed since included, and the number after which their
@@ -100,7 +202,7 @@ pub(super) fn room_mutes(
     let Some(room_id) = room_for_records(rooms, members, network, room)? else {
         return Ok(Vec::new());
     };
-    let mut mutes = members.mutes(&room_id.name)?;
+    let mut mutes = room_id.mutes(rooms, members, room)?;
     if !mutes.is_empty() {
         let everyone: std::collections::HashSet<_> = everyone.into_iter().collect();
         mutes.retain(|(key, _)| everyone.contains(key));

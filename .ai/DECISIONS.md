@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D89. The linked network's members are handed a shared room's hides and mutes
+
+The home of a shared room sent the linked network's members a stand-in for what was hidden (D87), but who had the message before the hide went
+on seeing it. They hold none of the room's network's records, and nobody there may hand them all.
+
+- **The home hands over the hides and mutes of that room, as they were signed,** to each participant from the linked network once it holds the room and its secret (`Request::SharedModeration`, link minor 27). Each names the room as its own network does, so the name comes with them and isn't sent apart.
+- **The receiver checks them itself.** The signature; that the record is of the network the room is shared with; that all of a room's have one name; and that the signer is the founder or a moderator in the newest record it holds of that network, which it has as a member of a linked one. The home's word is not enough for who moderates there.
+- **Never what the home's own key in the other network signed.** Only who is in the room can sign for it, and the linked side sees everyone in it but that key. So a signer they can't find there is the home, and its signature would tell them the key they are not told (D81). The home keeps such a hide or mute back, and a mute of that key too. That leaves a real hole: the person who opened a room is often its founder, and what they hide stays with whoever was already sent it, until another moderator in the room hides it as well. Showing the key can't be taken back, so it waits for a decision on whether a computer in both networks may show that its two keys are one.
+- **An undo is the home's word, with no name.** Handing over the signed undo would show the home's key again, and leaving out the home's undos would keep a message hidden for good that everybody else sees. The word gives the home nothing new: it decides already what of a hide the linked side gets, and could send the text as a new message.
+- **Who moderates now counts when a record arrives.** One that was taken stays when its signer loses the role, as in the room's network. One that comes later isn't taken, and the home doesn't send it: the receiver has only the newest record and can't tell when somebody had the role. The home starts again from the first record when who moderates or who is in the room changes, so what was held back goes once it can be checked.
+- **A mute has no effect on the founder, nor on a moderator unless the founder signed it,** as in the room's network, by the record held at the time of reading. Once the link ended and the record is gone all of them count: more is left out, never less.
+- **They are kept beside the copy, in `rooms.db`** (version 28), and go with it, not when the link ends: the copy stays readable then, and what was hidden stays hidden. At most 1,000 hides and 1,000 mutes by one signer over all rooms, as in a network's own store, and 20,000 for the rooms of one other network. What is past that is left out.
+- **An older Radio is sent none.** It goes on as before.
+
 ## 2026-12-30: D88. A room of the personal network and a linked one goes to the computers invited, and counts as internal
 
 The personal network linked (D75) and shared no room: its link would have pushed one to every computer of the person's as an ordinary

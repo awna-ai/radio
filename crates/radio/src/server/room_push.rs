@@ -3,14 +3,15 @@ use radio_link::{
     EndpointId,
     admit::Standing,
     fleet::FleetRecord,
-    fleet_db::{FleetDb, State},
+    fleet_db::{FleetDb, RoomModeration, State},
     member_card::MemberCard,
+    moderation::{Act, ModerationRecord},
     node::RoomPusher,
     room::Cached,
     wire::{
-        BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, PushedMessage, PushedParticipants,
+        BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, NOT_KEPT, PushedMessage, PushedParticipants,
         PushedShare, PushedStatus, ROOM_HELD, ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret,
-        RoomStatusEdit, valid_network_push, valid_personal_push,
+        RoomStatusEdit, SHARED_RECORDS_MAX, SharedModeration, valid_network_push, valid_personal_push,
     },
 };
 use radio_rooms::{Batch, Over, Positions, RoomStore, millis};
@@ -140,6 +141,11 @@ trait Line: Send {
     /// Hands over the cards of a linked network's members; whether the participant now holds them all.
     fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str>;
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str>;
+    fn moderation(
+        &self,
+        key: EndpointId,
+        moderation: &SharedModeration,
+    ) -> Result<(), &'static str>;
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str>;
     fn post(&self, key: EndpointId, post: &RoomPost) -> Result<u64, &'static str>;
     fn status(&self, key: EndpointId, edit: &RoomStatusEdit) -> Result<Option<u64>, &'static str>;
@@ -163,6 +169,13 @@ impl Line for RoomPusher {
     }
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.secret(key, secret)
+    }
+    fn moderation(
+        &self,
+        key: EndpointId,
+        moderation: &SharedModeration,
+    ) -> Result<(), &'static str> {
+        self.moderation(key, moderation)
     }
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
         self.lifted(key, message)
@@ -221,6 +234,8 @@ impl Worker {
                 lifted_refused: HashMap::new(),
                 lifted_rooms_refused: HashMap::new(),
                 lifted_after: None,
+                handed: HashMap::new(),
+                handed_refused: HashMap::new(),
                 forgot_secrets: false,
                 went_back: HashMap::new(),
                 told: HashMap::new(),
@@ -285,6 +300,17 @@ struct Told {
     refused: Option<(Version, u32, Instant)>,
 }
 
+/// How far a participant from the linked network has the records that count in a shared room.
+#[derive(Clone, PartialEq, Eq)]
+struct HandedOn {
+    /// The place in the records of the room's own network to go on from.
+    through: u64,
+    /// Who moderated there, and how many had a place in the room: a change of either starts it over, since
+    /// it may let a record go that was held back.
+    moderators: Vec<String>,
+    people: usize,
+}
+
 /// What a participant is sent next.
 struct Owed {
     push: RoomPush,
@@ -313,6 +339,10 @@ struct Pusher {
     /// The same for one room, which a participant answered it does not have.
     lifted_rooms_refused: HashMap<(EndpointId, String), Failure>,
     lifted_after: Option<(String, u64)>,
+    /// How far each participant from the linked network has a shared room's moderation records.
+    handed: HashMap<(EndpointId, String), HandedOn>,
+    /// Refusals of those; a `None` room backs off all of that participant's.
+    handed_refused: HashMap<(EndpointId, Option<String>), Failure>,
     /// Whether this link's start has made every secret owed again.
     forgot_secrets: bool,
     /// When a participant last held less of a room than it had said, as one that lost its cache does.
@@ -360,6 +390,7 @@ impl Pusher {
                 let lifted_more = self.lifted_cycle(&network);
                 let more = rooms_more || lifted_more;
                 self.secret_cycle(&network);
+                self.moderation_cycle(&network);
                 return self.running() && (self.outbox_step(&network) || more);
             }
             Audience::Personal { fleet, .. } => fleet.clone(),
@@ -681,6 +712,8 @@ impl Pusher {
             let sending = Instant::now();
             match self.link.secret(key, &secret) {
                 Ok(()) => {
+                    // The secret goes again to one that may have lost its copy, and the records with it.
+                    self.handed.remove(&(key, after_room.clone()));
                     self.secrets_refused.remove(&room);
                     self.secrets_refused.remove(&(key, None));
                     if self
@@ -712,6 +745,151 @@ impl Pusher {
                 }
             }
         }
+    }
+
+    /// Hands the participants from `network` what was moderated in the rooms another network shares with
+    /// it, once they hold the room and its secret. Only to those connected, as secrets go.
+    fn moderation_cycle(&mut self, network: &str) {
+        let started = Instant::now();
+        let Ok(to) = self.store.handed_to(self.over(network), &self.host) else {
+            return;
+        };
+        for people in to.chunk_by(|a, b| a.0 == b.0) {
+            let room = &people[0].0;
+            let Ok(Some(now)) = self.moderated(network, room) else {
+                continue;
+            };
+            for (_, member) in people {
+                if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
+                    return;
+                }
+                if let Ok(key) = member.parse::<EndpointId>() {
+                    self.hand_over(key, network, room, &now, started);
+                }
+            }
+        }
+    }
+
+    /// Where the records that count in `room` stand now; none when they can't be read.
+    fn moderated(&self, network: &str, room: &str) -> Result<Option<HandedOn>, String> {
+        let people = self.store.everyone(room)?.len();
+        self.audience
+            .records(&self.store, network, room, |members, _| {
+                Ok(HandedOn {
+                    through: members.room_moderation("", u64::MAX, 0)?.through,
+                    moderators: members.moderators()?,
+                    people,
+                })
+            })
+    }
+
+    /// Hands `key` what it has not had yet of the records that count in `room`, while it is connected.
+    fn hand_over(
+        &mut self,
+        key: EndpointId,
+        network: &str,
+        room: &str,
+        now: &HandedOn,
+        started: Instant,
+    ) {
+        let of_room = (key, room.to_owned());
+        let before = self
+            .handed
+            .get(&of_room)
+            .filter(|before| (&before.moderators, before.people) == (&now.moderators, now.people));
+        let mut through = before.map_or(0, |before| before.through);
+        let refused = (key, Some(of_room.1.clone()));
+        if through >= now.through
+            || !waited(self.handed_refused.get(&(key, None)))
+            || !waited(self.handed_refused.get(&refused))
+        {
+            return;
+        }
+        for _ in 0..BATCHES {
+            let Ok(Some(page)) = self.handed_page(network, room, through, &now.moderators) else {
+                return;
+            };
+            let mut slow = false;
+            if !(page.records.is_empty() && page.undone.is_empty()) {
+                if !self.running()
+                    || !self.link.connected(&key)
+                    || !self.audience.may_send(&self.own, &key)
+                    || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+                    || !self.audience.carries(&self.store, network, room, &key)
+                {
+                    return;
+                }
+                let moderation = SharedModeration {
+                    room: room.to_owned(),
+                    records: page.records,
+                    undone: page.undone.iter().map(ModerationRecord::id).collect(),
+                };
+                let sending = Instant::now();
+                let answer = self.link.moderation(key, &moderation);
+                // A refusal of one room's says nothing of the others.
+                let of_the_room = matches!(answer, Err(NO_ROOM | BAD_POST | NOT_KEPT));
+                slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
+                for (at, waits) in [(&refused, of_the_room), (&(key, None), slow)] {
+                    let before = self.handed_refused.remove(at);
+                    if waits {
+                        let failure = Failure::advance(before.as_ref(), Instant::now());
+                        self.handed_refused.insert(at.clone(), failure);
+                    }
+                }
+                if answer.is_err() {
+                    return;
+                }
+            }
+            through = page.through;
+            let held = HandedOn {
+                through,
+                ..now.clone()
+            };
+            self.handed.insert(of_room.clone(), held);
+            if slow || !page.more {
+                return;
+            }
+        }
+    }
+
+    /// What happened in `room` after `through`, for the linked network's participants. Left out: a hide or a
+    /// mute by somebody who doesn't moderate any more, which nobody there could check; a mute of a key they
+    /// don't know from the room; and all that has the home's own key in the room's network, which none of them
+    /// is told is the home's (D81). Nobody else who signs for the room is missing from its participants, so its
+    /// signature alone would tell.
+    fn handed_page(
+        &self,
+        network: &str,
+        room: &str,
+        through: u64,
+        moderators: &[String],
+    ) -> Result<Option<RoomModeration>, String> {
+        let store = &self.store;
+        let page = self
+            .audience
+            .records(store, network, room, |members, own| {
+                let Some(moderated) = super::mutes::room_for_records(store, members, own, room)?
+                else {
+                    return Ok(None);
+                };
+                let mut page =
+                    members.room_moderation(&moderated.name, through, SHARED_RECORDS_MAX)?;
+                let people = store.everyone(room)?;
+                let told = |record: &ModerationRecord| {
+                    let known = match &record.body.act {
+                        Act::Mute { subject, .. } => {
+                            *subject != moderated.home && people.contains(subject)
+                        }
+                        _ => true,
+                    };
+                    known && record.body.signer != moderated.home
+                };
+                page.undone.retain(|record| told(record));
+                page.records
+                    .retain(|record| moderators.contains(&record.body.signer) && told(record));
+                Ok(Some(page))
+            })?;
+        Ok(page.flatten())
     }
 
     /// Sends what waits for the homes of `network`'s rooms, answering whether another step must
@@ -1311,6 +1489,9 @@ mod tests {
             ));
             self.secret_answers.lock().unwrap()(key, secret)
         }
+        fn moderation(&self, _: EndpointId, _: &SharedModeration) -> Result<(), &'static str> {
+            unreachable!("no room here is shared")
+        }
         fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
             self.lifted.lock().unwrap().push((key, message.clone()));
             self.lifted_answers.lock().unwrap()(key, message)
@@ -1401,6 +1582,8 @@ mod tests {
             lifted_refused: HashMap::new(),
             lifted_rooms_refused: HashMap::new(),
             lifted_after: None,
+            handed: HashMap::new(),
+            handed_refused: HashMap::new(),
             forgot_secrets: false,
             went_back: HashMap::new(),
             told: HashMap::new(),
