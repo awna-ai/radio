@@ -147,6 +147,14 @@ impl Linked {
             .unwrap();
     }
 
+    /// Leaves one of the networks, and marks it internal from outside, so the link still counts here.
+    pub(in crate::server) fn leave(&self, side: &Side) {
+        let entry = self.entry(side);
+        let mut db = index(&self.folder);
+        db.leave_network(&side.id).unwrap();
+        db.set_link_mark(&side.id, &entry, Scope::Internal).unwrap();
+    }
+
     /// `porch`, a room of the garden's shared with the library, with these computers in it besides the
     /// home, which wrote there.
     pub(in crate::server) fn porch(&self, inside: &[&EndpointId]) -> RoomStore {
@@ -224,7 +232,7 @@ impl Alone {
 
 /// A push of a room of `other`'s that names these computers, the first of them its home, with a message
 /// and a status line of each.
-fn push(other: &str, keys: &[&EndpointId]) -> ParticipantPush {
+pub(in crate::server) fn push(other: &str, keys: &[&EndpointId]) -> ParticipantPush {
     let keys: Vec<_> = keys.iter().map(ToString::to_string).collect();
     let said = |(seq, key): (usize, &String)| Message {
         seq: seq as u64 + 1,
@@ -406,11 +414,7 @@ fn a_home_that_left_one_of_the_networks_sends_nothing_more() {
         )
     };
     assert_eq!(sends(), (vec![garden.id.clone()], true, true));
-    let entry = linked.entry(garden);
-    index(&linked.folder).leave_network(&garden.id).unwrap();
-    index(&linked.folder)
-        .set_link_mark(&garden.id, &entry, Scope::Internal)
-        .unwrap();
+    linked.leave(garden);
     let counts = links.counting(&library.id, &garden.id).unwrap();
     assert!(counts.is_some(), "it counts by the mark from outside");
     assert_eq!(sends(), (vec![], false, false));
@@ -726,7 +730,6 @@ fn a_computer_in_one_network_counts_a_link_it_sends_no_room_of_its_own_over() {
     assert!(counted().is_empty());
 }
 
-/// Its own key has no row in its own store of the network.
 #[test]
 fn a_shared_room_is_read_only_only_where_its_link_is_known_not_to_count() {
     let linked = Linked::new();
@@ -752,15 +755,11 @@ fn a_shared_room_is_read_only_only_where_its_link_is_known_not_to_count() {
     }
 
     // Marked from outside the link counts for a copy; a home has to be in both.
-    let entry = linked.entry(library);
-    let mut db = index(&linked.folder);
-    db.leave_network(&library.id).unwrap();
-    db.set_link_mark(&library.id, &entry, Scope::Internal)
-        .unwrap();
-    drop(db);
+    linked.leave(library);
     assert_eq!((stopped(true), stopped(false)), (Ok(true), Ok(false)));
 }
 
+/// Its own key has no row in its own store of the network.
 #[test]
 fn what_this_computer_wrote_itself_comes_back_to_it() {
     let linked = Linked::new();

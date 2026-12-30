@@ -276,6 +276,17 @@ fn nothing_of_a_shared_room_goes_out_while_the_link_does_not_count() {
     assert_eq!(kinds, [("secret", birch), ("hello", birch)]);
 }
 
+/// Its home is elsewhere, so this computer need not be in both networks to write there.
+#[test]
+fn what_waits_for_a_copy_is_not_held_for_a_network_this_computer_is_not_in() {
+    let (linked, _) = porch();
+    let (garden, library) = (&linked.garden, &linked.library);
+    linked.leave(library);
+    let (pusher, _) = worker(&linked, garden);
+    let stopped = pusher.audience.stopped(&garden.id, &library.id);
+    assert_eq!(stopped, Ok(false));
+}
+
 #[test]
 fn someone_removed_from_the_other_network_is_named_as_ended() {
     let (linked, [cedar, birch]) = porch();

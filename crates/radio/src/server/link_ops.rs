@@ -171,13 +171,14 @@ impl Marks<'_> {
     }
 
     /// Whether both sides say that `link`, one of `network`'s, stands, and why it doesn't count on this
-    /// computer. `own` is `network`'s own entry. A store that can't be read counts for nothing.
+    /// computer. `own` is `network`'s own entry. Why it doesn't is an error where that can't be read:
+    /// most callers take that as [`shown`] does, for a link that counts for nothing.
     fn standing(
         &self,
         network: &str,
         own: Option<&str>,
         link: &LinkedNetwork,
-    ) -> Result<(bool, Option<WhyNot>), &'static str> {
+    ) -> Result<(bool, Result<Option<WhyNot>, &'static str>), &'static str> {
         let body = link.record.as_ref().map(|record| &record.body);
         let ended = match (body, own) {
             (Some(body), Some(own)) if link.agreed => self.ended(body, own),
@@ -185,11 +186,11 @@ impl Marks<'_> {
         };
         let agreed = !matches!(ended, Ok(true));
         let why = match (body, ended) {
-            _ if self.index.shared_computer()? => Some(WhyNot::Shared),
-            (Some(body), Ok(false)) => self.shown_why(network, &body.id, &link.entry),
-            // It may have ended, so it counts for nothing, whatever a second look would find.
-            (Some(_), Err(_)) => Some(WhyNot::NoMark),
-            _ => Some(WhyNot::NotAgreed),
+            _ if self.index.shared_computer()? => Ok(Some(WhyNot::Shared)),
+            (Some(body), Ok(false)) => self.why_not(network, &body.id, &link.entry),
+            // It may have ended, whatever a second look would find.
+            (Some(_), Err(error)) => Err(error),
+            _ => Ok(Some(WhyNot::NotAgreed)),
         };
         Ok((agreed, why))
     }
@@ -210,7 +211,7 @@ impl Marks<'_> {
                 continue;
             }
             let (_, why) = self.standing(network, own.as_deref(), &link)?;
-            match why {
+            match shown(why) {
                 None => return Ok(Ok(link.entry)),
                 Some(why) => reason = why,
             }
@@ -226,6 +227,24 @@ impl Marks<'_> {
         })
     }
 
+    /// Whether the link between `network` and `other` counts on this computer, or an error where a store
+    /// or a mark that would say so can't be read.
+    pub(super) fn counts(&self, network: &str, other: &str) -> Result<bool, &'static str> {
+        let Some((_, db)) = self.member(network)? else {
+            return Ok(false);
+        };
+        let own = db.fleet()?.map(|record| record.body.link_entry());
+        for link in db.linked_networks()? {
+            let record = link.record.as_ref();
+            if record.is_some_and(|record| record.body.id == other)
+                && self.standing(network, own.as_deref(), &link)?.1?.is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// This computer's own store of a network it is a member of now.
     pub(super) fn own_store(&self, id: &str) -> Result<Option<FleetDb>, &'static str> {
         Ok(self.member(id)?.map(|(_, db)| db))
@@ -239,7 +258,7 @@ impl Marks<'_> {
         let own = db.fleet()?.map(|record| record.body.link_entry());
         let mut others = vec![];
         for link in db.linked_networks()? {
-            if self.standing(network, own.as_deref(), &link)?.1.is_none() {
+            if shown(self.standing(network, own.as_deref(), &link)?.1).is_none() {
                 others.extend(link.record.map(|record| record.body.id));
             }
         }
@@ -795,6 +814,7 @@ impl Server {
         let mut network_links = vec![];
         for link in db.linked_networks()? {
             let (agreed, why) = marks.standing(id, own.as_deref(), &link)?;
+            let why = shown(why);
             let (network, name, founder) = link
                 .record
                 .map(|record| (record.body.id, record.body.name, record.body.founder))

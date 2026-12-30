@@ -622,6 +622,9 @@ fn every_members_queued_writes_are_held_once_a_rooms_link_stopped() {
         .unwrap();
     let id = |n: usize| format!("{n:032x}");
     let person = Author::human("birch");
+    copy.queue_post("porch", "birch", &person, "Mine", &id(9), NOW)
+        .unwrap();
+    assert_eq!(copy.waiting_links(&library()), Ok(vec![]), "never held");
     for (n, (room, author)) in [
         ("porch", helper("wren")),
         ("porch", helper("juniper")),
@@ -671,7 +674,7 @@ fn every_members_queued_writes_are_held_once_a_rooms_link_stopped() {
     assert_eq!(held(&copy), [id(0), id(1), id(2), id(5)]);
     let left = copy.waiting(over(&library(), &both()), 9).unwrap();
     let left = sorted(left.into_iter().map(|row| row.post_id).collect());
-    assert_eq!(left, [id(3), id(4), id(6), id(8)]);
+    assert_eq!(left, [id(3), id(4), id(6), id(8), id(9)]);
     // Neither sent nor told as given up: each is where the person can see it.
     let shown = copy.outbox("porch").unwrap();
     assert!(shown.iter().all(|row| row.failed_at.is_none()));

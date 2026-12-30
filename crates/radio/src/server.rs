@@ -2007,8 +2007,8 @@ impl Server {
                 radio_rooms::validate_status_clear(&key, &self.host, &author, now)?;
                 self.require_in_network(&room, networks, network.as_deref())?;
                 if networks && self.store.is_cached(&room)? {
-                    self.require_link(&room)?;
                     let post_id = self.queued_write(&room, &author)?;
+                    self.require_link(&room)?;
                     self.require_bound_here(&room, &author)?;
                     self.require_unmuted(&room)?;
                     self.require_status_owner(&room, &key, &author, now)?;
@@ -3955,8 +3955,8 @@ impl Server {
                 )
             }
             HumanText::StatusClear { key } if self.store.is_cached(room)? => {
-                self.require_link(room)?;
                 let post_id = self.queued_write(room, &author)?;
+                self.require_link(room)?;
                 self.require_unmuted(room)?;
                 self.store
                     .queue_status_clear(room, &self.host, &author, &key, &post_id, now)?;

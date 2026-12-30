@@ -591,16 +591,21 @@ fn a_members_write_is_held_while_the_link_does_not_count() {
     assert_eq!(held_list(&mut server).len(), 2);
 }
 
-/// What can't be read may be a link that counts, so the person's list doesn't fill up with it.
-#[test]
-fn nothing_is_held_or_written_while_nobody_can_tell_whether_the_link_counts() {
-    let (fixture, mut server, _garden, library) = porch();
-    let path =
-        radio_link::fleet_db::network_store_path(&server.index_file().unwrap(), &library).unwrap();
+/// Leaves this computer's own store of `network` unreadable.
+fn unreadable(server: &Server, network: &str) {
+    let index = server.index_file().unwrap();
+    let path = radio_link::fleet_db::network_store_path(&index, network).unwrap();
     for ending in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
     }
     std::fs::write(&path, "not a store").unwrap();
+}
+
+/// What can't be read may be a link that counts, so the person's list doesn't fill up with it.
+#[test]
+fn nothing_is_held_or_written_while_nobody_can_tell_whether_the_link_counts() {
+    let (_fixture, mut server, _garden, library) = porch();
+    unreadable(&server, &library);
     for name in ["maple", "juniper", "wren"] {
         assert!(server.dispatch(post("porch", name)).is_err(), "{name}");
         assert!(server.dispatch(status("porch", name)).is_err(), "{name}");
@@ -609,7 +614,37 @@ fn nothing_is_held_or_written_while_nobody_can_tell_whether_the_link_counts() {
     assert_eq!(refused.unwrap_err(), READ_ONLY);
     assert!(held_list(&mut server).is_empty());
     assert!(messages(&server, "porch").is_empty());
-    drop(fixture);
+}
+
+/// Nothing else a write into a room kept elsewhere asks for would notice.
+#[test]
+fn nothing_is_queued_for_another_computer_while_nobody_can_tell_whether_the_link_counts() {
+    let (_fixture, mut server, garden, library) = linked();
+    register(&mut server, &garden, &library);
+    let (own, home) = (
+        key(&server, &garden),
+        accepted(&mut server, &garden, "birch"),
+    );
+    let keys = [&home, &own].map(|key| key.parse().unwrap());
+    let mut pushed = shared_links::tests::push(&library, &[&keys[0], &keys[1]]);
+    pushed.shared.as_mut().unwrap().theirs = false;
+    let rate = radio_rooms::Rate {
+        minute: 100,
+        day: 100,
+    };
+    let at = now().unwrap();
+    server
+        .store
+        .cache_participant_push(&garden, &own, "birch", &home, &pushed, |_| None, rate, at)
+        .unwrap();
+    let answer = server.dispatch(post("porch", "maple")).unwrap();
+    assert_eq!(answer.queued, Some(true));
+    unreadable(&server, &library);
+    for write in [post("porch", "maple"), status("porch", "maple")] {
+        assert!(server.dispatch(write).is_err());
+    }
+    assert!(held_list(&mut server).is_empty());
+    assert_eq!(server.store.outbox("porch").unwrap().len(), 1);
 }
 
 /// The person may take a while to answer the alert.
@@ -676,7 +711,7 @@ fn a_member_bound_to_a_third_network_is_refused_whatever_the_link_does() {
 }
 
 #[test]
-fn a_time_box_stands_still_in_a_room_whose_link_does_not_count() {
+fn a_time_box_ends_a_read_only_room_only_once_it_takes_writes_again() {
     let (_fixture, mut server, garden, library) = porch();
     let mut convene = open("deliberation_convene", "jury", &garden, &library);
     convene["author"] = helper("maple");
@@ -892,6 +927,10 @@ fn nothing_a_seat_of_the_linked_network_does_counts_once_either_founder_unlinks(
                 "v":1,"op":op,"room":"jury","networks":true,"author":helper("juniper")
             });
             request[field] = value.into();
+            if op == "deliberation_turn" {
+                let refused = server.dispatch(by_the_person(request.clone()));
+                assert_eq!(refused.unwrap_err(), READ_ONLY);
+            }
             let answer = server.dispatch(request);
             if op.ends_with("_box") || op.ends_with("_step") {
                 assert_eq!(answer.unwrap_err(), READ_ONLY, "{op}");

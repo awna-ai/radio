@@ -95,10 +95,7 @@ impl SharedLinks {
     ) -> Result<bool, &'static str> {
         let index = self.index()?;
         let marks = self.marks(&index);
-        // `entry` takes a store of the other one that can't be read for a link that ended, so that one
-        // is read here first, wherever the room is kept.
-        let in_both = marks.own_store(other)?.is_some();
-        Ok(homed && !in_both || marks.entry(network, other)?.is_none())
+        Ok(homed && marks.own_store(other)?.is_none() || !marks.counts(network, other)?)
     }
 
     fn linked(&self, members: &Mutex<FleetDb>, network: &str, in_both: bool) -> Vec<String> {

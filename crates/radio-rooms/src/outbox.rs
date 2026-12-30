@@ -297,9 +297,9 @@ impl RoomStore {
         self.conn.prepare_cached("SELECT post_id, room, home, home_key, author_kind, author, author_host, body, queued_at, seq, delivered_at, failed_at, kind, status_key, expires_at, quote, shared_with FROM (SELECT o.id, r.shared_with, o.post_id, o.room, o.home, c.home_key, o.author_kind, o.author, o.author_host, o.body, o.queued_at, o.seq, o.delivered_at, o.failed_at, o.kind, o.status_key, o.expires_at, o.quote, ROW_NUMBER() OVER (PARTITION BY c.home_key ORDER BY o.id) AS place FROM outbox o JOIN room_cache c ON c.room = o.room JOIN rooms r ON r.id = o.room WHERE r.network = ?2 AND (r.shared_with IS NULL OR instr(?3, r.shared_with) > 0) AND o.seq IS NULL AND o.failed_at IS NULL) WHERE place <= ?1 ORDER BY id")
             .and_then(|mut stmt| stmt.query_map(params![per_home.min(i64::MAX as usize) as i64, over.network, over.linked()], queued)?.collect()).map_err(|_| UNREADABLE.into())
     }
-    /// The linked networks whose rooms shared with `network` have writes waiting here.
+    /// The linked networks whose rooms shared with `network` have writes of members waiting here.
     pub fn waiting_links(&self, network: &str) -> Result<Vec<String>, String> {
-        self.conn.prepare_cached("SELECT DISTINCT r.shared_with FROM outbox o JOIN rooms r ON r.id = o.room WHERE r.network = ?1 AND r.shared_with IS NOT NULL AND o.seq IS NULL AND o.failed_at IS NULL")
+        self.conn.prepare_cached("SELECT DISTINCT r.shared_with FROM outbox o JOIN rooms r ON r.id = o.room WHERE r.network = ?1 AND r.shared_with IS NOT NULL AND o.author_kind <> 'human' AND o.seq IS NULL AND o.failed_at IS NULL")
             .and_then(|mut stmt| stmt.query_map([network], |r| r.get(0))?.collect()).map_err(|_| UNREADABLE.into())
     }
     /// Whether the write `post_id` still waits to be sent: one held or given up since does not.
