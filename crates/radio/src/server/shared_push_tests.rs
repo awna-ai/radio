@@ -22,6 +22,8 @@ struct Noted {
     keeps_none: Arc<AtomicBool>,
     /// Whether rooms are refused.
     refuses: Arc<AtomicBool>,
+    /// Whether a lifted message of `porch` is answered as of a room that isn't there.
+    no_porch: Arc<AtomicBool>,
 }
 
 impl Noted {
@@ -66,6 +68,9 @@ impl Line for Noted {
     }
     fn lifted(&self, key: EndpointId, message: &LiftedMessage) -> Result<(), &'static str> {
         self.note(key, Sent::Lifted(message.clone()));
+        if message.room == "porch" && self.no_porch.load(Ordering::Relaxed) {
+            return Err(NO_ROOM);
+        }
         Ok(())
     }
     fn post(&self, _: EndpointId, _: &RoomPost) -> Result<u64, &'static str> {
@@ -337,4 +342,133 @@ fn a_shared_room_that_waits_for_a_card_holds_up_no_other() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], (cedar, Sent::Cards(vec![larch.to_string()])));
     assert_eq!(pushed(&sent[1]).room, "attic");
+}
+
+/// Signs, as the founder of the garden, whose room it is, a hide of what the home said first there.
+fn hide(linked: &Linked) -> String {
+    use radio_link::moderation::{Act, SharedMessage, room_name};
+    let garden = &linked.garden;
+    let own = garden.own().to_string();
+    let rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    let secret = rooms.room_secret(&garden.id, "porch").unwrap().unwrap();
+    let held = rooms.numbered(&garden.id, &own, "porch", 1);
+    let held = held.unwrap().unwrap();
+    let room = room_name(&secret, &garden.id, &own, "porch");
+    let message = SharedMessage {
+        secret: &secret,
+        home: &room,
+        room: "porch",
+        seq: 1,
+        author: &room,
+        kind: held.kind,
+        sent_at: held.sent_at,
+        body: &held.body,
+    }
+    .hash();
+    let act = Act::Hide {
+        room,
+        seq: 1,
+        message,
+    };
+    let record = linked.store(garden).moderate(&garden.key, act);
+    record.unwrap().id()
+}
+
+#[test]
+fn a_hide_counts_for_both_networks_and_its_undo_sends_both_the_message() {
+    let (linked, [cedar, birch]) = porch();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let record = hide(&linked);
+    let mut workers = vec![];
+    for (side, to) in [(garden, cedar), (library, birch)] {
+        let (mut worker, line) = worker(&linked, side);
+        worker.participant_cycle(&side.id);
+        worker.lifted_cycle(&side.id);
+        let sent = line.take();
+        assert_eq!(sent.len(), 2, "the cards and the room: {sent:?}");
+        let message = &pushed(&sent[1]).messages[0];
+        assert_eq!(message.body, "A moderator hid this message.");
+        assert_eq!(message.author, "Hidden");
+        workers.push((side, to, worker, line));
+    }
+    let undo = radio_link::moderation::Act::Lift { record };
+    let mut store = linked.store(garden);
+    store.moderate(&garden.key, undo).unwrap();
+    for (side, to, worker, line) in &mut workers {
+        worker.lifted_cycle(&side.id);
+        let sent = line.take();
+        let [(key, Sent::Lifted(message))] = &sent[..] else {
+            panic!("not one lifted message: {sent:?}")
+        };
+        assert_eq!((key, message.body.as_str()), (&*to, "hello"));
+    }
+}
+
+/// The library's members get nothing the garden's records may hide, and what they are owed later.
+#[test]
+fn a_shared_room_waits_while_the_records_of_its_own_network_can_not_be_read() {
+    let (linked, [_, birch]) = porch();
+    let library = &linked.library;
+    let (mut worker, line) = worker(&linked, library);
+    let garden = linked.folder.join("networks");
+    let garden = garden.join(format!("{}.db", linked.garden.id));
+    let garden = rusqlite::Connection::open(garden).unwrap();
+    let rename = |from: &str, to: &str| {
+        let rename = format!("ALTER TABLE {from} RENAME TO {to}");
+        garden.execute_batch(&rename).unwrap();
+    };
+    rename("moderation", "away");
+    worker.participant_cycle(&library.id);
+    assert_eq!(line.take(), []);
+    rename("away", "moderation");
+    worker.participant_cycle(&library.id);
+    assert_eq!(line.take().len(), 2);
+
+    let member = birch.to_string();
+    let store = &mut worker.store;
+    store.stand_ins_sending(&member, "porch", &[1]).unwrap();
+    rename("moderation", "away");
+    worker.lifted_cycle(&library.id);
+    assert_eq!(line.take(), []);
+    rename("away", "moderation");
+    worker.lifted_cycle(&library.id);
+    assert_eq!(line.take().len(), 1);
+}
+
+/// A computer whose marks don't count the link answers as if the room were not there.
+#[test]
+fn a_lifted_message_of_a_refused_room_holds_back_no_other_rooms() {
+    let (linked, [cedar, _]) = porch();
+    let garden = &linked.garden;
+    let mut rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    rooms
+        .create_room("shed", "maple", "Shed", now(), &garden.id)
+        .unwrap();
+    let own = garden.own().to_string();
+    let member = cedar.to_string();
+    rooms
+        .add_participant("shed", &garden.id, "maple", &own, &member)
+        .unwrap();
+    let wren = Author::member("helper", "wren");
+    for (room, body) in [("porch", "again"), ("shed", "spade")] {
+        rooms.post(room, "maple", &wren, body, now()).unwrap();
+    }
+    let (mut worker, line) = worker(&linked, garden);
+    worker.participant_cycle(&garden.id);
+    let store = &mut worker.store;
+    store.stand_ins_sending(&member, "porch", &[1, 2]).unwrap();
+    store.stand_ins_sending(&member, "shed", &[1]).unwrap();
+    line.take();
+    line.no_porch.store(true, Ordering::Relaxed);
+    let bodies = || -> Vec<String> {
+        let lifted = line.take().into_iter().map(|(_, sent)| match sent {
+            Sent::Lifted(message) => message.body,
+            other => panic!("{other:?}"),
+        });
+        lifted.collect()
+    };
+    worker.lifted_cycle(&garden.id);
+    assert_eq!(bodies(), ["hello", "spade"]);
+    worker.lifted_cycle(&garden.id);
+    assert_eq!(bodies(), [""; 0], "the room waits its time");
 }

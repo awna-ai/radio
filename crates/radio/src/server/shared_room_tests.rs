@@ -12,6 +12,9 @@ const CARD_ASKED: &str = "the linked network was asked to show that the computer
 const ELSEWHERE: &str = "the member is bound to another network";
 const READ_ONLY: &str =
     "the link between the room's two networks doesn't count here, so the room is read only";
+const NOT_ITS_NETWORK: &str = "a shared room is moderated only on the network it belongs to, by a computer that has it through that one";
+const LINKED_MEMBER: &str =
+    "that computer is not a member of this network, and a linked network's can't be muted yet";
 const OPENS: [&str; 2] = ["create_room", "deliberation_convene"];
 
 /// The person opening `room` of `network`, shared with `other`.
@@ -1179,6 +1182,27 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     assert_eq!(line(&fixture.member)[0].line, "Digging");
     fixture.wait_for(|| line(&fixture.founder).len() == 1);
 
+    // Neither the founder of the network it came through nor a record of theirs hides anything in it.
+    for named in [&network, &orchard] {
+        let answer = moderate(&mut fixture.founder, MODERATIONS[0], named, HIDE);
+        assert_eq!(answer.unwrap_err(), NOT_ITS_NETWORK);
+    }
+    let (mut theirs, key) = fixture.founder.network_store_and_key(&network).unwrap();
+    let store = &fixture.founder.store;
+    let home = store
+        .numbered(&network, &wren, "porch", 1)
+        .unwrap()
+        .unwrap()
+        .home;
+    let act = radio_link::moderation::Act::Hide {
+        room: radio_link::moderation::room_name(&held.unwrap(), &network, &home, "porch"),
+        seq: 1,
+        message: "a".repeat(64),
+    };
+    theirs.moderate(&key, act).unwrap();
+    let first = first_message(&mut fixture.founder);
+    assert_eq!((&first["body"], first.get("note")), (&"Hello".into(), None));
+
     // This one's own mark ends it here, whatever the home's says. What waits then is held, but for what
     // the person wrote.
     fixture.stop_founder_link();
@@ -1244,27 +1268,89 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     assert!(waiting(&fixture).iter().all(|row| row.seq.is_some()));
 }
 
-/// A moderator's record goes to every member of the room's network.
+/// Asks for `act`, or for its undo, and answers how many records of it stand.
+fn moderate(server: &mut Server, op: &str, network: &str, act: &str) -> Result<u64, String> {
+    let act: serde_json::Value = serde_json::from_str(act).unwrap();
+    let request = serde_json::json!({"v":1,"op":op,"network":network,"act":act});
+    Ok(server.dispatch(request)?.moderation.unwrap().standing)
+}
+
+/// What a read of `porch` answers for message 1.
+fn first_message(server: &mut Server) -> serde_json::Value {
+    let read = serde_json::json!({"v":1,"op":"read","room":"porch","since":0,"networks":true});
+    serde_json::to_value(server.dispatch(read).unwrap()).unwrap()["messages"][0].clone()
+}
+
+const HIDE: &str = r#"{"kind":"hide","room":"porch","seq":1}"#;
+const MODERATIONS: [&str; 2] = ["network_moderate", "network_moderate_undo"];
+
+/// Its records go to every member of its own network, so none names a member of the linked one.
 #[test]
-fn a_shared_room_is_not_moderated_yet() {
+fn a_shared_room_is_moderated_on_the_network_it_belongs_to() {
+    use radio_link::moderation::{Act, SharedMessage, room_name};
     let (_fixture, mut server, garden, library) = porch();
+    let cedar = accepted(&mut server, &garden, "cedar");
     let birch = accepted(&mut server, &library, "birch");
     show_card(&mut server, &library, &garden, &birch);
-    invite(&mut server, "porch", &birch).unwrap();
+    for computer in [&cedar, &birch] {
+        invite(&mut server, "porch", computer).unwrap();
+    }
     server.dispatch(post("porch", "maple")).unwrap();
-    for act in [
-        serde_json::json!({"kind":"hide","room":"porch","seq":1}),
-        serde_json::json!({"kind":"mute","room":"porch","computer":birch}),
-    ] {
-        for op in ["network_moderate", "network_moderate_undo"] {
-            let request = serde_json::json!({"v":1,"op":op,"network":garden,"act":act});
-            let answer = server.dispatch(request);
-            let refused = "a room shared with a linked network can't be moderated yet";
-            assert_eq!(answer.unwrap_err(), refused, "{op} {act}");
+    let mute = |computer: &str| {
+        serde_json::json!({"kind":"mute","room":"porch","computer":computer}).to_string()
+    };
+    for op in MODERATIONS {
+        for act in [HIDE, &mute(&birch), &mute(&cedar)] {
+            let answer = moderate(&mut server, op, &library, act);
+            assert_eq!(answer.unwrap_err(), NOT_ITS_NETWORK, "{op} {act}");
         }
     }
-    let (db, _) = server.network_store_and_key(&garden).unwrap();
-    assert_eq!(db.moderation().unwrap(), []);
+    let answer = moderate(&mut server, MODERATIONS[0], &garden, &mute(&birch));
+    assert_eq!(answer.unwrap_err(), LINKED_MEMBER);
+    let records = |server: &Server, network: &str| {
+        let (db, _) = server.network_store_and_key(network).unwrap();
+        db.moderation().unwrap()
+    };
+    assert_eq!(records(&server, &garden), []);
+
+    assert_eq!(moderate(&mut server, MODERATIONS[0], &garden, HIDE), Ok(1));
+    assert_eq!(first_message(&mut server)["hidden"], true);
+    let own = server.network_store_and_key(&garden).unwrap().1.public();
+    let (own, store) = (own.to_string(), &server.store);
+    let secret = store.room_secret(&garden, "porch").unwrap().unwrap();
+    let held = store.numbered(&garden, &own, "porch", 1).unwrap().unwrap();
+    assert_eq!(held.author, own);
+    // Its members know the home by two keys, so what it wrote is hashed with neither.
+    let name = room_name(&secret, &garden, &own, "porch");
+    let message = SharedMessage {
+        secret: &secret,
+        home: &name,
+        room: "porch",
+        seq: 1,
+        author: &name,
+        kind: held.kind,
+        sent_at: held.sent_at,
+        body: &held.body,
+    }
+    .hash();
+    let seq = 1;
+    let hidden = Act::Hide {
+        room: name,
+        seq,
+        message,
+    };
+    assert_eq!(records(&server, &garden)[0].body.act, hidden);
+    assert_eq!(moderate(&mut server, MODERATIONS[1], &garden, HIDE), Ok(0));
+    assert_eq!(first_message(&mut server).get("hidden"), None);
+
+    // The home itself is a member there, as anybody of its own network.
+    for computer in [&cedar, &own] {
+        let answer = moderate(&mut server, MODERATIONS[0], &garden, &mute(computer));
+        assert_eq!(answer, Ok(1));
+    }
+    let muted = server.dispatch(post("porch", "maple")).unwrap_err();
+    assert_eq!(muted, radio_rooms::MUTED);
+    assert_eq!(records(&server, &library), []);
 }
 
 #[test]
