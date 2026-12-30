@@ -101,7 +101,8 @@ pub trait Admission: Send + Sync + 'static {
         None
     }
     /// The moderation records this computer kept after place `after`, for another member.
-    fn moderation_page(&self, _after: u64) -> Option<crate::moderation::Page> {
+    /// Without the mutes of linked networks' members unless `_linked_mutes`.
+    fn moderation_page(&self, _after: u64, _linked_mutes: bool) -> Option<crate::moderation::Page> {
         None
     }
     /// The names and vouches this computer took after place `after`, for another member.
@@ -212,8 +213,11 @@ impl Admission for Mutex<FleetDb> {
         self.lock().ok()?.catch_up_reply(own, wanted).ok()
     }
 
-    fn moderation_page(&self, after: u64) -> Option<crate::moderation::Page> {
-        self.lock().ok()?.moderation_page(after).ok()
+    fn moderation_page(&self, after: u64, linked_mutes: bool) -> Option<crate::moderation::Page> {
+        self.lock()
+            .ok()?
+            .moderation_page_for(after, linked_mutes)
+            .ok()
     }
 
     fn participant_page(&self, after: u64) -> Option<crate::participant::Page> {

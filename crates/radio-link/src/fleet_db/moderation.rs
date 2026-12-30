@@ -2,7 +2,9 @@
 //! Every record that passes is kept beside the others for its target: an undo names one record, so
 //! what holds must be the same whichever of them a computer hears first.
 use super::*;
-use crate::moderation::{self, Act, ModerationBody, ModerationRecord, PAGE_MAX, Page, Target};
+use crate::moderation::{
+    self, Act, LINKED, ModerationBody, ModerationRecord, PAGE_MAX, Page, Target,
+};
 
 /// How many hidden messages and undos by one signer this computer keeps, and as many removals and
 /// mutes counted apart, so a flood of messages to hide never costs a moderator the removal that
@@ -253,6 +255,15 @@ impl FleetDb {
     /// The records kept after place `after`, at most `PAGE_MAX`. A place this store has not reached
     /// is read as 0: the asker knew it before it was put back from a copy.
     pub fn moderation_page(&self, after: u64) -> Result<Page, &'static str> {
+        self.moderation_page_for(after, true)
+    }
+
+    /// The same, without the mutes of linked networks' members for an asker that can't read one.
+    pub fn moderation_page_for(
+        &self,
+        after: u64,
+        linked_mutes: bool,
+    ) -> Result<Page, &'static str> {
         let newest: i64 = self
             .conn
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM moderation", [], |row| {
@@ -265,9 +276,12 @@ impl FleetDb {
             .unwrap_or(0);
         let mut kept: Vec<(i64, String)> = self
             .conn
-            .prepare("SELECT seq, record FROM moderation WHERE seq > ?1 ORDER BY seq LIMIT ?2")
+            .prepare(
+                "SELECT seq, record FROM moderation WHERE seq > ?1 AND (?3 OR NOT instr(target, ?4) = 1)
+                ORDER BY seq LIMIT ?2",
+            )
             .and_then(|mut stmt| {
-                stmt.query_map(params![after, PAGE_MAX as i64 + 1], |row| {
+                stmt.query_map(params![after, PAGE_MAX as i64 + 1, linked_mutes, LINKED], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })?
                 .collect()
@@ -375,7 +389,7 @@ impl FleetDb {
             // A hide made for another message under the same number hides nothing.
             .find(|record| {
                 record.body.signer == signer
-                    && (matches!(act, Act::Mute { .. }) || record.body.act == *act)
+                    && (!matches!(act, Act::Hide { .. }) || record.body.act == *act)
             }))
     }
 
@@ -423,19 +437,34 @@ impl FleetDb {
 
     /// Muted participants and the number after which their messages do not count.
     pub fn mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        self.mutes_of(room, false)
+    }
+
+    /// The same for those muted as members of the linked network, each by the `linked_subject` in the record.
+    /// Whom it fits, and that they are none of this network's, is for the reader to find out: a signer can
+    /// write any hash.
+    pub fn linked_mutes(&self, room: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        let mut mutes = self.mutes_of(room, true)?;
+        for (subject, _) in &mut mutes {
+            subject.drain(..LINKED.len());
+        }
+        Ok(mutes)
+    }
+
+    fn mutes_of(&self, room: &str, linked: bool) -> Result<Vec<(String, u64)>, &'static str> {
         if load_fleet(&self.conn)?.is_none() {
             return Ok(Vec::new());
         }
         let sql = format!(
             "SELECT target, MIN(after) FROM moderation AS acts
             WHERE kind = 'mute' AND room = ?1 AND {EFFECTIVE_ACT}
-                AND {NOTHING_UNDID}
+                AND {NOTHING_UNDID} AND (instr(target, ?2) = 1) = ?3
             GROUP BY target ORDER BY target"
         );
         self.conn
             .prepare(&sql)
             .and_then(|mut stmt| {
-                stmt.query_map([room], |row| {
+                stmt.query_map(params![room, LINKED, linked], |row| {
                     let after: i64 = row.get(1)?;
                     let after = u64::try_from(after)
                         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, after))?;
@@ -460,12 +489,23 @@ impl FleetDb {
             .map_err(|_| READ)
     }
 
-    pub fn linked_mutes(&self, _room: &str) -> Result<Vec<(String, u64)>, &'static str> {
-        Ok(vec![])
+    /// Whether a mute by this `linked_subject` stands in this room. As in `linked_mutes`, the rest is for the
+    /// reader to find out.
+    pub fn linked_muted(&self, room: &str, subject: &str) -> Result<bool, &'static str> {
+        self.muted(room, &Target::linked_mute(room, subject).name)
     }
 
-    pub fn linked_muted(&self, _room: &str, _subject: &str) -> Result<bool, &'static str> {
-        Ok(false)
+    /// Whether `key` is or was one of this network's, as far as this computer has heard: its own, the
+    /// founder's, a moderator's or another computer's.
+    pub fn knows(&self, key: &str) -> Result<bool, &'static str> {
+        if stored_own_key(&self.conn)?.as_deref() == Some(key) {
+            return Ok(true);
+        }
+        let named = load_fleet(&self.conn)?.is_some_and(|fleet| {
+            fleet.body.founder == key || fleet.body.moderators.iter().any(|named| named == key)
+        });
+        let id = crate::fleet::public_key(key).ok_or("not a computer key")?;
+        Ok(named || self.standing(&id)? != Standing::Unknown)
     }
 
     /// How many records of what is done to `target` stand here.

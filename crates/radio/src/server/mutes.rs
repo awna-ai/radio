@@ -84,7 +84,18 @@ impl ModeratedRoom {
         room: &str,
     ) -> Result<Vec<(String, u64)>, String> {
         let Some(network) = &self.handed else {
-            return Ok(members.mutes(&self.name)?);
+            let by_hash = match self.linked {
+                Some(_) => members.linked_mutes(&self.name)?,
+                None => vec![],
+            };
+            let subjects = by_hash.iter().map(|(subject, _)| subject.as_str());
+            let people = self.linked_people(rooms, members, room, subjects)?;
+            let linked = by_hash
+                .iter()
+                .filter_map(|(subject, after)| Some((people.get(subject)?.clone(), *after)));
+            return Ok(earliest(
+                members.mutes(&self.name)?.into_iter().chain(linked),
+            ));
         };
         let moderators = linked_moderators(members, network)?;
         // As in a network's own store: never against the founder, and against a moderator only the
@@ -93,15 +104,78 @@ impl ModeratedRoom {
             moderators.first() != Some(subject)
                 && (moderators.first() == Some(signer) || !moderators.contains(subject))
         };
-        let mut mutes = std::collections::BTreeMap::new();
-        for mute in rooms.handed_mutes(room)? {
-            if counts(&mute.subject, &mute.signer) {
-                let after = mutes.entry(mute.subject).or_insert(mute.after);
-                *after = mute.after.min(*after);
-            }
-        }
-        Ok(mutes.into_iter().collect())
+        let mutes = rooms.handed_mutes(room)?.into_iter();
+        Ok(earliest(
+            mutes
+                .filter(|mute| counts(&mute.subject, &mute.signer))
+                .map(|mute| (mute.subject, mute.after)),
+        ))
     }
+
+    /// `linked_people` of this room.
+    pub fn linked_people<'a>(
+        &self,
+        rooms: &RoomStore,
+        members: &FleetDb,
+        room: &str,
+        subjects: impl IntoIterator<Item = &'a str>,
+    ) -> Result<HashMap<String, String>, String> {
+        let Some(secret) = &self.linked else {
+            return Ok(HashMap::new());
+        };
+        let theirs = self.handed.is_some();
+        linked_people(rooms, members, room, (secret, &self.name), theirs, subjects)
+    }
+
+    /// What a mute calls `computer` when it is none of this network's, whose store `members` is, and this room is
+    /// shared with a linked one.
+    pub fn linked_subject(
+        &self,
+        members: &FleetDb,
+        computer: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(secret) = &self.linked else {
+            return Ok(None);
+        };
+        let subject = || radio_link::moderation::linked_subject(secret, &self.name, computer);
+        Ok((!members.knows(computer)?).then(subject))
+    }
+}
+
+/// Each key once, with the first of its numbers.
+fn earliest(mutes: impl Iterator<Item = (String, u64)>) -> Vec<(String, u64)> {
+    let mut first = std::collections::BTreeMap::new();
+    for (key, after) in mutes {
+        let kept = first.entry(key).or_insert(after);
+        *kept = after.min(*kept);
+    }
+    first.into_iter().collect()
+}
+
+/// Whom the `subjects` of mutes by hash fit, by hash, among all who ever were in `room`. Such a mute is only for
+/// members of the linked network: `theirs` says that `members` is that one's store, and not the one of the
+/// room's own network. So a hash of the founder's key, or of any other member's there, fits nobody.
+/// `secret` is the one both sides have, and `name` what records call the room.
+pub(super) fn linked_people<'a>(
+    rooms: &RoomStore,
+    members: &FleetDb,
+    room: &str,
+    (secret, name): (&str, &str),
+    theirs: bool,
+    subjects: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>, String> {
+    let subjects: HashSet<&str> = subjects.into_iter().collect();
+    let mut people = HashMap::new();
+    if subjects.is_empty() {
+        return Ok(people);
+    }
+    for key in rooms.everyone(room)? {
+        let subject = radio_link::moderation::linked_subject(secret, name, &key);
+        if subjects.contains(subject.as_str()) && members.knows(&key)? == theirs {
+            people.insert(subject, key);
+        }
+    }
+    Ok(people)
 }
 
 /// The founder and then the moderators of `network` in the newest record this computer holds of it, as one
@@ -183,7 +257,13 @@ pub(super) fn is_muted(
         return Ok(false);
     };
     if room_id.handed.is_none() {
-        return Ok(members.muted(&room_id.name, subject)?);
+        if members.muted(&room_id.name, subject)? {
+            return Ok(true);
+        }
+        return Ok(match room_id.linked_subject(members, subject)? {
+            Some(linked) => members.linked_muted(&room_id.name, &linked)?,
+            None => false,
+        });
     }
     let mutes = room_id.mutes(rooms, members, room)?;
     Ok(mutes.iter().any(|(key, _)| key == subject))

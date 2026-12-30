@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D91. A mute of the linked network's member names them by a hash
+
+Nobody could mute a member of the linked network in a shared room (D87). A mute names its subject by key and goes to every member of the
+room's network, most of whom aren't in the room and know nothing of that person.
+
+- **The record has a hash of the key,** made with the secret that both sides of the room have and with the name that records give the room (`Act::MuteLinked`, link minor 29). Both sides can work it out for whoever is or was in the room. The room's network's other members have neither the secret nor the key. They see that somebody of the linked network was muted, in a room they can't name.
+- **It is an act of its own,** not a mute with another kind of subject. A key and a hash are both 64 hex characters, so a mute that could hold either would let a signer pass one off as the other. In the store its target has a prefix that no key has.
+- **It counts only against somebody this network never had.** A signer can write any hash, also the founder's or a moderator's, and nobody outside the room could tell. So whoever reads one looks for whom it fits among all who ever were in the room, and leaves out everyone their computer knows as one of the room's network. That keeps the rules on who may mute whom (D38, D43) without the store having to know the key.
+- **The room's home hands it over as any other mute** (D89), when it fits somebody of the linked network in the room. The receiver works out whom, by the linked network's own list, and keeps the mute by key beside its copy. One that fits nobody there yet is answered as not kept, and comes again.
+- **Only somebody who is or was in the room can be muted so.** For anybody else the moderator would sign a hash that nobody could ever match, so the op is refused.
+- **An older Radio is sent none,** since a page or a message with an act it can't read is refused whole. It says that it reads them when it asks for the records, and a member that catches up after an upgrade reads the list from the start. Until then an older home goes on taking the muted one's writes, and the network's other computers in the room leave them out.
+- **What the home's own person signs still stays with this network** (D89): the linked side isn't handed that mute, as it would show them the home's key. The home refuses the muted one's writes all the same, so what is missing there is only what was written between the mute and its arrival at the home.
+
 ## 2026-12-30: D90. A shared room's home hands on the names the other network's people signed
 
 In a room shared with a linked network, a computer in only one of the two had a fingerprint and no name for everybody of the other (D86).

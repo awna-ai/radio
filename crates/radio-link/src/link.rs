@@ -1509,9 +1509,10 @@ async fn serve_stream(
                 }
                 // Counted before the record is looked at: a refused or a known one costs work too.
                 // The store checks the record's signature, after whether it is known and who may sign it.
-                let allowance = match record.body.act.subject() {
-                    Some(_) => &catch_up.moderation.people,
-                    None => &catch_up.moderation.messages,
+                let allowance = if record.body.act.of_a_participant() {
+                    &catch_up.moderation.people
+                } else {
+                    &catch_up.moderation.messages
                 };
                 let answer = if !allowance.take(
                     from,
@@ -1541,7 +1542,10 @@ async fn serve_stream(
                 frame::write(&mut send, &answer, CONTROL_CAP).await?;
                 send.finish().map_err(|_| UNANSWERED)?;
             }
-            Request::ModerationAfter { after, .. } => {
+            Request::ModerationAfter {
+                after,
+                linked_mutes,
+            } => {
                 if matches!(reach, Reach::Personal(_)) {
                     return Err(UNANSWERED);
                 }
@@ -1559,7 +1563,10 @@ async fn serve_stream(
                     }
                 } else {
                     Answer::Moderation {
-                        page: gate.admission.moderation_page(after).ok_or(UNANSWERED)?,
+                        page: gate
+                            .admission
+                            .moderation_page(after, linked_mutes)
+                            .ok_or(UNANSWERED)?,
                     }
                 };
                 frame::write(&mut send, &answer, RECORD_CAP).await?;
@@ -2315,21 +2322,30 @@ impl Peer {
     }
 
     /// Hands over at most [`wire::SHARED_RECORDS_MAX`] records of a shared room. A computer whose link is
-    /// older than [`wire::SHARED_MODERATION_SINCE`] is sent none, which counts as not kept.
+    /// older than [`wire::SHARED_MODERATION_SINCE`] is sent none, which counts as not kept, and so do the
+    /// mutes left out for one older than [`wire::LINKED_MUTES_SINCE`].
     pub async fn send_shared_moderation(
         &self,
         moderation: &wire::SharedModeration,
     ) -> Result<(), &'static str> {
-        if !self.speaks(wire::SHARED_MODERATION_SINCE).await? {
+        let minor = self.minor().await?;
+        if minor < wire::SHARED_MODERATION_SINCE {
+            return Err(wire::NOT_KEPT);
+        }
+        let mut moderation = moderation.clone();
+        let all = moderation.records.len();
+        if minor < wire::LINKED_MUTES_SINCE {
+            moderation.records.retain(|record| !is_linked_mute(record));
+        }
+        let whole = moderation.records.len() == all;
+        if !whole && moderation.records.is_empty() && moderation.undone.is_empty() {
             return Err(wire::NOT_KEPT);
         }
         match self
-            .request(&Request::SharedModeration {
-                moderation: moderation.clone(),
-            })
+            .request(&Request::SharedModeration { moderation })
             .await?
         {
-            Answer::Ok => Ok(()),
+            Answer::Ok => whole.then_some(()).ok_or(wire::NOT_KEPT),
             other => room_refusal(other),
         }
     }
@@ -2537,11 +2553,15 @@ impl Peer {
         }
     }
 
-    /// Hands over one moderation record: `NOT_KEPT` when the other computer refused it.
+    /// Hands over one moderation record: `NOT_KEPT` when the other computer refused it, or when its link is
+    /// older than [`wire::LINKED_MUTES_SINCE`] and it could not read one of these.
     pub async fn send_moderation(
         &self,
         record: &crate::moderation::ModerationRecord,
     ) -> Result<(), &'static str> {
+        if is_linked_mute(record) && !self.speaks(wire::LINKED_MUTES_SINCE).await? {
+            return Err(wire::NOT_KEPT);
+        }
         let record = record.clone();
         self.kept(&Request::Moderation { record }).await
     }
@@ -2551,11 +2571,12 @@ impl Peer {
         &self,
         after: u64,
     ) -> Result<crate::moderation::Page, &'static str> {
+        let linked_mutes = self.speaks(wire::LINKED_MUTES_SINCE).await?;
         match self
             .exchange(
                 &Request::ModerationAfter {
                     after,
-                    linked_mutes: false,
+                    linked_mutes,
                 },
                 RECORD_CAP,
             )
@@ -2735,6 +2756,11 @@ impl Peer {
         .map_err(|_| UNANSWERED)?
         .map_err(|_| UNANSWERED)
     }
+}
+
+/// Whether an older computer would refuse whatever has this record in it.
+fn is_linked_mute(record: &crate::moderation::ModerationRecord) -> bool {
+    matches!(record.body.act, crate::moderation::Act::MuteLinked { .. })
 }
 
 /// The build and processor a hello names on a network's link.

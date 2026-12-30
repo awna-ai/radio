@@ -363,7 +363,7 @@ impl Node {
         if !self.running() {
             return Err("the link stopped");
         }
-        records.sort_by_key(|record| record.body.act.subject().is_none());
+        records.sort_by_key(|record| !record.body.act.of_a_participant());
         let to = self
             .db
             .lock()

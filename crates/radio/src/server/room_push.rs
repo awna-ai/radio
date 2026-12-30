@@ -896,7 +896,8 @@ impl Pusher {
 
     /// What happened in `room` after `through`, for the linked network's participants. Left out: a hide or a
     /// mute by somebody who doesn't moderate any more, which nobody there could check; what has a key they
-    /// don't know from the room, as signer or as the one muted; and the same for the home's own key in the
+    /// don't know from the room, as signer or as the one muted; a mute by a hash that fits nobody of theirs in the
+    /// room; and the same for the home's own key in the
     /// room's network. They are told of everyone else in the room, so its signature would show whose it is
     /// (D81).
     fn handed_page(
@@ -922,10 +923,17 @@ impl Pusher {
                     return Ok(None);
                 }
                 known.retain(|key| *key != moderated.home);
+                let both = page.records.iter().chain(&page.undone);
+                let by_hash = both.filter_map(|record| match &record.body.act {
+                    Act::MuteLinked { subject, .. } => Some(subject.as_str()),
+                    _ => None,
+                });
+                let linked = moderated.linked_people(store, members, room, by_hash)?;
                 let told = |record: &ModerationRecord| {
                     known.contains(&record.body.signer)
                         && match &record.body.act {
                             Act::Mute { subject, .. } => known.contains(subject),
+                            Act::MuteLinked { subject, .. } => linked.contains_key(subject),
                             _ => true,
                         }
                 };

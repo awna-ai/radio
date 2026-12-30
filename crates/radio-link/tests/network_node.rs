@@ -3759,6 +3759,9 @@ fn personal_links_reset_both_moderation_requests() {
         let reset = "the computer did not answer";
         assert_eq!(bounded(peer.send_moderation(&hide)).await, Err(reset));
         assert_eq!(bounded(peer.moderation_after(0)).await, Err(reset));
+        // It said hello first, to hear which link minor the other speaks.
+        let hello = bounded(right_events.recv()).await;
+        assert!(matches!(hello, Some(radio_link::link::Event::Hello { .. })));
         common::empty(&mut right_events).await;
         left.close().await;
         right.close().await;

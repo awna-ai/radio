@@ -163,6 +163,12 @@ impl Act {
         }
     }
 
+    /// Whether it is against a participant, however it names them. Those are counted and sent apart from
+    /// what is done to messages.
+    pub(crate) fn of_a_participant(&self) -> bool {
+        matches!(self.target().kind, "remove" | "mute")
+    }
+
     fn valid(&self) -> bool {
         use crate::wire::hex64;
         let is_key = |key: &str| crate::fleet::public_key(key).is_some();

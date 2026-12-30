@@ -400,7 +400,8 @@ network; Radio may have to ask that network first, and then says to invite it ag
 minor 72 the computer that opened the room sends it to its members in both networks. Before minor
 73 only that computer writes there; since then everyone in the room does, while the link counts on their computer and on that one. From minor
 76 the founder and the moderators of the room's own network can hide messages and mute that network's members there, and from
-minor 78 that counts for the linked network's members too, but for what the computer that opened the room signed itself.
+minor 78 that counts for the linked network's members too, but for what the computer that opened the room signed itself. From minor
+80 they can mute the linked network's members there too.
 
 Every request for an existing room (`post`, `read`, `status`, `status_set`, `status_clear` and the
 `deliberation_*` ops after convening), and `list_rooms`, takes optional `networks`, a boolean
@@ -649,6 +650,9 @@ section per app.
   on showing what it was sent before a hide.
 - Link minor 28 carries the names those people signed, and who vouches for them. An older computer
   is sent the room without them and shows their fingerprints alone.
+- Link minor 29 carries mutes of the linked network's members in a shared room, each naming its
+  person by a hash that only computers which are or were in the room can work out. An older computer
+  is sent none and goes on showing what that person writes; if it opened the room, it goes on taking it.
 
 ### Sending files
 

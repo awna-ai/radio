@@ -194,18 +194,19 @@ struct Sorted {
     /// What the records call the room; none when there is none and there was none.
     name: Option<String>,
     acts: Vec<Handed>,
-    /// Whether each signer moderates in the network's record held here.
+    /// Whether each signer moderates in the network's record held here, and each mute by hash fits somebody.
     known: bool,
 }
 
 /// Checks `records`, handed over by the home of `room`, one of `network`: each is a hide or a mute that says
 /// that network and the one name the room has had here, signed by the founder or a moderator of now, which
-/// `moderators` are. What is held already isn't checked again.
+/// `moderators` are. `people` are those whom the mutes by hash fit, and are kept by key. What is held already isn't checked again.
 fn sort(
     store: &RoomStore,
     network: &str,
     room: &str,
     moderators: &[String],
+    people: &HashMap<String, String>,
     records: &[ModerationRecord],
 ) -> Result<Sorted, &'static str> {
     let mut sorted = Sorted {
@@ -216,13 +217,24 @@ fn sort(
     for record in records {
         let body = &record.body;
         let (name, act) = match body.act.clone() {
-            Act::Hide { room, seq, message } => (room, HandedAct::Hide { seq, message }),
+            Act::Hide { room, seq, message } => (room, Some(HandedAct::Hide { seq, message })),
             Act::Mute {
                 room,
                 subject,
                 after,
-            } => (room, HandedAct::Mute { subject, after }),
-            Act::Remove { .. } | Act::Lift { .. } | Act::MuteLinked { .. } => return Err(BAD_POST),
+            } => (room, Some(HandedAct::Mute { subject, after })),
+            Act::MuteLinked {
+                room,
+                subject,
+                after,
+            } => {
+                let subject = people.get(&subject).cloned();
+                (
+                    room,
+                    subject.map(|subject| HandedAct::Mute { subject, after }),
+                )
+            }
+            Act::Remove { .. } | Act::Lift { .. } => return Err(BAD_POST),
         };
         if body.network != network || *sorted.name.get_or_insert_with(|| name.clone()) != name {
             return Err(BAD_POST);
@@ -236,6 +248,10 @@ fn sort(
             continue;
         }
         record.verify().map_err(|_| BAD_POST)?;
+        let Some(act) = act else {
+            sorted.known = false;
+            continue;
+        };
         let signer = body.signer.clone();
         sorted.acts.push(Handed { id, signer, act });
     }
@@ -257,11 +273,27 @@ impl RoomCache for NetworkCache {
         self.require_held(store, &home, room, None)?;
         let other = store.shared_room(&self.network, room);
         let other = other.map_err(|_| ROOM_STORE)?.ok_or(NO_ROOM)?;
-        let moderators = {
-            let members = self.members.lock().map_err(|_| ROOM_STORE)?;
-            super::mutes::linked_moderators(&members, &other).map_err(|_| ROOM_STORE)?
+        let secret = store.held_secret(&self.network, room);
+        let secret = secret.map_err(|_| ROOM_STORE)?.unwrap_or_default();
+        let by_hash = || {
+            handed.records.iter().filter_map(|it| match &it.body.act {
+                Act::MuteLinked { room, subject, .. } => Some((room.as_str(), subject.as_str())),
+                _ => None,
+            })
         };
-        let sorted = sort(store, &other, room, &moderators, &handed.records)?;
+        // All the records have one name for the room, or none is kept.
+        let name = by_hash().next().map_or("", |(name, _)| name);
+        let (moderators, people) = {
+            let members = self.members.lock().map_err(|_| ROOM_STORE)?;
+            let subjects = by_hash().map(|(_, subject)| subject);
+            let named = (secret.as_str(), name);
+            (
+                super::mutes::linked_moderators(&members, &other).map_err(|_| ROOM_STORE)?,
+                super::mutes::linked_people(store, &members, room, named, true, subjects)
+                    .map_err(|_| ROOM_STORE)?,
+            )
+        };
+        let sorted = sort(store, &other, room, &moderators, &people, &handed.records)?;
         if let Some(name) = &sorted.name {
             store
                 .keep_handed(room, name, &sorted.acts, &handed.undone)

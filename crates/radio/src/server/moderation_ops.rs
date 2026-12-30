@@ -2,7 +2,6 @@ use super::mutes::ModeratedRoom;
 use super::*;
 use radio_client::{Moderation, ModerationAct};
 use radio_link::{
-    admit::Standing,
     fleet_db::FleetDb,
     moderation::{Act, Target},
 };
@@ -11,8 +10,7 @@ const NO_SUCH_ROOM: &str = "no such room";
 const NO_SUCH_MESSAGE: &str = "no such message";
 pub(super) const NOT_COMPUTER_KEY: &str = "not a computer key";
 const NOT_ITS_NETWORK: &str = "a shared room is moderated only on the network it belongs to, by a computer that has it through that one";
-const LINKED_MEMBER: &str =
-    "that computer is not a member of this network, and a linked network's can't be muted yet";
+const NOBODY_THERE: &str = "that computer is not a member of this network, nor in that room";
 const SECRET_MISSING: &str = "the room's home has not sent this computer the room's secret yet";
 
 impl Server {
@@ -31,7 +29,7 @@ impl Server {
         }
         let (mut db, key) = self.network_store_and_key(id)?;
         let own = key.public().to_string();
-        let target = self.moderation_target(id, &own, act)?;
+        let target = self.moderation_target(id, &db, &own, act)?;
         let records = if undo {
             db.undo_moderation(&key, &target)?
         } else {
@@ -63,6 +61,7 @@ impl Server {
     fn moderation_target(
         &self,
         network: &str,
+        members: &FleetDb,
         own: &str,
         act: &ModerationAct,
     ) -> Result<Target, String> {
@@ -75,7 +74,11 @@ impl Server {
                 Target::hidden(&self.moderated_room(network, own, room)?.name, *seq)
             }
             ModerationAct::Mute { room, computer } => {
-                Target::mute(&self.moderated_room(network, own, room)?.name, computer)
+                let moderated = self.moderated_room(network, own, room)?;
+                match moderated.linked_subject(members, computer)? {
+                    Some(subject) => Target::linked_mute(&moderated.name, &subject),
+                    None => Target::mute(&moderated.name, computer),
+                }
             }
         })
     }
@@ -116,17 +119,23 @@ impl Server {
             }
             ModerationAct::Mute { room, computer } => {
                 let moderated = self.moderated_room(network, own, room)?;
-                // The record goes to every member of the network, and names whom it mutes by key.
-                if moderated.linked.is_some()
-                    && computer != own
-                    && members.standing(&computer_id(computer)?)? == Standing::Unknown
-                {
-                    return Err(LINKED_MEMBER.into());
-                }
-                Act::Mute {
-                    room: moderated.name,
-                    subject: computer.clone(),
-                    after: self.store.last_number(room)?,
+                let after = self.store.last_number(room)?;
+                // The record goes to every member of the network, so it doesn't tell them the key of
+                // somebody of the linked one.
+                match moderated.linked_subject(members, computer)? {
+                    Some(_) if !self.store.everyone(room)?.contains(computer) => {
+                        return Err(NOBODY_THERE.into());
+                    }
+                    Some(subject) => Act::MuteLinked {
+                        room: moderated.name,
+                        subject,
+                        after,
+                    },
+                    None => Act::Mute {
+                        room: moderated.name,
+                        subject: computer.clone(),
+                        after,
+                    },
                 }
             }
         })
