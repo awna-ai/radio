@@ -897,8 +897,43 @@ fn nothing_handed_to_the_linked_network_has_the_homes_key_in_the_rooms_own() {
     room.by_home(lifts(&hide));
     let sent = handed(&mut worker, &line, &room.birch);
     assert_eq!(sent, [(vec![], vec![hide.id()])], "undone, not by whom");
-    let text = format!("{sent:?}");
-    assert!(!text.contains(&home.to_string()));
+
+    // A home that isn't the founder can be muted by any moderator there.
+    let mute = sign(&room.larch, &room.linked.garden.id, room.mutes(&home, 0));
+    let index = room.linked.folder.join("fleet.db");
+    let path = radio_link::fleet_db::network_store_path(&index, &room.linked.garden.id).unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "INSERT INTO moderation (id, kind, room, target, signer, record, after)
+            VALUES (?1, 'mute', ?2, ?3, ?4, ?5, 0)",
+            [
+                mute.id(),
+                porch_name(&room.linked),
+                home.to_string(),
+                room.larch.public().to_string(),
+                serde_json::to_string(&mute).unwrap(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
+    room.by_home(lifts(&mute));
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
+}
+
+/// It would look there like the home's own.
+#[test]
+fn what_somebody_who_never_was_in_the_room_signed_is_not_handed_over() {
+    let room = Moderated::new();
+    let garden = &room.linked.garden;
+    let aspen = SecretKey::generate();
+    room.linked.admit(garden, "aspen", &aspen);
+    room.names(&aspen.public(), true);
+    let hide = sign(&aspen, &garden.id, room.hides());
+    let mut store = room.linked.store(garden);
+    assert_eq!(store.apply_moderation(&hide, &aspen.public()), Ok(true));
+    let (mut worker, line) = room.told();
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
 }
 
 #[test]
@@ -910,21 +945,29 @@ fn only_what_the_linked_network_can_check_is_handed_over() {
     let unknown = room.by_larch(room.mutes(&aspen, 1));
     let mute = room.by_larch(room.mutes(&room.cedar, 1));
     let (mut worker, line) = room.told();
-    let mut hands = || handed(&mut worker, &line, &room.birch);
+    let hands = |worker: &mut Pusher| handed(worker, &line, &room.birch);
     let known = || (vec![hide.clone(), mute.clone()], vec![]);
-    assert_eq!(hands(), [known()], "aspen never was in the room");
+    assert_eq!(hands(&mut worker), [known()], "aspen never was in the room");
     // What a former moderator signed can't be checked there; the role given back, it goes.
     room.names(&room.larch.public(), false);
-    assert_eq!(hands(), []);
+    assert_eq!(hands(&mut worker), []);
     room.names(&room.larch.public(), true);
-    assert_eq!(hands(), [known()]);
+    assert_eq!(hands(&mut worker), [known()]);
     let mut rooms = RoomStore::open(&room.linked.folder.join("rooms.db")).unwrap();
     let (own, key) = (garden.own().to_string(), aspen.to_string());
     rooms
         .add_participant("porch", &garden.id, "maple", &own, &key)
         .unwrap();
+    let library = &room.linked.library;
+    worker.participant_cycle(&library.id);
+    line.take();
+    assert_eq!(hands(&mut worker), [], "no card shows birch who aspen is");
+    room.linked.show(garden, library, &aspen);
+    worker.refused.clear();
+    worker.participant_cycle(&library.id);
+    line.take();
     let all = (vec![hide.clone(), unknown, mute.clone()], vec![]);
-    assert_eq!(hands(), [all], "now birch hears of aspen anyway");
+    assert_eq!(hands(&mut worker), [all]);
 }
 
 #[test]
@@ -983,6 +1026,17 @@ fn many_records_go_in_messages_a_link_takes() {
     let sent = handed(&mut worker, &line, &room.birch);
     let sizes: Vec<_> = sent.iter().map(|(records, _)| records.len()).collect();
     assert_eq!(sizes, [SHARED_RECORDS_MAX, 3]);
+    assert_eq!(handed(&mut worker, &line, &room.birch), []);
+
+    // One message with a signer birch's computer doesn't know yet holds back none after it.
+    let (mut worker, line) = room.told();
+    *line.keeps_no_record.lock().unwrap() = Some(NOT_KEPT);
+    for _ in 0..2 {
+        assert_eq!(handed(&mut worker, &line, &room.birch), sent);
+        assert_eq!(handed(&mut worker, &line, &room.birch), [], "it waits");
+        assert_eq!(worker.handed_refused.len(), 1);
+        worker.handed_refused.clear();
+    }
 }
 
 /// Birch's own computer, in the library alone, with what the home's worker sent it.

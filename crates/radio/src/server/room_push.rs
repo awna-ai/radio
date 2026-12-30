@@ -805,20 +805,20 @@ impl Pusher {
         {
             return;
         }
+        let mut kept = true;
         for _ in 0..BATCHES {
+            if !self.running()
+                || !self.link.connected(&key)
+                || !self.audience.may_send(&self.own, &key)
+                || self.turn.is_some_and(|turn| started.elapsed() >= turn)
+                || !self.audience.carries(&self.store, network, room, &key)
+            {
+                return;
+            }
             let Ok(Some(page)) = self.handed_page(network, room, through, &now.moderators) else {
                 return;
             };
-            let mut slow = false;
             if !(page.records.is_empty() && page.undone.is_empty()) {
-                if !self.running()
-                    || !self.link.connected(&key)
-                    || !self.audience.may_send(&self.own, &key)
-                    || self.turn.is_some_and(|turn| started.elapsed() >= turn)
-                    || !self.audience.carries(&self.store, network, room, &key)
-                {
-                    return;
-                }
                 let moderation = SharedModeration {
                     room: room.to_owned(),
                     records: page.records,
@@ -828,35 +828,45 @@ impl Pusher {
                 let answer = self.link.moderation(key, &moderation);
                 // A refusal of one room's says nothing of the others.
                 let of_the_room = matches!(answer, Err(NO_ROOM | BAD_POST | NOT_KEPT));
-                slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
-                for (at, waits) in [(&refused, of_the_room), (&(key, None), slow)] {
-                    let before = self.handed_refused.remove(at);
-                    if waits {
-                        let failure = Failure::advance(before.as_ref(), Instant::now());
-                        self.handed_refused.insert(at.clone(), failure);
-                    }
+                let slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
+                self.handed_waits((key, None), slow);
+                if kept {
+                    self.handed_waits(refused.clone(), of_the_room);
                 }
-                if answer.is_err() {
+                // It kept those it could check, so what comes after goes too, and all of it again later.
+                kept &= answer != Err(NOT_KEPT);
+                if slow || answer.is_err() && answer != Err(NOT_KEPT) {
                     return;
                 }
             }
             through = page.through;
-            let held = HandedOn {
-                through,
-                ..now.clone()
-            };
-            self.handed.insert(of_room.clone(), held);
-            if slow || !page.more {
+            if kept {
+                let held = HandedOn {
+                    through,
+                    ..now.clone()
+                };
+                self.handed.insert(of_room.clone(), held);
+            }
+            if !page.more {
                 return;
             }
         }
     }
 
+    /// Notes whether records for `at` wait before the next try, longer each time in a row.
+    fn handed_waits(&mut self, at: (EndpointId, Option<String>), waits: bool) {
+        let before = self.handed_refused.remove(&at);
+        if waits {
+            let failure = Failure::advance(before.as_ref(), Instant::now());
+            self.handed_refused.insert(at, failure);
+        }
+    }
+
     /// What happened in `room` after `through`, for the linked network's participants. Left out: a hide or a
-    /// mute by somebody who doesn't moderate any more, which nobody there could check; a mute of a key they
-    /// don't know from the room; and all that has the home's own key in the room's network, which none of them
-    /// is told is the home's (D81). Nobody else who signs for the room is missing from its participants, so its
-    /// signature alone would tell.
+    /// mute by somebody who doesn't moderate any more, which nobody there could check; what has a key they
+    /// don't know from the room, as signer or as the one muted; and the same for the home's own key in the
+    /// room's network. They are told of everyone else in the room, so its signature would show whose it is
+    /// (D81).
     fn handed_page(
         &self,
         network: &str,
@@ -874,15 +884,14 @@ impl Pusher {
                 };
                 let mut page =
                     members.room_moderation(&moderated.name, through, SHARED_RECORDS_MAX)?;
-                let people = store.everyone(room)?;
+                let mut known = store.everyone(room)?;
+                known.retain(|key| *key != moderated.home);
                 let told = |record: &ModerationRecord| {
-                    let known = match &record.body.act {
-                        Act::Mute { subject, .. } => {
-                            *subject != moderated.home && people.contains(subject)
+                    known.contains(&record.body.signer)
+                        && match &record.body.act {
+                            Act::Mute { subject, .. } => known.contains(subject),
+                            _ => true,
                         }
-                        _ => true,
-                    };
-                    known && record.body.signer != moderated.home
                 };
                 page.undone.retain(|record| told(record));
                 page.records

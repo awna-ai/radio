@@ -10,6 +10,10 @@ fn key(letter: char) -> String {
 
 /// A copy of `room`, one of the garden's (`e`) that came from `a` through the library (`f`).
 fn copy(store: &mut RoomStore, room: &str) {
+    copy_from(store, room, 'a');
+}
+
+fn copy_from(store: &mut RoomStore, room: &str, home: char) {
     let push = ParticipantPush {
         batch: Batch {
             room: room.into(),
@@ -22,14 +26,14 @@ fn copy(store: &mut RoomStore, room: &str) {
             quotes: Default::default(),
         },
         after: 0,
-        keys: vec![key('a'), key('c')],
+        keys: vec![key(home), key('c')],
         shared: Some(SharedRoom {
             network: key('e'),
             theirs: true,
             ended: vec![],
         }),
     };
-    let (library, own, home) = (key('f'), key('c'), key('a'));
+    let (library, own, home) = (key('f'), key('c'), key(home));
     store
         .cache_participant_push(&library, &own, "maple", &home, &push, |_| None, RATE, NOW)
         .unwrap();
@@ -151,9 +155,8 @@ fn a_signers_acts_are_bounded_and_go_with_the_copy() {
     assert_eq!(store.handed_name("porch"), Ok(None));
 }
 
-/// A copy of one network's rooms full of records leaves room for another's.
 #[test]
-fn the_records_of_one_networks_rooms_are_bounded_together() {
+fn the_records_of_one_homes_rooms_are_bounded_together() {
     let fixture = Store::new("handed-total");
     let mut store = fixture.open();
     copy(&mut store, "porch");
@@ -170,6 +173,49 @@ fn the_records_of_one_networks_rooms_are_bounded_together() {
     let two = [hide(key('1'), 'd', 1), hide(key('2'), 'd', 2)];
     store.keep_handed("attic", &key('7'), &two, &[]).unwrap();
     assert_eq!(store.handed_numbers("attic", None), Ok(vec![1]));
+}
+
+/// A home can hand the same records over for room after room of its own.
+#[test]
+fn what_one_home_hands_over_takes_no_place_from_anothers() {
+    let fixture = Store::new("handed-homes");
+    let mut store = fixture.open();
+    copy(&mut store, "porch");
+    copy_from(&mut store, "shed", 'b');
+    let filled = |signer: &str, rows: i64| {
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                INSERT INTO room_acts (room, id, name, signer, seq, message)
+                SELECT 'porch', printf('%064x', i + (SELECT count(*) FROM room_acts)), ?2, ?3, 1, ?2
+                FROM n",
+                params![rows, key('8'), signer],
+            )
+            .unwrap()
+    };
+    filled(&key('d'), HANDED_PER_SIGNER);
+    filled(&key('e'), HANDED_MAX);
+    let act = [hide(key('1'), 'd', 4)];
+    store.keep_handed("shed", &key('7'), &act, &[]).unwrap();
+    assert_eq!(store.handed_numbers("shed", None), Ok(vec![4]));
+}
+
+#[test]
+fn what_changes_nothing_waits_for_nobody_who_writes() {
+    let fixture = Store::new("handed-no-news");
+    let mut store = fixture.open();
+    copy(&mut store, "porch");
+    let act = [hide(key('1'), 'd', 4)];
+    let undone = [key('1')];
+    store
+        .keep_handed("porch", &key('8'), &act, &undone)
+        .unwrap();
+    let writer = fixture.open();
+    writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let undone = [key('1'), key('2')];
+    let kept = store.keep_handed("porch", &key('8'), &act, &undone);
+    assert_eq!(kept, Ok(()), "an undo of what isn't here is no news");
 }
 
 #[test]

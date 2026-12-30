@@ -3,9 +3,10 @@
 //! handed it beside its copy, and both go together. The records are checked before they come here.
 use super::*;
 
-/// The most hides by one signer kept here, and as many mutes, over all rooms.
+/// The most hides by one signer kept here, and as many mutes, over all rooms of one home. A home can hand the
+/// same records over for each of its rooms, and so takes no place from what another's hands over.
 pub const HANDED_PER_SIGNER: i64 = 1_000;
-/// The most of both kept of the rooms of one other network.
+/// The most of both kept of the rooms of one home.
 pub const HANDED_MAX: i64 = 20_000;
 
 pub(super) const SCHEMA: &str = "
@@ -83,7 +84,7 @@ impl RoomStore {
     }
 
     /// Keeps `acts`, which call the room `name`, and marks those that `undone` names. What is past a
-    /// signer's bound or the network's is left out, and one known stays as it was, undone or not.
+    /// signer's bound or the home's is left out, and one known stays as it was, undone or not.
     pub fn keep_handed(
         &mut self,
         room: &str,
@@ -105,7 +106,7 @@ impl RoomStore {
             news |= seen(&self.conn, &act.id)?.is_none();
         }
         for id in undone {
-            news |= seen(&self.conn, id)? != Some(true);
+            news |= seen(&self.conn, id)? == Some(false);
         }
         if !news {
             return Ok(());
@@ -114,16 +115,25 @@ impl RoomStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
-        let count = |sql: &str, of: &str| {
+        let home: String = tx
+            .query_row(
+                "SELECT home_key FROM room_cache WHERE room = ?1",
+                [room],
+                |row| row.get(0),
+            )
+            .map_err(|_| UNREADABLE)?;
+        let count = |sql: &str, of: &[&str]| {
             tx.prepare_cached(sql)
-                .and_then(|mut stmt| stmt.query_row([of], |row| row.get::<_, i64>(0)))
+                .and_then(|mut stmt| {
+                    stmt.query_row(rusqlite::params_from_iter(of), |row| row.get::<_, i64>(0))
+                })
                 .map_err(|_| UNREADABLE)
         };
         let mut left = HANDED_MAX
             - count(
-                "SELECT count(*) FROM rooms r JOIN room_acts a ON a.room = r.id
-                WHERE r.shared_with = (SELECT shared_with FROM rooms WHERE id = ?1)",
-                room,
+                "SELECT count(*) FROM room_cache c JOIN room_acts a ON a.room = c.room
+                WHERE c.home_key = ?1",
+                &[&home],
             )?;
         for Handed { id, signer, act } in acts {
             if left <= 0 {
@@ -138,17 +148,19 @@ impl RoomStore {
                     Some(message),
                     None,
                     None,
-                    "SELECT count(*) FROM room_acts WHERE signer = ?1 AND seq IS NOT NULL",
+                    "SELECT count(*) FROM room_acts a JOIN room_cache c ON c.room = a.room
+                    WHERE c.home_key = ?1 AND signer = ?2 AND seq IS NOT NULL",
                 ),
                 HandedAct::Mute { subject, after } => (
                     None,
                     None,
                     Some(subject),
                     Some(*after as i64),
-                    "SELECT count(*) FROM room_acts WHERE signer = ?1 AND seq IS NULL",
+                    "SELECT count(*) FROM room_acts a JOIN room_cache c ON c.room = a.room
+                    WHERE c.home_key = ?1 AND signer = ?2 AND seq IS NULL",
                 ),
             };
-            if count(by_signer, signer)? >= HANDED_PER_SIGNER {
+            if count(by_signer, &[&home, signer])? >= HANDED_PER_SIGNER {
                 continue;
             }
             tx.prepare_cached(
@@ -227,7 +239,8 @@ impl RoomStore {
     }
 
     /// Who may be owed the records of each room homed here that belongs to another network and is shared
-    /// with the one of this link: the participants who hold the room and its secret, by room.
+    /// with the one of this link: the participants who hold the room with everyone in it and
+    /// its secret, by room.
     pub fn handed_to<'a>(
         &self,
         over: impl Into<Over<'a>>,
@@ -239,6 +252,7 @@ impl RoomStore {
                 "SELECT r.id, p.key FROM rooms r
                 JOIN room_participants p ON p.room = r.id AND p.removed = 0
                 JOIN room_pushes s ON s.room = r.id AND s.member = p.key AND s.secret = 1
+                    AND s.participants = (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id)
                 WHERE r.shared_with = ?1 AND r.home = ?2 AND instr(?3, r.network) > 0
                     AND NOT EXISTS(SELECT 1 FROM room_cache WHERE room = r.id)
                 ORDER BY r.id, p.key",
