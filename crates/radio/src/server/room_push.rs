@@ -1115,6 +1115,9 @@ impl Pusher {
         let Audience::Participants { members, .. } = &self.audience else {
             return Ok(false);
         };
+        if names.is_empty() {
+            return Ok(false);
+        }
         let record = members.lock().map_err(|_| ROOM_STORE)?.fleet()?;
         let version = record.map_or((0, 0), |record| (record.body.epoch, record.body.version));
         self.named.retain(|_, (held, _)| *held == version);

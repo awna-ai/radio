@@ -392,6 +392,26 @@ fn the_names_go_after_the_cards_and_before_the_room_and_once() {
     assert_eq!((sent.len(), &sent[0].1), (3, &card));
 }
 
+#[test]
+fn the_other_networks_members_get_the_names_of_the_rooms_own() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let key = radio_link::SecretKey::generate();
+    let cedar = linked.admit(garden, "cedar", &key);
+    let birch = linked.member(library, "birch");
+    linked.porch(&[&cedar, &birch]);
+    linked.show(garden, library, &cedar);
+    linked.call(garden, &key, (1, "Cedar"), true);
+    // The home's own name in the garden is not told: birch knows it by its other key.
+    linked.call(garden, &garden.key, (1, "Fern"), false);
+    let (mut worker, line) = worker(&linked, library);
+    worker.participant_cycle(&library.id);
+    let sent = line.take();
+    assert_eq!(sent[0], (birch, Sent::Cards(vec![cedar.to_string()])));
+    assert_eq!(sent[1], (birch, names(&["Cedar", "Cedar"])));
+    assert_eq!((sent.len(), pushed(&sent[2]).messages.len()), (3, 1));
+}
+
 /// A participant drops them with the link, also where a name is all that shows it is made again.
 #[test]
 fn names_go_again_once_the_networks_are_linked_again() {
