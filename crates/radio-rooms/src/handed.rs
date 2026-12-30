@@ -240,16 +240,16 @@ impl RoomStore {
 
     /// Who may be owed the records of each room homed here that belongs to another network and is shared
     /// with the one of this link: the participants who hold the room with everyone in it and
-    /// its secret, by room.
+    /// its secret, by room, with how many have had a place in it.
     pub fn handed_to<'a>(
         &self,
         over: impl Into<Over<'a>>,
         home: &str,
-    ) -> Result<Vec<(String, String)>, String> {
+    ) -> Result<Vec<(String, String, usize)>, String> {
         let over = over.into();
         self.conn
             .prepare_cached(
-                "SELECT r.id, p.key FROM rooms r
+                "SELECT r.id, p.key, s.participants FROM rooms r
                 JOIN room_participants p ON p.room = r.id AND p.removed = 0
                 JOIN room_pushes s ON s.room = r.id AND s.member = p.key AND s.secret = 1
                     AND s.participants = (SELECT MAX(position) + 1 FROM room_participants WHERE room = r.id)
@@ -259,7 +259,7 @@ impl RoomStore {
             )
             .and_then(|mut stmt| {
                 stmt.query_map(params![over.network, home, over.linked()], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize))
                 })?
                 .collect()
             })

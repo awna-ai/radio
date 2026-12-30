@@ -755,11 +755,12 @@ impl Pusher {
             return;
         };
         for people in to.chunk_by(|a, b| a.0 == b.0) {
-            let room = &people[0].0;
-            let Ok(Some(now)) = self.moderated(network, room) else {
+            // Counted with who was shown them all: somebody who came in since is not among those.
+            let (room, _, shown) = &people[0];
+            let Ok(Some(now)) = self.moderated(network, room, *shown) else {
                 continue;
             };
-            for (_, member) in people {
+            for (_, member, _) in people {
                 if !self.running() || self.turn.is_some_and(|turn| started.elapsed() >= turn) {
                     return;
                 }
@@ -771,8 +772,12 @@ impl Pusher {
     }
 
     /// Where the records that count in `room` stand now; none when they can't be read.
-    fn moderated(&self, network: &str, room: &str) -> Result<Option<HandedOn>, String> {
-        let people = self.store.everyone(room)?.len();
+    fn moderated(
+        &self,
+        network: &str,
+        room: &str,
+        people: usize,
+    ) -> Result<Option<HandedOn>, String> {
         self.audience
             .records(&self.store, network, room, |members, _| {
                 Ok(HandedOn {
@@ -830,9 +835,10 @@ impl Pusher {
                 // A refusal of one room's says nothing of the others.
                 let of_the_room = matches!(answer, Err(NO_ROOM | BAD_POST | NOT_KEPT));
                 slow = sending.elapsed() > SLOW || answer.is_err() && !of_the_room;
-                self.handed_waits((key, None), slow);
+                // The room waits longer so another room gets the participant's next turn.
+                let from = self.handed_waits((key, None), slow, Instant::now());
                 if kept {
-                    self.handed_waits(refused.clone(), of_the_room);
+                    self.handed_waits(refused.clone(), of_the_room, from);
                 }
                 // It kept those it could check, so what comes after goes too, and all of it again later.
                 kept &= answer != Err(NOT_KEPT);
@@ -854,13 +860,22 @@ impl Pusher {
         }
     }
 
-    /// Notes whether records for `at` wait before the next try, longer each time in a row.
-    fn handed_waits(&mut self, at: (EndpointId, Option<String>), waits: bool) {
+    /// Notes whether records for `at` wait after `from` before the next try, longer each time in a row, and
+    /// answers until when.
+    fn handed_waits(
+        &mut self,
+        at: (EndpointId, Option<String>),
+        waits: bool,
+        from: Instant,
+    ) -> Instant {
         let before = self.handed_refused.remove(&at);
-        if waits {
-            let failure = Failure::advance(before.as_ref(), Instant::now());
-            self.handed_refused.insert(at, failure);
+        if !waits {
+            return from;
         }
+        let failure = Failure::advance(before.as_ref(), from);
+        let next = failure.next;
+        self.handed_refused.insert(at, failure);
+        next
     }
 
     /// What happened in `room` after `through`, for the linked network's participants. Left out: a hide or a

@@ -976,6 +976,36 @@ fn only_what_the_linked_network_can_check_is_handed_over() {
 }
 
 #[test]
+fn nothing_goes_while_somebody_came_into_the_room_whom_the_participant_was_not_shown() {
+    let room = Moderated::new();
+    let (garden, library) = (&room.linked.garden, &room.linked.library);
+    room.by_larch(room.hides());
+    let (worker, _line) = room.told();
+    let to = worker.store.handed_to(worker.over(&library.id), "maple");
+    let [(name, birch, shown)] = &to.unwrap()[..] else {
+        panic!("not birch alone")
+    };
+    assert_eq!((name.as_str(), birch), ("porch", &room.birch.to_string()));
+    let page = || {
+        let now = worker.moderated(&library.id, name, *shown).unwrap();
+        worker.handed_page(&library.id, name, 0, &now.unwrap())
+    };
+    assert!(page().unwrap().is_some());
+    let aspen = room.linked.member(garden, "aspen").to_string();
+    let mut rooms = RoomStore::open(&room.linked.folder.join("rooms.db")).unwrap();
+    rooms
+        .add_participant(
+            "porch",
+            &garden.id,
+            "maple",
+            &garden.own().to_string(),
+            &aspen,
+        )
+        .unwrap();
+    assert!(page().unwrap().is_none());
+}
+
+#[test]
 fn an_undo_is_told_also_of_what_a_former_moderator_did() {
     let room = Moderated::new();
     let hide = room.by_larch(room.hides());
@@ -1043,6 +1073,17 @@ fn many_records_go_in_messages_a_link_takes() {
         worker.handed_refused.clear();
     }
     assert_eq!(handed(&mut worker, &line, &room.birch), []);
+
+    // Slow and refused, the room waits longer than birch does, so another room gets the next turn.
+    let (mut worker, line) = room.told();
+    line.slow.store(true, Ordering::Relaxed);
+    *line.keeps_no_record.lock().unwrap() = Some(NOT_KEPT);
+    assert_eq!(handed(&mut worker, &line, &room.birch).len(), 1);
+    let until = |name: Option<&str>| {
+        let at = (room.birch, name.map(str::to_owned));
+        worker.handed_refused[&at].next
+    };
+    assert!(until(Some("porch")) > until(None));
 
     // One message with a signer birch's computer doesn't know yet holds back none after it.
     let (mut worker, line) = room.told();
