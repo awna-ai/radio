@@ -247,6 +247,7 @@ impl Worker {
                 went_back: HashMap::new(),
                 told: HashMap::new(),
                 carded: HashMap::new(),
+                named: HashMap::new(),
                 names_refused: HashMap::new(),
                 linked: Vec::new(),
                 pruned: Instant::now(),
@@ -359,8 +360,11 @@ struct Pusher {
     went_back: HashMap<(EndpointId, String), Instant>,
     /// The network record each participant holds or could not take.
     told: HashMap<EndpointId, Told>,
-    /// The cards and names each participant has said it holds, by their signatures.
+    /// The cards each participant has said it holds, by their signatures.
     carded: HashMap<EndpointId, HashSet<String>>,
+    /// The same for names, by the network's record then: a link that ended took them along, and this
+    /// network's record is another one once it is linked again.
+    named: HashMap<EndpointId, (Version, HashSet<String>)>,
     /// Who did not take the names it was handed: only those wait, and the rooms go without.
     names_refused: HashMap<EndpointId, Failure>,
     /// The networks linked with this one whose shared rooms went along when last asked.
@@ -1089,6 +1093,7 @@ impl Pusher {
                     // One that lost its store holds no card any more.
                     if push.shared.is_some() {
                         self.carded.remove(&key);
+                        self.named.remove(&key);
                     }
                     let failure = Failure::advance(self.refused.get(&room), Instant::now());
                     self.refused.insert(room, failure);
@@ -1107,7 +1112,13 @@ impl Pusher {
         key: EndpointId,
         mut names: Vec<Record>,
     ) -> Result<bool, &'static str> {
-        if let Some(held) = self.carded.get(&key) {
+        let Audience::Participants { members, .. } = &self.audience else {
+            return Ok(false);
+        };
+        let record = members.lock().map_err(|_| ROOM_STORE)?.fleet()?;
+        let version = record.map_or((0, 0), |record| (record.body.epoch, record.body.version));
+        self.named.retain(|_, (held, _)| *held == version);
+        if let Some((_, held)) = self.named.get(&key) {
             names.retain(|name| !held.contains(name.rank().1));
         }
         if names.is_empty() || !waited(self.names_refused.get(&key)) {
@@ -1116,7 +1127,7 @@ impl Pusher {
         match self.link.names(key, &names) {
             Ok(true) => {
                 self.names_refused.remove(&key);
-                let held = self.carded.entry(key).or_default();
+                let (_, held) = (self.named.entry(key)).or_insert((version, HashSet::new()));
                 held.extend(names.iter().map(|name| name.rank().1.to_owned()));
             }
             // It would not get the room either.
@@ -1670,6 +1681,7 @@ mod tests {
             went_back: HashMap::new(),
             told: HashMap::new(),
             carded: HashMap::new(),
+            named: HashMap::new(),
             names_refused: HashMap::new(),
             linked: Vec::new(),
             pruned: Instant::now(),

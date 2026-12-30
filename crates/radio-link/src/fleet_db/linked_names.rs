@@ -2,7 +2,7 @@
 //! own network, and the vouches its founder and admitters signed. A record is kept under the link's
 //! entry and goes with it. Who is a member there and who may vouch is asked again on every read.
 use super::linked::{LinkedNetwork, linked_in};
-use super::linked_members::{is_linked_member, standing};
+use super::linked_members::{self, is_linked_member, standing};
 use super::moderation::{accepted, network, stored_own_key};
 use super::participants::{as_json, held, held_name, may_vouch, pairs, side_by_side};
 use super::*;
@@ -106,9 +106,20 @@ impl FleetDb {
         }
         let tx = write(&mut self.conn)?;
         let networks = linked_in(&tx)?;
+        let mut cleaned = HashSet::new();
         for record in new {
             match look(&tx, &networks, record, now)? {
-                Name::New(entry) => all &= keep(&tx, &networks, &entry, record)?,
+                Name::New(entry) => {
+                    // Once for all the records of a message: a second time would find nothing.
+                    if is_full(&tx, &entry, record)? && cleaned.insert(entry.clone()) {
+                        drop_ended(&tx, &networks, &entry, now)?;
+                    }
+                    if is_full(&tx, &entry, record)? {
+                        all = false;
+                    } else {
+                        keep(&tx, &entry, record)?;
+                    }
+                }
                 Name::Known | Name::Unknown => {}
                 Name::Refused => all = false,
             }
@@ -210,35 +221,25 @@ fn look(
     })
 }
 
-/// Keeps a record in place of the one held by that signer about that member. False when the list is
-/// full of others that count.
-fn keep(
-    conn: &Connection,
-    networks: &[LinkedNetwork],
-    entry: &str,
-    record: &Record,
-) -> Result<bool, &'static str> {
-    let full = |conn: &Connection| {
-        conn.query_row(
-            "SELECT count(*) >= ?2 AND NOT EXISTS
-                 (SELECT 1 FROM linked_names WHERE entry = ?1 AND signer = ?3 AND subject = ?4)
-             FROM linked_names WHERE entry = ?1",
-            params![
-                entry,
-                LINKED_NAMES_MAX as i64,
-                record.signer(),
-                record.subject()
-            ],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(|_| READ)
-    };
-    if full(conn)? {
-        drop_ended(conn, networks, entry)?;
-        if full(conn)? {
-            return Ok(false);
-        }
-    }
+/// Whether the list has no room for a record that takes the place of none.
+fn is_full(conn: &Connection, entry: &str, record: &Record) -> Result<bool, &'static str> {
+    conn.query_row(
+        "SELECT count(*) >= ?2 AND NOT EXISTS
+             (SELECT 1 FROM linked_names WHERE entry = ?1 AND signer = ?3 AND subject = ?4)
+         FROM linked_names WHERE entry = ?1",
+        params![
+            entry,
+            LINKED_NAMES_MAX as i64,
+            record.signer(),
+            record.subject()
+        ],
+        |row| row.get(0),
+    )
+    .map_err(|_| READ)
+}
+
+/// Keeps a record in place of the one held by that signer about that member.
+fn keep(conn: &Connection, entry: &str, record: &Record) -> Result<(), &'static str> {
     let (version, signature) = record.rank();
     let name = match record {
         Record::Name(record) => Some(&record.body.name),
@@ -256,20 +257,22 @@ fn keep(
             signature
         ],
     )
-    .map_err(|_| WRITE)?;
-    Ok(true)
+    .map(drop)
+    .map_err(|_| WRITE)
 }
 
-/// Drops what counts for nothing any more: the names of those no card is kept of, and the vouches of
-/// them or by somebody who gives none.
+/// Drops what counts for nothing any more: the cards that ended, the names of those no card is left of,
+/// and the vouches of them or by somebody who gives none.
 fn drop_ended(
     conn: &Connection,
     networks: &[LinkedNetwork],
     entry: &str,
+    now: f64,
 ) -> Result<(), &'static str> {
     let Some(record) = standing(networks, entry) else {
         return Ok(());
     };
+    linked_members::drop_ended(conn, networks, entry, now)?;
     let signers: Vec<_> = std::iter::once(&record.body.founder)
         .chain(&record.body.admitters)
         .collect();

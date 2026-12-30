@@ -298,17 +298,31 @@ fn a_full_list_of_names_drops_what_counts_for_nothing_and_takes_no_other() {
     assert!(linked.learns(&[of_founder]));
     assert_eq!(linked.names_kept(), 3);
 
-    // Names that count.
+    // Names of members, shown by cards like cedar's.
     fill(&linked, made_up, made_up);
     let conn = &linked.library.db.conn;
     conn.execute(
-        "INSERT OR IGNORE INTO linked_members SELECT entry, subject, signer, 1, '' FROM linked_names",
-        [],
+        "INSERT OR IGNORE INTO linked_members SELECT entry, names.subject, card.signer, at, card
+         FROM linked_names AS names JOIN linked_members AS card USING (entry)
+         WHERE card.subject = ?1",
+        [public(&cedar)],
     )
     .unwrap();
     let by_founder = linked.vouch(&founder, &cedar, 1, Some("Reader"));
-    assert!(!linked.learns(&[by_founder]));
+    assert!(!linked.learns(std::slice::from_ref(&by_founder)));
     assert_eq!(linked.shown(&cedar), (some("Reader"), None));
+
+    // Once those cards ended, the names go with them.
+    let conn = &linked.library.db.conn;
+    conn.execute(
+        "UPDATE linked_members SET at = 1 WHERE subject LIKE '000%'",
+        [],
+    )
+    .unwrap();
+    assert!(linked.learns(&[by_founder]));
+    assert_eq!(linked.names_kept(), 4);
+    let shown = linked.shown(&cedar);
+    assert_eq!(shown, (some("Reader"), Some(public(&founder))));
 }
 
 #[test]

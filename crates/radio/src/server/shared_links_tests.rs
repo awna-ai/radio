@@ -508,6 +508,20 @@ fn a_computer_in_both_networks_asks_its_own_store_and_not_what_it_was_handed() {
     let named = crate::server::name_ops::named(&members, &people, Some(&sides));
     let name = named.unwrap().remove(0).participant.name;
     assert_eq!(name.as_deref(), Some("Cedar"));
+
+    // Nor does it while its own can't be read.
+    drop(sides);
+    let index = linked.folder.join("fleet.db");
+    let path = network_store_path(&index, &garden.id).unwrap();
+    for ending in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ending}", path.display()));
+    }
+    std::fs::write(&path, "not a store").unwrap();
+    let sides = linked
+        .links()
+        .sides(&library.id, &garden.id, people.clone());
+    assert!(sides.theirs.is_none());
+    assert_eq!(sides.told(&members, &people), []);
 }
 
 #[test]
@@ -543,6 +557,12 @@ fn a_home_hands_on_the_names_of_those_its_cards_show_and_of_the_other_founder() 
     // The library's founder, once in the garden too under that key.
     linked.admit(garden, "fern", &library.key);
     assert_eq!(handed(&[&library.own()]), []);
+    let gone = library.own().to_string();
+    linked
+        .store(garden)
+        .remove(&garden.key, &gone, now())
+        .unwrap();
+    assert_eq!(handed(&[&library.own()]), [], "nor once removed there");
 }
 
 #[test]

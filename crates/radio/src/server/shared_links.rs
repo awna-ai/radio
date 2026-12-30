@@ -38,6 +38,9 @@ pub(super) struct Sides {
     other: String,
     /// This computer's own store of the other one, when it is in that too.
     pub(super) theirs: Option<FleetDb>,
+    /// Whether it is known to be in the room's network alone, and not only that the other's store can't
+    /// be read.
+    alone: bool,
     /// The link's entry, under which the room's network keeps the other one's cards, while the link counts.
     entry: Option<String>,
     at: f64,
@@ -216,13 +219,14 @@ impl SharedLinks {
         let index = self.index().ok();
         let marks = index.as_ref().map(|index| self.marks(index));
         let read = marks.map(|marks| (marks.own_store(other), marks.entry(network, other)));
-        let (theirs, entry) = read.map_or((None, None), |(theirs, entry)| {
-            (theirs.ok().flatten(), entry.ok().flatten())
-        });
+        let (theirs, entry) = read.unwrap_or((Err(ROOM_STORE), Ok(None)));
+        let alone = matches!(theirs, Ok(None));
+        let (theirs, entry) = (theirs.ok().flatten(), entry.ok().flatten());
         Sides {
             network: network.to_owned(),
             other: other.to_owned(),
             theirs,
+            alone,
             entry,
             // Without a clock no card counts.
             at: super::now().unwrap_or_default(),
@@ -298,12 +302,13 @@ impl SharedLinks {
             let theirs = self.marks(&index).own_store(&shared.network)?;
             let theirs = theirs.ok_or(ROOM_STORE)?;
             let founder = theirs.fleet()?.ok_or(ROOM_STORE)?.body.founder;
-            let member = {
+            // Of a key the room's network has, or removed, it says nothing.
+            let known = {
                 let members = members.lock().map_err(|_| ROOM_STORE)?;
-                standing(&members, &founder)? == Standing::Accepted
+                standing(&members, &founder)? != Standing::Unknown
             };
             let carded: HashSet<&str> = cards.iter().map(|card| &*card.body.subject).collect();
-            let shown = |key: &&str| carded.contains(key) || *key == founder && !member;
+            let shown = |key: &&str| carded.contains(key) || *key == founder && !known;
             let keys = push.named().into_iter().filter(shown).map(str::to_owned);
             theirs.names_to_show(&keys.collect::<Vec<_>>())
         };
@@ -392,8 +397,8 @@ impl Sides {
     /// one's: the names they signed there, and who vouches for them. Nothing where this computer is in
     /// that one too, as its own store says more, nor while the link doesn't count.
     pub(super) fn told(&self, members: &FleetDb, keys: &[String]) -> Vec<Participant> {
-        match (&self.theirs, &self.entry) {
-            (None, Some(entry)) => members
+        match &self.entry {
+            Some(entry) if self.alone => members
                 .linked_participants(entry, keys, self.at)
                 .unwrap_or_default(),
             _ => vec![],

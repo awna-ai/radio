@@ -178,6 +178,7 @@ fn pushes(
         went_back: HashMap::new(),
         told: HashMap::new(),
         carded: HashMap::new(),
+        named: HashMap::new(),
         names_refused: HashMap::new(),
         linked: Vec::new(),
         pruned: Instant::now(),
@@ -389,6 +390,38 @@ fn the_names_go_after_the_cards_and_before_the_room_and_once() {
     worker.participant_cycle(&garden.id);
     let sent = line.take();
     assert_eq!((sent.len(), &sent[0].1), (3, &card));
+}
+
+/// A participant drops them with the link, also where a name is all that shows it is made again.
+#[test]
+fn names_go_again_once_the_networks_are_linked_again() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let cedar = linked.member(garden, "cedar");
+    let mut rooms = linked.porch(&[&cedar, &library.own()]);
+    linked.call(library, &library.key, (1, "Fern"), false);
+    let (mut worker, line) = worker(&linked, garden);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!(sent[0], (cedar, names(&["Fern"])), "a founder has no card");
+    assert_eq!(sent.len(), 2);
+
+    let other = linked.store(library).fleet().unwrap().unwrap();
+    let entry = other.body.link_entry();
+    let mut store = linked.store(garden);
+    store.unlink_network(&garden.key, &entry).unwrap();
+    let again = store.link_network(&garden.key, &other).unwrap();
+    assert_eq!(linked.store(library).apply_linked_record(&again), Ok(true));
+    let nothing = Positions {
+        through: 0,
+        participants: 0,
+    };
+    let member = cedar.to_string();
+    rooms.participant_pushed(&member, "porch", nothing).unwrap();
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!(sent[0], (cedar, names(&["Fern"])));
+    assert_eq!(sent.len(), 2);
 }
 
 #[test]

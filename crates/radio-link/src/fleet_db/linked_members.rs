@@ -301,7 +301,7 @@ fn keep(
 }
 
 /// Drops the cards of one linked network that are too old, or whose signer signs none any more.
-fn drop_ended(
+pub(super) fn drop_ended(
     conn: &Connection,
     networks: &[LinkedNetwork],
     entry: &str,
