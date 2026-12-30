@@ -646,13 +646,16 @@ section per app.
   nothing of such a room, and one marked shared keeps nothing of it.
 - Link minor 27 hands the linked network's members of a shared room the hides and mutes that stand in
   it, so they count for what was already sent too. It hands over none signed on the computer that
-  opened the room, and none over the personal link. An older computer is handed none either, and goes
-  on showing what it was sent before a hide.
+  opened the room, and before link minor 30 none over the personal link. An older computer is handed
+  none either, and goes on showing what it was sent before a hide.
 - Link minor 28 carries the names those people signed, and who vouches for them. An older computer
   is sent the room without them and shows their fingerprints alone.
 - Link minor 29 carries mutes of the linked network's members in a shared room, each naming its
   person by a hash that only computers which are or were in the room can work out. An older computer
   is sent none and goes on showing what that person writes; if it opened the room, it goes on taking it.
+- Link minor 30 carries to your own computers, in a room your personal network shares with a linked one,
+  the room's secret, its hides and mutes, and a message once its hide is undone. An older computer is
+  sent none of it, and a computer marked shared takes none.
 
 ### Sending files
 
