@@ -11,7 +11,8 @@ use radio_link::{
     wire::{
         BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, NOT_KEPT, PushedMessage, PushedParticipants,
         PushedShare, PushedStatus, ROOM_HELD, ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret,
-        RoomStatusEdit, SHARED_RECORDS_MAX, SharedModeration, valid_network_push, valid_personal_push,
+        RoomStatusEdit, SHARED_RECORDS_MAX, SharedModeration, valid_network_push,
+        valid_personal_push,
     },
 };
 use radio_rooms::{Batch, Over, Positions, RoomStore, millis};
