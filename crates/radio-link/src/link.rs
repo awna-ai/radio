@@ -1629,7 +1629,8 @@ async fn serve_stream(
             | Request::LinkAskBack { .. }
             | Request::Linked { .. }
             | Request::LinkedCopy { .. }
-            | Request::MemberCards { .. }) => {
+            | Request::MemberCards { .. }
+            | Request::LinkedNames { .. }) => {
                 let personal = matches!(reach, Reach::Personal(_));
                 // A shared computer is told of no link.
                 if personal && local.rooms_only {
@@ -2658,6 +2659,16 @@ impl Peer {
         self.takes_cards().await?;
         let cards = cards.to_vec();
         self.kept(&Request::MemberCards { cards }).await
+    }
+
+    /// Hands over at most `NAMES_MAX` names and vouches of a linked network's members: `NOT_KEPT` when the
+    /// other computer refused some. An older one is sent none: ask `Peer::speaks` first.
+    pub async fn send_linked_names(
+        &self,
+        records: &[crate::participant::Record],
+    ) -> Result<(), &'static str> {
+        let records = records.to_vec();
+        self.kept(&Request::LinkedNames { records }).await
     }
 
     /// An older computer is sent nothing about cards.

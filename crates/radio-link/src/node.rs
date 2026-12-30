@@ -869,6 +869,20 @@ impl RoomPusher {
         })
     }
 
+    /// Hands a participant names and vouches of a linked network's members; whether it refused none.
+    /// One whose Radio is older is handed none.
+    pub fn names(
+        &self,
+        key: EndpointId,
+        names: &[crate::participant::Record],
+    ) -> Result<bool, &'static str> {
+        let names = names.to_vec();
+        self.request(key, move |peer| async move {
+            Ok(peer.speaks(crate::wire::LINKED_NAMES_SINCE).await?
+                && crate::linked_link::hand_names(&peer, &names).await?)
+        })
+    }
+
     pub fn lifted(
         &self,
         key: EndpointId,

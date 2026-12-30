@@ -81,13 +81,18 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 27 adds `Request::SharedModeration` on network links: a shared room's home hands the linked
 /// network's participants what the moderators of the room's own network signed there. It isn't sent to a
 /// computer whose hello says an older minor, which goes on showing what it was sent before a hide.
-pub const LINK_MINOR: u32 = 27;
+/// Minor 28 adds `Request::LinkedNames` on network links, and on the personal one but for a shared
+/// computer: the names that members of a linked network signed there, and the vouches for them. It is not
+/// sent to a computer whose hello says an older minor.
+pub const LINK_MINOR: u32 = 28;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
 pub const QUOTES_SINCE: u32 = 20;
 /// The first link minor that signs and takes member cards.
 pub const MEMBER_CARDS_SINCE: u32 = 21;
+/// The first minor that takes the names of a linked network's members.
+pub const LINKED_NAMES_SINCE: u32 = 28;
 /// The first link minor that takes an `epoch` in an ask for a newer network record.
 pub const EPOCHS_SINCE: u32 = 24;
 /// The first link minor that takes a room shared with a linked network.
@@ -268,6 +273,10 @@ pub enum Request {
     /// Hands over cards of a linked network's members.
     MemberCards {
         cards: Vec<crate::member_card::MemberCard>,
+    },
+    /// Hands over names that a linked network's members signed there, and vouches for them.
+    LinkedNames {
+        records: Vec<crate::participant::Record>,
     },
 }
 

@@ -5,7 +5,8 @@
 //! be asked, and hands over what they lack. Such a computer also has the founder or an admitter of
 //! one network sign who its members are, and hands that to members of the other. What is kept is the
 //! store's to decide: see `FleetDb::take_link_ask`, `FleetDb::apply_linked` and
-//! `FleetDb::apply_member_cards`. In the personal network each compares with the neighbour of its
+//! `FleetDb::apply_member_cards`. The home of a shared room hands on what those members are called too
+//! (`FleetDb::apply_linked_names`). In the personal network each compares with the neighbour of its
 //! catch-up round instead (`crate::catch_up_link`).
 use crate::{
     EndpointId,
@@ -15,6 +16,7 @@ use crate::{
     link_ask::{LinkedCopy, Place},
     member_card::{CARDS_MAX, MemberCard, counting},
     moderation_link::Allowance,
+    participant::{NAMES_MAX, Record},
     wire::{self, Answer, Request},
 };
 use std::{
@@ -39,6 +41,8 @@ pub const READS: usize = 16;
 pub const CARD_ASKS: usize = 16;
 /// The most messages of cards one member may hand over in `COPY_WINDOW`. Refused and known ones count.
 pub const CARD_PUSHES: usize = 20;
+/// The same for messages of names.
+pub const NAME_PUSHES: usize = 20;
 /// The longest one member is asked in a round, so a slow one can't hold up the others for long.
 const ROUND_MAX: Duration = Duration::from_secs(60);
 /// The longest all of them are asked for cards. Whoever waits for the cards waits longer, so that those
@@ -59,6 +63,7 @@ pub(crate) struct Allowances {
     pub(crate) reads: Allowance,
     card_asks: Allowance,
     cards: Allowance,
+    names: Allowance,
 }
 
 impl Allowances {
@@ -120,6 +125,9 @@ pub(crate) fn answer(
         Request::MemberCards { cards } if (1..=CARDS_MAX).contains(&cards.len()) => {
             (&allowances.cards, COPY_WINDOW, CARD_PUSHES)
         }
+        Request::LinkedNames { records } if (1..=NAMES_MAX).contains(&records.len()) => {
+            (&allowances.names, COPY_WINDOW, NAME_PUSHES)
+        }
         _ => return None,
     };
     // Counted before the store looks: a refused or a known one costs work too.
@@ -131,6 +139,7 @@ pub(crate) fn answer(
         Request::LinkAskBack { network } => kept(admission.link_ask_back(from, &network)),
         Request::LinkedCopy { copy } => kept(admission.linked_copy(&copy)),
         Request::MemberCards { cards } => kept(admission.member_cards(&cards)),
+        Request::LinkedNames { records } => kept(admission.linked_names(&records)),
         Request::Linked { entry, place } => match admission.linked(&entry, place)? {
             Held::Newer(copy) => Answer::LinkedCopy { copy },
             Held::Older => Answer::LinkedOlder {},
@@ -349,6 +358,21 @@ pub(crate) async fn hand_cards(peer: &Peer, cards: &[MemberCard]) -> bool {
         }
     }
     kept
+}
+
+/// Hands `names` to one member. True when it refused none; an error when it stopped answering.
+pub(crate) async fn hand_names(peer: &Peer, names: &[Record]) -> Result<bool, &'static str> {
+    let mut kept = true;
+    for some in names.chunks(NAMES_MAX) {
+        match peer.send_linked_names(some).await {
+            Ok(()) => {}
+            // The next ones may still be taken.
+            Err(wire::NOT_KEPT) => kept = false,
+            Err(wire::BUSY) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]

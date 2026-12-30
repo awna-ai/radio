@@ -64,6 +64,7 @@ pub fn frame(data: &[u8]) -> u32 {
                 Request::LinkAsk { ask } => ask.verify().is_ok(),
                 Request::LinkedCopy { copy } => copy.verify().is_ok(),
                 Request::MemberCards { cards } => cards.iter().all(|card| card.verify().is_ok()),
+                Request::LinkedNames { records } => records.iter().all(|it| it.verify().is_ok()),
                 // As for a network id above: the link resets a malformed one.
                 Request::LinkAskBack { .. }
                 | Request::Linked { .. }
@@ -500,6 +501,10 @@ mod tests {
             .unwrap(),
             serde_json::to_vec(&Request::MemberCards {
                 cards: vec![card()],
+            })
+            .unwrap(),
+            serde_json::to_vec(&Request::LinkedNames {
+                records: vec![Record::Name(named()), Record::Vouch(vouched())],
             })
             .unwrap(),
             serde_json::to_vec(&Answer::MemberCards {

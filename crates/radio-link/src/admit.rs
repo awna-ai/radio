@@ -132,6 +132,10 @@ pub trait Admission: Send + Sync + 'static {
     fn member_cards(&self, _cards: &[crate::member_card::MemberCard]) -> bool {
         false
     }
+    /// Whether none of these names and vouches of a linked network's members was refused.
+    fn linked_names(&self, _records: &[crate::participant::Record]) -> bool {
+        false
+    }
 }
 
 impl Admission for Mutex<FleetDb> {
@@ -245,6 +249,14 @@ impl Admission for Mutex<FleetDb> {
         };
         self.lock()
             .is_ok_and(|mut db| db.apply_member_cards(cards, now.as_secs_f64()) == Ok(true))
+    }
+
+    fn linked_names(&self, records: &[crate::participant::Record]) -> bool {
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        self.lock()
+            .is_ok_and(|mut db| db.apply_linked_names(records, now.as_secs_f64()) == Ok(true))
     }
 
     fn used(&self, key: &EndpointId, addr: std::net::SocketAddr) {

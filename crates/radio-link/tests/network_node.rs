@@ -4091,11 +4091,15 @@ fn a_plain_member_signs_no_card_and_keeps_none_of_a_network_that_is_not_linked()
 
 /// The garden's network, linked with one it has no record of yet anywhere, and that one's copy.
 fn linked_garden() -> (Moderated, radio_link::link_ask::LinkedCopy) {
-    let network = Moderated::new();
-    let (founder, other) = (SecretKey::generate(), Store::new());
+    linked_with(&SecretKey::generate())
+}
+
+/// The same, with this founder of the other network.
+fn linked_with(founder: &SecretKey) -> (Moderated, radio_link::link_ask::LinkedCopy) {
+    let (network, other) = (Moderated::new(), Store::new());
     let mut db = other.db.lock().unwrap();
     let id = radio_link::fleet::new_network_id().unwrap();
-    db.found_network(&founder, &id, "orchard", &other.dir.join("recovery.key"))
+    db.found_network(founder, &id, "orchard", &other.dir.join("recovery.key"))
         .unwrap();
     let first = record(&db);
     let garden = &network.garden;
@@ -4103,11 +4107,61 @@ fn linked_garden() -> (Moderated, radio_link::link_ask::LinkedCopy) {
     for member in [&network.cedar, &network.maple] {
         member.db().store_record(&linked).unwrap();
     }
-    db.link_network(&founder, &linked).unwrap();
+    db.link_network(founder, &linked).unwrap();
     let other = garden.db().other_side().unwrap();
     let copy = db.copy_for(&other).unwrap().unwrap();
     drop(db);
     (network, copy)
+}
+
+#[test]
+fn the_names_of_a_linked_networks_members_reach_a_member_of_this_one() {
+    use radio_link::participant::{Record, own_name};
+    let founder = SecretKey::generate();
+    let (network, copy) = linked_with(&founder);
+    let (garden, maple) = (&network.garden, &network.maple);
+    maple.db().apply_linked(&copy).unwrap();
+    let node = network.starts(garden, ONCE);
+    let _member = network.starts(maple, ONCE);
+    let named = own_name(&founder, &copy.record.body.id, "Fern", now()).unwrap();
+    let mut forged = named.clone();
+    forged.body.name = "Someone".into();
+    let (pusher, to) = (node.room_pusher(), maple.key.public());
+    let hand = |record| pusher.names(to, &[Record::Name(record)]);
+    assert_eq!(hand(forged), Ok(false));
+    let keys = [founder.public().to_string()];
+    let shown = || {
+        let db = maple.db();
+        let shown = db.linked_participants(&copy.entry(), &keys, now());
+        shown.unwrap().remove(0).name
+    };
+    assert_eq!(shown(), None);
+    assert_eq!(hand(named.clone()), Ok(true));
+    assert_eq!(shown().as_deref(), Some("Fern"));
+    for _ in 2..radio_link::linked_link::NAME_PUSHES {
+        assert_eq!(hand(named.clone()), Ok(true));
+    }
+    assert_eq!(hand(named), Ok(false), "too many in a minute");
+}
+
+#[test]
+fn an_older_radio_is_handed_no_names() {
+    for (minor, sent) in [(27, false), (28, true)] {
+        let network = Moderated::new();
+        let (founder, cedar) = (&network.garden, &network.cedar);
+        let asked = answers_at(&network, founder, minor, Duration::ZERO);
+        let node = network.starts(cedar, ONCE);
+        let named =
+            radio_link::participant::own_name(&cedar.key, &"a".repeat(64), "Cedar", now()).unwrap();
+        let names = [radio_link::participant::Record::Name(named)];
+        let handed = node.room_pusher().names(founder.key.public(), &names);
+        assert_eq!(handed, Ok(sent), "minor {minor}");
+        let asked = asked.lock().unwrap();
+        let got = asked
+            .iter()
+            .any(|request| request["type"] == "linked_names");
+        assert_eq!(got, sent, "minor {minor}");
+    }
 }
 
 #[test]
@@ -4266,6 +4320,10 @@ fn personal_links_take_what_links_two_networks_and_a_shared_computer_takes_none_
             assert_eq!(bounded(peer.send_linked(&copy)).await, refused);
             let cards = [card.clone()];
             assert_eq!(bounded(peer.send_member_cards(&cards)).await, refused);
+            let named =
+                radio_link::participant::own_name(&founder, &network, "Fern", now()).unwrap();
+            let names = [radio_link::participant::Record::Name(named)];
+            assert_eq!(bounded(peer.send_linked_names(&names)).await, refused);
             let signed =
                 radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &signer);
             let signs = async {

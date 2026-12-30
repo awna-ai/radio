@@ -39,6 +39,12 @@ fn card() -> MemberCard {
     crate::member_card::sign_card("a".repeat(64), key.public().to_string(), 1.0, &key)
 }
 
+fn name() -> Record {
+    let key = crate::SecretKey::generate();
+    let named = crate::participant::own_name(&key, &"a".repeat(64), "Cedar", 1.0);
+    Record::Name(named.unwrap())
+}
+
 #[test]
 fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart() {
     let catch_up = Duration::from_secs(600);
@@ -63,6 +69,12 @@ fn each_member_asks_and_hands_over_only_so_often_with_each_request_counted_apart
                 cards: vec![card()],
             },
             CARD_PUSHES,
+        ),
+        (
+            Request::LinkedNames {
+                records: vec![name()],
+            },
+            NAME_PUSHES,
         ),
         (
             Request::Linked {
@@ -154,6 +166,9 @@ fn a_malformed_request_is_not_answered_and_spends_nothing() {
         assert_eq!(sent(Request::MemberCards { cards: vec![] }), None);
         let many = vec![card(); CARDS_MAX + 1];
         assert_eq!(sent(Request::MemberCards { cards: many }), None);
+        for records in [vec![], vec![name(); NAMES_MAX + 1]] {
+            assert_eq!(sent(Request::LinkedNames { records }), None);
+        }
     }
     assert_eq!(sent(Request::Heartbeat {}), None);
     assert!(sent(network(&"a".repeat(64))).is_some_and(|answer| {

@@ -232,3 +232,25 @@ fn a_full_page_of_the_longest_records_fits_one_frame() {
     let length = serde_json::to_vec(&answer).unwrap().len();
     assert!(length <= crate::frame::RECORD_CAP, "{length}");
 }
+
+#[test]
+fn as_many_names_as_one_message_holds_fit_its_frame() {
+    let [signer, subject] = [(); 2].map(|()| iroh::SecretKey::generate());
+    // Two bytes on the wire for each of its own.
+    let name = "\"".repeat(NAME_MAX);
+    assert_eq!(clean_name(&name).as_ref(), Ok(&name));
+    let body = VouchBody {
+        network: "a".repeat(64),
+        signer: signer.public().to_string(),
+        subject: subject.public().to_string(),
+        version: i64::MAX as u64,
+        name: Some(name),
+    };
+    let vouch = sign_vouch(body, &signer);
+    assert_eq!(vouch.verify(), Ok(()));
+    let handed = crate::wire::Request::LinkedNames {
+        records: vec![Record::Vouch(vouch); NAMES_MAX],
+    };
+    let frame = serde_json::to_vec(&handed).unwrap();
+    assert!(frame.len() <= crate::frame::CONTROL_CAP, "{}", frame.len());
+}
