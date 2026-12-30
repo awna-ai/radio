@@ -19,11 +19,16 @@ pub(super) fn stored_rate(
     members: &Mutex<FleetDb>,
     which: fn(&FleetBody) -> fleet::Rate,
 ) -> Result<radio_rooms::Rate, &'static str> {
-    let record = members
-        .lock()
-        .map_err(|_| ROOM_STORE)?
-        .fleet()
-        .map_err(|_| ROOM_STORE)?;
+    let members = members.lock().map_err(|_| ROOM_STORE)?;
+    rate_in(&members, which)
+}
+
+/// The rate `which` reads from a network's store, opened.
+pub(super) fn rate_in(
+    members: &FleetDb,
+    which: fn(&FleetBody) -> fleet::Rate,
+) -> Result<radio_rooms::Rate, &'static str> {
+    let record = members.fleet().map_err(|_| ROOM_STORE)?;
     Ok(rooms_rate(record.map_or(fleet::Rate::DEFAULT, |record| {
         which(&record.body)
     })))

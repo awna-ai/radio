@@ -423,19 +423,40 @@ fn a_shared_room_takes_writes_over_either_networks_link_from_those_in_it() {
 fn the_persons_own_computers_write_into_no_shared_room() {
     let fixture = Store::new("shared-personal-writes");
     let mut store = porch(&fixture);
-    let taken = store.post_from_member(
-        "porch",
-        &library(),
-        "maple",
-        &key('c'),
-        &format!("{:032x}", 1),
-        "elsewhere",
-        &Author::member("helper", "juniper"),
-        "from afar",
-        NOW,
-        NOW,
-    );
-    assert_eq!(taken, Err("no such room".into()));
+    let (id, by) = ("1".repeat(32), Author::member("helper", "juniper"));
+    for network in [garden(), library()] {
+        let (home, from) = ("maple", key('b'));
+        let post = store.post_from_member(
+            "porch",
+            &network,
+            home,
+            &from,
+            &id,
+            "elsewhere",
+            &by,
+            "from afar",
+            NOW,
+            NOW,
+        );
+        assert_eq!(post, Err("no such room".into()));
+        let line = StatusEdit::Set {
+            key: "work".into(),
+            line: "Digging".into(),
+            expires_at: None,
+        };
+        let edit = store.status_from_member(
+            "porch",
+            &network,
+            home,
+            &from,
+            &id,
+            "elsewhere",
+            &by,
+            line,
+            NOW,
+        );
+        assert_eq!(edit, Err("no such room".into()));
+    }
 }
 
 #[test]
@@ -480,6 +501,7 @@ fn a_linked_members_writes_count_in_its_own_network_and_take_the_rooms_space() {
     };
     fills(&store, library(), 1 << 40);
     posts(&mut store, &library(), ('d', 'c'), 6, RATE).unwrap();
+    fills(&store, library(), 0);
     fills(&store, garden(), 1 << 40);
     let full = Err(ROOMS_FULL.to_owned());
     assert_eq!(posts(&mut store, &library(), ('d', 'c'), 7, RATE), full);

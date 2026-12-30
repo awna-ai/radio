@@ -1,10 +1,11 @@
 //! What is asked before anything of a room shared with a linked network goes over a link, or is taken
 //! from one (SECURITY N7): whether the link between its two networks counts on this computer now, and
 //! whether each computer a push names is a member of either.
-use super::link_ops::Marks;
+use super::{link_ops::Marks, rate_ops::rate_in};
 use radio_link::{
     EndpointId,
     admit::Standing,
+    fleet::FleetBody,
     fleet_db::FleetDb,
     member_card::MemberCard,
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
@@ -121,8 +122,9 @@ impl SharedLinks {
     }
 
     /// Refuses, as a missing room, what `from` writes over `network`'s link into a shared room homed here,
-    /// unless the link counts, this computer is in both networks, `from` is a member of that one, and
-    /// neither removed it. Whether it is in the room is the store's to say.
+    /// unless it is in the room and a member of that network, the other hasn't removed it, the link counts,
+    /// and this computer is in both. Answers the other network's rate; none for a room that isn't shared.
+    /// Who is not in the room is refused before any store is opened, so the time taken tells them nothing.
     pub(super) fn require_writer(
         &self,
         store: &RoomStore,
@@ -130,20 +132,22 @@ impl SharedLinks {
         network: &str,
         room: &str,
         from: &EndpointId,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<radio_rooms::Rate>, &'static str> {
         let other = store.shared_room(network, room).map_err(|_| ROOM_STORE)?;
         let Some(other) = other else {
-            return Ok(());
+            return Ok(None);
         };
-        let counting = self.counting(network, &other)?;
-        let theirs = counting.and_then(|it| it.theirs).ok_or(NO_ROOM)?;
-        let there = theirs.standing(from)?;
-        let here = members.lock().map_err(|_| ROOM_STORE)?.standing(from)?;
-        if here == Standing::Accepted && there != Standing::Refused {
-            Ok(())
-        } else {
-            Err(NO_ROOM)
+        let here = members.lock().map_err(|_| ROOM_STORE)?.standing(from);
+        let inside = store.is_participant(room, &from.to_string());
+        if here.map_err(|_| ROOM_STORE)? != Standing::Accepted || !inside.map_err(|_| ROOM_STORE)? {
+            return Err(NO_ROOM);
         }
+        let counting = self.counting(network, &other).map_err(|_| ROOM_STORE)?;
+        let theirs = counting.and_then(|it| it.theirs).ok_or(NO_ROOM)?;
+        if theirs.standing(from).map_err(|_| ROOM_STORE)? == Standing::Refused {
+            return Err(NO_ROOM);
+        }
+        rate_in(&theirs, FleetBody::rate).map(Some)
     }
 
     fn counting(&self, network: &str, other: &str) -> Result<Option<Counting>, &'static str> {

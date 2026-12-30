@@ -972,15 +972,8 @@ impl RoomStore {
         people: Option<(&str, Rate, bool)>,
     ) -> Result<u64, String> {
         let numbered = |conn: &Connection| {
-            let belongs = match people {
-                Some((opener, _, _)) => {
-                    require_participant(conn, room, network, home, sender, opener)?
-                }
-                None => {
-                    require_member_room(conn, room, network, home)?;
-                    network.to_owned()
-                }
-            };
+            let opener = people.map(|(opener, _, _)| opener);
+            let belongs = require_sender(conn, room, network, home, sender, opener)?;
             let previous = numbered_post(conn, room, sender, id)?;
             if previous.is_none()
                 && let Some((_, rate, muted)) = people
@@ -1916,6 +1909,31 @@ fn mark_removed(conn: &Connection, room: &str, key: &str, removed: bool) -> Resu
         |row| row.get(0),
     )
     .map_err(|_| UNREADABLE.into())
+}
+
+/// Refuses, as a missing room, what `sender` may not write into, and answers the network the room belongs
+/// to. The person's own computers have no `opener`: they write into any room of their network that is
+/// not shared, since a shared one goes by who is in it.
+fn require_sender(
+    conn: &Connection,
+    room: &str,
+    network: &str,
+    home: &str,
+    sender: &str,
+    opener: Option<&str>,
+) -> Result<String, String> {
+    if let Some(opener) = opener {
+        return require_participant(conn, room, network, home, sender, opener);
+    }
+    require_member_room(conn, room, network, home)?;
+    let shared: bool = conn
+        .prepare_cached("SELECT shared_with IS NOT NULL FROM rooms WHERE id = ?1")
+        .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+        .map_err(|_| UNREADABLE)?;
+    if shared {
+        return Err("no such room".into());
+    }
+    Ok(network.to_owned())
 }
 
 /// Refuses, as a missing room, a sender who is not one of the room's participants, or, while the

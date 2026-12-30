@@ -5,7 +5,7 @@ use radio_link::{
 };
 use radio_rooms::{Over, QueuedKind, RoomStore};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -80,6 +80,7 @@ impl Outbox {
                 continue;
             }
             let turn_started = clock();
+            let mut stopped = HashSet::new();
             for mut row in rows {
                 if homes
                     .turn
@@ -91,10 +92,12 @@ impl Outbox {
                 if !store.is_waiting(&row.post_id)? {
                     continue;
                 }
-                // Nor does one into a shared room go once the link stopped counting: it waits.
+                // Nor does one into a shared room go once the link stopped counting: it waits, and
+                // those behind it wait with it, so they stay in order.
                 if let Some(other) = &row.shared_with
-                    && !(homes.links)().contains(other)
+                    && (stopped.contains(&row.room) || !(homes.links)().contains(other))
                 {
+                    stopped.insert(row.room);
                     continue;
                 }
                 if strangers {
@@ -1161,24 +1164,19 @@ mod tests {
         let mut store = files.store();
         let other = "c".repeat(64);
         shared_queue(&mut store, &other);
-        // How many more times the link counts when it is asked.
-        let counts = std::cell::Cell::new(0);
+        // Whether the link counts each time it is asked; it doesn't after the last.
+        let counts = std::cell::RefCell::new(std::collections::VecDeque::new());
         let links = || {
-            let left = counts.get();
-            counts.set(left - 1);
-            if left > 0 {
-                vec![other.clone()]
-            } else {
-                vec![]
-            }
+            let counted = counts.borrow_mut().pop_front() == Some(true);
+            counted.then(|| other.clone()).into_iter().collect()
         };
         let homes = Homes {
             links: &links,
             ..STRANGERS
         };
         let mut worker = Outbox::default();
-        let mut step = |times: i32| {
-            counts.set(times);
+        let mut step = |asked: &[bool]| {
+            counts.replace(asked.iter().copied().collect());
             let mut sent = vec![];
             worker
                 .step(
@@ -1195,11 +1193,12 @@ mod tests {
                 .unwrap();
             sent
         };
-        assert_eq!(step(0), ["garden"]);
+        // It counts again before the second of them, which must not go ahead of the first.
+        assert_eq!(step(&[true, false, true]), ["garden"]);
+        assert_eq!(step(&[]), [""; 0]);
         // It stops counting after the first of them went.
-        assert_eq!(step(2), ["porch"]);
-        assert_eq!(step(0), [""; 0]);
-        assert_eq!(step(9), ["porch"], "it was neither sent nor given up");
+        assert_eq!(step(&[true, true]), ["porch"]);
+        assert_eq!(step(&[true; 9]), ["porch"], "neither sent nor given up");
         let rows = store.outbox("porch").unwrap();
         assert!(rows.iter().all(|row| row.seq == Some(10)));
     }

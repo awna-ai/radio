@@ -3782,8 +3782,8 @@ impl Server {
     }
 
     /// Refuses a write of `text` bytes by this computer into a room homed here once it has written as
-    /// much into the room's network as any participant may, or that network's rooms are full here
-    /// (SECURITY N14). The person's own networks have neither bound.
+    /// much into the room's network, or into the one it is shared with, as any participant may, or the
+    /// first's rooms are full here (SECURITY N14). The person's own networks have neither bound.
     fn require_own_rate(
         &mut self,
         room: &str,
@@ -3794,9 +3794,12 @@ impl Server {
         let Some(network) = self.others_network(room)? else {
             return Ok(());
         };
-        let rate = self.network_own_rate(&network)?;
-        self.store
-            .require_own_rate(&network, counted, text, rate, now)?;
+        let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
+        for counts in shared_with.iter().chain([&network]) {
+            let rate = self.network_own_rate(counts)?;
+            self.store
+                .require_own_rate(counts, counted, text, rate, now)?;
+        }
         self.store.require_space(&network)
     }
 
@@ -4504,6 +4507,8 @@ impl Server {
         let room = held.room.as_str();
         if self.store.is_cached(room)? {
             self.require_room_network(&held.network)?;
+            let row = self.store.room(room)?.ok_or("no such room")?;
+            self.require_counting(&row)?;
             self.require_unmuted(room)?;
             // The home's link counts a name in bytes; refuse here what it would refuse.
             if radio_rooms::clean_author(&author)?.name.len() > NAME_MAX_BYTES {

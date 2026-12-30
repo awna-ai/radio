@@ -780,6 +780,28 @@ fn another_founders_network_under_a_known_id_shares_no_room() {
     }
 }
 
+fn set_rate(server: &mut Server, network: &str, minute: u32, day: u32) {
+    let request = serde_json::json!({
+        "v":1,"op":"network_rate","network":network,"minute":minute,"day":day
+    });
+    server.dispatch(request).unwrap();
+}
+
+/// A computer of either network leaves out what is past its own network's.
+#[test]
+fn the_homes_own_writes_go_by_the_rates_of_both_networks() {
+    let (_fixture, mut server, garden, library) = porch();
+    let posted = |server: &mut Server| server.dispatch(post("porch", "maple"));
+    set_rate(&mut server, &library, 1, 1);
+    posted(&mut server).unwrap();
+    let reached = radio_rooms::RATE_REACHED;
+    assert_eq!(posted(&mut server).unwrap_err(), reached);
+    set_rate(&mut server, &library, 20, 600);
+    posted(&mut server).unwrap();
+    set_rate(&mut server, &garden, 1, 1);
+    assert_eq!(posted(&mut server).unwrap_err(), reached);
+}
+
 fn links(server: &Server) -> shared_links::SharedLinks {
     shared_links::SharedLinks::new(server.fleet_db_path.clone().unwrap())
 }
@@ -788,7 +810,7 @@ fn links(server: &Server) -> shared_links::SharedLinks {
 fn a_shared_room_takes_writes_over_the_link_of_the_network_each_is_in() {
     use radio_link::{
         room::{Incoming, IncomingStatus, RoomHome},
-        wire::{BAD_POST, NO_ROOM, RoomStatusEdit},
+        wire::{BAD_POST, NO_ROOM, ROOM_STORE, RoomStatusEdit},
     };
     let (fixture, mut server, garden, library) = porch();
     let cedar = accepted(&mut server, &garden, "cedar");
@@ -875,6 +897,12 @@ fn a_shared_room_takes_writes_over_the_link_of_the_network_each_is_in() {
     }
     mark(&mut server, &library, "internal");
     assert_eq!(writes(&server, &library, &birch, "helper"), Ok(()));
+    // Whichever of the two networks has the lower rate, it holds for the members of both.
+    set_rate(&mut server, &garden, 1, 1);
+    for (network, from) in [(&garden, &cedar), (&library, &birch)] {
+        assert_eq!(writes(&server, network, from, "helper"), Err(ROOM_STORE));
+    }
+    set_rate(&mut server, &garden, 20, 600);
     let (mut store, founder) = server.network_store_and_key(&library).unwrap();
     store.remove(&founder, &birch, now().unwrap()).unwrap();
     assert_eq!(
@@ -957,13 +985,22 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
 
     // This one's own mark ends it here, whatever the home's says. What waits then stays.
     fixture.stop_founder_link();
-    fixture.founder.dispatch(post("porch", "juniper")).unwrap();
+    for name in ["juniper", "wren"] {
+        fixture.founder.dispatch(post("porch", name)).unwrap();
+    }
     mark(&mut fixture.founder, &network, "external");
     fixture.start_founder_link();
     for write in [post("porch", "juniper"), status("Resting"), write] {
         let refused = written(&mut fixture.founder, write);
         assert_eq!(refused.unwrap_err(), READ_ONLY);
     }
+    // Nor does the person let one go that was held, of a member bound to no network.
+    let held = held_list(&mut fixture.founder);
+    assert_eq!(held.len(), 1);
+    let approve = serde_json::json!({"v":1,"op":"outbox_approve","id":held[0]["id"]});
+    let refused = written(&mut fixture.founder, approve);
+    assert_eq!(refused.unwrap_err(), READ_ONLY);
+    assert_eq!(held_list(&mut fixture.founder), held);
     fixture.member.dispatch(post("porch", "maple")).unwrap();
     let shed = room_network_open("create_room", "shed", &network);
     written(&mut fixture.member, shed).unwrap();

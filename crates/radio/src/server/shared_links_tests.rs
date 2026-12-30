@@ -628,29 +628,55 @@ fn a_shared_room_is_written_into_only_by_members_of_the_links_network_while_it_c
     let rooms = linked.porch(&[&cedar, &birch]);
     linked.show(library, garden, &birch);
     linked.show(garden, library, &cedar);
+    let larch = linked.member(library, "larch");
+    // The other network's rate, which its founder set or not.
+    let other = Some(radio_rooms::Rate {
+        minute: 20,
+        day: 600,
+    });
     let takes = |side: &Side, room: &str, from: &EndpointId| {
         let members = Mutex::new(linked.store(side));
         links.require_writer(&rooms, &members, &side.id, room, from)
     };
-    assert_eq!(takes(garden, "porch", &cedar), Ok(()));
-    assert_eq!(takes(library, "porch", &birch), Ok(()));
+    assert_eq!(takes(garden, "porch", &cedar), Ok(other));
+    assert_eq!(takes(library, "porch", &birch), Ok(other));
     // Over the other one's link a card is not enough.
     assert_eq!(takes(garden, "porch", &birch), Err(NO_ROOM));
     assert_eq!(takes(library, "porch", &cedar), Err(NO_ROOM));
+    assert_eq!(takes(library, "porch", &larch), Err(NO_ROOM), "not in it");
     let stranger = SecretKey::generate().public();
     assert_eq!(takes(library, "porch", &stranger), Err(NO_ROOM));
-    assert_eq!(takes(library, "shed", &stranger), Ok(()), "not for this");
+    assert_eq!(takes(library, "shed", &stranger), Ok(None), "not for this");
 
     linked.mark(library, Scope::External);
     assert_eq!(takes(garden, "porch", &cedar), Err(NO_ROOM));
     assert_eq!(takes(library, "porch", &birch), Err(NO_ROOM));
     linked.mark(library, Scope::Internal);
-    assert_eq!(takes(library, "porch", &birch), Ok(()));
+    assert_eq!(takes(library, "porch", &birch), Ok(other));
     linked
         .store(library)
         .remove(&library.key, &birch.to_string(), now())
         .unwrap();
     assert_eq!(takes(library, "porch", &birch), Err(NO_ROOM));
+}
+
+/// It left the other one, or was never in it, and the link still counts here.
+#[test]
+fn a_home_that_is_not_in_both_networks_takes_nothing_into_a_shared_room() {
+    let linked = Linked::new();
+    let library = &linked.library;
+    let birch = linked.member(library, "birch");
+    let rooms = linked.porch(&[&birch]);
+    let alone = Alone::new(&linked);
+    let members = Mutex::new(alone.store());
+    assert_eq!(
+        alone.links().counted(&members, &library.id),
+        slice::from_ref(&linked.garden.id)
+    );
+    let takes =
+        |links: SharedLinks| links.require_writer(&rooms, &members, &library.id, "porch", &birch);
+    assert!(takes(linked.links()).is_ok());
+    assert_eq!(takes(alone.links()), Err(NO_ROOM));
 }
 
 /// One key in both networks, which no Radio makes for itself.
@@ -668,7 +694,7 @@ fn a_key_the_other_network_removed_writes_into_no_shared_room() {
         let members = Mutex::new(linked.store(side));
         links.require_writer(&rooms, &members, &side.id, "porch", &twin)
     };
-    assert_eq!((takes(garden), takes(library)), (Ok(()), Ok(())));
+    assert!(takes(garden).is_ok() && takes(library).is_ok());
     linked
         .store(library)
         .remove(&library.key, &twin.to_string(), now())

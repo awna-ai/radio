@@ -21,6 +21,14 @@ pub struct Rate {
 }
 
 impl Rate {
+    /// The lower of the two, for each span.
+    pub fn lower(self, other: Self) -> Self {
+        Self {
+            minute: self.minute.min(other.minute),
+            day: self.day.min(other.day),
+        }
+    }
+
     /// Each span a write is counted in, and the most of them it may hold.
     fn spans(self) -> [(f64, i64); 2] {
         [(MINUTE, self.minute.into()), (DAY, self.day.into())]

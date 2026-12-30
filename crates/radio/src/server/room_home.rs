@@ -240,6 +240,20 @@ impl NetworkHome {
         }
     }
 
+    /// The rate `from` writes into `room` at: in a shared one the lower of its two networks', since a
+    /// computer of either leaves out what is past its own. Refuses who may not write there.
+    fn writer_rate(
+        &self,
+        store: &RoomStore,
+        room: &str,
+        from: &radio_link::EndpointId,
+    ) -> Result<radio_rooms::Rate, &'static str> {
+        let links = &self.links;
+        let theirs = links.require_writer(store, &self.members, &self.network, room, from)?;
+        let ours = stored_rate(&self.members, FleetBody::rate)?;
+        Ok(theirs.map_or(ours, |theirs| ours.lower(theirs)))
+    }
+
     fn is_muted(&self, store: &RoomStore, room: &str, subject: &str) -> Result<bool, &'static str> {
         let members = self.members.lock().map_err(|_| ROOM_STORE)?;
         super::mutes::is_muted(store, &members, &self.network, &self.opener, room, subject)
@@ -279,18 +293,11 @@ impl RoomHome for NetworkHome {
         let post = incoming.post;
         self.admit(incoming.network, &incoming.from, &post.author_kind)?;
         let text = text(post, true)?;
-        let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = store.get()?;
-        self.links.require_writer(
-            store,
-            &self.members,
-            &self.network,
-            &post.room,
-            &incoming.from,
-        )?;
+        let rate = self.writer_rate(store, &post.room, &incoming.from)?;
         let muted = self.is_muted(store, &post.room, &incoming.from.to_string())?;
         let seq = store
             .post_from_participant(
@@ -316,18 +323,11 @@ impl RoomHome for NetworkHome {
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
         let edit = incoming.edit;
         self.admit(incoming.network, &incoming.from, &edit.author_kind)?;
-        let rate = stored_rate(&self.members, FleetBody::rate)?;
         let author = Author::member(&edit.author_kind, &edit.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let mut store = self.store.lock().map_err(|_| ROOM_STORE)?;
         let store = store.get()?;
-        self.links.require_writer(
-            store,
-            &self.members,
-            &self.network,
-            &edit.room,
-            &incoming.from,
-        )?;
+        let rate = self.writer_rate(store, &edit.room, &incoming.from)?;
         let muted = self.is_muted(store, &edit.room, &incoming.from.to_string())?;
         let seq = store
             .status_from_participant(

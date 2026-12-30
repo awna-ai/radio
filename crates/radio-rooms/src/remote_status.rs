@@ -270,15 +270,8 @@ impl RoomStore {
             StatusEdit::Clear { key } => key.len(),
         };
         let applied = |conn: &Connection| {
-            let belongs = match people {
-                Some((opener, _, _)) => {
-                    require_participant(conn, room, network, home, sender, opener)?
-                }
-                None => {
-                    require_member_room(conn, room, network, home)?;
-                    network.to_owned()
-                }
-            };
+            let opener = people.map(|(opener, _, _)| opener);
+            let belongs = require_sender(conn, room, network, home, sender, opener)?;
             let previous = applied_edit(conn, room, sender, id)?;
             if previous.is_none()
                 && let Some((_, rate, muted)) = people
