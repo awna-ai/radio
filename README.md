@@ -643,6 +643,10 @@ section per app.
 - Link minor 26 carries a room your personal network shares with a linked one to those of your
   computers that you invited, and the cards that show who they are. An older computer is sent
   nothing of such a room, and one marked shared keeps nothing of it.
+- Link minor 27 hands the linked network's members of a shared room the hides and mutes that stand in
+  it, so they count for what was already sent too. It hands over none signed on the computer that
+  opened the room, and none over the personal link. An older computer is handed none either, and goes
+  on showing what it was sent before a hide.
 
 ### Sending files
 

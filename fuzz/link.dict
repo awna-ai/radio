@@ -45,6 +45,8 @@
 "\"moderation\""
 "\"moderation_after\""
 "\"room_secret\""
+"\"shared_moderation\""
+"\"undone\""
 "\"lifted\""
 "\"room_check\""
 "\"participant\""

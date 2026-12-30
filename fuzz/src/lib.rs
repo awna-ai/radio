@@ -69,6 +69,13 @@ pub fn frame(data: &[u8]) -> u32 {
                 | Request::Linked { .. }
                 | Request::MemberCardsFor { .. } => true,
                 Request::RoomSecret { secret } => radio_link::wire::valid_room_secret(&secret),
+                Request::SharedModeration { moderation } => {
+                    radio_link::wire::valid_shared_moderation(&moderation)
+                        && moderation
+                            .records
+                            .iter()
+                            .all(|record| record.verify().is_ok())
+                }
                 Request::RoomCheck { check } => radio_link::wire::valid_room_check(&check),
                 Request::Lifted { message } => radio_link::wire::valid_lifted_message(&message),
                 Request::CatchUp { .. } => true,
