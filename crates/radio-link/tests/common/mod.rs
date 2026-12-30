@@ -19,7 +19,11 @@ use std::{
 };
 use tokio::{sync::mpsc, time::timeout};
 
-pub const WAIT: Duration = Duration::from_secs(5);
+/// The longest one step of a test may take. It finds a step that hangs, so it is no measure of how
+/// quick Radio is: a test of that sets a limit of its own. A step of several dials took 14 seconds
+/// on a Mac busy with five runs of the join tests at low priority. It stays under the 30 seconds
+/// Radio gives a handler.
+pub const WAIT: Duration = Duration::from_secs(20);
 pub const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 

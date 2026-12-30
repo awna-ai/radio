@@ -1118,7 +1118,8 @@ async fn fetch_uses_another_computer_when_the_owner_is_unreachable() {
     bounded(a.link.close()).await;
     assert!(
         timeout(
-            Duration::from_secs(15),
+            // The owner's dial uses its whole time first.
+            WAIT + Limits::default().dial,
             join::fetch(&c.link, &c.db, &a.link.id())
         )
         .await
