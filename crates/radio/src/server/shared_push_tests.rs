@@ -2,6 +2,7 @@
 //! own members, with the cards that show who else is in it first.
 use super::*;
 use crate::server::shared_links::tests::{Linked, Side, now};
+use crate::server::tests::shared_personal_tests::Homes;
 use radio_link::fleet_db::Scope;
 use radio_rooms::{Author, Belongs};
 
@@ -51,10 +52,10 @@ impl Line for Noted {
         if self.refuses.load(Ordering::Relaxed) {
             return Err(BAD_POST);
         }
-        let people = push.participants.as_ref().unwrap();
+        let people = push.participants.as_ref();
         Ok(Cached {
             through: push.after + push.messages.len() as u64,
-            participants: Some(people.after + people.keys.len() as u64),
+            participants: people.map(|people| people.after + people.keys.len() as u64),
         })
     }
     fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str> {
@@ -83,16 +84,39 @@ impl Line for Noted {
 
 /// The home's worker for `side`'s network.
 fn worker(linked: &Linked, side: &Side) -> (Pusher, Noted) {
+    let audience = Audience::Participants {
+        network: side.id.clone(),
+        members: Arc::new(Mutex::new(linked.store(side))),
+        links: linked.links(),
+    };
+    let rooms = linked.folder.join("rooms.db");
+    pushes(&rooms, audience, "maple", side.own(), Some(TURN))
+}
+
+/// The worker of the personal link of `homes`' computer.
+fn personal(homes: &Homes) -> (Pusher, Noted) {
+    let index = homes.server.fleet_db_path.clone().unwrap();
+    let audience = Audience::Personal {
+        fleet: Arc::new(Mutex::new(FleetDb::open_existing(&index).unwrap())),
+        links: SharedLinks::new(index),
+    };
+    let (rooms, own) = (&homes.server.rooms_db_path, homes.own.parse().unwrap());
+    pushes(rooms, audience, &homes.server.host, own, None)
+}
+
+fn pushes(
+    rooms: &Path,
+    audience: Audience,
+    host: &str,
+    own: EndpointId,
+    turn: Option<Duration>,
+) -> (Pusher, Noted) {
     let line = Noted::default();
     let pusher = Pusher {
-        store: RoomStore::open(&linked.folder.join("rooms.db")).unwrap(),
-        audience: Audience::Participants {
-            network: side.id.clone(),
-            members: Arc::new(Mutex::new(linked.store(side))),
-            links: linked.links(),
-        },
-        host: "maple".into(),
-        own: side.own(),
+        store: RoomStore::open(rooms).unwrap(),
+        audience,
+        host: host.into(),
+        own,
         link: Box::new(line.clone()),
         stop: Arc::default(),
         receiver: std::sync::mpsc::sync_channel(1).1,
@@ -109,7 +133,7 @@ fn worker(linked: &Linked, side: &Side) -> (Pusher, Noted) {
         carded: HashMap::new(),
         linked: Vec::new(),
         pruned: Instant::now(),
-        turn: Some(TURN),
+        turn,
     };
     (pusher, line)
 }
@@ -504,4 +528,113 @@ fn a_lifted_message_of_a_refused_room_holds_back_no_other_rooms() {
     worker.lifted_cycle(&garden.id);
     assert_eq!(bodies(), ["hello", "again"]);
     assert!(worker.lifted_rooms_refused.is_empty());
+}
+
+/// Each of the person's computers gets their own rooms, and a shared one only who is in it.
+#[test]
+fn the_personal_link_carries_a_shared_room_to_its_participants_alone() {
+    let mut homes = Homes::porch();
+    let home = homes.home.clone();
+    homes.open("create_room", "yard", &home, None);
+    let [birch, cedar] = ["birch", "cedar"].map(|name| homes.computer(name));
+    let larch = homes.gardener("larch");
+    for inside in [&birch, &larch] {
+        homes.invite("porch", inside).unwrap();
+    }
+    let everywhere = |homes: &mut Homes| {
+        for room in ["attic", "porch", "yard"] {
+            let said = homes.says(room, "helper", None).unwrap();
+            assert!(said.seq.is_some(), "{room}");
+        }
+    };
+    everywhere(&mut homes);
+    let (mut worker, line) = personal(&homes);
+    let mut rooms = || {
+        worker.cycle();
+        let sent = line.take();
+        assert!(sent.iter().all(|(to, _)| [birch, cedar].contains(to)));
+        let to = |computer| {
+            let mine = sent.iter().filter(move |(to, _)| *to == computer);
+            mine.map(|(_, sent)| match sent {
+                Sent::Cards(shown) => shown.join(" "),
+                Sent::Push(push) => push.room.clone(),
+                other => panic!("over the personal link: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+        };
+        ([to(birch), to(cedar)], sent.clone())
+    };
+    let ([to_birch, to_cedar], sent) = rooms();
+    assert_eq!(to_birch, ["attic", &larch.to_string(), "porch", "yard"]);
+    assert_eq!(to_cedar, ["attic", "yard"]);
+    let porch = sent.iter().find_map(|(_, sent)| match sent {
+        Sent::Push(push) if push.room == "porch" => Some(push),
+        _ => None,
+    });
+    let porch = porch.unwrap();
+    let share = PushedShare {
+        network: homes.garden.clone(),
+        theirs: false,
+        ended: vec![],
+    };
+    assert_eq!(porch.shared.as_ref(), Some(&share));
+    let inside = [homes.own.clone(), birch.to_string(), larch.to_string()];
+    assert_eq!(porch.participants.as_ref().unwrap().keys, inside);
+    assert_eq!(rooms().1, []);
+
+    // Refused, as by a shared computer, it holds up no other room.
+    line.refuses.store(true, Ordering::Relaxed);
+    everywhere(&mut homes);
+    assert_eq!(
+        rooms().0,
+        [vec!["attic", "porch", "yard"], vec!["attic", "yard"]]
+    );
+    line.refuses.store(false, Ordering::Relaxed);
+
+    homes.unlink();
+    let (mut worker, line) = personal(&homes);
+    worker.cycle();
+    let sent = line.take();
+    assert_eq!(sent.len(), 4);
+    assert!(sent.iter().all(|sent| pushed(sent).shared.is_none()));
+}
+
+/// The garden's moderators decide for its room, whichever link it goes over; the person's own network
+/// has none.
+#[test]
+fn a_hide_in_a_linked_networks_room_holds_over_the_personal_link() {
+    let mut homes = Homes::porch();
+    let (home, garden) = (homes.home.clone(), homes.garden.clone());
+    homes.open("create_room", "shed", &garden, Some(&home));
+    let birch = homes.computer("birch");
+    for room in ["porch", "shed"] {
+        homes.invite(room, &birch).unwrap();
+        homes.says(room, "helper", None).unwrap();
+    }
+    let mut hide = |network: &str, room: &str| {
+        homes.server.dispatch(serde_json::json!({
+            "v":1,"op":"network_moderate","network":network,
+            "act":{"kind":"hide","room":room,"seq":1}
+        }))
+    };
+    let refused = hide(&home, "porch").unwrap_err();
+    assert_eq!(refused, "the personal network has no moderators");
+    assert_eq!(hide(&home, "shed").unwrap_err(), refused);
+    hide(&garden, "shed").unwrap();
+    let (mut worker, line) = personal(&homes);
+    worker.cycle();
+    let bodies: Vec<_> = (line.take().iter())
+        .filter_map(|(_, sent)| match sent {
+            Sent::Push(push) => Some((push.room.clone(), push.messages[0].body.clone())),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        ("porch", "In the porch"),
+        ("shed", "A moderator hid this message."),
+    ];
+    assert_eq!(
+        bodies,
+        expected.map(|(room, body)| (room.into(), body.into()))
+    );
 }

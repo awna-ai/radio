@@ -8,7 +8,7 @@ const NOTHING_LINKED: &str = "those two networks aren't linked";
 const NO_ROOMS: &str = "a shared computer holds no rooms of its own";
 const NOT_MEMBER: &str = "that computer is not a member of the network";
 const NO_CARD: &str = "that computer is not a member of the network, and no card shows it is one of the linked network";
-const CARD_ASKED: &str = "the linked network was asked to show that the computer is its member; invite it again in a minute";
+pub(super) const CARD_ASKED: &str = "the linked network was asked to show that the computer is its member; invite it again in a minute";
 const ELSEWHERE: &str = "the member is bound to another network";
 const READ_ONLY: &str =
     "the link between the room's two networks doesn't count here, so the room is read only";
@@ -74,7 +74,7 @@ fn invite(server: &mut Server, room: &str, computer: &str) -> Result<Vec<String>
 }
 
 /// A computer the person accepted into `network`.
-fn accepted(server: &mut Server, network: &str, name: &str) -> String {
+pub(super) fn accepted(server: &mut Server, network: &str, name: &str) -> String {
     let computer = network_waiter(server, network, name).public().to_string();
     server
         .dispatch(serde_json::json!({
@@ -198,16 +198,8 @@ fn a_room_is_shared_only_over_a_link_that_counts_here_now() {
 }
 
 #[test]
-fn a_shared_computer_and_a_personal_network_share_no_room() {
+fn a_shared_computer_shares_no_room() {
     let (_fixture, mut server, garden, library) = linked();
-    let personal = room_post_network(&mut server);
-    for (network, other) in [(&personal, &library), (&garden, &personal)] {
-        for op in OPENS {
-            let answer = written(&mut server, open(op, "porch", network, other));
-            let error = answer.unwrap_err();
-            assert_eq!(error, "the personal network shares no rooms yet", "{op}");
-        }
-    }
     server
         .fleet_db()
         .unwrap()

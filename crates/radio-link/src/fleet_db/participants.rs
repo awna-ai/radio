@@ -1,4 +1,5 @@
 //! The names and vouches this computer keeps for one network: see `crate::participant`.
+use super::linked::linkable;
 use super::moderation::{accepted, network, stored_own_key};
 use super::*;
 use crate::participant::{
@@ -398,7 +399,16 @@ pub(super) fn signer(
     conn: &Connection,
     key: &iroh::SecretKey,
 ) -> Result<(FleetRecord, String), &'static str> {
-    let fleet = network(conn)?;
+    network(conn)?;
+    member_signer(conn, key)
+}
+
+/// The same in the personal network too, whose founder signs who is a member as any other does.
+pub(super) fn member_signer(
+    conn: &Connection,
+    key: &iroh::SecretKey,
+) -> Result<(FleetRecord, String), &'static str> {
+    let fleet = linkable(conn)?;
     let own = own_key(conn)?;
     if key.public().to_string() != own {
         return Err("that is not this computer's key");

@@ -109,7 +109,7 @@ pub(super) fn room_mutes(
 }
 
 impl Server {
-    /// The network of `room` and its records; none for personal networks and a missing store.
+    /// The network of `room` and its records; none for the person's own rooms and a missing store.
     pub(super) fn moderation_store(
         &mut self,
         room: &str,
@@ -128,7 +128,13 @@ impl Server {
         };
         let path = radio_link::fleet_db::network_store_path(index, network)?;
         match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // The personal network's store is the index itself.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let index =
+                    FleetDb::open_reader(index).or_else(|_| FleetDb::open_existing(index))?;
+                let personal = index.personal_network()?;
+                return Ok(personal.filter(|row| row.id == network).map(|_| index));
+            }
             Err(_) => return Err("fleet.db could not be opened".into()),
             Ok(_) => {}
         }
@@ -157,12 +163,7 @@ impl Server {
             return Ok(());
         }
         let own = if self.store.is_cached(room)? {
-            radio_link::key::load_network_key(
-                self.link_dir.as_deref().ok_or("the link is not set up")?,
-                &network,
-            )?
-            .public()
-            .to_string()
+            self.linking_key(&network)?.public().to_string()
         } else {
             let everyone = self.store.everyone(room)?;
             let Some(own) = everyone.into_iter().next() else {

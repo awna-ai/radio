@@ -18,7 +18,6 @@ use radio_link::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const SHARED: &str = "a shared computer never links networks";
-const PERSONAL: &str = "the personal network shares no rooms yet";
 const NO_MARK: &str = "this computer isn't in that network, so it has no mark for it";
 const OTHER_SCOPE: &str = "an internal and an external network never link";
 const UNSAID: &str = "say whether the network this computer joined is internal or external first";
@@ -700,7 +699,7 @@ impl Server {
         network: &str,
         other: &str,
     ) -> Result<Result<String, WhyNot>, String> {
-        let db = self.network_store(network)?;
+        let db = self.linking_store(network)?;
         let path = self.index_file()?;
         let index = self.fleet_db()?;
         let marks = Marks {
@@ -725,9 +724,7 @@ impl Server {
         }
         for id in [network, other] {
             self.require_room_network(id)?;
-            if self.require_member_network(id)?.scope == "personal" {
-                return Err(PERSONAL.into());
-            }
+            self.require_member_network(id)?;
         }
         self.counting_link(network, other)?.map_err(|why| {
             match why {
@@ -751,11 +748,11 @@ impl Server {
         computer: &radio_link::EndpointId,
     ) -> Result<(), String> {
         let entry = self.require_shared_link(network, other)?;
-        let (theirs, own) = self.network_store_and_key(other)?;
+        let (theirs, own) = (self.linking_store(other)?, self.linking_key(other)?);
         if own.public() == *computer {
             return Err(HERE_ALREADY.into());
         }
-        let mut members = self.network_store(network)?;
+        let mut members = self.linking_store(network)?;
         let (key, at) = (computer.to_string(), now()?);
         let shown = members.linked_member(&entry, &key, at)?;
         match theirs.standing(computer)? {

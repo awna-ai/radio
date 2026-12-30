@@ -37,6 +37,46 @@ pub(super) struct Home {
     host: String,
     fleet: Arc<Mutex<FleetDb>>,
     wake: Option<SyncSender<()>>,
+    shared: OfPersonal<NetworkHome>,
+    path: PathBuf,
+    links: SharedLinks,
+}
+
+/// What serves the rooms the personal network shares with a linked one, made at its first use for the
+/// personal network of that moment.
+pub(super) struct OfPersonal<T>(Mutex<Option<(NetworkAndKey, Arc<T>)>>);
+
+/// A network's id, and this computer's key there.
+type NetworkAndKey = (String, String);
+
+impl<T> Default for OfPersonal<T> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<T> OfPersonal<T> {
+    pub(super) fn get(
+        &self,
+        fleet: &Mutex<FleetDb>,
+        network: &str,
+        make: impl FnOnce(&str) -> T,
+    ) -> Result<Arc<T>, &'static str> {
+        let own = (fleet.lock().map_err(|_| ROOM_STORE)?)
+            .own_network_key()
+            .map_err(|_| ROOM_STORE)?
+            .ok_or(ROOM_STORE)?;
+        let at = (network.to_owned(), own);
+        let mut kept = self.0.lock().map_err(|_| ROOM_STORE)?;
+        if let Some((of, serves)) = &*kept
+            && *of == at
+        {
+            return Ok(serves.clone());
+        }
+        let serves = Arc::new(make(&at.1));
+        *kept = Some((at, serves.clone()));
+        Ok(serves)
+    }
 }
 
 impl Home {
@@ -45,17 +85,44 @@ impl Home {
         host: String,
         fleet: Arc<Mutex<FleetDb>>,
         wake: Option<SyncSender<()>>,
+        links: SharedLinks,
     ) -> Result<Self, String> {
         Ok(Self {
             store: Mutex::new(RoomStore::open(path)?),
             host,
             fleet,
             wake,
+            shared: OfPersonal::default(),
+            path: path.to_owned(),
+            links,
         })
     }
-}
 
-impl Home {
+    /// What takes a write into `room` when it is shared with a linked network: then only its
+    /// participants write there, as over any other network's link.
+    fn shared(&self, network: &str, room: &str) -> Result<Option<Arc<NetworkHome>>, &'static str> {
+        let store = self.store.lock().map_err(|_| ROOM_STORE)?;
+        let shared = store.shared_room(network, room);
+        drop(store);
+        if shared.map_err(|_| ROOM_STORE)?.is_none() {
+            return Ok(None);
+        }
+        let make = |own: &str| {
+            // With no worker to wake, what it says goes to a channel nobody reads.
+            let wake = (self.wake.clone()).unwrap_or_else(|| std::sync::mpsc::sync_channel(1).0);
+            NetworkHome::open(
+                LinkStore::new(&self.path, None),
+                self.host.clone(),
+                network.to_owned(),
+                own.to_owned(),
+                wake,
+                self.fleet.clone(),
+                self.links.clone(),
+            )
+        };
+        self.shared.get(&self.fleet, network, make).map(Some)
+    }
+
     /// The personal network a member's room write arrived on, when this computer holds rooms in it.
     fn network(&self, arrived_on: &str) -> Result<String, &'static str> {
         let fleet = self.fleet.lock().map_err(|_| ROOM_STORE)?;
@@ -86,6 +153,9 @@ impl RoomHome for Home {
     fn post(&self, incoming: &Incoming<'_>) -> Result<u64, &'static str> {
         let network = self.network(incoming.network)?;
         let post = incoming.post;
+        if let Some(shared) = self.shared(&network, &post.room)? {
+            return shared.post(incoming);
+        }
         let text = text(post, false)?;
         let author = Author::member(&post.author_kind, &post.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
@@ -112,6 +182,9 @@ impl RoomHome for Home {
     fn status(&self, incoming: &IncomingStatus<'_>) -> Result<Option<u64>, &'static str> {
         let network = self.network(incoming.network)?;
         let edit = incoming.edit;
+        if let Some(shared) = self.shared(&network, &edit.room)? {
+            return shared.status(incoming);
+        }
         let author = Author::member(&edit.author_kind, &edit.author);
         let now = super::now().map_err(|_| ROOM_STORE)?;
         let result = self

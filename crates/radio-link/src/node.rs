@@ -167,6 +167,7 @@ impl Node {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         key: SecretKey,
         addrs: &[SocketAddr],
@@ -175,6 +176,7 @@ impl Node {
         limits: Limits,
         handlers: Arc<dyn crate::handler::Handlers>,
         on_record: Option<Arc<dyn Fn() + Send + Sync>>,
+        signs: Option<Signs>,
     ) -> Result<Self, &'static str> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_current_thread()
@@ -193,7 +195,7 @@ impl Node {
         link.configure_fleet(db.clone());
         let _ = runtime.block_on(link.sync_topic());
         Ok(Self::drive_link(
-            runtime, link, key, db, limits, true, on_record, None,
+            runtime, link, key, db, limits, true, on_record, signs,
         ))
     }
 
@@ -862,7 +864,7 @@ impl RoomPusher {
     ) -> Result<bool, &'static str> {
         let cards = cards.to_vec();
         self.request(key, move |peer| async move {
-            Ok(peer.speaks(crate::wire::SHARED_ROOMS_SINCE).await?
+            Ok(peer.takes_shared_rooms().await?
                 && crate::linked_link::hand_cards(&peer, &cards).await)
         })
     }

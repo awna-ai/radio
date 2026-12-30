@@ -1,4 +1,8 @@
-use super::{rate_ops::stored_rate, room_home::require_standing, shared_links::SharedLinks};
+use super::{
+    rate_ops::stored_rate,
+    room_home::{LinkStore, OfPersonal, require_standing},
+    shared_links::SharedLinks,
+};
 use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
@@ -11,20 +15,52 @@ use radio_rooms::{
 };
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 pub(super) struct Cache {
     store: Mutex<RoomStore>,
+    host: String,
     fleet: Arc<Mutex<FleetDb>>,
+    shared: OfPersonal<NetworkCache>,
+    path: PathBuf,
+    links: SharedLinks,
 }
 
 impl Cache {
-    pub(super) fn open(path: &Path, fleet: Arc<Mutex<FleetDb>>) -> Result<Self, String> {
+    pub(super) fn open(
+        path: &Path,
+        host: String,
+        fleet: Arc<Mutex<FleetDb>>,
+        links: SharedLinks,
+    ) -> Result<Self, String> {
         Ok(Self {
             store: Mutex::new(RoomStore::open(path)?),
+            host,
             fleet,
+            shared: OfPersonal::default(),
+            path: path.to_owned(),
+            links,
+        })
+    }
+
+    /// What takes a push of a room shared with a linked network, as over any other network's link. A
+    /// shared computer takes none (SECURITY N8), and says so of that room alone.
+    fn shared(&self, network: &str) -> Result<Arc<NetworkCache>, &'static str> {
+        let shared_computer = self.fleet.lock().map_err(|_| ROOM_STORE)?.shared_computer();
+        if shared_computer.map_err(|_| ROOM_STORE)? {
+            return Err(BAD_POST);
+        }
+        self.shared.get(&self.fleet, network, |own| {
+            NetworkCache::open(
+                &self.path,
+                self.fleet.clone(),
+                self.fleet.clone(),
+                network.to_owned(),
+                (own.to_owned(), self.host.clone()),
+                self.links.clone(),
+            )
         })
     }
 }
@@ -42,6 +78,9 @@ impl RoomCache for Cache {
             }
             row.id
         };
+        if incoming.push.shared.is_some() {
+            return self.shared(&network)?.push(incoming);
+        }
         let push = batch(incoming.push, false)?;
         self.store
             .lock()
@@ -63,7 +102,7 @@ impl RoomCache for Cache {
 
 /// The room cache a network link serves: rooms of that one network, each filled by its home alone.
 pub(super) struct NetworkCache {
-    store: Mutex<super::room_home::LinkStore>,
+    store: Mutex<LinkStore>,
     /// The index of this computer's networks.
     index: Arc<Mutex<FleetDb>>,
     /// The network's own store, for its rate and the names its members go by.
@@ -84,7 +123,7 @@ impl NetworkCache {
         links: SharedLinks,
     ) -> Self {
         Self {
-            store: Mutex::new(super::room_home::LinkStore::new(path, None)),
+            store: Mutex::new(LinkStore::new(path, None)),
             index,
             members,
             network,
@@ -398,7 +437,13 @@ mod tests {
     fn cached_room_pushes_bind_admission_and_require_current_personal_membership() {
         let fixture = Fixture::new();
         let fleet = fixture.fleet();
-        let cache = Cache::open(&fixture.rooms(), fleet.clone()).unwrap();
+        let cache = Cache::open(
+            &fixture.rooms(),
+            "aspen".into(),
+            fleet.clone(),
+            SharedLinks::none(),
+        )
+        .unwrap();
         let push = crate::server::tests::pushed_room();
         let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
         let wrong = "ab".repeat(32);
@@ -444,7 +489,8 @@ mod tests {
         let fixture = Fixture::new();
         let fleet = fixture.fleet();
         let network = fixture.found(&fleet);
-        let cache = Cache::open(&fixture.rooms(), fleet).unwrap();
+        let cache =
+            Cache::open(&fixture.rooms(), "aspen".into(), fleet, SharedLinks::none()).unwrap();
         let from = radio_link::SecretKey::from_bytes(&[71; 32]).public();
         let mut push = crate::server::tests::pushed_room();
         push.messages[0].body = " ".into();
@@ -506,7 +552,8 @@ mod tests {
         let fleet = fixture.fleet();
         let network = fixture.found(&fleet);
         fleet.lock().unwrap().set_shared_computer(true).unwrap();
-        let cache = Cache::open(&fixture.rooms(), fleet).unwrap();
+        let cache =
+            Cache::open(&fixture.rooms(), "aspen".into(), fleet, SharedLinks::none()).unwrap();
         let push = crate::server::tests::pushed_room();
         assert_eq!(
             cache.push(&IncomingPush {
@@ -517,6 +564,27 @@ mod tests {
             }),
             Ok(ONE),
             "a shared computer accepts its personal room cache"
+        );
+        let mut push = push;
+        push.room = "porch".into();
+        push.participants = Some(radio_link::wire::PushedParticipants {
+            after: 0,
+            keys: vec![],
+        });
+        push.shared = Some(radio_link::wire::PushedShare {
+            network: "ab".repeat(32),
+            theirs: false,
+            ended: vec![],
+        });
+        assert_eq!(
+            cache.push(&IncomingPush {
+                from: radio_link::SecretKey::from_bytes(&[71; 32]).public(),
+                from_name: "birch",
+                network: &network,
+                push: &push
+            }),
+            Err(BAD_POST),
+            "and no room shared with a linked network, whose others still arrive"
         );
     }
 }

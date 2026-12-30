@@ -71,7 +71,7 @@ struct Target {
 }
 
 impl Target {
-    /// Whether people other than this computer's own are in the room's network.
+    /// Whether people other than this computer's own may be in the room.
     fn is_others(&self) -> bool {
         self.scope == "internal"
     }
@@ -221,7 +221,7 @@ impl Server {
     fn quote_target(&mut self, room: &str, network: Option<&str>) -> Result<Target, String> {
         self.require_in_network(room, true, network)?;
         let row = self.store.room(room)?.ok_or("no such room")?;
-        let scope = self.room_scope(&row.network)?;
+        let scope = self.scope_of(row.belongs())?;
         if row.network != "local" {
             if network.is_none() {
                 return Err(NAME_NETWORK.into());
@@ -367,9 +367,10 @@ impl Server {
     }
 
     /// This computer's marks of a room's network and, when it is shared with a linked one, of that too:
-    /// its own when it is in that network, else the one the person made for it from outside.
+    /// its own when it is in that network, else the one the person made for it from outside. The personal
+    /// network counts there as an internal one.
     fn room_scopes(&mut self, row: &radio_rooms::RoomRow) -> Result<Vec<String>, String> {
-        let mut scopes = vec![self.room_scope(&row.network)?];
+        let mut scopes = vec![self.scope_of(row.belongs())?];
         if let Some(other) = &row.shared_with {
             let marked = self
                 .fleet_db()
@@ -377,7 +378,7 @@ impl Server {
                 .map_err(|error| network_phrase(&error).to_owned())?;
             scopes.push(match marked {
                 Some(scope) => scope.as_str().into(),
-                None => self.room_scope(other)?,
+                None => super::counted_scope(&self.room_scope(other)?, true).into(),
             });
         }
         Ok(scopes)

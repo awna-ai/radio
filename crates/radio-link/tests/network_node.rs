@@ -1548,6 +1548,7 @@ fn a_personal_only_folder_keeps_its_room_and_names_from_an_internal_network() {
             Limits::default(),
             Arc::new(NoHandlers),
             None,
+            None,
         )
         .unwrap()
     };
@@ -4207,7 +4208,7 @@ fn an_ask_reaches_only_the_founder_and_a_copy_only_a_network_that_links_with_it(
 }
 
 #[test]
-fn personal_links_take_what_links_two_networks_and_reset_member_cards() {
+fn personal_links_take_what_links_two_networks_and_a_shared_computer_takes_none_of_it() {
     use radio_link::admit::Standing;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -4236,24 +4237,63 @@ fn personal_links_take_what_links_two_networks_and_reset_member_cards() {
     let key = founder.public().to_string();
     runtime.block_on(async {
         let left_book = common::Book::new();
-        let right_book = common::Book::new();
         let (left, _left_events) = common::bind(left_book.clone(), Limits::default()).await;
-        let (right, _right_events) = common::bind(right_book.clone(), Limits::default()).await;
-        left_book.set(right.id(), Standing::Accepted);
-        right_book.set(left.id(), Standing::Accepted);
-        let peer = bounded(left.peer(right.id(), &right.addrs()))
-            .await
-            .unwrap();
+        let card = radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &founder);
         let reset = "the computer did not answer";
         let not_kept = Err(radio_link::wire::NOT_KEPT);
-        assert_eq!(bounded(peer.send_link_ask(&ask)).await, not_kept);
-        assert_eq!(bounded(peer.send_link_ask_back(&network)).await, not_kept);
-        assert_eq!(bounded(peer.send_linked(&copy)).await, not_kept);
-        let card = radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &founder);
-        assert_eq!(bounded(peer.member_cards_for(&[key])).await, Err(reset));
-        assert_eq!(bounded(peer.send_member_cards(&[card])).await, Err(reset));
+        for shared_computer in [false, true] {
+            let right_book = common::Book::new();
+            let signer = SecretKey::generate();
+            let (right, mut asked) = common::bind_key_rooms_only(
+                signer.clone(),
+                right_book.clone(),
+                Limits::default(),
+                shared_computer,
+            )
+            .await;
+            left_book.set(right.id(), Standing::Accepted);
+            right_book.set(left.id(), Standing::Accepted);
+            let peer = bounded(left.peer(right.id(), &right.addrs()))
+                .await
+                .unwrap();
+            let refused = if shared_computer {
+                Err(reset)
+            } else {
+                not_kept
+            };
+            assert_eq!(bounded(peer.send_link_ask(&ask)).await, refused);
+            assert_eq!(bounded(peer.send_link_ask_back(&network)).await, refused);
+            assert_eq!(bounded(peer.send_linked(&copy)).await, refused);
+            let cards = [card.clone()];
+            assert_eq!(bounded(peer.send_member_cards(&cards)).await, refused);
+            let signed =
+                radio_link::member_card::sign_card(copy.entry(), key.clone(), 1.0, &signer);
+            let signs = async {
+                while let Some(event) = asked.recv().await {
+                    if let radio_link::link::Event::MemberCardsFor {
+                        keys,
+                        signed: answer,
+                    } = event
+                    {
+                        assert_eq!(keys, std::slice::from_ref(&key));
+                        let _ = answer.send(Some(vec![signed.clone()]));
+                    }
+                }
+            };
+            let keys = [key.clone()];
+            let answered = tokio::select! {
+                answered = bounded(peer.member_cards_for(&keys)) => answered,
+                () = signs => panic!("the link stopped"),
+            };
+            let shown = if shared_computer {
+                Err(reset)
+            } else {
+                Ok(vec![signed])
+            };
+            assert_eq!(answered, shown);
+            right.close().await;
+        }
         left.close().await;
-        right.close().await;
     });
 }
 

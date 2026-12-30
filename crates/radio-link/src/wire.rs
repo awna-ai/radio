@@ -75,7 +75,10 @@ pub const LINK_MAJOR: u32 = 1;
 /// Minor 25 adds `shared` to `Request::RoomPush` on network links: the other network of a room shared with
 /// a linked one, whose participants are of either. A computer whose hello says an older minor would refuse
 /// the push, and is sent nothing of such a room.
-pub const LINK_MINOR: u32 = 25;
+/// Minor 26 takes `Request::MemberCardsFor`, `Request::MemberCards` and a push with `shared` on the
+/// personal link too, for a room shared between the personal network and one it links with. An older
+/// computer resets all three, so it is asked for no card and is sent nothing of such a room.
+pub const LINK_MINOR: u32 = 26;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
@@ -86,6 +89,8 @@ pub const MEMBER_CARDS_SINCE: u32 = 21;
 pub const EPOCHS_SINCE: u32 = 24;
 /// The first link minor that takes a room shared with a linked network.
 pub const SHARED_ROOMS_SINCE: u32 = 25;
+/// The first link minor that takes such a room, and member cards, on the personal link.
+pub const PERSONAL_SHARED_ROOMS_SINCE: u32 = 26;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";
@@ -796,7 +801,14 @@ impl std::fmt::Debug for PushedStatus {
     }
 }
 
-/// Whether a personal link's push is well formed: 1 to 32 messages, and no participants.
+/// Whether a personal link takes this push: one of a room shared with a linked network, as a network
+/// link does, or one of the person's own rooms.
+pub fn valid_personal_push(push: &RoomPush) -> bool {
+    valid_room_push(push) || push.shared.is_some() && valid_network_push(push)
+}
+
+/// Whether a push of one of the person's own rooms is well formed: 1 to 32 messages, and no
+/// participants.
 pub fn valid_room_push(push: &RoomPush) -> bool {
     push.participants.is_none()
         && push.shared.is_none()

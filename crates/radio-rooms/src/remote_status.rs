@@ -282,7 +282,16 @@ impl RoomStore {
                 let at = finite(now)?;
                 rates::require_edit_rate(conn, sender, rate, at)?;
                 // The edits remembered are dropped by age; the messages they left are kept.
-                rates::require_rate(conn, network, Some(sender), Counted::Status, text, rate, at)?;
+                rates::require_rate(
+                    conn,
+                    network,
+                    false,
+                    Some(sender),
+                    Counted::Status,
+                    text,
+                    rate,
+                    at,
+                )?;
                 space::require_space(conn, &belongs)?;
             }
             Ok::<_, String>(previous)

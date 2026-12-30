@@ -864,12 +864,19 @@ fn the_persons_own_computers_send_each_other_their_quotes_too() {
     )
     .unwrap();
     let from = radio_link::SecretKey::generate().public();
+    let path = server.fleet_db_path.clone().unwrap();
     let fleet = || {
-        let path = server.fleet_db_path.clone().unwrap();
         let db = radio_link::fleet_db::FleetDb::open(&path).unwrap();
         Arc::new(Mutex::new(db))
     };
-    let home = room_home::Home::open(&fixture.db(), server.host.clone(), fleet(), None).unwrap();
+    let home = room_home::Home::open(
+        &fixture.db(),
+        server.host.clone(),
+        fleet(),
+        None,
+        shared_links::SharedLinks::none(),
+    )
+    .unwrap();
     let sent = |id: &str, kind: &str| {
         let mut post = member_room_post();
         post.id = id.repeat(16);
@@ -887,11 +894,12 @@ fn the_persons_own_computers_send_each_other_their_quotes_too() {
     let read = last(&mut server, "garden", Some(person()));
     assert_eq!(read["quote"]["messages"][0]["body"], "Sorrel comes back");
 
-    let cache = room_cache::Cache::open(&fixture.db(), {
-        let path = server.fleet_db_path.clone().unwrap();
-        let db = radio_link::fleet_db::FleetDb::open(&path).unwrap();
-        Arc::new(Mutex::new(db))
-    })
+    let cache = room_cache::Cache::open(
+        &fixture.db(),
+        server.host.clone(),
+        fleet(),
+        shared_links::SharedLinks::none(),
+    )
     .unwrap();
     let mut push = pushed_room();
     push.room = "birch".into();

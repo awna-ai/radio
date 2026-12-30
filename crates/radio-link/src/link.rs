@@ -1105,7 +1105,7 @@ async fn serve_stream(
                     return gate.refuse(&connection);
                 }
                 let valid = match reach {
-                    Reach::Personal(_) => wire::valid_room_push(&push),
+                    Reach::Personal(_) => wire::valid_personal_push(&push),
                     Reach::Network { .. } => wire::valid_network_push(&push),
                 };
                 if !valid {
@@ -1591,9 +1591,8 @@ async fn serve_stream(
             | Request::LinkedCopy { .. }
             | Request::MemberCards { .. }) => {
                 let personal = matches!(reach, Reach::Personal(_));
-                // Nobody signs who the person's own computers are, and a shared one is told of no link.
-                if personal && (local.rooms_only || matches!(request, Request::MemberCards { .. }))
-                {
+                // A shared computer is told of no link.
+                if personal && local.rooms_only {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -1616,7 +1615,7 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::MemberCardsFor { keys } => {
-                if matches!(reach, Reach::Personal(_)) {
+                if matches!(reach, Reach::Personal(_)) && local.rooms_only {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -2120,6 +2119,22 @@ impl Peer {
         Ok(self.minor().await? >= minor)
     }
 
+    /// The first link minor that takes over this link what a network's link takes since `since`: a
+    /// shared room, or member cards.
+    fn shared_since(&self, since: u32) -> u32 {
+        if self.gate.alpns.main == crate::endpoint::ALPN {
+            wire::PERSONAL_SHARED_ROOMS_SINCE
+        } else {
+            since
+        }
+    }
+
+    /// Whether the other computer takes a room shared with a linked network over this link.
+    pub(crate) async fn takes_shared_rooms(&self) -> Result<bool, &'static str> {
+        self.speaks(self.shared_since(wire::SHARED_ROOMS_SINCE))
+            .await
+    }
+
     /// The other computer's link minor. Asking tells it nothing about this computer but the link's
     /// version: the name, build and processor are made up.
     async fn minor(&self) -> Result<u32, &'static str> {
@@ -2193,8 +2208,8 @@ impl Peer {
     /// Sends one push. A computer whose link is older than [`wire::STATUS_KEYS_SINCE`] would refuse
     /// one that says which computer set a status line, so it is sent the lines without, and one older
     /// than [`wire::QUOTES_SINCE`] is sent its messages without what they quote. One older than
-    /// [`wire::SHARED_ROOMS_SINCE`] is sent nothing of a shared room, which counts as a refusal of that
-    /// room alone.
+    /// [`wire::SHARED_ROOMS_SINCE`], or on the personal link [`wire::PERSONAL_SHARED_ROOMS_SINCE`], is
+    /// sent nothing of a shared room, which counts as a refusal of that room alone.
     pub async fn send_room_push(
         &self,
         push: &wire::RoomPush,
@@ -2205,7 +2220,7 @@ impl Peer {
             || push.messages.iter().any(|message| message.quote.is_some())
         {
             let minor = self.minor().await?;
-            if push.shared.is_some() && minor < wire::SHARED_ROOMS_SINCE {
+            if push.shared.is_some() && minor < self.shared_since(wire::SHARED_ROOMS_SINCE) {
                 return Err(wire::BAD_POST);
             }
             if minor < wire::STATUS_KEYS_SINCE {
@@ -2587,7 +2602,7 @@ impl Peer {
 
     /// An older computer is sent nothing about cards.
     async fn takes_cards(&self) -> Result<(), &'static str> {
-        self.speaks(wire::MEMBER_CARDS_SINCE)
+        self.speaks(self.shared_since(wire::MEMBER_CARDS_SINCE))
             .await?
             .then_some(())
             .ok_or("that computer's Radio is older")

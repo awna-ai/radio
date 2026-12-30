@@ -126,13 +126,13 @@ impl Server {
         })
     }
 
-    /// What an answer calls this computer in a room of `network` (SECURITY N12): none in the person's
-    /// own networks, where it goes by its own name.
-    pub(super) fn own_name_in(&mut self, network: &str) -> Result<Option<String>, String> {
-        if !self.others(network)? {
+    /// What an answer calls this computer in a room that belongs there (SECURITY N12): none in the
+    /// person's own rooms, where it goes by its own name.
+    pub(super) fn own_name_in(&mut self, belongs: Belongs) -> Result<Option<String>, String> {
+        if !self.others(belongs)? {
             return Ok(None);
         }
-        let members = self.moderation_members(network).ok().flatten();
+        let members = self.moderation_members(belongs.network).ok().flatten();
         Ok(Some(own_name(members.as_ref())))
     }
 
@@ -314,13 +314,14 @@ fn name_in(network: &HashMap<String, Participant>, key: &String) -> Option<Strin
     network.get(key)?.name.as_deref().map(compared)
 }
 
-/// Nobody, once a removal took the network's record and members off this computer. With `vouched`,
-/// only those keys come with a vouch.
+/// Nobody, once a removal took the network's record and members off this computer, nor in the personal
+/// network, whose computers sign no name for one another. With `vouched`, only those keys come with a
+/// vouch.
 fn listed(
     db: &FleetDb,
     vouched: Option<&[String]>,
 ) -> Result<Vec<NetworkParticipant>, &'static str> {
-    if db.fleet()?.is_none() {
+    if db.fleet()?.is_none() || db.personal_network()?.is_some() {
         return Ok(Vec::new());
     }
     let own = db.own_network_key()?;

@@ -4,7 +4,7 @@
 //! record held of that network, and the card must be no older than `member_card::CARD_LASTS`.
 use super::linked::{LinkedNetwork, linked_in};
 use super::moderation::accepted;
-use super::participants::{NOT_AN_ADMITTER, may_vouch, signer};
+use super::participants::{NOT_AN_ADMITTER, may_vouch, member_signer};
 use super::*;
 use crate::member_card::{CARD_RENEWED, CARDS_MAX, MemberCard, counting, sign_card};
 use crate::participant::version_at;
@@ -48,7 +48,7 @@ impl FleetDb {
             return Err(TOO_MANY);
         }
         let tx = self.conn.unchecked_transaction().map_err(|_| READ)?;
-        let (fleet, own) = signer(&tx, key)?;
+        let (fleet, own) = member_signer(&tx, key)?;
         if !may_vouch(&fleet, &own) {
             return Err(NOT_AN_ADMITTER);
         }

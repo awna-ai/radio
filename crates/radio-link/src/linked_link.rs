@@ -5,8 +5,8 @@
 //! be asked, and hands over what they lack. Such a computer also has the founder or an admitter of
 //! one network sign who its members are, and hands that to members of the other. What is kept is the
 //! store's to decide: see `FleetDb::take_link_ask`, `FleetDb::apply_linked` and
-//! `FleetDb::apply_member_cards`. In the personal network, where a computer has no cards, each compares
-//! with the neighbour of its catch-up round instead (`crate::catch_up_link`).
+//! `FleetDb::apply_member_cards`. In the personal network each compares with the neighbour of its
+//! catch-up round instead (`crate::catch_up_link`).
 use crate::{
     EndpointId,
     admit::Admission,
@@ -272,7 +272,7 @@ pub(crate) async fn gather(
     let (entry, founder, order) = {
         let db = db.lock().map_err(|_| BUSY)?;
         let body = db.fleet()?.ok_or("not in a fleet")?.body;
-        let peers = db.network_peers(&own)?;
+        let peers = db.peers(&own)?;
         let signers = std::iter::once(&body.founder).chain(&body.admitters);
         let order = crate::node::ask_order(signers, &own, &peers);
         (body.link_entry(), body.founder, order)

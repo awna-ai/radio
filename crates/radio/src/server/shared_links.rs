@@ -80,6 +80,12 @@ impl SharedLinks {
         signs().unwrap_or(false)
     }
 
+    /// [`Self::signs`] for the personal network that `index` has now.
+    pub(super) fn signs_personal(&self, index: &Mutex<FleetDb>) -> bool {
+        let id = || index.lock().ok()?.personal_network().ok()?;
+        id().is_some_and(|network| self.signs(&network.id))
+    }
+
     fn marks<'a>(&'a self, index: &'a FleetDb) -> Marks<'a> {
         Marks {
             index,

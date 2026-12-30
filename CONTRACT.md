@@ -1,7 +1,7 @@
 # Radio's socket contract
 
 Protocol major: 1
-Protocol minor: 76
+Protocol minor: 77
 
 This is the one contract between Radio and the apps that use it: what an app may send, what it
 gets back, and what may change between versions. It is written to be exact; the README's *For app
@@ -357,7 +357,8 @@ or drops it with `outbox_decline`.
   first 30 hexadecimal digits (minor 61). This computer goes by such a name too, in every `home` and
   `author_host` of a room of that network, or by `this-computer` once Radio no longer holds its key
   there; its own name is never sent to the network. Show a person the `participant` instead, which
-  has the name each computer chose. The personal network and `local` rooms keep the computers' own names.
+  has the name each computer chose. The personal network and `local` rooms keep the computers' own names, but not in a
+  room the personal network shares with a linked one (minor 77).
 - Radio opens one room itself when it starts: this computer's own room, always there for the members
   on this computer and the person at it, so apps need not agree on one. Its id and its `home` are the
   daemon's name (the host name up to its first dot, in lowercase letters, digits and `-`, at most 64,
@@ -388,10 +389,11 @@ or drops it with `outbox_decline`.
   existing-room op's successful answer carries top-level `room_network` and `room_scope`.
   For a room shared with a linked network they carry its id too, as `shared_with` and `room_shared_with` (minor 68).
   The id is `local` for a local room; its scope is `local`, otherwise the index's `personal`,
-  `internal` or `external`, or `unknown` if its network has no index row. Without the opt-in,
+  `internal` or `external`, or `unknown` if its network has no index row. A room the personal network shares
+  with a linked one has `internal` (minor 77). Without the opt-in,
   local answers keep their existing byte shape.
 - The home of a personal-network room sends its messages and live status lines to every accepted
-  computer of that personal network. Local rooms are never sent, and a room of another network goes
+  computer of that personal network, or, of one shared with a linked network, to those invited (minor 77). Local rooms are never sent, and a room of another network goes
   only to its participants (below). A
   member's cached room keeps the home's computer name as `home` and belongs to the member's own
   personal network. The link supplies that name and network, and the first push binds the room
@@ -473,7 +475,7 @@ or drops it with `outbox_decline`.
   past the rate a `post`, `status_set`, `status_clear` or `deliberation_turn` there answers `too many writes into that network; try again later`,
   writes nothing and asks the person nothing, and the approval of a held one keeps it held. A participant's write past the rate waits in
   its outbox and is tried again (with what that computer queued after it for that home) until it passes or 24 hours are gone. A retry of a
-  write the home has already taken is no new write. The person at the room's home may always clear a line. A deliberation turn is a post. `local` rooms and the personal network have no rate.
+  write the home has already taken is no new write. The person at the room's home may always clear a line. A deliberation turn is a post. `local` rooms and the personal network's own have no rate.
   The text of those posts is bounded too, at 1 MiB (1,048,576 bytes) a day, and the text of the status messages apart at as much:
   a write that would pass it is past the rate, in all this says of the rate.
 - While a moderator's mute of this computer stands in such a room (`network_moderate`), a `post`, `status_set`, `status_clear` or
@@ -515,7 +517,7 @@ or drops it with `outbox_decline`.
   answers the same and keeps it held. A participant's write for a room kept here waits in its outbox as one past the rate does, and the rooms other computers send wait there, with
   their status lines and new participants, and go on where they stopped when there is space again. The person may always clear a
   line, and a room may still be opened. Cached messages leave after thirty days and their space is used again (the file does not shrink); rooms kept here are never trimmed, so
-  only leaving the network and then `network_forget` empties a network they fill. `local` rooms and the personal network have no such bound.
+  only leaving the network and then `network_forget` empties a network they fill. `local` rooms and the personal network's own have no such bound.
 - The home sends such a room, with its participants, messages and live status lines, over that
   network's link to its participants and to no other computer. A participant's Radio caches it as it
   caches a personal room, with the home's numbers and the same thirty days, so an invitation brings
@@ -550,7 +552,7 @@ or drops it with `outbox_decline`.
 The founders of two networks can link them (minor 64): private with private, or public with public. A
 room can then be opened as shared by the two (minor 68, below), and from minor 72 its home sends it to both sides, and from minor 73 everyone in it writes there (*Where it goes*, below). The personal network
 links too (minor 69), and counts as internal: with networks marked internal here, and with no external one. Before that minor every
-op refuses it with `the personal network can't be linked yet`.
+op refuses it with `the personal network can't be linked yet`. A room is shared with it from minor 77 (*The personal network's*, below).
 
 1. **Ask.** The founder of A, on a computer that is also a member of B, asks with `network_link_request`. From minor 71 it
    answers `confirming: true`, and Radio asks the person first (§ *Posts held for review*, *Changing a mark*). Once they say yes, Radio
@@ -607,7 +609,7 @@ not left, `that network was personal here; it can't be another kind` for the id 
 room still belongs to `network` alone. Only a computer that is in both networks opens one, and only while the link counts
 there. Refused after the checks of `network`: `a room of this computer alone is shared with no network` for a `local` room,
 `not a network`, `no such network`, `that network was left` and `this computer was removed from that network` for the other
-one, `the personal network shares no rooms yet`, `those two networks aren't linked` until both founders have signed, and
+one, `those two networks aren't linked` until both founders have signed, and
 `an internal and an external network never link` when this computer marks the two apart, `say whether the network this computer joined is internal or external first` (minor 71), and `the link is not with that network as this computer knows it`
 when the link names that id under another founder or recovery key, or what this computer keeps of it can't be read. A shared computer opens no room.
 Asked again when a room that waited is approved or confirmed.
@@ -649,6 +651,16 @@ Asked again when a room that waited is approved or confirmed.
   network; named with the linked network's id, or on a computer that has the room through that one, both answer `a shared room is moderated only on the network it belongs to, by a computer that has it through that one`. A hide covers
   anybody's message: the computer that opened the room sends the stand-in instead to both networks, and the message to both once the hide is undone. **Not yet:** somebody of
   the linked network who was sent a message before it was hidden goes on seeing it, and what a mute's record leaves out of `read` (`network_moderate`) stays there; and nobody of the linked network can be muted (`that computer is not a member of this network, and a linked network's can't be muted yet`).
+- **The personal network's** (minor 77). Either of the two may be the personal network, and all of the above holds, with these differences. Only the
+  computers invited take part: such a room goes to no other computer of the person's, and the personal network's own rooms still go to all of them and take no invitations.
+  Its `scope` and `room_scope` are `internal`, since others are in it: the person confirms what they write there (§ *Posts held for review*), what a member drafted in
+  the personal network is held, a quote leaves it only for a room of this computer or an ordinary room of the personal network, and this computer goes by the name made from its key.
+  `network` is still the personal network's id, whose scope in `network_list` is `personal`. A person's computer is shown to the linked network by a card that
+  the computer which founded the personal network signs, so while that one is off an invitation of another waits.
+  In `participant` a computer of the personal network has its fingerprint and no `name`. What is written into the personal network's other rooms counts toward no rate, but it does take
+  up the space such a room has (§ *Rooms*). A shared computer gets nothing of the room, and neither does one of the person's with a Radio older than link minor 26. In one that belongs to the personal network
+  nobody can hide or mute: that network has no moderators, and the person who opened the room takes somebody out instead. In one that belongs to the linked network a hide counts for
+  the person's computers too, in what is sent to them after it; once it is undone, a computer that was sent the stand-in keeps it.
 - **What leaves it.** Only what the person quotes
   elsewhere leaves it (`quote_post`); a deliberation's result then says which network each seat is of, the linked one's id included, as the alert shows where there is one.
 
@@ -1090,6 +1102,7 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Minor 74 holds what members write into a shared room while the link between its two networks doesn't count on that computer (§ *Posts held for review*): `post`, `status_set` and `deliberation_turn` answer `held: true` and `held_id` there, where they were refused, and what members had queued for such a room is held where it waited. `outbox_approve` of a write held for a shared room that is read only here is refused when asked, before any alert. The person's own writes, clears, steps and time boxes are refused as before. No op or field is new, nor anything in `radio-client`.
 - Minor 75 says which of its two networks each computer in a shared room is from: `participant` gains `network`, in that room's answers and in a quote from it, and `quote` gains `shared_with` and `shared_with_name`. The quote's `scope` is the less trusted of the two, it goes only where a quote from either may, and in a room shared with a network this computer marks external, or has no mark of, a quote is answered as the fixed sentence. In `radio-client`, `Participant` and `Quote` gain these fields, so a Rust app that builds one by hand adds `None` for each.
 - Minor 76 lets the founder and the moderators of the network a shared room belongs to hide messages and mute its members there (§ *Links between networks*). `a room shared with a linked network can't be moderated yet` is no refusal any more; two take its place, for the linked network's id and for muting one of its members. No op or field is new, nor anything in `radio-client`.
+- Minor 77 lets a room be shared between the personal network and one it links with (§ *Links between networks*, *The personal network's*): `create_room` and `deliberation_convene` take either as `network` and the other as `shared_with`, and `the personal network shares no rooms yet` is no refusal any more. `room_invite` and `room_remove` take such a room, and still refuse the personal network's other rooms. Its `scope` and `room_scope` are `internal`, so an app that goes by `personal` to tell who reads a room goes on being right. No op or field is new, nor anything in `radio-client`.
 - Keeping a forgotten network's external mark needs no new minor: `network_forget` keeps the id of a network that was marked external, so `network_join` brings it back `external` where it used to come back `internal`, and an `rj1.` code naming that id is refused with `that network was external here; it can't be a personal network`. No op or field is new (*Changing a mark*).
 - Keeping a left personal network's keys needs no new minor either: `join` and `network_join` refuse a code for another network under its id, where they used to join it and show it the rooms kept here. The refusals are new phrases; no op or field is (*Changing a mark*).
 - Link minor 15 needs no new socket minor: about once a minute a computer of the personal network compares what it holds with one other accepted computer and pulls the signed introductions, removals and computer records it lacks, applied under the same checks as before. An older computer resets the request, and the round is skipped.
@@ -1102,3 +1115,4 @@ Ops for seats arrive as minors of major 1 when they are built.
 - Link minor 23 comes with minor 69: the personal link carries asks to link and the records of the networks the personal one links with, which each catch-up round compares with the other computer's. A shared computer of the person's asks for none of it and resets those requests (N8), so its `network_link_list` shows a link of the personal network as not `agreed`, though it may be. An older computer resets them too: a founder's with an older Radio hears of no ask, so `delivered` stays absent, and any other holds no record of the linked network until its Radio is updated.
 - Link minor 24 needs no new socket minor: the ask for a newer network record says the epoch of the one held, and the answer brings the record the recovery key signed too, for a computer that missed it. In a network other than the personal one each round also asks one other member at random. No op signs a recovery yet. An older computer is asked without the epoch, compares versions alone, and refuses a recovery that differs from the record it holds in more than the founder and the release key.
 - Link minor 25 comes with minor 72: a room push over an internal or external network's link may name the other network of a shared room, whether the room belongs to that one, and which of those named are members of neither any more. An older computer would refuse such a push, so it is sent nothing of a shared room, and gets the room once its Radio is updated.
+- Link minor 26 comes with minor 77: the personal link takes a room push that names the other network of a shared room, with its participants, and the asks for member cards and the cards themselves, as the links of other networks do. A shared computer of the person's resets the two about cards and refuses such a push. An older computer resets all three, so it is sent and asked none of them, and gets the room once its Radio is updated.

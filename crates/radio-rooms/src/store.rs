@@ -986,6 +986,7 @@ impl RoomStore {
                 rates::require_rate(
                     conn,
                     network,
+                    false,
                     Some(sender),
                     Counted::Post,
                     text.size(),

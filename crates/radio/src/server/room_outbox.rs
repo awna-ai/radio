@@ -108,7 +108,7 @@ impl Outbox {
                     stopped.insert(row.room);
                     continue;
                 }
-                if strangers {
+                if strangers || row.shared_with.is_some() {
                     store.person_elsewhere(&mut row.author, &row.author_host)?;
                 }
                 let at = now + clock().saturating_duration_since(started).as_secs_f64();

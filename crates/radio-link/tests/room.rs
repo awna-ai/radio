@@ -512,7 +512,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 25));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 26));
 }
 
 #[tokio::test]
@@ -833,6 +833,18 @@ fn a_personal_push_names_no_participants_and_a_network_push_must() {
         assert!(!wire::valid_network_push(&push), "{other}");
     }
     assert!(!wire::valid_room_push(&shared(&personal, &key(1), vec![])));
+    // The personal link takes that one as well as the person's own rooms, and no other network's.
+    let shared_room = shared(&network, &key(1), vec![key(7)]);
+    assert!(wire::valid_personal_push(&shared_room));
+    assert!(wire::valid_personal_push(&personal));
+    assert!(!wire::valid_personal_push(&network));
+    assert!(!wire::valid_personal_push(&shared(
+        &personal,
+        &key(1),
+        vec![]
+    )));
+    let malformed = shared(&network, "orchard", vec![]);
+    assert!(!wire::valid_personal_push(&malformed));
     assert!(wire::valid_room_push(&set_by(&personal, None)));
     assert!(!wire::valid_room_push(&set_by(&personal, Some(key(7)))));
     assert!(changed(&|push, _| push.messages.clear()), "people alone");
@@ -946,6 +958,109 @@ async fn room_push_client_maps_cached_and_refusal_phrases() {
     );
     bounded(target.close()).await;
     bounded(sender.close()).await;
+}
+
+/// A push of a room shared with a linked network, whose one participant wrote its message.
+fn shared_push(room: &str) -> wire::RoomPush {
+    let mut push: wire::RoomPush = serde_json::from_value(push()["push"].clone()).unwrap();
+    let author = "7".repeat(64);
+    push.room = room.into();
+    push.messages[0].author_host = author.clone();
+    push.messages[0].author_kind = "helper".into();
+    push.participants = Some(wire::PushedParticipants {
+        after: 0,
+        keys: vec![author],
+    });
+    push.shared = Some(wire::PushedShare {
+        network: "ab".repeat(32),
+        theirs: true,
+        ended: vec![],
+    });
+    push
+}
+
+#[tokio::test]
+async fn the_personal_link_takes_a_shared_rooms_push_and_no_other_with_participants() {
+    let fake = Arc::new(FakeCache::default());
+    let (target, sender, _, _, _events) = fixture_cache(Some(fake.clone()), true, false).await;
+    let peer = bounded(sender.dial(target.id(), &target.addrs()))
+        .await
+        .unwrap();
+    let mut push = shared_push("garden");
+    let taken = bounded(peer.send_room_push(&push)).await;
+    assert_eq!(taken.map(|cached| cached.through), Ok(17));
+    let reached = || {
+        let calls = fake.calls.lock().unwrap();
+        calls
+            .iter()
+            .map(|call| call.3.shared.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reached(), [push.shared.take()]);
+    let reset = "the computer did not answer";
+    assert_eq!(bounded(peer.send_room_push(&push)).await, Err(reset));
+    assert_eq!(reached().len(), 1);
+    bounded(target.close()).await;
+    bounded(sender.close()).await;
+}
+
+/// It would reset such a push, and with it hold up the rooms after it.
+#[tokio::test]
+async fn an_older_radio_on_the_personal_link_is_sent_nothing_of_a_shared_room() {
+    for (minor, takes) in [(25, false), (26, true)] {
+        let own_book = Book::new();
+        let (sender, _events) = common::bind(own_book.clone(), Limits::default()).await;
+        let book = Book::new();
+        book.set(sender.id(), Standing::Accepted);
+        let older = bounded(radio_link::endpoint::bind(
+            SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(radio_link::admit::Gate::new(book, Limits::default())),
+        ))
+        .await
+        .unwrap();
+        let (id, addrs) = (older.id(), older.bound_sockets());
+        own_book.set(id, Standing::Accepted);
+        let (noted, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let serving = tokio::spawn(async move {
+            let connection = older.accept().await.unwrap().await.unwrap();
+            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                let request: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
+                let answer = match request["type"].as_str().unwrap() {
+                    "hello" => {
+                        let mut hello = common::hello();
+                        hello.protocol.minor = minor;
+                        wire::Answer::Hello { hello }
+                    }
+                    _ => wire::Answer::Ok,
+                };
+                noted.send(request["type"].clone()).unwrap();
+                frame::write(&mut send, &answer, CONTROL_CAP).await.unwrap();
+                send.finish().unwrap();
+            }
+        });
+        let peer = bounded(sender.dial(id, &addrs)).await.unwrap();
+        let pushed = bounded(peer.send_room_push(&shared_push("garden"))).await;
+        assert_eq!(pushed == Err(wire::BAD_POST), !takes, "minor {minor}");
+        let founder = SecretKey::generate();
+        let subject = founder.public().to_string();
+        let card = radio_link::member_card::sign_card("ab".repeat(32), subject, 1.0, &founder);
+        let handed = bounded(peer.send_member_cards(&[card])).await;
+        assert_eq!(handed.is_ok(), takes, "minor {minor}");
+        let mut sent = vec![];
+        while let Ok(request) = asked.try_recv() {
+            sent.push(request.as_str().unwrap().to_owned());
+        }
+        sent.retain(|request| request != "hello");
+        let expected: &[&str] = if takes {
+            &["room_push", "member_cards"]
+        } else {
+            &[]
+        };
+        assert_eq!(sent, expected, "minor {minor}");
+        serving.abort();
+        bounded(sender.close()).await;
+    }
 }
 
 #[tokio::test]

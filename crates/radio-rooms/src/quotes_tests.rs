@@ -296,7 +296,7 @@ fn a_quote_counts_toward_the_days_text() {
     let last = &large[QUOTE_BODY.len()..];
     assert_eq!(brings_in(&mut store, 8, last), Ok(8));
     assert_eq!(brings_in(&mut store, 9, "q"), Err(RATE_REACHED.into()));
-    let own = |bytes| store.require_own_rate(&network(), Counted::Post, bytes, RATE, NOW);
+    let own = |bytes| store.require_own_rate(&network(), false, Counted::Post, bytes, RATE, NOW);
     assert_eq!(own(1 << 20), Ok(()), "this computer's day is its own");
 
     // A receiver counts the same, so it keeps all of these and none more.

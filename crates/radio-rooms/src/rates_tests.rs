@@ -266,7 +266,7 @@ fn this_computers_own_writes_are_counted_by_network() {
         post(&mut store, id as u32, NOW).unwrap();
     }
     let own = |store: &RoomStore, network: &str, counted| {
-        store.require_own_rate(network, counted, 5, RATE, NOW)
+        store.require_own_rate(network, false, counted, 5, RATE, NOW)
     };
     assert_eq!(own(&store, &network(), Counted::Post), Ok(()));
     store.post("garden", "maple", &wren, "hello", NOW).unwrap();
@@ -284,7 +284,7 @@ fn this_computers_own_writes_are_counted_by_network() {
     }
     refused(own(&store, &network(), Counted::Status));
     assert_eq!(
-        store.require_own_rate(&network(), Counted::Status, 5, RATE, NOW + MINUTE),
+        store.require_own_rate(&network(), false, Counted::Status, 5, RATE, NOW + MINUTE),
         Ok(())
     );
 }
@@ -663,12 +663,19 @@ fn this_computers_own_text_is_counted_by_network() {
             .post("garden", "maple", &wren, &text, NOW - 3_600.0)
             .unwrap();
     }
-    let own = |text| store.require_own_rate(&network(), Counted::Post, text, RATE, NOW);
+    let own = |text| store.require_own_rate(&network(), false, Counted::Post, text, RATE, NOW);
     // The day's 600 is not reached, nor this minute's 20.
     assert_eq!(own(BODY_MAX_BYTES), Ok(()));
     refused(own(BODY_MAX_BYTES + 1));
     assert_eq!(
-        store.require_own_rate(&network(), Counted::Status, BODY_MAX_BYTES + 1, RATE, NOW),
+        store.require_own_rate(
+            &network(),
+            false,
+            Counted::Status,
+            BODY_MAX_BYTES + 1,
+            RATE,
+            NOW
+        ),
         Ok(())
     );
 }
@@ -796,8 +803,8 @@ fn the_rate_given_bounds_the_home_and_this_computer() {
         let wren = Author::member("helper", "wren");
         store.post("garden", "maple", &wren, "hello", NOW).unwrap();
     }
-    refused(store.require_own_rate(&network(), Counted::Post, 5, slow, NOW));
-    let own = store.require_own_rate(&network(), Counted::Post, 5, quick, NOW);
+    refused(store.require_own_rate(&network(), false, Counted::Post, 5, slow, NOW));
+    let own = store.require_own_rate(&network(), false, Counted::Post, 5, quick, NOW);
     assert_eq!(own, Ok(()));
 }
 

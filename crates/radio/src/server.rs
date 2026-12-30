@@ -560,6 +560,7 @@ impl Server {
             self.host.clone(),
             fleet,
             self.room_push_wake.clone(),
+            shared_links::SharedLinks::new(self.index_file()?),
         )?)))
     }
 
@@ -572,7 +573,9 @@ impl Server {
             .clone();
         Ok(Arc::new(room_cache::Cache::open(
             &self.rooms_db_path,
+            self.host.clone(),
             fleet,
+            shared_links::SharedLinks::new(self.index_file()?),
         )?))
     }
 
@@ -617,6 +620,11 @@ impl Server {
             let db = self.fleet_db.as_ref().unwrap().clone();
             // A newer record of the personal network may be its founder's yes to an ask, or end a link.
             let hook = self.network_sync()?.record_hook();
+            let links = shared_links::SharedLinks::new(self.index_file()?);
+            let signs = {
+                let (links, db) = (links.clone(), db.clone());
+                Arc::new(move || links.signs_personal(&db)) as radio_link::node::Signs
+            };
             let node = radio_link::node::Node::start(
                 key,
                 &addrs,
@@ -629,10 +637,11 @@ impl Server {
                     self.handlers.clone()
                 },
                 Some(hook),
+                Some(signs),
             )?;
             let worker = room_push::Worker::start(
                 &self.rooms_db_path,
-                room_push::Audience::Personal(db),
+                room_push::Audience::Personal { fleet: db, links },
                 self.host.clone(),
                 node.id(),
                 node.room_pusher(),
@@ -929,7 +938,7 @@ impl Server {
                 if *networks =>
             {
                 if let Some(row) = self.store.room(room)? {
-                    let scope = self.room_scope(&row.network)?;
+                    let scope = self.scope_of(row.belongs())?;
                     Some((row.network, scope, row.shared_with))
                 } else {
                     None
@@ -941,7 +950,7 @@ impl Server {
                 ..
             } => match self.store.room(room)? {
                 Some(row) if row.network != "local" => {
-                    let scope = self.room_scope(&row.network)?;
+                    let scope = self.scope_of(row.belongs())?;
                     Some((row.network, scope, row.shared_with))
                 }
                 _ => None,
@@ -1465,11 +1474,12 @@ impl Server {
                         }
                         // Another computer may have the name this one has.
                         if row.home == self.host && !self.store.is_cached(&row.id)? {
-                            if !own_names.contains_key(&row.network) {
-                                let name = self.own_name_in(&row.network)?;
-                                own_names.insert(row.network.clone(), name);
+                            let named = (row.network.clone(), row.shared_with.is_some());
+                            if !own_names.contains_key(&named) {
+                                let name = self.own_name_in(row.belongs())?;
+                                own_names.insert(named.clone(), name);
                             }
-                            if let Some(name) = &own_names[&row.network] {
+                            if let Some(name) = &own_names[&named] {
                                 row.home = name.clone();
                             }
                         }
@@ -1484,13 +1494,10 @@ impl Server {
                                             .map_err(|error| network_phrase(&error).to_owned())?,
                                     );
                                 }
-                                index
-                                    .as_ref()
-                                    .unwrap()
-                                    .iter()
+                                let scope = (index.as_ref().unwrap().iter())
                                     .find(|network| network.id == row.network)
-                                    .map_or("unknown", |network| network.scope.as_str())
-                                    .to_owned()
+                                    .map_or("unknown", |network| network.scope.as_str());
+                                counted_scope(scope, row.shared_with.is_some()).to_owned()
                             })
                         } else {
                             None
@@ -1670,13 +1677,13 @@ impl Server {
                     self.require_bound_to(author, belongs)?;
                 }
                 match author {
-                    Some(author) if self.must_hold_in(network, &author, &held)? => {
+                    Some(author) if self.must_hold_in(belongs, &author, &held)? => {
                         let write = held_room(&room, belongs, &title, None, &held);
                         self.hold_room(&author, write, now, &mut response)?;
                     }
                     author
                         if author.as_ref().is_none_or(Author::is_human)
-                            && self.others(network)? =>
+                            && self.others(belongs)? =>
                     {
                         self.ask_human_room(belongs, room, &title, None, now)?;
                         response.confirming = Some(true);
@@ -1816,13 +1823,13 @@ impl Server {
                     time_box,
                 };
                 let record = self.convene(&terms, belongs, now)?;
-                if self.must_hold_in(network, &author, &held)? {
+                if self.must_hold_in(belongs, &author, &held)? {
                     // The seats and the time box are taken again at approval; nothing is kept now.
                     let terms = serde_json::to_string(&terms)
                         .map_err(|_| "the room store could not be written")?;
                     let write = held_room(&room, belongs, &title, Some(&terms), &held);
                     self.hold_room(&author, write, now, &mut response)?;
-                } else if author.is_human() && self.others(network)? {
+                } else if author.is_human() && self.others(belongs)? {
                     // As above: the seats and the time box are taken again when it is confirmed.
                     self.ask_human_room(belongs, room, &title, Some(terms), now)?;
                     response.confirming = Some(true);
@@ -3501,6 +3508,13 @@ impl Server {
         }
     }
 
+    /// What a room that belongs there counts as: one of the personal network shared with a linked one has
+    /// others in it, as one of an internal network has (SECURITY N7).
+    fn scope_of(&mut self, belongs: Belongs) -> Result<String, String> {
+        let scope = self.room_scope(belongs.network)?;
+        Ok(counted_scope(&scope, belongs.shared_with.is_some()).into())
+    }
+
     fn require_room(&self, room: &str, networks: bool) -> Result<(), String> {
         self.store
             .room(room)?
@@ -3568,7 +3582,8 @@ impl Server {
     }
 
     /// Adds an accepted member of a room's network, or in a shared room of the linked one, to the
-    /// room's participants, the room's opener first, and answers them all. Personal and local rooms take no invitations.
+    /// room's participants, the room's opener first, and answers them all. Local rooms take no
+    /// invitations, and of the personal network's only those shared with a linked one do.
     fn room_invite(
         &mut self,
         room: &str,
@@ -3577,8 +3592,8 @@ impl Server {
     ) -> Result<Vec<String>, String> {
         let network = self.network_with_participants(room, networks, NO_INVITATIONS)?;
         let key = computer_id(computer)?;
-        let (db, own) = self.network_store_and_key(&network)?;
-        let opener = own.public().to_string();
+        let db = self.linking_store(&network)?;
+        let opener = self.linking_key(&network)?.public().to_string();
         // This computer's own key has no accepted row in its own network store.
         let standing = db.standing(&key)?;
         drop(db);
@@ -3623,13 +3638,13 @@ impl Server {
     ) -> Result<Vec<String>, String> {
         let network = self.network_with_participants(room, networks, NO_PARTICIPANTS)?;
         computer_id(computer)?;
-        let opener = self.network_store_and_key(&network)?.1.public().to_string();
+        let opener = self.linking_key(&network)?.public().to_string();
         self.store
             .remove_participant(room, &network, &self.host, &opener, computer)
     }
 
-    /// The network of a room homed here that has participants; a personal or local room, which
-    /// has none, is refused as `without`.
+    /// The network of a room homed here that has participants; a local room, or a personal one that
+    /// isn't shared, has none and is refused as `without`.
     fn network_with_participants(
         &mut self,
         room: &str,
@@ -3639,16 +3654,17 @@ impl Server {
         if self.shared_computer()? {
             return Err(SHARED_NO_ROOMS.into());
         }
-        let network = self.require_own_room(room, networks)?.network;
-        if network == "local"
-            || self
-                .fleet_db()?
-                .personal_network()?
-                .is_some_and(|row| row.id == network)
+        let row = self.require_own_room(room, networks)?;
+        if row.network == "local"
+            || row.shared_with.is_none()
+                && self
+                    .fleet_db()?
+                    .personal_network()?
+                    .is_some_and(|personal| personal.id == row.network)
         {
             return Err(without.into());
         }
-        Ok(network)
+        Ok(row.network)
     }
 
     /// Checks that a room is homed here and nobody has left its network.
@@ -3745,21 +3761,21 @@ impl Server {
         if !author.is_human() && self.link_stopped(room)? {
             return Ok(true);
         }
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
-        self.must_hold_in(&network, author, held)
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        self.must_hold_in(row.belongs(), author, held)
     }
 
-    /// [`Self::must_hold`] for a room of `network` that is not opened yet.
+    /// [`Self::must_hold`] for a room that is not opened yet.
     fn must_hold_in(
         &mut self,
-        network: &str,
+        belongs: Belongs,
         author: &Author,
         held: &HeldWrite<'_>,
     ) -> Result<bool, String> {
         if author.is_human() {
             return Ok(false);
         }
-        let scope = self.room_scope(network)?;
+        let scope = self.scope_of(belongs)?;
         if matches!(scope.as_str(), "external" | "unknown")
             && self.store.bindings(author)?.is_empty()
         {
@@ -3780,28 +3796,28 @@ impl Server {
     }
 
     /// Whether a write into `room` waits for the person's confirmation (SECURITY N15): their own
-    /// write into any network but the personal one, one of unknown scope included.
+    /// write into any room but one of the personal network's own, one of unknown scope included.
     fn must_confirm(&mut self, room: &str, author: &Author) -> Result<bool, String> {
         Ok(author.is_human() && self.others_network(room)?.is_some())
     }
 
-    /// The network of `room` unless it is the person's own: every one but `local` and the personal
-    /// one, one of unknown scope included.
+    /// The network of `room` unless the room is the person's own, as [`Self::others`] says.
     fn others_network(&mut self, room: &str) -> Result<Option<String>, String> {
-        let network = self.store.room(room)?.ok_or("no such room")?.network;
-        Ok(self.others(&network)?.then_some(network))
+        let row = self.store.room(room)?.ok_or("no such room")?;
+        Ok(self.others(row.belongs())?.then_some(row.network))
     }
 
-    /// Whether `network` is not the person's own: any but `local` and the personal one, one of
-    /// unknown scope included.
-    fn others(&mut self, network: &str) -> Result<bool, String> {
-        let scope = self.room_scope(network)?;
+    /// Whether a room that belongs there is not the person's own: any but a local one and one of the
+    /// personal network that isn't shared, one of unknown scope included.
+    fn others(&mut self, belongs: Belongs) -> Result<bool, String> {
+        let scope = self.scope_of(belongs)?;
         Ok(!matches!(scope.as_str(), "local" | "personal"))
     }
 
     /// Refuses a write of `text` bytes by this computer into a room homed here once it has written as
     /// much into the room's network, or into the one it is shared with, as any participant may, or the
-    /// first's rooms are full here (SECURITY N14). The person's own networks have neither bound.
+    /// first's rooms are full here (SECURITY N14). The person's own rooms have neither bound, and what is
+    /// written into them counts toward none.
     fn require_own_rate(
         &mut self,
         room: &str,
@@ -3815,8 +3831,9 @@ impl Server {
         let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
         for counts in shared_with.iter().chain([&network]) {
             let rate = self.network_own_rate(counts)?;
+            let shared_only = self.room_scope(counts)? == "personal";
             self.store
-                .require_own_rate(counts, counted, text, rate, now)?;
+                .require_own_rate(counts, shared_only, counted, text, rate, now)?;
         }
         self.store.require_space(&network)
     }
@@ -5184,6 +5201,14 @@ fn random_id() -> Result<String, String> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| QUEUE_FAILED)?;
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// What a room of a network of `scope` counts as, `shared` with a linked one or not.
+fn counted_scope(scope: &str, shared: bool) -> &str {
+    match scope {
+        "personal" if shared => "internal",
+        _ => scope,
+    }
 }
 
 /// How private a room's scope is: a write drafted in a higher one is held in a lower one.

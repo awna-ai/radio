@@ -62,18 +62,23 @@ macro_rules! sent {
     };
 }
 /// One author's messages in the rooms of a network homed here, those shared with it among them; no key
-/// is this home's own.
+/// is this home's own. Of the personal network's rooms, which have no rate, `?6` leaves out all but the
+/// shared ones.
 const SENT_HERE: &str = sent!(
-    "EXISTS(SELECT 1 FROM rooms r WHERE r.id = m.room AND (r.network = ?5 OR r.shared_with = ?5))
+    "EXISTS(SELECT 1 FROM rooms r WHERE r.id = m.room AND (r.network = ?5 OR r.shared_with = ?5)
+            AND (r.shared_with IS NOT NULL OR NOT ?6))
         AND NOT EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room)"
 );
 /// One author's messages in the rooms one home sends, the room being filled among them.
 const SENT_BY_HOME: &str = sent!(
     "(m.room = ?5 OR EXISTS(SELECT 1 FROM room_cache c WHERE c.room = m.room AND c.home_key = ?6))"
 );
-/// One participant's status edits, those that changed nothing included. A key belongs to one network.
-const EDITS: &str = "SELECT COUNT(*), 0 FROM remote_edits
-    WHERE sender = ?1 AND received_at >= ?2 AND received_at < ?3";
+/// One participant's status edits, those that changed nothing included. A key belongs to one network, but
+/// one of the person's own computers writes with its one into their other rooms too, which have no
+/// participants and no rate.
+const EDITS: &str = "SELECT COUNT(*), 0 FROM remote_edits e
+    WHERE sender = ?1 AND received_at >= ?2 AND received_at < ?3
+        AND EXISTS(SELECT 1 FROM room_participants p WHERE p.room = e.room)";
 
 /// When the clock's own minute or day that holds `at` began.
 fn start_of(at: f64, span: f64) -> f64 {
@@ -101,10 +106,12 @@ fn require(
 }
 
 /// Refuses one more of an author's messages here past the rate. `author` is the participant's key,
-/// none for this computer.
+/// none for this computer. A key is only kept with a message in a room that has participants.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn require_rate(
     conn: &Connection,
     network: &str,
+    shared_only: bool,
     author: Option<&str>,
     counted: Counted,
     text: usize,
@@ -113,7 +120,14 @@ pub(super) fn require_rate(
 ) -> Result<(), String> {
     require(rate, at, text, |from, to| {
         conn.prepare_cached(SENT_HERE)?.query_row(
-            params![author, from, to, counted == Counted::Post, network],
+            params![
+                author,
+                from,
+                to,
+                counted == Counted::Post,
+                network,
+                shared_only
+            ],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
     })
@@ -177,16 +191,27 @@ pub(super) fn within_rate(
 
 impl RoomStore {
     /// Refuses one more write of `text` bytes by this computer into the rooms homed here on `network`
-    /// once it would pass `rate`, as every participant's would be.
+    /// once it would pass `rate`, as every participant's would be. With `shared_only`, for the personal
+    /// network, only what it wrote into the rooms shared with a linked one counts.
     pub fn require_own_rate(
         &self,
         network: &str,
+        shared_only: bool,
         counted: Counted,
         text: usize,
         rate: Rate,
         now: f64,
     ) -> Result<(), String> {
-        require_rate(&self.conn, network, None, counted, text, rate, finite(now)?)
+        require_rate(
+            &self.conn,
+            network,
+            shared_only,
+            None,
+            counted,
+            text,
+            rate,
+            finite(now)?,
+        )
     }
 }
 

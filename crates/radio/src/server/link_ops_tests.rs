@@ -30,7 +30,7 @@ fn send(server: &mut Server, mut request: serde_json::Value) -> Answered {
     ))
 }
 
-fn request(server: &mut Server, network: &str, other: &str) -> Answered {
+pub(super) fn request(server: &mut Server, network: &str, other: &str) -> Answered {
     send(
         server,
         serde_json::json!({"op":"network_link_request","network":network,"other":other}),
@@ -38,7 +38,13 @@ fn request(server: &mut Server, network: &str, other: &str) -> Answered {
 }
 
 /// `op` is `accept` or `decline`.
-fn answer(server: &mut Server, op: &str, network: &str, computer: &str, entry: &str) -> Answered {
+pub(super) fn answer(
+    server: &mut Server,
+    op: &str,
+    network: &str,
+    computer: &str,
+    entry: &str,
+) -> Answered {
     send(
         server,
         serde_json::json!({
@@ -105,7 +111,7 @@ pub(super) fn mark(server: &mut Server, network: &str, scope: &str) {
 }
 
 /// As if a round ran already, so an op starts none and a test runs each one itself.
-fn quiet(server: &Server) {
+pub(super) fn quiet(server: &Server) {
     server.network_links_for_test().linking = Some(false);
 }
 
@@ -436,7 +442,7 @@ fn a_network_links_with_one_this_computer_is_in_and_never_with_itself() {
 }
 
 /// The personal network's entry, and the key this computer has in it.
-fn home_entry_and_key(server: &mut Server, home: &str) -> (String, String) {
+pub(super) fn home_entry_and_key(server: &mut Server, home: &str) -> (String, String) {
     let record = server.linking_store(home).unwrap().fleet().unwrap();
     let key = server.linking_key(home).unwrap().public().to_string();
     (record.unwrap().body.link_entry(), key)
@@ -528,10 +534,9 @@ fn a_shared_computer_links_no_personal_network_and_carries_nothing_of_it() {
     assert_eq!(asks[0].why_not.as_deref(), Some("shared"));
 }
 
-/// Two computers of one person: the one in the garden asks for it, and the founder of the personal
-/// network, which isn't in the garden, agrees by a mark it makes.
-#[test]
-fn the_personal_networks_founder_agrees_over_its_link() {
+/// Two computers of one person over their real link: `birch`, which founded their personal network, and
+/// `cedar`; with that network's id.
+pub(super) fn two_computers() -> (Fixture, Fixture, Server, Server, String) {
     let start = |files: &Fixture, host: &str| {
         let mut server = Server::bind(&files.socket(), &files.db(), host.into())
             .unwrap()
@@ -556,6 +561,14 @@ fn the_personal_networks_founder_agrees_over_its_link() {
         .create_code(&node, None, None, hints, now().unwrap());
     let code = made.unwrap().0.encode();
     member.apply(Request::Join { code }).unwrap();
+    (home_files, other_files, founder, member, home)
+}
+
+/// Two computers of one person: the one in the garden asks for it, and the founder of the personal
+/// network, which isn't in the garden, agrees by a mark it makes.
+#[test]
+fn the_personal_networks_founder_agrees_over_its_link() {
+    let (home_files, other_files, mut founder, mut member, home) = two_computers();
     let garden = founded(&mut member, "garden", "internal");
     let (asking, asked) = (
         entry(&member, &garden),
@@ -1202,7 +1215,7 @@ fn question(server: &mut Server, asking: serde_json::Value) -> Vec<String> {
     message.lines().map(str::to_owned).collect()
 }
 
-fn link_mark(network: &str, entry: &str, scope: &str) -> serde_json::Value {
+pub(super) fn link_mark(network: &str, entry: &str, scope: &str) -> serde_json::Value {
     serde_json::json!({
         "v":1,"op":"network_link_mark","network":network,"entry":entry,"scope":scope
     })

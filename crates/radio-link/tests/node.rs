@@ -85,6 +85,7 @@ impl Computer {
             limits,
             handlers,
             counting(&heard),
+            None,
         )
         .unwrap();
         Self {
@@ -203,6 +204,7 @@ impl Asleep {
             limits,
             handlers,
             counting(&heard),
+            None,
         )
         .unwrap();
         Computer {

@@ -10,7 +10,7 @@ use radio_link::{
     wire::{
         BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, PushedMessage, PushedParticipants,
         PushedShare, PushedStatus, ROOM_HELD, ROOM_STORE, Request, RoomPost, RoomPush, RoomSecret,
-        RoomStatusEdit, valid_network_push, valid_room_push,
+        RoomStatusEdit, valid_network_push, valid_personal_push,
     },
 };
 use radio_rooms::{Batch, Over, Positions, RoomStore, millis};
@@ -46,8 +46,13 @@ const START_FAILED: &str = "the room push worker could not start";
 
 /// Who a worker sends this computer's rooms to.
 pub(super) enum Audience {
-    /// Every accepted computer of the personal network.
-    Personal(Arc<Mutex<FleetDb>>),
+    /// Every accepted computer of the personal network, and of a room shared with a linked one only its
+    /// participants.
+    Personal {
+        /// The index, which is the personal network's own store too.
+        fleet: Arc<Mutex<FleetDb>>,
+        links: SharedLinks,
+    },
     /// The participants of each room on this one network, and nobody else.
     Participants {
         network: String,
@@ -59,36 +64,37 @@ pub(super) enum Audience {
 }
 
 impl Audience {
+    /// The network's own store, and which rooms shared with a linked one go over its link.
+    fn members(&self) -> (&Mutex<FleetDb>, &SharedLinks) {
+        match self {
+            Audience::Personal { fleet, links } => (fleet, links),
+            Audience::Participants { members, links, .. } => (members, links),
+        }
+    }
+
     fn may_send(&self, own: &EndpointId, key: &EndpointId) -> bool {
         match self {
-            Audience::Personal(_) => true,
+            Audience::Personal { .. } => true,
             Audience::Participants { members, .. } => may_send(members, own, key),
         }
     }
 
     /// The networks linked with `network` whose shared rooms go over its link now.
     fn linked(&self, network: &str) -> Vec<String> {
-        match self {
-            Audience::Personal(_) => vec![],
-            Audience::Participants { members, links, .. } => links.sent_with(members, network),
-        }
+        let (members, links) = self.members();
+        links.sent_with(members, network)
     }
 
     /// The networks whose link with `network` counts here now, whether this computer is in them or not.
     fn counted(&self, network: &str) -> Vec<String> {
-        match self {
-            Audience::Personal(_) => vec![],
-            Audience::Participants { members, links, .. } => links.counted(members, network),
-        }
+        let (members, links) = self.members();
+        links.counted(members, network)
     }
 
     /// Whether what waits for the rooms shared with `other` is held: the link between the two is known
     /// not to count here.
     fn stopped(&self, network: &str, other: &str) -> Result<bool, &'static str> {
-        match self {
-            Audience::Personal(_) => Ok(false),
-            Audience::Participants { links, .. } => links.stopped(network, other, false),
-        }
+        self.members().1.stopped(network, other, false)
     }
 
     /// Asks the moderation records that count in `room` (`SharedLinks::records`).
@@ -99,22 +105,16 @@ impl Audience {
         room: &str,
         ask: impl FnOnce(&FleetDb, &str) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        match self {
-            Audience::Personal(_) => Ok(None),
-            Audience::Participants { members, links, .. } => {
-                links.records(store, members, network, room, ask)
-            }
-        }
+        let (members, links) = self.members();
+        links.records(store, members, network, room, ask)
     }
 
     /// Whether `room` may go to `key` over this network's link now.
     fn carries(&self, store: &RoomStore, network: &str, room: &str, key: &EndpointId) -> bool {
-        match self {
-            Audience::Personal(_) => true,
-            Audience::Participants { members, links, .. } => links
-                .carries(store, members, network, room, key)
-                .unwrap_or(false),
-        }
+        let (members, links) = self.members();
+        links
+            .carries(store, members, network, room, key)
+            .unwrap_or(false)
     }
 }
 
@@ -362,7 +362,7 @@ impl Pusher {
                 self.secret_cycle(&network);
                 return self.running() && (self.outbox_step(&network) || more);
             }
-            Audience::Personal(fleet) => fleet.clone(),
+            Audience::Personal { fleet, .. } => fleet.clone(),
         };
         self.push_cycle(&fleet);
         let network = fleet
@@ -763,6 +763,7 @@ impl Pusher {
             };
             (network.id, computers)
         };
+        self.linked = self.audience.linked(&peers.0);
         for computer in peers.1 {
             if !self.running() {
                 break;
@@ -823,7 +824,7 @@ impl Pusher {
             }
             // A frame its members would reset is refused here, so it backs off that room alone.
             let valid = match self.audience {
-                Audience::Personal(_) => valid_room_push(&push),
+                Audience::Personal { .. } => valid_personal_push(&push),
                 Audience::Participants { .. } => valid_network_push(&push),
             };
             if valid && self.tell_record(key)? {
@@ -933,22 +934,43 @@ impl Pusher {
         after_room: &str,
     ) -> Result<Option<Owed>, String> {
         let now = super::now()?;
-        let (members, links) = match &self.audience {
-            Audience::Personal(_) => {
-                return self
-                    .store
-                    .push_batch(member, network, &self.host, now, 32, after_room)?
-                    .map(|batch| {
-                        Ok(Owed {
-                            push: frame(batch, None, None, millis(now))?,
-                            stand_ins: Vec::new(),
-                            cards: Vec::new(),
-                        })
-                    })
-                    .transpose();
-            }
-            Audience::Participants { members, links, .. } => (members, links),
-        };
+        if matches!(self.audience, Audience::Participants { .. }) {
+            return self.next_to_participant(member, network, after_room, now);
+        }
+        let own = (self.store)
+            .push_batch(member, network, &self.host, now, 32, after_room)?
+            .map(|batch| {
+                Ok::<_, String>(Owed {
+                    push: frame(batch, None, None, millis(now))?,
+                    stand_ins: Vec::new(),
+                    cards: Vec::new(),
+                })
+            })
+            .transpose()?;
+        if self.linked.is_empty() {
+            return Ok(own);
+        }
+        // Both go in one order, so that a room of either kind is passed over as any other. A shared one
+        // that can't be read holds up none of the person's own.
+        match (
+            own,
+            self.next_to_participant(member, network, after_room, now),
+        ) {
+            (Some(own), Ok(Some(shared))) if shared.push.room < own.push.room => Ok(Some(shared)),
+            (Some(own), _) => Ok(Some(own)),
+            (None, shared) => shared,
+        }
+    }
+
+    /// The next push of a room that goes only to its participants.
+    fn next_to_participant(
+        &self,
+        member: &str,
+        network: &str,
+        after_room: &str,
+        now: f64,
+    ) -> Result<Option<Owed>, String> {
+        let (members, links) = self.audience.members();
         // Who is only in the other network of a shared room gets it over that one's link.
         let here = match member.parse() {
             Ok(key) => members.lock().map_err(|_| ROOM_STORE)?.standing(&key)?,
@@ -3843,7 +3865,10 @@ mod tests {
             network_worker("personal", |_, push| Ok(all(push)));
         let fleet = FleetDb::open(&folder.join("fleet.db")).unwrap();
         assert!(fleet.personal_network().unwrap().is_none());
-        worker.audience = Audience::Personal(Arc::new(Mutex::new(fleet)));
+        worker.audience = Audience::Personal {
+            fleet: Arc::new(Mutex::new(fleet)),
+            links: SharedLinks::none(),
+        };
         worker.turn = None;
         let old = crate::server::now().unwrap() - 25.0 * 60.0 * 60.0;
         let push = radio_rooms::ParticipantPush {

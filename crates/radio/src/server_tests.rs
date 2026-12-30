@@ -48,6 +48,8 @@ mod own_name_tests;
 mod person_kind_tests;
 #[path = "server/rate_tests.rs"]
 mod rate_tests;
+#[path = "server/shared_personal_tests.rs"]
+pub(super) mod shared_personal_tests;
 #[path = "server/shared_room_tests.rs"]
 mod shared_room_tests;
 #[path = "server/write_network_tests.rs"]
@@ -609,7 +611,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":76},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":77},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
