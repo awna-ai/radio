@@ -222,7 +222,7 @@ fn the_other_network_is_told_no_former_name_and_who_took_a_vouch_back() {
     let keys = [public(&cedar)];
     let handed = |linked: &Linked| linked.garden.db.names_to_show(&keys).unwrap();
     let by_founder = linked.vouch(&founder, &cedar, 1, Some("Cedar"));
-    linked.holds(&[by_founder.clone()]);
+    linked.holds(std::slice::from_ref(&by_founder));
     assert_eq!(handed(&linked), [], "a vouch would name one with no name");
     let first = linked.name(&cedar, 1, "Cedar");
     let by_maple = linked.vouch(&maple, &cedar, 1, Some("Cedar"));
@@ -230,12 +230,12 @@ fn the_other_network_is_told_no_former_name_and_who_took_a_vouch_back() {
     assert_eq!(handed(&linked), [first.clone(), by_founder]);
 
     let taken_back = linked.vouch(&founder, &cedar, 2, None);
-    linked.holds(&[taken_back.clone()]);
+    linked.holds(std::slice::from_ref(&taken_back));
     let expected = [first, taken_back.clone(), by_maple];
     assert_eq!(handed(&linked), expected);
 
     let second = linked.name(&cedar, 2, "Reader");
-    linked.holds(&[second.clone()]);
+    linked.holds(std::slice::from_ref(&second));
     assert_eq!(handed(&linked), [second, taken_back]);
 
     let removal = Act::Remove {
