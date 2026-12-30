@@ -826,11 +826,16 @@ fn restarted_radios_reconnect_from_the_stored_address_without_a_code() {
     target.found();
     assert_eq!(sender.node.join(target.code(), now()), Ok(()));
     wait(|| target.state(&sender) == Some(State::Accepted));
-    let target = target.restart("garden", Arc::new(Notes));
+    // A Radio dials its fleet as it starts, so each one's list is read while the other is asleep.
+    let nobody = serde_json::json!([]);
+    let asleep = target.sleep();
     let sender = sender.restart("birch", Arc::new(radio_link::handler::NoHandlers));
-    for side in [&target, &sender] {
-        assert_eq!(side.status()["computers"], serde_json::json!([]));
-    }
+    assert_eq!(sender.status()["computers"], nobody);
+    let sender = sender.sleep();
+    let target = asleep.wake("garden", Arc::new(Notes), Limits::default());
+    assert_eq!(target.status()["computers"], nobody);
+    let handlers = Arc::new(radio_link::handler::NoHandlers);
+    let sender = sender.wake("birch", handlers, Limits::default());
     assert_eq!(
         sender.node.message("garden", "notes", "again"),
         Ok(radio_link::handler::Reply {
