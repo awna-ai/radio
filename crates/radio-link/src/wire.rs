@@ -88,7 +88,11 @@ pub const LINK_MAJOR: u32 = 1;
 /// to `Request::ModerationAfter`: a mute in a shared room of somebody of the linked network, by a hash. A
 /// computer whose hello says an older minor would refuse what has such a record in it, so it is sent none, and
 /// an ask without `linked_mutes` is answered without them.
-pub const LINK_MINOR: u32 = 29;
+/// Minor 30 takes `Request::RoomSecret`, `Request::Lifted`, `Request::SharedModeration` and
+/// `Request::RoomCheck` on the personal link too, but for a shared computer: for a room shared between the
+/// personal network and one it links with, and no other. A computer whose hello says an older minor resets
+/// all four there, so it is sent none.
+pub const LINK_MINOR: u32 = 30;
 /// The first link minor that takes a status line's `set_by_key`.
 pub const STATUS_KEYS_SINCE: u32 = 18;
 /// The first link minor that takes a message's `quote`.
@@ -107,6 +111,9 @@ pub const PERSONAL_SHARED_ROOMS_SINCE: u32 = 26;
 pub const SHARED_MODERATION_SINCE: u32 = 27;
 /// The first link minor that takes a mute of a linked network's member.
 pub const LINKED_MUTES_SINCE: u32 = 29;
+/// The first link minor that takes the moderation records of a shared room, its secret, lifted messages
+/// and room checks on the personal link.
+pub const PERSONAL_SHARED_SECRETS_SINCE: u32 = 30;
 /// The most bytes of a message's `quote`.
 pub const QUOTE_MAX: usize = 12 * 1024;
 pub const NO_HANDLER: &str = "no_handler";

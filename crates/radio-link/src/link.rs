@@ -32,6 +32,7 @@ pub const BAD_FRAME: u32 = 3;
 pub const NO_TOPIC: &str = "a network has no topic yet";
 const BAD_BODY: &str = "the file body is not valid";
 pub(crate) const UNANSWERED: &str = "the computer did not answer";
+const OLDER: &str = "that computer's Radio is older";
 
 /// The scope mark and current member agreement for one network link.
 pub struct Together {
@@ -977,7 +978,7 @@ async fn serve_stream(
         match request {
             Request::File { .. } => unreachable!(),
             Request::Lifted { message } => {
-                if matches!(reach, Reach::Personal(_)) {
+                if unheard(&reach, &local) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -1017,7 +1018,7 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::RoomCheck { check } => {
-                if matches!(reach, Reach::Personal(_)) {
+                if unheard(&reach, &local) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -1061,7 +1062,7 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::RoomSecret { secret } => {
-                if matches!(reach, Reach::Personal(_)) {
+                if unheard(&reach, &local) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -1101,7 +1102,7 @@ async fn serve_stream(
                 send.finish().map_err(|_| UNANSWERED)?;
             }
             Request::SharedModeration { moderation } => {
-                if matches!(reach, Reach::Personal(_)) {
+                if unheard(&reach, &local) {
                     return Err(UNANSWERED);
                 }
                 if !gate.serving(&connection) {
@@ -2167,10 +2168,14 @@ impl Peer {
         Ok(self.minor().await? >= minor)
     }
 
+    fn personal(&self) -> bool {
+        self.gate.alpns.main == crate::endpoint::ALPN
+    }
+
     /// The first link minor that takes over this link what a network's link takes since `since`: a
     /// shared room, or member cards.
     fn shared_since(&self, since: u32) -> u32 {
-        if self.gate.alpns.main == crate::endpoint::ALPN {
+        if self.personal() {
             wire::PERSONAL_SHARED_ROOMS_SINCE
         } else {
             since
@@ -2285,8 +2290,11 @@ impl Peer {
         room_push_answer(self.request(&Request::RoomPush { push }).await?)
     }
 
-    /// Sends a message a hide stood in for, without its quote to a computer that would refuse one.
+    /// Sends a message a hide stood in for, without its quote to a computer that would refuse one. On the
+    /// personal link this, a check, a secret and moderation records go to no computer whose link is older
+    /// than [`wire::PERSONAL_SHARED_SECRETS_SINCE`].
     pub async fn send_lifted(&self, message: &wire::LiftedMessage) -> Result<(), &'static str> {
+        self.hears_of_shared().await?;
         let mut message = message.clone();
         if message.quote.is_some() && !self.speaks(wire::QUOTES_SINCE).await? {
             message.quote = None;
@@ -2301,6 +2309,7 @@ impl Peer {
         &self,
         check: &wire::RoomCheck,
     ) -> Result<wire::Proof, &'static str> {
+        self.hears_of_shared().await?;
         room_check_answer(
             self.request(&Request::RoomCheck {
                 check: check.clone(),
@@ -2310,6 +2319,7 @@ impl Peer {
     }
 
     pub async fn send_room_secret(&self, secret: &wire::RoomSecret) -> Result<(), &'static str> {
+        self.hears_of_shared().await?;
         match self
             .request(&Request::RoomSecret {
                 secret: secret.clone(),
@@ -2322,14 +2332,19 @@ impl Peer {
     }
 
     /// Hands over at most [`wire::SHARED_RECORDS_MAX`] records of a shared room. A computer whose link is
-    /// older than [`wire::SHARED_MODERATION_SINCE`] is sent none, which counts as not kept, and so do the
+    /// older than [`wire::SHARED_MODERATION_SINCE`], or on the personal link
+    /// [`wire::PERSONAL_SHARED_SECRETS_SINCE`], is sent none, which counts as not kept, and so do the
     /// mutes left out for one older than [`wire::LINKED_MUTES_SINCE`].
     pub async fn send_shared_moderation(
         &self,
         moderation: &wire::SharedModeration,
     ) -> Result<(), &'static str> {
+        let since = match self.personal() {
+            true => wire::PERSONAL_SHARED_SECRETS_SINCE,
+            false => wire::SHARED_MODERATION_SINCE,
+        };
         let minor = self.minor().await?;
-        if minor < wire::SHARED_MODERATION_SINCE {
+        if minor < since {
             return Err(wire::NOT_KEPT);
         }
         let mut moderation = moderation.clone();
@@ -2698,12 +2713,21 @@ impl Peer {
         self.kept(&Request::LinkedNames { records }).await
     }
 
+    /// Refuses to ask on the personal link what the other computer's Radio would reset there: of a room
+    /// shared with a linked network, an older one takes only the messages.
+    async fn hears_of_shared(&self) -> Result<(), &'static str> {
+        if !self.personal() || self.speaks(wire::PERSONAL_SHARED_SECRETS_SINCE).await? {
+            return Ok(());
+        }
+        Err(OLDER)
+    }
+
     /// An older computer is sent nothing about cards.
     async fn takes_cards(&self) -> Result<(), &'static str> {
         self.speaks(self.shared_since(wire::MEMBER_CARDS_SINCE))
             .await?
             .then_some(())
-            .ok_or("that computer's Radio is older")
+            .ok_or(OLDER)
     }
 
     async fn kept(&self, request: &Request) -> Result<(), &'static str> {
@@ -2766,6 +2790,12 @@ fn is_linked_mute(record: &crate::moderation::ModerationRecord) -> bool {
 /// The build and processor a hello names on a network's link.
 fn made_up_build() -> (String, String) {
     ("0".repeat(64), "any".into())
+}
+
+/// Whether a request about a room's secret, its hides or its mutes is reset on this link: on the personal
+/// link of a shared computer, which holds no room shared with a linked network.
+fn unheard(reach: &Reach, local: &Local) -> bool {
+    matches!(reach, Reach::Personal(_)) && local.rooms_only
 }
 
 /// How long one request may take, the same on the serving and the asking side.

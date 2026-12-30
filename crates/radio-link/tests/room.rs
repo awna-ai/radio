@@ -76,7 +76,21 @@ async fn fixture_rooms(
     network: bool,
     limits: Limits,
 ) -> Fixture {
-    fixture_rooms_observed(home, cache, named, network, limits, None).await
+    fixture_rooms_observed(home, cache, named, network, limits, None, false).await
+}
+/// Over the personal link of a computer that is marked as shared, or not.
+async fn fixture_personal(cache: Arc<FakeCache>, shared_computer: bool) -> Fixture {
+    let limits = Limits::default();
+    fixture_rooms_observed(
+        None,
+        Some(cache),
+        true,
+        false,
+        limits,
+        None,
+        shared_computer,
+    )
+    .await
 }
 async fn fixture_rooms_observed(
     home: Option<Arc<Fake>>,
@@ -85,6 +99,7 @@ async fn fixture_rooms_observed(
     network: bool,
     limits: Limits,
     observed: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    rooms_only: bool,
 ) -> Fixture {
     async fn bind(
         book: Arc<dyn radio_link::admit::Admission>,
@@ -125,7 +140,7 @@ async fn fixture_rooms_observed(
     let local = Local {
         rooms: home.map(|home| home as Arc<dyn RoomHome>),
         room_cache: cache,
-        rooms_only: false,
+        rooms_only,
         shared: Arc::default(),
         deliveries: None,
         name: "garden".into(),
@@ -512,7 +527,7 @@ fn posted_answers_round_trip_and_refuse_unknown_fields() {
     ] {
         assert!(serde_json::from_value::<radio_link::wire::Answer>(value).is_err());
     }
-    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 29));
+    assert_eq!((wire::LINK_MAJOR, wire::LINK_MINOR), (1, 30));
 }
 
 #[tokio::test]
@@ -1018,42 +1033,57 @@ async fn the_personal_link_takes_a_shared_rooms_push_and_no_other_with_participa
     bounded(sender.close()).await;
 }
 
+/// A computer of the person's whose Radio is at this link minor and says yes to everything, with what it
+/// is asked.
+async fn answers_at(
+    sender: &Link,
+    own_book: &Book,
+    minor: u32,
+) -> (
+    radio_link::link::Peer,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    tokio::task::JoinHandle<()>,
+) {
+    let book = Book::new();
+    book.set(sender.id(), Standing::Accepted);
+    let older = bounded(radio_link::endpoint::bind(
+        SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        Arc::new(radio_link::admit::Gate::new(book, Limits::default())),
+    ))
+    .await
+    .unwrap();
+    let (id, addrs) = (older.id(), older.bound_sockets());
+    own_book.set(id, Standing::Accepted);
+    let (noted, asked) = tokio::sync::mpsc::unbounded_channel();
+    let serving = tokio::spawn(async move {
+        let connection = older.accept().await.unwrap().await.unwrap();
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            let request: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
+            let answer = match request["type"].as_str().unwrap() {
+                "hello" => {
+                    let mut hello = common::hello();
+                    hello.protocol.minor = minor;
+                    wire::Answer::Hello { hello }
+                }
+                _ => wire::Answer::Ok,
+            };
+            noted.send(request["type"].clone()).unwrap();
+            frame::write(&mut send, &answer, CONTROL_CAP).await.unwrap();
+            send.finish().unwrap();
+        }
+    });
+    let peer = bounded(sender.dial(id, &addrs)).await.unwrap();
+    (peer, asked, serving)
+}
+
 /// It would reset such a push, and with it hold up the rooms after it.
 #[tokio::test]
 async fn an_older_radio_on_the_personal_link_is_sent_nothing_of_a_shared_room() {
     for (minor, takes) in [(25, false), (26, true)] {
         let own_book = Book::new();
         let (sender, _events) = common::bind(own_book.clone(), Limits::default()).await;
-        let book = Book::new();
-        book.set(sender.id(), Standing::Accepted);
-        let older = bounded(radio_link::endpoint::bind(
-            SecretKey::generate(),
-            &["127.0.0.1:0".parse().unwrap()],
-            Arc::new(radio_link::admit::Gate::new(book, Limits::default())),
-        ))
-        .await
-        .unwrap();
-        let (id, addrs) = (older.id(), older.bound_sockets());
-        own_book.set(id, Standing::Accepted);
-        let (noted, mut asked) = tokio::sync::mpsc::unbounded_channel();
-        let serving = tokio::spawn(async move {
-            let connection = older.accept().await.unwrap().await.unwrap();
-            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
-                let request: serde_json::Value = frame::read(&mut recv, CONTROL_CAP).await.unwrap();
-                let answer = match request["type"].as_str().unwrap() {
-                    "hello" => {
-                        let mut hello = common::hello();
-                        hello.protocol.minor = minor;
-                        wire::Answer::Hello { hello }
-                    }
-                    _ => wire::Answer::Ok,
-                };
-                noted.send(request["type"].clone()).unwrap();
-                frame::write(&mut send, &answer, CONTROL_CAP).await.unwrap();
-                send.finish().unwrap();
-            }
-        });
-        let peer = bounded(sender.dial(id, &addrs)).await.unwrap();
+        let (peer, mut asked, serving) = answers_at(&sender, &own_book, minor).await;
         let pushed = bounded(peer.send_room_push(&shared_push("garden"))).await;
         assert_eq!(pushed == Err(wire::BAD_POST), !takes, "minor {minor}");
         let founder = SecretKey::generate();
@@ -1480,16 +1510,6 @@ async fn a_network_room_secret_uses_the_authenticated_sender_and_network() {
 }
 
 #[tokio::test]
-async fn a_personal_link_resets_room_secrets_without_calling_the_cache() {
-    let fake = Arc::new(FakeCache::default());
-    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
-    assert_reset(&connection, &secret_frame()).await;
-    assert!(fake.secrets.lock().unwrap().is_empty());
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
-}
-
-#[tokio::test]
 async fn room_secrets_without_a_cache_or_admission_name_are_refused() {
     for (cache, named) in [(false, true), (true, false)] {
         let fake = Arc::new(FakeCache::default());
@@ -1596,13 +1616,8 @@ async fn a_shared_rooms_records_reach_the_cache_with_the_authenticated_sender_an
 }
 
 #[tokio::test]
-async fn shared_records_are_refused_on_a_personal_link_when_malformed_and_without_a_cache() {
+async fn shared_records_are_refused_when_malformed_and_without_a_cache() {
     let fake = Arc::new(FakeCache::default());
-    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
-    assert_reset(&connection, &moderation_frame()).await;
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
-
     let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, true).await;
     let mut room = moderation_frame();
     room["moderation"]["room"] = "garden/1".into();
@@ -1688,16 +1703,6 @@ async fn a_lifted_message_uses_the_authenticated_sender_and_network() {
         assert_eq!(calls[0].2.body, "hello");
     }
     common::empty(&mut events).await;
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
-}
-
-#[tokio::test]
-async fn a_personal_link_resets_lifted_messages_without_calling_the_cache() {
-    let fake = Arc::new(FakeCache::default());
-    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
-    assert_reset(&connection, &lifted_frame()).await;
-    assert!(fake.lifted.lock().unwrap().is_empty());
     bounded(target.close()).await;
     bounded(sender.close()).await;
 }
@@ -1843,14 +1848,101 @@ async fn a_network_room_check_uses_the_authenticated_sender_and_network() {
     bounded(sender.close()).await;
 }
 
+/// What the personal link takes of a room shared with a linked network, besides its pushes.
+fn of_a_shared_room() -> [serde_json::Value; 4] {
+    [
+        secret_frame(),
+        lifted_frame(),
+        moderation_frame(),
+        check_frame(),
+    ]
+}
+
+impl FakeCache {
+    /// How many of each of [`of_a_shared_room`] came, and over which network's link.
+    fn took(&self) -> (Vec<usize>, Vec<String>) {
+        let secrets = self.secrets.lock().unwrap();
+        let lifted = self.lifted.lock().unwrap();
+        let moderation = self.moderation.lock().unwrap();
+        let checks = self.checks.lock().unwrap();
+        let counts = [secrets.len(), lifted.len(), moderation.len(), checks.len()];
+        let over = (secrets.iter().map(|call| &call.1))
+            .chain(lifted.iter().map(|call| &call.1))
+            .chain(moderation.iter().map(|call| &call.1))
+            .chain(checks.iter().map(|call| &call.1));
+        (counts.into(), over.cloned().collect())
+    }
+}
+
+/// Which room it is for is asked by the cache. A shared computer takes none of them, whatever its cache.
 #[tokio::test]
-async fn a_personal_link_resets_room_checks_without_calling_the_cache() {
-    let fake = Arc::new(FakeCache::default());
-    let (target, sender, connection, _, _) = fixture_cache(Some(fake.clone()), true, false).await;
-    assert_reset(&connection, &check_frame()).await;
-    assert!(fake.checks.lock().unwrap().is_empty());
-    bounded(target.close()).await;
-    bounded(sender.close()).await;
+async fn a_personal_link_takes_what_a_shared_room_needs_but_a_shared_computers() {
+    for shared_computer in [false, true] {
+        let fake = Arc::new(FakeCache::default());
+        let (target, sender, connection, _, _) =
+            fixture_personal(fake.clone(), shared_computer).await;
+        for frame in of_a_shared_room() {
+            if shared_computer {
+                assert_reset(&connection, &frame).await;
+                continue;
+            }
+            let answer = request(&connection, &frame).await.unwrap();
+            let expected = match frame["type"].as_str().unwrap() {
+                "room_check" => "room_check",
+                _ => "ok",
+            };
+            assert_eq!(answer["type"], expected, "{}", frame["type"]);
+        }
+        let nth = usize::from(!shared_computer);
+        let over = vec![common::FLEET.to_owned(); 4 * nth];
+        assert_eq!(fake.took(), (vec![nth; 4], over));
+        bounded(target.close()).await;
+        bounded(sender.close()).await;
+    }
+}
+
+/// It would reset each of them.
+#[tokio::test]
+async fn an_older_radio_on_the_personal_link_is_sent_nothing_else_of_a_shared_room() {
+    for (minor, takes) in [(29, false), (30, true)] {
+        let own_book = Book::new();
+        let (sender, _events) = common::bind(own_book.clone(), Limits::default()).await;
+        let (peer, mut asked, serving) = answers_at(&sender, &own_book, minor).await;
+        let [secret, lifted, moderation, check] = of_a_shared_room();
+        let secret = serde_json::from_value(secret["secret"].clone()).unwrap();
+        let mut message: wire::LiftedMessage =
+            serde_json::from_value(lifted["message"].clone()).unwrap();
+        message.quote = Some("{\"v\":1}".into());
+        let moderation = serde_json::from_value(moderation["moderation"].clone()).unwrap();
+        let check = serde_json::from_value(check["check"].clone()).unwrap();
+        let answers = [
+            bounded(peer.send_room_secret(&secret)).await,
+            bounded(peer.send_lifted(&message)).await,
+            bounded(peer.send_shared_moderation(&moderation)).await,
+        ];
+        assert_eq!(answers.map(|it| it.is_ok()), [takes; 3], "minor {minor}");
+        // Records alone are answered as not kept, so that what comes after them is tried too.
+        assert_eq!(answers[2] == Err(wire::NOT_KEPT), !takes, "minor {minor}");
+        let checked = bounded(peer.send_room_check(&check)).await;
+        // It is answered as the others are here, which is no proof.
+        assert_eq!(checked == Err(wire::BAD_REPLY), takes, "minor {minor}");
+        // None of these says anything of the room, which would be asked about again and again.
+        for refused in [checked.map(|_| ()), answers[0], answers[1]] {
+            assert!(![Err(wire::NO_ROOM), Err(wire::BAD_POST)].contains(&refused));
+        }
+        let mut sent = vec![];
+        while let Ok(request) = asked.try_recv() {
+            sent.push(request.as_str().unwrap().to_owned());
+        }
+        sent.retain(|request| request != "hello");
+        let expected: &[&str] = match takes {
+            true => &["room_secret", "lifted", "shared_moderation", "room_check"],
+            false => &[],
+        };
+        assert_eq!(sent, expected, "minor {minor}");
+        serving.abort();
+        bounded(sender.close()).await;
+    }
 }
 
 #[tokio::test]
@@ -1952,6 +2044,7 @@ async fn a_member_revoked_while_the_check_frame_arrives_never_reaches_the_cache(
         true,
         Limits::default(),
         Some(observed.clone()),
+        false,
     )
     .await;
     assert_eq!(
