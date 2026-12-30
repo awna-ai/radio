@@ -1424,7 +1424,7 @@ impl FleetDb {
                     .map_err(|_| WRITE)?
                     > 0;
                 let taken = matches!(outcome.put, Some(Ok(PutAnswer::Taken)));
-                ask_again_since_recovery(&tx, relay, stored_epoch(&current), taken)?;
+                ask_again_since_recovery(&tx, relay, &current, taken)?;
             }
             if let Some(Ok(answers)) = &outcome.post
                 && answers.len() == sent.records.len()
@@ -4628,19 +4628,21 @@ fn relay_out_hash(out: &[String], epoch: u64, record: u64) -> Result<String, &'s
 }
 
 /// Counts what was kept since the recovery as not answered yet, where the relay goes by it from now on:
-/// until then it refused whatever the new founder signed. A relay that refuses the record answers as
-/// one that already has it, so only `taken` settles the epoch.
+/// until then it refused whatever the new founder signed. Of what was kept under an earlier recovery
+/// that the relay missed too, only this founder's own, as another founder of then may be a thief. A
+/// relay that refuses the record answers as one that already has it, so only `taken` settles the epoch.
 fn ask_again_since_recovery(
     conn: &Connection,
     relay: &str,
-    epoch: i64,
+    record: &FleetRecord,
     taken: bool,
 ) -> Result<(), &'static str> {
+    let epoch = stored_epoch(record);
     conn.execute(
         "UPDATE relay_outbox SET answered = 0 WHERE relay = ?1 AND answered = 1
-         AND ?2 > COALESCE((SELECT e.epoch FROM relay_epochs e WHERE e.relay = ?1), 0)
-         AND seq IN (SELECT m.seq FROM membership_records m JOIN fleet_records f ON f.seq = m.under WHERE f.epoch = ?2)",
-        params![relay, epoch],
+         AND seq IN (SELECT m.seq FROM membership_records m JOIN fleet_records f ON f.seq = m.under
+             WHERE f.epoch > COALESCE((SELECT e.epoch FROM relay_epochs e WHERE e.relay = ?1), 0) AND (f.epoch = ?2 OR m.signer = ?3))",
+        params![relay, epoch, record.body.founder],
     )
     .map_err(|_| WRITE)?;
     if taken {

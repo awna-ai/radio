@@ -792,11 +792,16 @@ fn refused_by_a_full_relay(temp: &Temp) -> (FleetDb, iroh::SecretKey) {
     let recovery = recovery_for_push(&db, &founder, &member);
     db.store_record(&recovery).unwrap();
     keep_removals(&mut db, &member, 2001..=2002);
-    while let Some(sent) = db.relay_push_due(20.0).unwrap().pop() {
-        refuse(&mut db, &sent, PutAnswer::Full, 20.0);
+    refuse_all(&mut db, 20.0);
+    (db, member)
+}
+
+/// Both relays refuse whatever is due at `now`, and the next turn begins at the first of all.
+fn refuse_all(db: &mut FleetDb, now: f64) {
+    while let Some(sent) = db.relay_push_due(now).unwrap().pop() {
+        refuse(db, &sent, PutAnswer::Full, now);
     }
     db.conn.execute("DELETE FROM relay_turns", []).unwrap();
-    (db, member)
 }
 
 /// The relay answers `put` to the network's record, when it was sent, and refuses the others.
@@ -860,6 +865,25 @@ fn a_relay_that_says_the_record_is_not_newer_is_asked_again_until_it_takes_one()
     db.conn.execute("DELETE FROM relay_turns", []).unwrap();
     ask_with_a_newer_record(&mut db, &member, PutAnswer::Taken, 1000.0);
     assert_eq!(new_ones(&ask(&mut db, RELAY, 1000.0, refused)), 0);
+}
+
+#[test]
+fn after_two_missed_recoveries_only_this_founders_own_earlier_records_go_first() {
+    let temp = Temp::new();
+    let (mut db, member) = refused_by_a_full_relay(&temp);
+    // Somebody else signs under the first recovery, a thief of a founder's key perhaps.
+    keep_removals(&mut db, &iroh::SecretKey::generate(), 3001..=3002);
+    refuse_all(&mut db, 1000.0);
+    let second = recovery_for_push(&db, &member, &member);
+    db.store_record(&second).unwrap();
+    keep_removals(&mut db, &member, 4001..=4002);
+    refuse_all(&mut db, 2000.0);
+    let one = |range: std::ops::RangeInclusive<u64>| range.collect::<Vec<_>>();
+    let taken = ask_with_a_newer_record(&mut db, &member, PutAnswer::Taken, 3000.0);
+    assert_eq!(taken, one(1..=256));
+    let next = ask(&mut db, RELAY, 3000.0, Ok(RecordAnswer::Refused));
+    let first = [one(257..=508), one(2001..=2002), one(4001..=4002)].concat();
+    assert_eq!(next, first);
 }
 
 #[test]
