@@ -2,6 +2,20 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D90. A shared room's home hands on the names the other network's people signed
+
+In a room shared with a linked network, a computer in only one of the two had a fingerprint and no name for everybody of the other (D86).
+Its cards say who is a member there, and nothing of what they are called.
+
+- **The signed records themselves, never the home's word.** A name is taken with its owner's signature for its own network, and a vouch with its signer's. The home can keep one back or send an old one first; it can't make one up.
+- **They count as cards do** (D72). They are kept under the link's entry, only of whoever a card that counts shows or of the founder, and a vouch counts while the newest record held of that network names its signer as the founder or an admitter. All of it is asked at each read, so a role that ended or a card that ran out needs nothing cleaned up.
+- **They go with the cards, ahead of the push that names their owner,** and only of those the cards show and the other network's founder. Whoever is in both networks under one key is in the room as a member of the one it goes to, and that network isn't told what they are called in the other.
+- **A room never waits for a name.** It does wait for a card, since without one nobody could say that an author is of either network. A name is only what to call them. One that isn't taken is tried again later, and the room goes without it.
+- **A vouch for a former name isn't handed over.** It counts for nothing, and would tell the other network what somebody was called before. A vouch taken back is, so that the other side stops showing it.
+- **A name of somebody no card shows is answered as one that is kept.** Anybody of this network may hand records over. An answer that told the two apart would say which keys of the other network have a card here, which is who is in the rooms the two share.
+- **A computer in both networks asks its own store alone.** That one hears of a change at once and from every member; what the home handed over is as old as its last push.
+- **Whose vouch it is stays a key.** It is the other network's founder's or an admitter's, whom this computer may know nothing else about, so an app says which network the key is of. The network's own members have the same key and can compare.
+
 ## 2026-12-30: D89. The linked network's members are handed a shared room's hides and mutes
 
 The home of a shared room sent the linked network's members a stand-in for what was hidden (D87), but who had the message before the hide went

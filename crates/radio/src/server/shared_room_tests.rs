@@ -75,13 +75,20 @@ fn invite(server: &mut Server, room: &str, computer: &str) -> Result<Vec<String>
 
 /// A computer the person accepted into `network`.
 pub(super) fn accepted(server: &mut Server, network: &str, name: &str) -> String {
-    let computer = network_waiter(server, network, name).public().to_string();
+    let newcomer = admitted(server, network, name);
+    newcomer.public().to_string()
+}
+
+/// The same, with the key it has there.
+fn admitted(server: &mut Server, network: &str, name: &str) -> radio_link::SecretKey {
+    let newcomer = network_waiter(server, network, name);
+    let computer = newcomer.public().to_string();
     server
         .dispatch(serde_json::json!({
             "v":1,"op":"network_computer_accept","network":network,"computer":computer
         }))
         .unwrap();
-    computer
+    newcomer
 }
 
 /// Hands `to` a card from the founder of `from` for its member `computer`.
@@ -1114,7 +1121,13 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     let orchard = linked_over_the_link(&mut fixture);
     let porch = open("create_room", "porch", &orchard, &network);
     written(&mut fixture.member, porch).unwrap();
-    let hazel = accepted(&mut fixture.member, &orchard, "hazel");
+    let named = admitted(&mut fixture.member, &orchard, "hazel");
+    let hazel = named.public().to_string();
+    name_ops_tests::put_name(&fixture.member, &orchard, &named, "Hazel");
+    let vouch = serde_json::json!({
+        "v":1,"op":"network_vouch","network":orchard,"computer":hazel,"name":"Hazel"
+    });
+    fixture.member.dispatch(vouch).unwrap();
     let wren = fixture.founder_key.public().to_string();
     for computer in [&hazel, &wren] {
         invite(&mut fixture.member, "porch", computer).unwrap();
@@ -1136,6 +1149,12 @@ fn a_shared_room_goes_both_ways_and_stays_as_it_was_once_the_link_ends_there() {
     assert_eq!(row.shared_with.as_ref(), Some(&orchard));
     assert_eq!(copy(&fixture)[0].body, "Hello");
     assert!(shown(&fixture.founder, &orchard, &network, &hazel).0);
+    // What that one is called there came ahead of the room, and who says so.
+    let people = fixture.founder.room_participants("porch", &[hazel]);
+    let person = people.unwrap().remove(0).participant;
+    assert_eq!(person.name.as_deref(), Some("Hazel"));
+    assert_eq!(person.vouched_by, Some(key(&fixture.member, &orchard)));
+    assert_eq!(person.network.as_ref(), Some(&orchard));
     let secret = |server: &Server, network: &str| server.store.held_secret(network, "porch");
     // Drawn when it is first sent, after the room.
     fixture.wait_for(|| secret(&fixture.member, &orchard).unwrap().is_some());

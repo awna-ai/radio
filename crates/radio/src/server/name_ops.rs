@@ -244,7 +244,8 @@ pub(super) fn shown<'a>(
 /// has its fingerprint and no name, and is told apart from a member whose key starts the same.
 /// Every name in the network is compared for the flags, so an answer asks once for all it shows. In a
 /// room of two networks, whose `sides` these are, each is said to be of its own, with the name it has
-/// there when this computer is in that one too, and the names of the room's people are compared across both.
+/// there, and the names of the room's people are compared across both. Of the other network this computer
+/// asks its own store of it, or, when it isn't in that one, what the room's home handed over of it.
 pub(super) fn named(
     db: &FleetDb,
     keys: &[String],
@@ -255,10 +256,21 @@ pub(super) fn named(
     }
     let members = by_key(listed(db, Some(keys))?);
     // What can't be read there names nobody: the room itself can be read.
-    let theirs = sides.and_then(|sides| sides.theirs.as_ref());
-    let mut theirs = by_key(theirs.map_or_else(Vec::new, |theirs| {
-        listed(theirs, Some(keys)).unwrap_or_default()
-    }));
+    let mut theirs = match sides {
+        Some(Sides {
+            theirs: Some(theirs),
+            ..
+        }) => by_key(listed(theirs, Some(keys)).unwrap_or_default()),
+        // Without a store of its own, as many as are asked about or in the room are compared.
+        Some(sides) => {
+            let asked: BTreeSet<_> = keys.iter().chain(&sides.people).cloned().collect();
+            let told = sides.told(db, &asked.into_iter().collect::<Vec<_>>());
+            let told = told.into_iter();
+            told.map(|one| (one.key.clone(), participant(one)))
+                .collect()
+        }
+        None => HashMap::new(),
+    };
     theirs.retain(|key, _| !members.contains_key(key));
     let own = db.own_network_key()?;
     // A copy has no place for this computer itself.

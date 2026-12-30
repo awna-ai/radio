@@ -7,6 +7,7 @@ use radio_link::{
     member_card::MemberCard,
     moderation::{Act, ModerationRecord},
     node::RoomPusher,
+    participant::Record,
     room::Cached,
     wire::{
         BAD_POST, BAD_REPLY, LiftedMessage, NO_ROOM, NOT_KEPT, PushedMessage, PushedParticipants,
@@ -141,6 +142,8 @@ trait Line: Send {
     fn push(&self, key: EndpointId, push: &RoomPush) -> Result<Cached, &'static str>;
     /// Hands over the cards of a linked network's members; whether the participant now holds them all.
     fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str>;
+    /// Hands over the names of a linked network's members; whether the participant now holds them all.
+    fn names(&self, key: EndpointId, names: &[Record]) -> Result<bool, &'static str>;
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str>;
     fn moderation(
         &self,
@@ -167,6 +170,9 @@ impl Line for RoomPusher {
     }
     fn cards(&self, key: EndpointId, cards: &[MemberCard]) -> Result<bool, &'static str> {
         self.cards(key, cards)
+    }
+    fn names(&self, key: EndpointId, names: &[Record]) -> Result<bool, &'static str> {
+        self.names(key, names)
     }
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.secret(key, secret)
@@ -241,6 +247,7 @@ impl Worker {
                 went_back: HashMap::new(),
                 told: HashMap::new(),
                 carded: HashMap::new(),
+                names_refused: HashMap::new(),
                 linked: Vec::new(),
                 pruned: Instant::now(),
                 turn,
@@ -319,6 +326,8 @@ struct Owed {
     stand_ins: Vec<u64>,
     /// The cards that show it who in a shared room is of the other network.
     cards: Vec<MemberCard>,
+    /// What those are called, and who vouches for it.
+    names: Vec<Record>,
 }
 
 struct Pusher {
@@ -350,8 +359,10 @@ struct Pusher {
     went_back: HashMap<(EndpointId, String), Instant>,
     /// The network record each participant holds or could not take.
     told: HashMap<EndpointId, Told>,
-    /// The cards each participant has said it holds, by their signatures.
+    /// The cards and names each participant has said it holds, by their signatures.
     carded: HashMap<EndpointId, HashSet<String>>,
+    /// Who did not take the names it was handed: only those wait, and the rooms go without.
+    names_refused: HashMap<EndpointId, Failure>,
     /// The networks linked with this one whose shared rooms went along when last asked.
     linked: Vec<String>,
     pruned: Instant,
@@ -1018,6 +1029,7 @@ impl Pusher {
                 push,
                 stand_ins,
                 cards,
+                names,
             }) = self.next_push(&member, network, &after_room)?
             else {
                 break;
@@ -1055,6 +1067,11 @@ impl Pusher {
                 }
                 continue;
             }
+            // After the cards, since a name counts only of whom one shows.
+            if valid && self.tell_names(key, names)? {
+                told = true;
+                continue;
+            }
             sent += 1;
             let answer = if valid {
                 self.store
@@ -1081,6 +1098,35 @@ impl Pusher {
             }
         }
         Ok(())
+    }
+
+    /// Hands a participant those of `names` that it has not said it holds, answering whether any were sent
+    /// now, taken or not. One that takes none, as an older Radio, is sent the room all the same.
+    fn tell_names(
+        &mut self,
+        key: EndpointId,
+        mut names: Vec<Record>,
+    ) -> Result<bool, &'static str> {
+        if let Some(held) = self.carded.get(&key) {
+            names.retain(|name| !held.contains(name.rank().1));
+        }
+        if names.is_empty() || !waited(self.names_refused.get(&key)) {
+            return Ok(false);
+        }
+        match self.link.names(key, &names) {
+            Ok(true) => {
+                self.names_refused.remove(&key);
+                let held = self.carded.entry(key).or_default();
+                held.extend(names.iter().map(|name| name.rank().1.to_owned()));
+            }
+            // It would not get the room either.
+            Err(reason) if !self.link.connected(&key) => return Err(reason),
+            _ => {
+                let failure = Failure::advance(self.names_refused.get(&key), Instant::now());
+                self.names_refused.insert(key, failure);
+            }
+        }
+        Ok(true)
     }
 
     /// Those of `cards` that the participant has not said it holds.
@@ -1153,6 +1199,7 @@ impl Pusher {
                     push: frame(batch, None, None, millis(now))?,
                     stand_ins: Vec::new(),
                     cards: Vec::new(),
+                    names: Vec::new(),
                 })
             })
             .transpose()?;
@@ -1215,6 +1262,7 @@ impl Pusher {
                 }
                 continue;
             };
+            let names = links.names(&push, &cards, members);
             let people = PushedParticipants {
                 after: push.after,
                 keys: push.keys,
@@ -1232,6 +1280,7 @@ impl Pusher {
                     .filter(|seq| numbers.contains(seq))
                     .collect(),
                 cards,
+                names,
             }));
         }
         Ok(None)
@@ -1503,6 +1552,9 @@ mod tests {
         fn cards(&self, _: EndpointId, _: &[MemberCard]) -> Result<bool, &'static str> {
             unreachable!("no room here is shared")
         }
+        fn names(&self, _: EndpointId, _: &[Record]) -> Result<bool, &'static str> {
+            unreachable!("no room here is shared")
+        }
         fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
             let sent = self
                 .sent
@@ -1618,6 +1670,7 @@ mod tests {
             went_back: HashMap::new(),
             told: HashMap::new(),
             carded: HashMap::new(),
+            names_refused: HashMap::new(),
             linked: Vec::new(),
             pruned: Instant::now(),
             turn: Some(TURN),

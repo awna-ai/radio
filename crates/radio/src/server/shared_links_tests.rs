@@ -131,6 +131,33 @@ impl Linked {
         own
     }
 
+    /// Has the holder of `key` sign `name` in `side`'s network, as its `version`th, and, with `vouched`, the
+    /// founder vouch for it.
+    pub(in crate::server) fn call(
+        &self,
+        side: &Side,
+        key: &SecretKey,
+        (version, name): (u64, &str),
+        vouched: bool,
+    ) -> Vec<Record> {
+        use radio_link::participant::{NameBody, sign_name};
+        let mut store = self.store(side);
+        let body = NameBody {
+            network: side.id.clone(),
+            key: key.public().to_string(),
+            version,
+            name: name.to_owned(),
+        };
+        let mut records = vec![Record::Name(sign_name(body, key))];
+        assert_eq!(store.apply_participant(&records[0], &side.own()), Ok(true));
+        if vouched {
+            let subject = key.public().to_string();
+            let vouch = store.vouch(&side.key, &subject, Some(name), now());
+            records.push(Record::Vouch(vouch.unwrap().0));
+        }
+        records
+    }
+
     /// Shows `to`'s network, in the store at `at`, that `member` is one of `from`'s.
     fn show_at(&self, at: &mut FleetDb, from: &Side, member: &EndpointId) {
         let asked = [member.to_string()];
@@ -416,6 +443,106 @@ fn someone_of_a_network_this_computer_is_not_in_has_a_fingerprint_and_no_name() 
         (one.fingerprint.as_str(), one.network),
         (&cedar[..16], None)
     );
+}
+
+/// What a computer in the library alone says of `key` in a room of these people.
+fn told(alone: &Alone, garden: &Side, key: &str, people: &[&str]) -> radio_client::Participant {
+    let people = people.iter().map(|one| (*one).to_owned()).collect();
+    let sides = alone.links().sides(&alone.library, &garden.id, people);
+    let named = crate::server::name_ops::named(&alone.store(), &[key.to_owned()], Some(&sides));
+    named.unwrap().remove(0).participant
+}
+
+#[test]
+fn someone_of_a_network_this_computer_is_not_in_goes_by_the_name_it_was_handed() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let [key, fern] = [(); 2].map(|()| SecretKey::generate());
+    let member = linked.admit(library, "fern", &fern).to_string();
+    let alone = Alone::new(&linked);
+    let cedar = linked.admit(garden, "cedar", &key);
+    let names = linked.call(garden, &key, (1, "Elm Lee"), true);
+    linked.show_at(&mut alone.store(), garden, &cedar);
+    assert_eq!(alone.store().apply_linked_names(&names, now()), Ok(true));
+    let cedar = cedar.to_string();
+    let one = told(&alone, garden, &cedar, &[&cedar]);
+    assert_eq!(one.name.as_deref(), Some("Elm Lee"));
+    assert_eq!(one.vouched_by, Some(garden.own().to_string()));
+    assert_eq!(one.network.as_ref(), Some(&garden.id));
+    assert!(!one.duplicate_name);
+
+    // The names of the room's people are compared across both, and among the other network's.
+    let own = linked.call(library, &fern, (1, "elm lee"), false);
+    let from = library.own();
+    assert_eq!(alone.store().apply_participant(&own[0], &from), Ok(true));
+    assert!(told(&alone, garden, &cedar, &[&cedar, &member]).duplicate_name);
+    assert!(told(&alone, garden, &member, &[&cedar, &member]).duplicate_name);
+    assert!(!told(&alone, garden, &cedar, &[&cedar]).duplicate_name);
+    let theirs = linked.call(garden, &garden.key, (1, "ELM LEE"), false);
+    assert_eq!(alone.store().apply_linked_names(&theirs, now()), Ok(true));
+    let home = garden.own().to_string();
+    assert!(told(&alone, garden, &cedar, &[&cedar, &home]).duplicate_name);
+
+    // Where the link doesn't count, nothing it was handed does.
+    alone.mark(&linked, Scope::External);
+    let one = told(&alone, garden, &cedar, &[&cedar]);
+    assert_eq!((one.name, one.vouched_by, one.network), (None, None, None));
+}
+
+#[test]
+fn a_computer_in_both_networks_asks_its_own_store_and_not_what_it_was_handed() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let key = SecretKey::generate();
+    let cedar = linked.admit(garden, "cedar", &key);
+    let first = linked.call(garden, &key, (1, "Elm"), false);
+    linked.show(garden, library, &cedar);
+    let mut members = linked.store(library);
+    assert_eq!(members.apply_linked_names(&first, now()), Ok(true));
+    linked.call(garden, &key, (2, "Cedar"), false);
+    let people = vec![cedar.to_string()];
+    let sides = linked
+        .links()
+        .sides(&library.id, &garden.id, people.clone());
+    assert_eq!(sides.told(&members, &people), []);
+    let named = crate::server::name_ops::named(&members, &people, Some(&sides));
+    let name = named.unwrap().remove(0).participant.name;
+    assert_eq!(name.as_deref(), Some("Cedar"));
+}
+
+#[test]
+fn a_home_hands_on_the_names_of_those_its_cards_show_and_of_the_other_founder() {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let [birch, both, stranger] = [(); 3].map(|()| SecretKey::generate());
+    for (key, name) in [(&birch, "birch"), (&both, "both"), (&stranger, "stranger")] {
+        linked.admit(library, name, key);
+        linked.call(library, key, (1, name), false);
+    }
+    linked.admit(garden, "both", &both);
+    let named = linked.call(library, &birch, (2, "Birch"), true);
+    let founder = linked.call(library, &library.key, (1, "Fern"), false);
+    linked.show(library, garden, &birch.public());
+    let members = Mutex::new(linked.store(garden));
+    let links = linked.links();
+    let handed = |keys: &[&EndpointId]| {
+        let mut push = push(&library.id, keys);
+        let own = garden.own();
+        let cards = links.ready(&mut push, &members, &garden.id, &own);
+        let cards = cards.unwrap().unwrap();
+        links.names(&push, &cards, &members)
+    };
+    assert_eq!(handed(&[&birch.public()]), named);
+    assert_eq!(handed(&[&library.own()]), founder);
+    // Someone in both under one key goes by the name they have in the room's network.
+    assert_eq!(handed(&[&both.public()]), []);
+    let mut own_room = push(&library.id, &[&birch.public()]);
+    own_room.shared = None;
+    assert_eq!(links.names(&own_room, &[], &members), []);
+
+    // The library's founder, once in the garden too under that key.
+    linked.admit(garden, "fern", &library.key);
+    assert_eq!(handed(&[&library.own()]), []);
 }
 
 #[test]

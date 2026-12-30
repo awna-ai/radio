@@ -8,10 +8,11 @@ use radio_link::{
     fleet::FleetBody,
     fleet_db::FleetDb,
     member_card::MemberCard,
+    participant::{Participant, Record},
     wire::{BAD_POST, NO_ROOM, ROOM_STORE},
 };
 use radio_rooms::{ParticipantPush, RoomStore};
-use std::{path::PathBuf, sync::Mutex};
+use std::{collections::HashSet, path::PathBuf, sync::Mutex};
 
 /// This computer's own marks and stores, read anew each time: what counts may change at any moment.
 #[derive(Clone)]
@@ -279,6 +280,36 @@ impl SharedLinks {
         Ok(Some(cards))
     }
 
+    /// The names to hand along with `cards`, those that go with `push` over `network`'s link: of the people
+    /// it names whom the cards show, and of the other network's founder, whom none does. Nobody else's:
+    /// whoever is in both networks under one key is not told on. What can't be read names nobody, since
+    /// the room goes without names too.
+    pub(super) fn names(
+        &self,
+        push: &ParticipantPush,
+        cards: &[MemberCard],
+        members: &Mutex<FleetDb>,
+    ) -> Vec<Record> {
+        let Some(shared) = &push.shared else {
+            return vec![];
+        };
+        let names = || {
+            let index = self.index()?;
+            let theirs = self.marks(&index).own_store(&shared.network)?;
+            let theirs = theirs.ok_or(ROOM_STORE)?;
+            let founder = theirs.fleet()?.ok_or(ROOM_STORE)?.body.founder;
+            let member = {
+                let members = members.lock().map_err(|_| ROOM_STORE)?;
+                standing(&members, &founder)? == Standing::Accepted
+            };
+            let carded: HashSet<&str> = cards.iter().map(|card| &*card.body.subject).collect();
+            let shown = |key: &&str| carded.contains(key) || *key == founder && !member;
+            let keys = push.named().into_iter().filter(shown).map(str::to_owned);
+            theirs.names_to_show(&keys.collect::<Vec<_>>())
+        };
+        names().unwrap_or_default()
+    }
+
     /// Refuses a push of a shared room from its home, `from`, unless the link between the room's two
     /// networks counts here and each computer it names is a member of either. Of one its home says is
     /// none any more, and that nothing here shows, only the place in the room is kept.
@@ -357,6 +388,18 @@ impl SharedLinks {
 }
 
 impl Sides {
+    /// What the room's network, whose store is `members`, was told of those of `keys` that are the other
+    /// one's: the names they signed there, and who vouches for them. Nothing where this computer is in
+    /// that one too, as its own store says more, nor while the link doesn't count.
+    pub(super) fn told(&self, members: &FleetDb, keys: &[String]) -> Vec<Participant> {
+        match (&self.theirs, &self.entry) {
+            (None, Some(entry)) => members
+                .linked_participants(entry, keys, self.at)
+                .unwrap_or_default(),
+            _ => vec![],
+        }
+    }
+
     /// Which of the two networks `key` is a member of, or was, as far as this computer knows. `members` is
     /// the store of the room's network. None when it can't tell. A removal says least: a network can remove
     /// a key that never was its member.

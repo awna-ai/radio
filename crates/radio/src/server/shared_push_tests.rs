@@ -15,6 +15,8 @@ use radio_rooms::{Author, Belongs};
 enum Sent {
     /// Whom the cards show.
     Cards(Vec<String>),
+    /// The names in the records, none for a vouch taken back.
+    Names(Vec<Option<String>>),
     Push(Box<RoomPush>),
     Secret(RoomSecret),
     Moderation(SharedModeration),
@@ -27,6 +29,10 @@ struct Noted {
     sent: Arc<Mutex<Vec<(EndpointId, Sent)>>>,
     /// Whether cards are kept.
     keeps_none: Arc<AtomicBool>,
+    /// Whether names are kept.
+    keeps_no_names: Arc<AtomicBool>,
+    /// Whether the connection ends when names are handed over.
+    ends_at_names: Arc<AtomicBool>,
     /// Whether rooms are refused.
     refuses: Arc<AtomicBool>,
     /// What a room shared with a linked network is refused with.
@@ -54,7 +60,7 @@ impl Line for Noted {
         true
     }
     fn connected(&self, _: &EndpointId) -> bool {
-        true
+        !self.ends_at_names.load(Ordering::Relaxed)
     }
     fn record(&self, _: EndpointId, _: &FleetRecord) -> Result<(), &'static str> {
         unreachable!("no founder set a rate")
@@ -79,6 +85,17 @@ impl Line for Noted {
         let shown = cards.iter().map(|card| card.body.subject.clone());
         self.note(key, Sent::Cards(shown.collect()));
         Ok(!self.keeps_none.load(Ordering::Relaxed))
+    }
+    fn names(&self, key: EndpointId, names: &[Record]) -> Result<bool, &'static str> {
+        let said = names.iter().map(|record| match record {
+            Record::Name(record) => Some(record.body.name.clone()),
+            Record::Vouch(record) => record.body.name.clone(),
+        });
+        self.note(key, Sent::Names(said.collect()));
+        if self.ends_at_names.load(Ordering::Relaxed) {
+            return Err(BAD_REPLY);
+        }
+        Ok(!self.keeps_no_names.load(Ordering::Relaxed))
     }
     fn secret(&self, key: EndpointId, secret: &RoomSecret) -> Result<(), &'static str> {
         self.note(key, Sent::Secret(secret.clone()));
@@ -161,6 +178,7 @@ fn pushes(
         went_back: HashMap::new(),
         told: HashMap::new(),
         carded: HashMap::new(),
+        names_refused: HashMap::new(),
         linked: Vec::new(),
         pruned: Instant::now(),
         turn,
@@ -280,6 +298,138 @@ fn a_card_goes_again_only_when_it_is_a_new_one_or_the_room_was_refused() {
     let sent = line.take();
     assert_eq!(sent[0], (cedar, Sent::Cards(vec![birch.to_string()])));
     assert_eq!(pushed(&sent[1]).messages.len(), 3);
+}
+
+/// The porch with a named birch, whose key this is.
+fn named_porch() -> (Linked, EndpointId, radio_link::SecretKey) {
+    let linked = Linked::new();
+    let (garden, library) = (&linked.garden, &linked.library);
+    let cedar = linked.member(garden, "cedar");
+    let key = radio_link::SecretKey::generate();
+    let birch = linked.admit(library, "birch", &key);
+    linked.porch(&[&cedar, &birch]);
+    linked.show(library, garden, &birch);
+    linked.call(library, &key, (1, "Birch"), true);
+    (linked, cedar, key)
+}
+
+fn names(said: &[&str]) -> Sent {
+    Sent::Names(said.iter().map(|name| Some((*name).to_owned())).collect())
+}
+
+/// What birch writes in the porch.
+fn birch_says(linked: &Linked, birch: &radio_link::SecretKey, nth: u32) {
+    let mut rooms = RoomStore::open(&linked.folder.join("rooms.db")).unwrap();
+    let rate = radio_rooms::Rate {
+        minute: 20,
+        day: 600,
+    };
+    let (birch, own) = (birch.public().to_string(), linked.garden.own().to_string());
+    let wren = Author::member("helper", "wren");
+    let id = format!("{nth:032x}");
+    let at = now();
+    rooms
+        .post_from_participant(
+            "porch",
+            &linked.library.id,
+            "maple",
+            &birch,
+            &id,
+            "elsewhere",
+            &wren,
+            "hi",
+            at,
+            at,
+            &own,
+            rate,
+            false,
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_names_go_after_the_cards_and_before_the_room_and_once() {
+    let (linked, cedar, birch) = named_porch();
+    let garden = &linked.garden;
+    let (mut worker, line) = worker(&linked, garden);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    let card = Sent::Cards(vec![birch.public().to_string()]);
+    assert_eq!(sent[0], (cedar, card.clone()));
+    assert_eq!(sent[1], (cedar, names(&["Birch", "Birch"])));
+    assert_eq!(pushed(&sent[2]).messages.len(), 1);
+    assert_eq!(sent.len(), 3);
+    birch_says(&linked, &birch, 1);
+    worker.participant_cycle(&garden.id);
+    assert_eq!(line.take().len(), 1, "it holds those");
+
+    // A new name, and the vouch taken back, go with the next push that names whom they are of.
+    linked.call(&linked.library, &birch, (2, "Reader"), false);
+    let mut store = linked.store(&linked.library);
+    let key = &linked.library.key;
+    store
+        .vouch(key, &birch.public().to_string(), None, now())
+        .unwrap();
+    worker.participant_cycle(&garden.id);
+    assert_eq!(line.take(), []);
+    birch_says(&linked, &birch, 2);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    let changed = Sent::Names(vec![Some("Reader".into()), None]);
+    assert_eq!(sent[0], (cedar, changed));
+    assert_eq!((sent.len(), pushed(&sent[1]).messages.len()), (2, 1));
+
+    // One that lost its store is handed both again.
+    line.refuses.store(true, Ordering::Relaxed);
+    birch_says(&linked, &birch, 3);
+    worker.participant_cycle(&garden.id);
+    line.take();
+    line.refuses.store(false, Ordering::Relaxed);
+    worker.refused.clear();
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!((sent.len(), &sent[0].1), (3, &card));
+}
+
+#[test]
+fn a_room_goes_without_names_that_are_not_kept_and_they_are_tried_again_later() {
+    let (linked, cedar, birch) = named_porch();
+    let garden = &linked.garden;
+    let (mut worker, line) = worker(&linked, garden);
+    line.keeps_no_names.store(true, Ordering::Relaxed);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!(sent[1], (cedar, names(&["Birch", "Birch"])));
+    assert_eq!((sent.len(), pushed(&sent[2]).messages.len()), (3, 1));
+    assert!(worker.refused.is_empty() && worker.failures.is_empty());
+
+    birch_says(&linked, &birch, 1);
+    worker.participant_cycle(&garden.id);
+    assert_eq!(line.take().len(), 1, "the names wait their time");
+    worker.names_refused.get_mut(&cedar).unwrap().next = Instant::now();
+    line.keeps_no_names.store(false, Ordering::Relaxed);
+    birch_says(&linked, &birch, 2);
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!((sent.len(), &sent[0].1), (2, &names(&["Birch", "Birch"])));
+    assert!(worker.names_refused.is_empty());
+}
+
+/// Whoever can't be reached would lose the names if they counted as refused.
+#[test]
+fn names_and_the_room_both_wait_for_one_whose_connection_ends() {
+    let (linked, cedar, _) = named_porch();
+    let garden = &linked.garden;
+    let (mut worker, line) = worker(&linked, garden);
+    line.ends_at_names.store(true, Ordering::Relaxed);
+    worker.participant_cycle(&garden.id);
+    assert_eq!(line.take().len(), 2, "no room");
+    assert!(worker.names_refused.is_empty() && worker.failures.contains_key(&cedar));
+    line.ends_at_names.store(false, Ordering::Relaxed);
+    worker.failures.clear();
+    worker.participant_cycle(&garden.id);
+    let sent = line.take();
+    assert_eq!((sent.len(), &sent[0].1), (2, &names(&["Birch", "Birch"])));
 }
 
 #[test]
@@ -1132,7 +1282,7 @@ impl Birch {
         let mut last = Ok(());
         for (_, sent) in sent {
             last = match sent {
-                Sent::Cards(_) => Ok(()),
+                Sent::Cards(_) | Sent::Names(_) => Ok(()),
                 Sent::Push(push) => self
                     .cache
                     .push(&IncomingPush {

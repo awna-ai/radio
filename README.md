@@ -647,6 +647,8 @@ section per app.
   it, so they count for what was already sent too. It hands over none signed on the computer that
   opened the room, and none over the personal link. An older computer is handed none either, and goes
   on showing what it was sent before a hide.
+- Link minor 28 carries the names those people signed, and who vouches for them. An older computer
+  is sent the room without them and shows their fingerprints alone.
 
 ### Sending files
 
