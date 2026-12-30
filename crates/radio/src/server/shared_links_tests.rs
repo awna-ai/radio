@@ -1167,8 +1167,11 @@ fn a_member_whose_card_comes_just_then_is_not_taken_for_the_founder() {
         let mut shown = counting.shown(&members, &key).unwrap();
         assert!(matches!(shown, Shown::Unproven));
         std::thread::scope(|scope| {
-            scope.spawn(|| linked.show(library, garden, &birch));
-            while matches!(shown, Shown::Unproven) {
+            let signing = scope.spawn(|| linked.show(library, garden, &birch));
+            // One more look after the signing ended, so a card that never comes fails the test.
+            let mut ended = false;
+            while matches!(shown, Shown::Unproven) && !ended {
+                ended = signing.is_finished();
                 shown = counting.shown(&members, &key).unwrap();
             }
         });
