@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
+import { bringIn } from '../src/bringing'
 import { postAsPerson } from '../src/rooms'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
@@ -200,6 +201,55 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     const bubble = wrapper.get('.chat-bubble')
     for (const text of ['Internal', 'people only', 'For the north bed', '“juniper” · “helper”', 'From orchard, room “Seed swap”', '1 message between them left out']) expect(bubble.text()).toContain(text)
     expect(bubble.findAll('blockquote .font-monospace').map((key) => key.text())).toEqual([expect.stringMatching(/^[0-9a-f]{16}$/), expect.stringMatching(/^[0-9a-f]{16}$/)])
+  })
+
+  it('brings messages and a result of a network’s rooms into a room of this computer', async () => {
+    const { network } = await app('network_init', { name: 'allotment', scope: 'internal' })
+    const [fern, moss] = ['fern', 'moss'].map((name) => ({ kind: 'helper', name }))
+    await app('register', { app: 'lantern', app_version: '1.0.0', members: [juniper, fern, moss] })
+    await app('create_room', { room: 'plot', title: 'Plot', network: network.id, author: juniper })
+    for (const body of ['Who has a spare rake?', 'Not me', 'There is one in the shed.']) await app('post', { room: 'plot', author: juniper, body, networks: true })
+    await app('create_room', { room: 'porch', title: 'Porch' })
+    await app('deliberation_convene', { room: 'paths', title: 'Paths', network: network.id, author: juniper, kind: 'list', n: 1, seats: [juniper, fern] })
+    for (const author of [juniper, fern!]) await app('deliberation_turn', { room: 'paths', author, networks: true, body: 'Gravel\n```deliberation\nposition: agree\nitems: ["Gravel"]\n```' })
+    // The dialog is drawn at the end of the page, outside the screen. Never a tick here, nor an internal room: Radio would ask the person at this computer in a real alert.
+    const dialog = () => document.querySelector('[role=dialog]')
+    const press = (text: string) => { [...dialog()!.querySelectorAll('button')].find((item) => item.textContent!.trim() === text)!.click() }
+    const post = async () => {
+      await until(() => expect(dialog()?.querySelector('select')).toBeTruthy())
+      const select = dialog()!.querySelector('select')!
+      // An internal network's room takes nothing of another one's.
+      expect([...select.options].map((item) => item.textContent).join()).not.toContain('(internal)')
+      select.value = 'porch'
+      select.dispatchEvent(new Event('change'))
+      await until(() => expect([...dialog()!.querySelectorAll('button')].find((item) => item.textContent!.trim() === 'Post the quote')!.disabled).toBe(false))
+      press('Post the quote')
+      await until(() => expect(dialog()!.querySelector('[role=status]')?.textContent?.trim()).toBe('The quote is in “Porch”.'))
+      press('Close')
+    }
+    await open('Rooms')
+    await until(() => expect(named('.list-group-item', 'Plot').text()).toContain('There is one in the shed.'))
+    await named('.list-group-item', 'Plot').trigger('click')
+    await until(() => expect(wrapper.findAll('.chat-bubble')).toHaveLength(3))
+    await named('button', 'Select messages').trigger('click')
+    for (const at of [0, 2]) await wrapper.findAll('.col-lg-8 label input')[at]!.setValue(true)
+    await named('button', 'Bring back…').trigger('click')
+    expect(dialog()!.textContent).toContain('1 message between them left out')
+    await post()
+    await until(() => expect(named('.list-group-item', 'Paths').text()).toContain('Gravel'))
+    await named('.list-group-item', 'Paths').trigger('click')
+    await until(() => named('button', 'Bring back…'))
+    await named('button', 'Bring back…').trigger('click')
+    await post()
+    const { messages } = await app('read', { room: 'porch', reader: { kind: 'human', name: 'sam' } })
+    expect(messages).toMatchObject([
+      { kind: 'quote', author: { kind: 'human', name: 'sam' }, quote: { network: network.id, room: 'plot', left_out: 1, assistants_may_read: false, messages: [{ seq: 1, body: 'Who has a spare rake?' }, { seq: 3, body: 'There is one in the shed.' }] } },
+      { kind: 'quote', quote: { room: 'paths', result: { outcome: 'agreed', answer: ['Gravel'] } } },
+    ])
+    // Radio's own rule, which the list of rooms follows. It refuses before it would ask anybody.
+    const swap = (await app('list_rooms', { networks: true })).rooms.find((room: { id: string }) => room.id === 'swap')
+    await expect(bringIn(transport, { id: 'plot', network: network.id }, { messages: [1] }, { id: 'swap', network: swap.network }, 'sam', { note: '', assistantsMayRead: false }))
+      .rejects.toThrow("a quote comes only from a less trusted network's room")
   })
 
   it('draws a deliberation’s result the person brought in from another network', async () => {

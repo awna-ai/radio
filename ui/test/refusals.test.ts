@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { refusalWords } from '../src/refusals'
+import { quoteRefusalWords, refusalWords } from '../src/refusals'
 
 const said = {
   'a moderator muted this computer in that room': "A moderator muted this computer in this room, so you can't post here now.",
@@ -20,5 +22,30 @@ const said = {
   'a shared computer holds no rooms of its own': 'This is a shared computer, which holds no rooms of its own.',
 }
 it.each(Object.entries(said))('says “%s” in plain words', (message, words) => { expect(refusalWords(message, 'makers')).toBe(words) })
+const saidOfQuote = {
+  'a moderator muted this computer in that room': "A moderator muted this computer in that room, so you can't post there now.",
+  "the link between the room's two networks doesn't count here, so the room is read only": "The link between that room's two networks doesn't count on this computer, so nothing can be written there.",
+  'the room is unreachable': 'Too much waits already for the computer that keeps that room. Try again once it is back.',
+  'the room is in another network': 'The id of one of the two rooms belongs to another room by now, so nothing was brought in.',
+  'no such room': "One of the two rooms isn't on this computer any more.",
+  'that quote already waits for confirmation': 'Radio is asking you about this very quote already. Answer its own alert.',
+  "this computer cannot show Radio's confirmation": "Radio must ask you about this quote first, and it can't ask on this computer.",
+  "a quote comes only from a less trusted network's room": 'Radio trusts that room no more than this one, so it brings nothing from here into it.',
+  'no such message': "One of these messages can't be read here any more. Choose again.",
+  'a moderator hid that message': 'A moderator hid one of these messages. Choose again.',
+  'those messages are too far apart for one quote': 'These messages are too far apart for one quote. Bring them in as two.',
+  'a moderator hid a turn of this deliberation': "A moderator hid a turn, so this result can't be brought in.",
+  "Radio did not number all of that deliberation's turns yet; pick its messages": "This began before Radio kept count of the turns, so its result can't be brought in.",
+  'the quote is too long; pick fewer messages': 'This is too long for one quote. Choose fewer messages.',
+  'that network was left': 'This computer left makers, so nothing can be written there.',
+  'too many quotes': 'Radio refused it: too many quotes',
+}
+it.each(Object.entries(saidOfQuote))('says “%s” of a quote in plain words', (message, words) => { expect(quoteRefusalWords(message, 'makers', false)).toBe(words) })
+it('does not tell the person to choose fewer messages of a result', () => { expect(quoteRefusalWords('the quote is too long; pick fewer messages', 'makers', true)).toBe('This result is too long for one quote.') })
+it('knows each refusal by the words Radio has for it', () => {
+  const daemon = ['radio/src/server.rs', 'radio/src/server/quotes.rs', 'radio/src/deliberation.rs', 'radio-rooms/src/store.rs', 'radio-rooms/src/outbox.rs']
+    .map(file => readFileSync(join(process.cwd(), '../crates', file), 'utf8')).join('\n')
+  for (const message of Object.keys(saidOfQuote).filter(text => text !== 'too many quotes')) expect(daemon, message).toContain(message)
+})
 it('gives any other refusal as Radio said it', () => { expect(refusalWords('not a name', 'makers')).toBe('Radio refused it: not a name') })
 it('takes no word every object has for a sentence', () => { expect(refusalWords('constructor', 'makers')).toBe('Radio refused it: constructor') })

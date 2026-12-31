@@ -6,12 +6,14 @@ import { formatWhen } from '../when'
 import { outcomeWords, panelOpen } from '../panels'
 import { usePanel } from './usePanel'
 import { usePost } from './usePost'
+import BringIn from './BringIn.vue'
 import NotRunning from './NotRunning.vue'
 import Turns from './Turns.vue'
 import Seats from './Seats.vue'
 import Result from './Result.vue'
 import Interject from './Interject.vue'
 import { computed, reactive, ref, watch } from 'vue'
+import { quotable } from '../bringing'
 import { local, noPostWords } from '../networks'
 import { cameOf, type Asked } from '../posting'
 import Outbox from './Outbox.vue'
@@ -43,6 +45,8 @@ watch([messages, outbox], () => {
   if (came === 'arrived') written(asked.value.body)
   else if (came === 'unreachable') asked.value.gaveUp = true
 })
+/** Whether the dialog that brings the result into another room is open. */
+const bringing = ref(false)
 </script>
 
 <template>
@@ -74,6 +78,7 @@ watch([messages, outbox], () => {
         <Interject v-else-if="panelOpen(panel) || text !== ''" v-model:text="text" :post="post" :asked="asked" :open="panelOpen(panel)" :place="place" :networks="networks" :own="own.get(network)" />
       </div>
     </div>
-    <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>
+    <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" :quotable="quotable(place)" @bring="bringing = true" /></div>
   </div>
+  <BringIn v-if="bringing && panel" :from="{ id: room, title, ...place }" :networks="networks" :now="now" :result="{ result, seats: panel.seats.length }" @closed="bringing = false" />
 </template>

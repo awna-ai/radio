@@ -20,3 +20,23 @@ const said = new Map<string, (network: string) => string>([
 export function refusalWords(message: string, network: string): string {
   return said.get(message)?.(network) ?? `Radio refused it: ${message}`
 }
+/** What a refusal of `quote_post` means, where it isn't what a refused post means. A quote has two rooms, and the open one is the one it comes from. */
+const saidOfQuote = new Map<string, string>([
+  ['a moderator muted this computer in that room', "A moderator muted this computer in that room, so you can't post there now."],
+  ["the link between the room's two networks doesn't count here, so the room is read only", "The link between that room's two networks doesn't count on this computer, so nothing can be written there."],
+  ['the room is unreachable', 'Too much waits already for the computer that keeps that room. Try again once it is back.'],
+  ['the room is in another network', 'The id of one of the two rooms belongs to another room by now, so nothing was brought in.'],
+  ['no such room', "One of the two rooms isn't on this computer any more."],
+  ['that quote already waits for confirmation', 'Radio is asking you about this very quote already. Answer its own alert.'],
+  ["this computer cannot show Radio's confirmation", "Radio must ask you about this quote first, and it can't ask on this computer."],
+  ["a quote comes only from a less trusted network's room", "Radio trusts that room no more than this one, so it brings nothing from here into it."],
+  ['no such message', "One of these messages can't be read here any more. Choose again."],
+  ['a moderator hid that message', 'A moderator hid one of these messages. Choose again.'],
+  ['those messages are too far apart for one quote', 'These messages are too far apart for one quote. Bring them in as two.'],
+  ['a moderator hid a turn of this deliberation', "A moderator hid a turn, so this result can't be brought in."],
+  ["Radio did not number all of that deliberation's turns yet; pick its messages", "This began before Radio kept count of the turns, so its result can't be brought in."],
+])
+export function quoteRefusalWords(message: string, network: string, result: boolean): string {
+  if (message === 'the quote is too long; pick fewer messages') return result ? 'This result is too long for one quote.' : 'This is too long for one quote. Choose fewer messages.'
+  return saidOfQuote.get(message) ?? refusalWords(message, network)
+}

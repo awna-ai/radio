@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { IconEyeOff, IconInfoCircle } from '@tabler/icons-vue'
+import { IconCheckbox, IconEyeOff, IconInfoCircle, IconQuote } from '@tabler/icons-vue'
+import { canPick, quotable } from '../bringing'
 import { local, type Network } from '../networks'
 import type { Room, Message, OutboxEntry, StatusLine, Member } from '../rooms'
 import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeMessage } from '../people'
@@ -13,6 +14,7 @@ import Place from './Place.vue'
 import RoomNotes from './RoomNotes.vue'
 import Writer from './Writer.vue'
 const props = defineProps<{ room: Room; networks: Network[]; messages: Message[]; outbox: OutboxEntry[]; note: string | null; status: StatusLine[]; now: number }>()
+const emit = defineEmits<{ /** Bring this message into another room. */ bring: [seq: number]; /** Choose several. */ pick: [] }>()
 const words = useRadioWords()
 const authors = computed(() => {
   const distinct = new Map<string, Member>()
@@ -29,7 +31,7 @@ const authors = computed(() => {
   <div class="card">
     <div class="card-header">
       <div><h3 class="card-title">{{ room.title }}</h3><div class="text-secondary small"><Place :room="room" :networks="networks" /></div></div>
-      <div class="card-actions"><div class="avatar-list avatar-list-stacked">
+      <div class="card-actions d-flex flex-wrap gap-2 align-items-center"><button v-if="quotable(room)" type="button" class="btn btn-sm" @click="emit('pick')"><IconCheckbox class="icon me-1" />Select messages</button><div class="avatar-list avatar-list-stacked">
         <span v-for="author in authors" :key="JSON.stringify([author.kind, author.name])" class="avatar avatar-sm" :class="authorTone(author, words.person)">{{ authorInitial(author, words.person) }}</span>
       </div></div>
     </div>
@@ -75,6 +77,7 @@ const authors = computed(() => {
             </div><Writer :message="message" :room="room" :networks="networks" /></div>
             <div class="chat-bubble-body"><p>{{ message.body }}</p></div>
             <div v-if="message.note !== undefined" class="text-secondary small text-break"><IconInfoCircle class="icon me-1" />{{ message.note }}</div>
+            <div v-if="quotable(room) && canPick(message)" class="mt-2"><button type="button" class="btn btn-sm btn-ghost-secondary ms-n2" @click="emit('bring', message.seq)"><IconQuote class="icon me-1" />Bring into…</button></div>
           </div></div>
           <div v-if="isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
         </div>

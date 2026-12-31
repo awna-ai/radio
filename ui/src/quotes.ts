@@ -15,6 +15,13 @@ export interface QuotedResult {
   /** Every seat by its name, one that took no turn too. In a quote brought into a network's room, seats Radio can't name there share one. */
   seats: string[]
 }
+/** How a deliberation ended or stood, in this screen's own words. One whose time ran out has no outcome, as one that went on. */
+export function cameTo({ outcome, rounds }: Pick<QuotedResult, 'outcome' | 'rounds'>): string {
+  const after = rounds === 1 ? 'after 1 round' : `after ${rounds} rounds`
+  if (outcome === 'agreed') return `Agreed ${after}.`
+  if (outcome === 'deadlock') return `No agreement: the seats stopped moving closer ${after}.`
+  return `Nothing was agreed ${after}.`
+}
 /** Messages of another network's room, as Radio copied them when the person brought them in. All of it but the note is other people's words. */
 export interface Quote {
   network: string

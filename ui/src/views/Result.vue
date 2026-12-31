@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
-import { IconCopy } from '@tabler/icons-vue'
+import { IconArrowBackUp, IconCopy } from '@tabler/icons-vue'
 import type { PanelState } from '../rooms'
 import type { PanelResult } from '../results'
 import { panelOpen, outcomeWords } from '../panels'
-const props = defineProps<{ panel: PanelState; result: PanelResult | null }>()
+const props = defineProps<{ panel: PanelState; result: PanelResult | null; /** Whether it can go into another room as a quote. */ quotable?: boolean }>()
+const emit = defineEmits<{ bring: [] }>()
 const live = computed(() => panelOpen(props.panel))
 const agreed = computed(() => props.panel.outcome === 'agreed')
 const heading = computed(() => !props.result || live.value ? 'So far' : props.panel.outcome === 'open' ? outcomeWords(props.panel) : props.panel.outcome === 'agreed' ? 'Agreed' : props.panel.outcome === 'deadlock' ? 'No agreement' : props.panel.outcome)
@@ -28,7 +29,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer) })
 <template>
   <div class="card">
     <div v-if="result && !live" class="card-status-top" :class="agreed ? 'bg-green' : panel.outcome === 'deadlock' ? 'bg-orange' : 'bg-secondary'" />
-    <div class="card-header"><h3 class="card-title">{{ heading }}</h3></div>
+    <div class="card-header"><h3 class="card-title">{{ heading }}</h3><div v-if="quotable && result" class="card-actions"><button type="button" class="btn btn-sm" @click="emit('bring')"><IconArrowBackUp class="icon me-1" />Bring back…</button></div></div>
     <div class="card-body">
       <p v-if="!result" class="text-secondary mb-0">{{ panel.round ? "The result can't be shown." : 'No round has finished yet.' }}</p>
       <template v-else>

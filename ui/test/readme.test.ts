@@ -24,7 +24,8 @@ describe('the README’s section for an app that mounts the screen', () => {
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
       'computer_remove computer', 'computer_trust computer', 'create_room room title network', 'deliberation_result room networks',
       'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_link_list network', 'network_list',
-      'network_participant_list network after limit', 'post room author body networks network', 'read room since limit reader networks', 'status room networks',
+      'network_participant_list network after limit', 'post room author body networks network',
+      'quote_post from from_network messages result room network author note assistants_may_read', 'read room since limit reader networks', 'status room networks',
     ])
   })
 
@@ -33,8 +34,12 @@ describe('the README’s section for an app that mounts the screen', () => {
     await fake.call('post', { room: 'garden', networks: true })
     await fake.call('post', { room: 'garden', network: 'a' })
     await fake.call('create_room', { room: 'garden', networks: true })
+    await fake.call('quote_post', { from: 'swap', messages: [1], room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], result: true, room: 'garden' })
     await fake.call('hello')
-    expect(refused.splice(0)).toEqual(['post with networks alone', 'post with network alone', 'create_room with networks', 'hello'])
+    expect(refused.splice(0)).toEqual(['post with networks alone', 'post with network alone', 'create_room with networks', 'quote_post without from_network',
+      'quote_post without exactly one of messages and result', 'quote_post without exactly one of messages and result', 'hello'])
     expect(read('vitest.config.ts')).toContain("setupFiles: ['test/allowlist.ts']")
   })
 

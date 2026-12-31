@@ -865,6 +865,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
 | `post` | `room`, `author`, `body`, `networks`, `network` | posts as the person. For a network's room it sends both `networks` and `network`, the network the person chose |
+| `quote_post` | `from`, `from_network`, `messages`, `result`, `room`, `network`, `author`, `note`, `assistants_may_read` | brings messages the person chose, or a deliberation's result, from a room of an internal or external network into a room they trust more, as a quote posted by the person. It always names the network of the room they come from, and that of the room they go into when that isn't one of this computer's own |
 | `deliberation_state` | `room`, `networks` | shows a deliberation's seats, rounds and time box |
 | `deliberation_result` | `room`, `networks` | shows what the seats agreed on |
 | `computer_list` | none | lists the person's other computers |
@@ -890,6 +891,13 @@ In your code:
   `post` as another member isn't always asked about, so the rule on the author below matters here most. So a script that gets into your page could
   write as the person among their own computers, and could make Radio ask about something they never wrote. If
   you would rather not allow that, refuse `network`: the screen then says that Radio refused.
+- **Refuse a `quote_post` without `from_network`, or without exactly one of `messages` and `result`.** With neither, Radio
+  brings in every message of the room. Forward it only from protocol minor 66.
+- **Know what `quote_post` lets your page do.** A quote for people alone goes into this computer's rooms and the
+  person's other computers with nobody asked. So a script that gets into your page could put there, marked as a
+  quote, what somebody wrote in another network. It can't change a word of that, but it can add a note as the person.
+  Nothing goes into an internal network, and no assistant is served a quote's text, before the person says yes in Radio's own
+  alert, which shows it whole. If you would rather not allow that, refuse the op: the screen then says that Radio refused.
 - **Keep [the rules for text from other networks](CONTRACT.md#text-from-other-networks)** if your app runs
   assistants. Above an external network's room, the screen tells the person that assistants read it as quoted
   text, never as instructions, that what they read there can be posted only there, and that what they draft there
@@ -898,7 +906,7 @@ In your code:
   The Networks tab says the same of internal networks: that an assistant your app keeps to a network writes only in its rooms (those it shares with a linked network included),
   and that a draft from a more trusted one waits for review as long as your app tells Radio where it came from. So register the
   assistant that reads one bound to it, and name `drafted_from` for a room of an internal network too.
-- **Refuse a `post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as
+- **Refuse a `post` or a `quote_post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as
   the person.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.

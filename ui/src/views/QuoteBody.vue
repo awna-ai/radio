@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { IconInfoCircle } from '@tabler/icons-vue'
-import { inQuotes } from '../quotes'
+import { cameTo, inQuotes } from '../quotes'
 import type { Quote, QuotedMessage, QuotedResult } from '../quotes'
 import type { Message } from '../rooms'
 import { formatWhen } from '../when'
@@ -11,13 +11,6 @@ const props = defineProps<{ message: Message; now: number; here: boolean }>()
 function writer(quote: Quote, { author }: QuotedMessage): string {
   if (props.here && author.kind === 'human' && ['internal', 'external'].includes(quote.scope)) return 'person at this computer'
   return ['human', 'person'].includes(author.kind) ? 'person' : inQuotes(author.kind)
-}
-/** How it ended or stood, in this screen's own words. One whose time ran out has no outcome, as one that went on. */
-function cameTo({ outcome, rounds }: QuotedResult): string {
-  const after = rounds === 1 ? 'after 1 round' : `after ${rounds} rounds`
-  if (outcome === 'agreed') return `Agreed ${after}.`
-  if (outcome === 'deadlock') return `No agreement: the seats stopped moving closer ${after}.`
-  return `Nothing was agreed ${after}.`
 }
 /** The seats that said nothing in the rounds that had finished, which Radio quotes the last turns of. */
 function silent({ messages }: Quote, { seats }: QuotedResult): string[] {

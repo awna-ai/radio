@@ -76,7 +76,7 @@ it('warns above an external room only', async () => {
   const fake = radio([room('garden', 'local', 'local'), room('queue', studio, 'internal'), room('swap', makers, 'external'), room('gone', id('e'), 'unknown')])
   const w = await open(fake, 'swap')
   expect(w.get('.alert-warning').text()).toContain('What people write here comes from outside your trusted networks.')
-  expect(w.get('.col-lg-8 .card-header').text().replace(/\s+/g, ' ')).toBe('swapExternal makers · relay only')
+  expect(w.get('.col-lg-8 .card-header > div').text().replace(/\s+/g, ' ')).toBe('swapExternal makers · relay only')
   expect(w.find('textarea').exists()).toBe(true)
   await w.findAll('.list-group-item').find(item => item.text().includes('gone'))!.trigger('click'); await flushPromises()
   expect(w.find('.alert-warning').exists()).toBe(true)
@@ -321,7 +321,7 @@ it('takes a deliberation’s result away once a moderator hides a turn of it', a
   const answer = { ...fixture('50-deliberation_result'), room_network: makers }
   const w = await open(radio(panelRoom(), {}, { ...panelAnswers(state), read: { ok: true, messages: [], room_network: makers, room_scope: 'external' },
     deliberation_result: () => hidden ? { ok: false, error: 'a moderator hid a turn of this deliberation' } : answer }), 'council')
-  expect(w.find('.col-lg-4 .btn').text()).toBe('Copy as text')
+  expect(w.findAll('.col-lg-4 .btn').map(item => item.text())).toEqual(['Bring back…', 'Copy as text'])
   hidden = true; await tick()
   expect(w.find('.col-lg-4 .btn').exists()).toBe(false)
   expect(w.get('.col-lg-4').text()).toContain("The result can't be shown.")

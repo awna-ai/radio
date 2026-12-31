@@ -4,7 +4,10 @@ import { IconMessagePlus, IconMessages } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
 import { local, noPostWords, openedHere } from '../networks'
-import { useRooms } from './useRooms'
+import { canPick } from '../bringing'
+import { useRooms, type ListedRoom } from './useRooms'
+import BringIn from './BringIn.vue'
+import PickMessages from './PickMessages.vue'
 import RoomList from './RoomList.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
@@ -27,6 +30,23 @@ const noPost = computed(() => {
   const at = openRoom.value?.network ?? local
   return at === local ? null : noPostWords(networks.value.find(network => network.id === at) ?? null)
 })
+/** The messages the person ticks to bring into another room, by their numbers, or null while they don't choose. */
+const picks = ref<number[] | null>(null)
+/** What the dialog brings in. It is kept here, so it outlives a read that fails. */
+const bringing = ref<{ room: ListedRoom; seqs: number[]; one: boolean } | null>(null)
+watch(() => openRoom.value?.key, () => { picks.value = null })
+/** Those of the room it was opened on only: a number means another message in another room. */
+const brought = computed(() => bringing.value !== null && openRoom.value?.key === bringing.value.room.key
+  ? messages.value.filter(message => canPick(message) && bringing.value!.seqs.includes(message.seq)) : [])
+function bring(seqs: number[], one: boolean): void { if (openRoom.value) bringing.value = { room: openRoom.value, seqs, one } }
+function pickMore(): void {
+  picks.value = brought.value.length ? bringing.value!.seqs : null
+  bringing.value = null
+}
+function broughtIn(written: boolean): void {
+  bringing.value = null
+  if (written) picks.value = null
+}
 /** The key of the new room Radio asks the person about while its form is open. */
 const askedRoom = ref<string | null>(null)
 function closeForm(): void { creating.value = false; askedRoom.value = null }
@@ -65,11 +85,15 @@ watch(now, async () => {
     </div>
     <div class="col-12 col-lg-8">
       <OutsideAlert v-if="openRoom" :room="openRoom" :networks="networks" />
-      <Conversation v-if="openRoom" :room="openRoom" :networks="networks" :messages="messages" :outbox="outbox" :note="note" :status="status" :now="now">
+      <PickMessages v-if="openRoom && picks !== null" v-model="picks" :room="openRoom" :networks="networks" :messages="messages" :now="now" @bring="bring(picks, false)" @done="picks = null">
+        <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
+      </PickMessages>
+      <Conversation v-else-if="openRoom" :room="openRoom" :networks="networks" :messages="messages" :outbox="outbox" :note="note" :status="status" :now="now" @bring="bring([$event], true)" @pick="picks = []">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
         <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
         <Composer v-else :key="openRoom.key" :room="openRoom" :networks="networks" :own="own.get(openRoom.network)" :asked="asks.get(openRoom.key)" :model-value="drafts.get(openRoom.key) ?? ''" @update:model-value="drafts.set(openRoom.key, $event)" @sent="sent" />
       </Conversation>
     </div>
   </div>
+  <BringIn v-if="bringing" :from="openRoom?.key === bringing.room.key ? openRoom : bringing.room" :networks="networks" :now="now" :picked="brought" :messages="messages" :more="bringing.one" @closed="broughtIn" @more="pickMore" />
 </template>
