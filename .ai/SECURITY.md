@@ -638,7 +638,7 @@ when applying it.
   `the_personal_link_carries_a_shared_room_to_its_participants_alone` in `shared_push_tests.rs`, `a_shared_computer_applies_its_personal_room_cache` in `room_cache.rs`, and in `crates/radio-link/tests/room.rs`
   `the_personal_link_takes_a_shared_rooms_push_and_no_other_with_participants` and `an_older_radio_on_the_personal_link_is_sent_nothing_of_a_shared_room`; for D92 by `the_personal_link_carries_what_a_hide_and_its_undo_need_for_shared_rooms_alone`, `a_lifted_message_waits_until_the_persons_computer_is_connected`,
   `a_persons_own_room_takes_no_secret_and_nothing_of_a_hide`, `the_persons_computers_compare_the_secrets_of_their_personal_network`, `a_personal_link_takes_what_a_shared_room_needs_but_a_shared_computers` and
-  `an_older_radio_on_the_personal_link_is_sent_nothing_else_of_a_shared_room`; that a muted computer of the person's writes nothing there, and none does while the records can't be read, by `a_muted_computer_of_the_person_writes_nothing_over_the_personal_link`.
+  `an_older_radio_on_the_personal_link_is_sent_nothing_else_of_a_shared_room`; that a muted computer of the person's writes nothing there, and none does while the records can't be read, by `a_muted_computer_of_the_person_writes_nothing_over_the_personal_link`; that a mute by hash reaches the person's computer there and is undone, by `a_shared_room_goes_to_an_invited_computer_of_the_person_and_back`.
 - **N8. A shared computer never bridges.** Each of its memberships has its own key, store and
   endpoint, and it never passes a message, record, file or app operation from one membership to
   another. It holds no rooms of its own, has no `human` member and runs no agent in its personal

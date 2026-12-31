@@ -594,7 +594,7 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     assert_eq!(shown.participant.network.as_ref(), Some(&garden));
 
     birch.dispatch(register(&home)).unwrap();
-    let answer = birch.dispatch(says).unwrap();
+    let answer = birch.dispatch(says.clone()).unwrap();
     assert_eq!((answer.queued, answer.held), (Some(true), None));
     reaches(|| copy(&birch).len() == 2);
     let there = copy(&cedar);
@@ -641,6 +641,43 @@ fn a_shared_room_goes_to_an_invited_computer_of_the_person_and_back() {
     store.moderate(&founder, lift).unwrap();
     cedar.wake_rooms();
     waits(("Hello".into(), None));
+
+    // So does their mute of the person's computer, which names it by a hash. A Radio that reads no such
+    // mute can't get this far: over this link a room's records go to none older than link minor 30, and
+    // those mutes came with 29.
+    let named = moderated(&cedar, &garden, "porch", &home);
+    let mute = Act::MuteLinked {
+        subject: named.linked_subject(&own).unwrap(),
+        room: named.name,
+        after: 1,
+    };
+    let mute = moderates(&mut cedar, &garden, &key, mute);
+    cedar.wake_rooms();
+    let waits = |server: &mut Server, numbers: &[u64]| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let read = json!({"v":1,"op":"read","room":"porch","networks":true});
+            let read = server.dispatch(read).unwrap().messages.unwrap();
+            let there: Vec<_> = read.iter().map(|message| message.seq).collect();
+            if there == numbers {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{there:?} are there, not {numbers:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    waits(&mut birch, &[1]);
+    let refused = birch.dispatch(says.clone()).unwrap_err();
+    assert_eq!(refused, radio_rooms::MUTED);
+    let lift = Act::Lift { record: mute.id() };
+    moderates(&mut cedar, &garden, &key, lift);
+    cedar.wake_rooms();
+    waits(&mut birch, &[1, 2, 3]);
+    birch.dispatch(says).unwrap();
+    reaches(|| copy(&cedar).len() == 4);
 
     // Only the personal network's founder can show one of its computers, so it is asked over the link.
     let hazel = SecretKey::generate().public().to_string();
