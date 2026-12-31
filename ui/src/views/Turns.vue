@@ -2,7 +2,7 @@
 import { IconInfoCircle } from '@tabler/icons-vue'
 import type { RoundGroup } from '../panels'
 import { local, type Network } from '../networks'
-import { authorInitial, authorKind, authorName, authorTone, describeLine, describeMessage } from '../people'
+import { authorInitial, authorKind, authorName, authorTone, describeMessage } from '../people'
 import { useRadioWords } from '../words'
 import QuoteBadges from './QuoteBadges.vue'
 import type { Room } from '../rooms'
@@ -23,12 +23,12 @@ const words = useRadioWords()
         <QuoteBody :message="entry.message" :now="now" :here="room.network === local" />
         <div v-if="entry.message.note !== undefined" class="text-secondary small text-break"><IconInfoCircle class="icon me-1" />{{ entry.message.note }}</div>
       </div></div>
-      <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2">{{ describeLine(entry.message, words.person) }}<template v-if="entry.message.note !== undefined"><br>{{ entry.message.note }}</template></div>
+      <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(entry.message, words.person) }}</bdi><Writer :message="entry.message" :room="room" :networks="networks" /><template v-if="entry.message.note !== undefined">{{ entry.message.note }}</template></div>
       <div v-else class="card card-sm mb-2" :class="{ 'border-warning': entry.kind === 'interjection' }">
         <div class="card-body">
           <div class="d-flex align-items-center gap-2 mb-2">
             <span class="avatar avatar-sm" :class="authorTone(entry.message.author, words.person)">{{ authorInitial(entry.message.author, words.person) }}</span>
-            <span class="fw-bold">{{ authorName(entry.message.author, words.person) }}<span v-if="authorKind(entry.message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(entry.message.author, words.person) }}</span></span>
+            <span class="fw-bold"><bdi>{{ authorName(entry.message.author, words.person) }}</bdi><span v-if="authorKind(entry.message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(entry.message.author, words.person) }}</span></span>
             <span v-if="entry.kind === 'interjection'" class="badge bg-yellow-lt">interjected</span>
           </div>
           <Writer :message="entry.message" :room="room" :networks="networks" class="mb-2" />

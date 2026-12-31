@@ -163,7 +163,9 @@ it('shows a status line of a network’s room with the key that set it', async (
   const line = { key: 'mood', line: 'Ready', set_by: { kind: 'helper', name: 'fern' }, set_at: 1700000000, participant: mara }
   const w = await open(radio([room('garden', 'local', 'local'), room('swap', makers, 'external')], { swap: [post(1, 'mood: Ready', { kind: 'status_set', participant: mara })] },
     { status: request => ({ ok: true, status: request?.networks ? [line] : [], ...(request?.networks ? { room_network: makers } : {}) }) }), 'swap')
-  expect(w.get('.col-lg-8 .card-body.border-bottom .badge').text()).toBe('mood · Ready · fern · helper · “Mara” b71e03d9b71e03d9 · unverified')
+  const shown = w.get('.col-lg-8 .card-body.border-bottom')
+  expect(shown.get('.badge').text()).toBe('mood · Ready · fern · helper')
+  expect(shown.text()).toContain('from “Mara” b71e03d9b71e03d9unverified')
   expect(w.get('.chat-bubbles .text-center').text()).toContain('b71e03d9b71e03d9')
 })
 it('counts nothing new once a room is read to its end, though Radio left some numbers out', async () => {
@@ -270,7 +272,68 @@ it('titles a network’s deliberation from its own room, not from another networ
   const rooms = [room('garden', 'local', 'local'), room('council', studio, 'internal', { title: 'Not this' }), room('council', makers, 'external', { title: 'Theirs' })]
   const state = { ...fixture('47-deliberation_state'), room_network: makers }
   let panel!: ReturnType<typeof usePanel>
-  mounted.push(mount({ setup() { panel = usePanel(radio(rooms, {}, { ...panelAnswers(), deliberation_state: state, read: { ok: true, messages: [], room_network: makers } }), 'council', () => 'sam', makers); return () => null } })); await flushPromises()
+  mounted.push(mount({ setup() { panel = usePanel(radio(rooms, {}, { ...panelAnswers(), deliberation_state: state, read: { ok: true, messages: [], room_network: makers, room_scope: 'external' } }), 'council', () => 'sam', makers); return () => null } })); await flushPromises()
   expect(panel.title.value).toBe('Theirs')
   expect(panel.place.value).toMatchObject({ network: makers, scope: 'external' })
+})
+it('says so where Radio gives no key for a status line, an event or a message', async () => {
+  const line = { key: 'mood', line: 'Ready · “Ada” 0123456789abcdef', set_by: { kind: 'person', name: 'sam' }, set_at: 1700000000 }
+  const w = await open(radio([room('garden', 'local', 'local'), room('swap', makers, 'external')], { swap: [post(1, 'mood: Ready', { kind: 'status_set' }), post(2, 'Hi')] },
+    { status: request => ({ ok: true, status: request?.networks ? [line] : [], ...(request?.networks ? { room_network: makers } : {}) }) }), 'swap')
+  expect(w.get('.col-lg-8 .card-body.border-bottom').text()).toMatch(/from a computer Radio doesn't name\s*unverified$/)
+  expect(w.get('.col-lg-8 .card-body.border-bottom bdi').text()).toBe('mood · Ready · “Ada” 0123456789abcdef')
+  expect(w.get('.chat-bubbles .text-center').text()).toContain('from a computer that calls itself “test-host”')
+  expect(w.get('.chat-bubble-title').text()).toContain('from a computer that calls itself “test-host”')
+  expect(w.findAll('.chat-bubbles .badge').map(badge => badge.text())).toEqual(['unverified', 'unverified'])
+})
+it('comes round to every preview where a network has very many open deliberations', async () => {
+  const many = Array.from({ length: 450 }, (_, i) => room(`a${i}`, makers, 'external'))
+  const messages = { swap: [post(1, 'Rude words')] }
+  // An open one is read at every poll.
+  const open = { ...fixture('47-deliberation_state'), room_network: makers }
+  const rooms = undrawn(radio([...many, room('swap', library, 'external')], messages, {
+    deliberation_state: request => request?.room === 'swap' ? { ok: false, error: 'not a deliberation' } : open,
+  })); await flushPromises()
+  const preview = () => rooms.listed.value.find(item => item.id === 'swap')?.preview
+  for (let i = 0; i < 3; i++) await tick()
+  expect(preview()).toContain('Rude words')
+  messages.swap = [post(1, 'A moderator hid this message.', { hidden: true, author: { kind: 'hidden', name: 'Hidden' } })]
+  for (let i = 0; i < 16; i++) await tick()
+  expect(preview()).toBe('A moderator hid this message.')
+}, 30_000)
+it('says when a network has more rooms than the list takes, and forgets none it had seen', async () => {
+  localStorage.setItem('radio-ui.seen.v1', JSON.stringify({ garden: 1, [`${makers}/z`]: 1 }))
+  const rooms = undrawn(radio([room('garden', 'local', 'local'), ...Array.from({ length: 499 }, (_, i) => room(`a${i}`, makers, 'external', { last_seq: 0 }))], {}, {
+    list_rooms: request => {
+      if (!request?.networks) return { ok: true, rooms: [room('garden', 'local', 'local')] }
+      const page = Array.from({ length: 500 }, (_, i) => room(`a${i}`, makers, 'external', { last_seq: 0 }))
+      return { ok: true, rooms: request.after ? [room('b', makers, 'external', { last_seq: 0 }), room('queue', studio, 'internal')] : page }
+    },
+  }))
+  await vi.waitFor(() => expect(rooms.openRoom.value?.id).toBe('garden'))
+  expect(rooms.more.value).toBe(true)
+  expect(rooms.listed.value.map(item => item.id)).toContain('queue')
+  expect(rooms.listed.value.filter(item => item.network === makers)).toHaveLength(500)
+  expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!)).toHaveProperty([`${makers}/z`], 1)
+})
+it('takes a deliberation’s result away once a moderator hides a turn of it', async () => {
+  const state = { ...fixture('47-deliberation_state'), room_network: makers }
+  state.deliberation.round = 1; state.deliberation.outcome = 'agreed'
+  let hidden = false
+  const answer = { ...fixture('50-deliberation_result'), room_network: makers }
+  const w = await open(radio(panelRoom(), {}, { ...panelAnswers(state), read: { ok: true, messages: [], room_network: makers, room_scope: 'external' },
+    deliberation_result: () => hidden ? { ok: false, error: 'a moderator hid a turn of this deliberation' } : answer }), 'council')
+  expect(w.find('.col-lg-4 .btn').text()).toBe('Copy as text')
+  hidden = true; await tick()
+  expect(w.find('.col-lg-4 .btn').exists()).toBe(false)
+  expect(w.get('.col-lg-4').text()).toContain("The result can't be shown.")
+  expect(w.get('.alert-danger').text()).toBe('a moderator hid a turn of this deliberation')
+})
+it('warns above an open deliberation as soon as its network is marked external', async () => {
+  let scope = 'internal'
+  const state = { ...fixture('47-deliberation_state'), room_network: makers }
+  const w = await open(radio(panelRoom(), {}, { ...panelAnswers(state), read: () => ({ ok: true, messages: [], room_network: makers, room_scope: scope }) }), 'council')
+  expect(w.find('.alert-warning').exists()).toBe(false)
+  scope = 'external'; await tick()
+  expect(w.find('.alert-warning').exists()).toBe(true)
 })

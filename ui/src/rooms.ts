@@ -53,55 +53,92 @@ export interface ListedRooms {
   networks: Network[] | null
   /** Why the networks' rooms are missing, or null when they are here. */
   failed: string | null
+  /** A network has more rooms than this list takes, so some are left out. */
+  more: boolean
 }
+/** Pages of one walk over every network's rooms, which come by id with the networks mixed. */
+const networkPages = 40
+/** Rooms kept of each network, so one that opens very many takes no other's place. */
+const roomsEach = 500
 /** This computer's own rooms, asked for apart so that no network can crowd them out, then every network's. */
 export async function readListed(transport: RadioTransport): Promise<ListedRooms> {
   const [own, others, networks] = await Promise.allSettled([readRooms(transport), readNetworkRooms(transport), readNetworks(transport)])
   if (own.status === 'rejected') throw own.reason
+  const there = others.status === 'fulfilled' ? others.value : { rooms: [], more: false }
   return {
-    rooms: others.status === 'fulfilled' ? [...own.value, ...others.value] : own.value,
+    rooms: [...own.value, ...there.rooms],
     networks: networks.status === 'fulfilled' ? networks.value : null,
     failed: others.status === 'rejected' ? (others.reason as RadioError).message : null,
+    more: there.more,
   }
 }
-async function readNetworkRooms(transport: RadioTransport): Promise<Room[]> {
-  return (await readRooms(transport, true)).filter(room => room.network !== local)
+async function readNetworkRooms(transport: RadioTransport): Promise<{ rooms: Room[]; more: boolean }> {
+  const rooms: Room[] = []
+  const counts = new Map<string, number>()
+  const { more } = await walkRooms(transport, true, networkPages, page => {
+    for (const room of page) {
+      if (room.network === local) continue
+      const count = (counts.get(room.network) ?? 0) + 1
+      counts.set(room.network, count)
+      if (count <= roomsEach) rooms.push(room)
+    }
+  })
+  return { rooms, more: more || [...counts.values()].some(count => count > roomsEach) }
 }
 
-export async function readRooms(transport: RadioTransport, networks = false): Promise<Room[]> {
+export async function readRooms(transport: RadioTransport): Promise<Room[]> {
   const rooms: Room[] = []
+  await walkRooms(transport, false, 10, page => { rooms.push(...page) })
+  return rooms
+}
+/** Hands each page of rooms to `take`, and says whether there were more pages than it may read. */
+async function walkRooms(transport: RadioTransport, networks: boolean, pages: number, take: (page: Room[]) => void): Promise<{ more: boolean }> {
   let after: string | undefined
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < pages; page++) {
     const answer = await callRadio(transport, 'list_rooms', { limit: 500, ...(after === undefined ? {} : { after }), ...(networks ? { networks } : {}) })
     if (!Array.isArray(answer.rooms)) return unreadable('list_rooms')
-    for (const room of answer.rooms.slice(0, 500)) {
+    const rooms = answer.rooms.slice(0, 500).map((room): Room => {
       if (!object(room) || typeof room.id !== 'string' || typeof room.home !== 'string' || typeof room.title !== 'string'
         || !finite(room.created) || !integer(room.last_seq)
         || (networks && (typeof room.network !== 'string' || typeof room.scope !== 'string'))
         || (room.shared_with !== undefined && typeof room.shared_with !== 'string')) return unreadable('list_rooms')
-      rooms.push({ id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq,
+      return { id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq,
         network: networks ? room.network as string : local, scope: networks ? room.scope as string : local,
-        ...(room.shared_with === undefined ? {} : { sharedWith: room.shared_with }) })
-    }
-    if (answer.rooms.length !== 500) break
+        ...(room.shared_with === undefined ? {} : { sharedWith: room.shared_with }) }
+    })
+    take(rooms)
+    if (answer.rooms.length !== 500) return { more: false }
     after = rooms[rooms.length - 1]!.id
   }
-  return rooms
+  return { more: true }
+}
+/** One room as the list has it, wherever the list has it. */
+export async function findRoom(transport: RadioTransport, id: string, network: string): Promise<Room | undefined> {
+  let found: Room | undefined
+  await walkRooms(transport, network !== local, network === local ? 10 : networkPages, page => { found ??= page.find(room => room.id === id && room.network === network) })
+  return found
 }
 
-export interface RoomRead { messages: Message[]; /** A sentence of Radio's to show with the room. */ note: string | null }
+export interface RoomRead {
+  messages: Message[]
+  /** A sentence of Radio's to show with the room. */
+  note: string | null
+  /** Where a network's room is by now, since the person can mark its network anew. */
+  place?: Pick<Room, 'network' | 'scope' | 'sharedWith'>
+}
 interface ReadOptions { since?: number; limit?: number; network?: string }
 
 /** Reads as the person, who alone gets a quote's parts. */
 export async function readRoom(transport: RadioTransport, room: string, person: string, { since, limit, network = local }: ReadOptions = {}): Promise<RoomRead> {
   const request = { room, ...(since === undefined ? {} : { since }), ...(limit === undefined ? {} : { limit }) }
-  const { messages, note } = await callRoom(transport, 'read', { ...request, reader: { kind: 'human', name: person } }, network).catch((error: unknown) => {
+  const { messages, note, room_scope: scope, room_shared_with: sharedWith } = await callRoom(transport, 'read', { ...request, reader: { kind: 'human', name: person } }, network).catch((error: unknown) => {
     // An older Radio and a shared computer take no reader. Without one a quote is only its sentence, so the room still reads.
     if (error instanceof RadioError && error.kind === 'refused') return callRoom(transport, 'read', request, network)
     throw error
   })
   if (!Array.isArray(messages) || (note !== undefined && typeof note !== 'string')) return unreadable('read')
-  return { note: note ?? null, messages: messages.slice(-(limit ?? (since === undefined ? 50 : 500))).map((message): Message => {
+  const place = network === local ? {} : { place: { network, scope: typeof scope === 'string' ? scope : 'unknown', ...(typeof sharedWith === 'string' ? { sharedWith } : {}) } }
+  return { note: note ?? null, ...place, messages: messages.slice(-(limit ?? (since === undefined ? 50 : 500))).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
       || typeof message.body !== 'string' || !finite(message.sent_at)
       || (message.hidden !== undefined && typeof message.hidden !== 'boolean') || (message.note !== undefined && typeof message.note !== 'string')) return unreadable('read')

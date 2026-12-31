@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { IconEyeOff, IconInfoCircle } from '@tabler/icons-vue'
 import { local, type Network } from '../networks'
 import type { Room, Message, StatusLine, Member } from '../rooms'
-import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeLine, describeMessage, fromWords } from '../people'
+import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeMessage } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
 import QuoteBadges from './QuoteBadges.vue'
@@ -34,7 +34,10 @@ const authors = computed(() => {
     </div>
     <div v-if="status.length" class="card-body border-bottom py-2">
       <div class="subheader mb-1">Status lines</div>
-      <div class="d-flex flex-wrap gap-2"><span v-for="line in status" :key="line.key" class="badge text-wrap text-break text-start" :class="authorTone(line.setBy, words.person)">{{ line.key }} · {{ line.line }} · {{ authorLabel(line.setBy, words.person) }}{{ fromWords(line.setBy, line.participant, words.person) }}</span></div>
+      <div class="d-flex flex-wrap gap-2"><div v-for="line in status" :key="line.key">
+        <span class="badge text-wrap text-break text-start" :class="authorTone(line.setBy, words.person)"><bdi>{{ line.key }} · {{ line.line }}</bdi> · <bdi>{{ authorLabel(line.setBy, words.person) }}</bdi></span>
+        <Writer :message="{ author: line.setBy, participant: line.participant }" :room="room" :networks="networks" />
+      </div></div>
     </div>
     <div class="card-body">
       <RoomNotes :note="note" :network="room.network" :networks="networks" />
@@ -61,12 +64,12 @@ const authors = computed(() => {
             <div v-if="message.note !== undefined" class="text-secondary small text-break"><IconInfoCircle class="icon me-1" />{{ message.note }}</div>
           </div></div>
         </div>
-        <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2">{{ describeLine(message, words.person) }}<template v-if="message.note !== undefined"><br>{{ message.note }}</template></div>
+        <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(message, words.person) }}</bdi><Writer :message="message" :room="room" :networks="networks" /><template v-if="message.note !== undefined">{{ message.note }}</template></div>
         <div v-else class="row align-items-end" :class="{ 'justify-content-end': isPerson(message.author, words.person) }">
           <div v-if="!isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
           <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': isPerson(message.author, words.person) }">
             <div class="chat-bubble-title"><div class="row">
-              <div class="col chat-bubble-author">{{ authorName(message.author, words.person) }}<span v-if="authorKind(message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(message.author, words.person) }}</span></div>
+              <div class="col chat-bubble-author"><bdi>{{ authorName(message.author, words.person) }}</bdi><span v-if="authorKind(message.author, words.person) !== null" class="text-secondary"> · {{ authorKind(message.author, words.person) }}</span></div>
               <div class="col-auto chat-bubble-date">{{ formatWhen(message.sentAt, now) }}</div>
             </div><Writer :message="message" :room="room" :networks="networks" /></div>
             <div class="chat-bubble-body"><p>{{ message.body }}</p></div>

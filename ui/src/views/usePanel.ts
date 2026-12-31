@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { local, readNetworks, type Network } from '../networks'
-import { readPanel, readRooms, type Message, type PanelState, type Room } from '../rooms'
+import { local, readNetworks, shared, type Network } from '../networks'
+import { findRoom, readPanel, type Message, type PanelState, type Room } from '../rooms'
 import { readResult, type PanelResult } from '../results'
 import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
@@ -14,7 +14,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   const messages = ref<Message[]>([])
   const note = ref<string | null>(null)
   const networks = ref<Network[]>([])
-  /** Where the room is. Until the list says, a network's room counts as one nobody vouches for. */
+  /** Where the room is. Until Radio says, a network's room counts as one nobody trusts. */
   const place = ref<Pick<Room, 'network' | 'scope' | 'sharedWith'>>({ network, scope: network === local ? local : 'unknown' })
   const result = ref<PanelResult | null>(null)
   const title = ref(room)
@@ -52,19 +52,25 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
           if (read === null) return
           messages.value = read.messages
           note.value = read.note
+          if (read.place) place.value = read.place
           loaded = true
         }),
         (async () => {
-          if (signature === nextSignature) return
-          const answer = await readResult(transport, room, network)
-          if (current()) { result.value = answer; signature = nextSignature }
+          // Where others write, a moderator can hide a turn once the result was read, and then Radio gives none.
+          if (signature === nextSignature && !shared(place.value.scope)) return
+          try {
+            const answer = await readResult(transport, room, network)
+            if (current()) { result.value = answer; signature = nextSignature }
+          } catch (reason) {
+            if (current() && shared(place.value.scope) && reason instanceof RadioError && reason.kind === 'refused') { result.value = null; signature = undefined }
+            throw reason
+          }
         })(),
         (async () => {
           if (knownTitle || titleAttempts >= 3) return
           titleAttempts++
-          const rooms = await readRooms(transport, network !== local)
-          const found = rooms.find(item => item.id === room && item.network === network)
-          if (current() && found) { place.value = found; title.value = found.title; created.value = found.created; knownTitle = true }
+          const found = await findRoom(transport, room, network)
+          if (current() && found) { title.value = found.title; created.value = found.created; knownTitle = true }
         })(),
         (async () => {
           if (network === local) return

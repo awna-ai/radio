@@ -13,7 +13,7 @@ import Place from './Place.vue'
 defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ panel: [panel: PanelRef]; log: [] }>()
 const words = useRadioWords()
-const { listed, networks, networksError, loading, error, now } = usePanelList(radioTransport.useBackend())
+const { listed, networks, networksError, more, loading, error, now } = usePanelList(radioTransport.useBackend())
 </script>
 
 <template>
@@ -28,6 +28,7 @@ const { listed, networks, networksError, loading, error, now } = usePanelList(ra
     <div class="card-header"><h3 class="card-title">{{ words.deliberations }}</h3></div>
     <div v-if="loading" class="card-body text-secondary">Loading {{ words.deliberations.toLowerCase() }}…</div>
     <div v-if="networksError !== null" class="card-body text-danger" role="alert">Your networks' {{ words.deliberations.toLowerCase() }} can't be read now: {{ networksError }}</div>
+    <div v-if="more" class="card-body text-secondary" role="status">A network has more rooms than this screen lists, so some {{ words.deliberations.toLowerCase() }} may be left out.</div>
     <div v-if="!loading" class="list-group list-group-flush">
       <button v-for="room in listed" :key="room.key" type="button" class="list-group-item list-group-item-action" @click="emit('panel', { id: room.id, network: room.network })">
         <div class="d-flex align-items-start gap-2">

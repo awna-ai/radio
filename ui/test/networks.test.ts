@@ -44,13 +44,15 @@ describe('networks', () => {
 
 describe('rooms of a network', () => {
   const place = id('b')
-  it('reads this computer’s own rooms apart, so no network’s rooms can crowd them out', async () => {
+  it('reads this computer’s own rooms apart, so no network’s rooms can crowd them out, and reads on only so far', async () => {
     const fake = fixtureTransport({ list_rooms: request => request?.networks
       ? { ok: true, rooms: Array.from({ length: 500 }, (_, i) => listed(`a-${String(i).padStart(3, '0')}-${request.after ?? ''}`, { network: place, scope: 'external' })) }
       : { ok: true, rooms: [listed('garden')] } })
-    const { rooms, failed } = await readListed(fake)
+    const { rooms, failed, more } = await readListed(fake)
     expect(rooms[0]).toMatchObject({ id: 'garden', network: 'local', scope: 'local' })
-    expect(rooms).toHaveLength(5001)
+    expect(rooms).toHaveLength(501)
+    expect(more).toBe(true)
+    expect(fake.calls.filter(call => call.request?.networks)).toHaveLength(40)
     expect(failed).toBeNull()
   })
   it('takes the network, scope and linked network of each room, and lists a local one once', async () => {

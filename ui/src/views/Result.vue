@@ -30,7 +30,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer) })
     <div v-if="result && !live" class="card-status-top" :class="agreed ? 'bg-green' : panel.outcome === 'deadlock' ? 'bg-orange' : 'bg-secondary'" />
     <div class="card-header"><h3 class="card-title">{{ heading }}</h3></div>
     <div class="card-body">
-      <p v-if="!result" class="text-secondary mb-0">No round has finished yet.</p>
+      <p v-if="!result" class="text-secondary mb-0">{{ panel.round ? "The result can't be shown." : 'No round has finished yet.' }}</p>
       <template v-else>
         <div v-if="live" class="mb-2"><span class="badge bg-green-lt">{{ count }} of {{ panel.seats.length }} agree</span></div>
         <p v-else-if="agreed" class="text-secondary">A proposal for you, not a decision.</p>

@@ -16,7 +16,7 @@ defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
 const creating = ref(false)
-const { drafts, listed, groups, networks, networksError, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
+const { drafts, listed, groups, networks, networksError, more, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
 function selectRoom(key: string): void {
   const room = listed.value.find(room => room.key === key)
   if (room?.panel) emit('panel', { id: room.id, network: room.network })
@@ -43,6 +43,7 @@ function created(room: string): void {
     <div class="col-12 col-lg-4">
       <NewRoom v-if="creating" class="mb-3" :on-created="created" @cancel="creating = false" />
       <div v-if="networksError !== null" class="alert alert-danger" role="alert">Your networks' rooms can't be read now: {{ networksError }}</div>
+      <div v-if="more" class="alert alert-secondary" role="status">A network has more rooms than this list takes, so some are left out.</div>
       <RoomList :groups="groups" :networks="networks" :selected="openRoom?.key ?? null" :now="now" @select="selectRoom" @new="creating = true" />
     </div>
     <div class="col-12 col-lg-8">

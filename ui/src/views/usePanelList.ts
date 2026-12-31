@@ -3,13 +3,16 @@ import { groupRooms, local, type Network } from '../networks'
 import { readListed, readPanel, roomKey, type PanelState, type Room } from '../rooms'
 import { panelOpen } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
-import { tasksEach } from './useRooms'
+import { inTurn, tasksEach } from './useRooms'
 
 export function usePanelList(transport: RadioTransport) {
   const rooms = ref<Room[]>([])
   const networks = ref<Network[]>([])
   /** Why the networks' rooms can't be read, or null when they can. */
   const networksError = ref<string | null>(null)
+  /** Whether a network has more rooms than the list takes. */
+  const more = ref(false)
+  const asked = new Map<string, number>()
   const panels = ref(new Map<string, PanelState | null>())
   const panelSeq = new Map<string, number>()
   const loading = ref(true)
@@ -31,11 +34,13 @@ export function usePanelList(transport: RadioTransport) {
       if (!current()) return
       if (read.networks) networks.value = read.networks
       networksError.value = read.failed
+      more.value = read.more
       const list = groupRooms(read.failed === null ? read.rooms : [...read.rooms, ...rooms.value.filter(room => room.network !== local)], networks.value).flatMap(group => group.rooms)
       rooms.value = list
       const ids = new Set(list.map(roomKey))
       for (const id of panels.value.keys()) if (!ids.has(id)) { panels.value.delete(id); panelSeq.delete(id) }
-      const pending = list.filter(room => {
+      for (const id of asked.keys()) if (!ids.has(id)) asked.delete(id)
+      const pending = inTurn(list, asked).filter(room => {
         const panel = panels.value.get(roomKey(room))
         return panel !== null && (panel === undefined || panelOpen(panel) || panelSeq.get(roomKey(room)) !== room.lastSeq)
       }).slice(0, tasksEach)
@@ -44,6 +49,7 @@ export function usePanelList(transport: RadioTransport) {
         while (index < pending.length && current()) {
           const room = pending[index++]!
           const key = roomKey(room)
+          asked.set(key, version)
           try {
             const panel = await readPanel(transport, room.id, room.network)
             if (current()) { panels.value.set(key, panel); panelSeq.set(key, room.lastSeq) }
@@ -58,5 +64,5 @@ export function usePanelList(transport: RadioTransport) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { listed, networks, networksError, loading, error, now }
+  return { listed, networks, networksError, more, loading, error, now }
 }

@@ -6,7 +6,7 @@ import { createSeen, localSeenStore } from '../seen'
 import { describeMessage } from '../people'
 import { readOn } from './conversation'
 
-/** Tasks for a poll's details, so a network that opens room after room can't keep the screen busy. This computer's own rooms go first. */
+/** Reads a poll makes for the rooms' details, so a network that opens room after room can't keep the screen busy. */
 export const tasksEach = 400
 /** Polls between two reads of the newest message of a room others write in, which a moderator can hide: once a minute. */
 const previewsEach = 12
@@ -19,13 +19,23 @@ export interface ListedRoom extends Room {
   unread: number
   panel: PanelState | null | undefined
 }
-interface Detail { preview?: Message; previewSeq?: number; panel?: PanelState | null; panelSeq?: number }
+interface Detail { preview?: Message; previewSeq?: number; /** The poll that read it. */ previewAt?: number; panel?: PanelState | null; panelSeq?: number }
+
+/** This computer's own rooms, then those asked about longest ago, so each of very many comes round. Of equals the list's order stands: the most trusted network first. */
+export function inTurn(rooms: Room[], asked: Map<string, number>): Room[] {
+  const last = (room: Room) => room.network === local ? -1 : asked.get(roomKey(room)) ?? 0
+  return [...rooms].sort((a, b) => last(a) - last(b))
+}
 
 export function useRooms(transport: RadioTransport, person: () => string) {
   const rooms = ref<Room[]>([])
   const networks = ref<Network[]>([])
   /** Why the networks' rooms can't be read, or null when they can. */
   const networksError = ref<string | null>(null)
+  /** Whether a network has more rooms than the list takes. */
+  const more = ref(false)
+  /** The poll that last read a room's details. */
+  const asked = new Map<string, number>()
   const drafts = ref(new Map<string, string>())
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
@@ -106,22 +116,24 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     return refresh()
   }
 
-  async function readDetails(list: Room[], previews: boolean): Promise<void> {
+  async function readDetails(list: Room[], poll: number): Promise<void> {
     const tasks: (() => Promise<void>)[] = []
-    for (const room of list) {
+    for (const room of inTurn(list, asked)) {
       const key = roomKey(room)
       const detail = details.value.get(key) ?? {}
       details.value.set(key, detail)
       if (detail.panel !== null && (detail.panel === undefined || detail.panel.outcome === 'open' || detail.panelSeq !== room.lastSeq)) {
         tasks.push(async () => {
+          asked.set(key, poll)
           const panel = await readPanel(transport, room.id, room.network)
           if (!stopped) Object.assign(details.value.get(key)!, { panel, panelSeq: room.lastSeq })
         })
       }
-      if (room.lastSeq > 0 && (detail.previewSeq !== room.lastSeq || (previews && shared(room.scope)))) {
+      if (room.lastSeq > 0 && (detail.previewSeq !== room.lastSeq || (shared(room.scope) && poll - (detail.previewAt ?? 0) >= previewsEach))) {
         tasks.push(async () => {
+          asked.set(key, poll)
           const page = await readMessages(transport, room.id, person(), { limit: 1, network: room.network })
-          if (!stopped) Object.assign(details.value.get(key)!, { preview: page.at(-1), previewSeq: room.lastSeq })
+          if (!stopped) Object.assign(details.value.get(key)!, { preview: page.at(-1), previewSeq: room.lastSeq, previewAt: poll })
         })
       }
     }
@@ -152,16 +164,17 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       if (stopped) return
       if (read.networks) networks.value = read.networks
       networksError.value = read.failed
-      // In the list's own order, so what a poll has no time for is the least trusted network's.
+      more.value = read.more
+      // The most trusted first, as the list shows them.
       const list = groupRooms(read.failed === null ? read.rooms : [...read.rooms, ...rooms.value.filter(room => room.network !== local)], networks.value).flatMap(group => group.rooms)
       rooms.value = list
       loading.value = false
       error.value = null
-      seen.update(list.map(room => ({ id: roomKey(room), lastSeq: room.lastSeq })), read.failed === null)
+      seen.update(list.map(room => ({ id: roomKey(room), lastSeq: room.lastSeq })), read.failed === null && !read.more)
       seenVersion.value++
       const ids = new Set(list.map(roomKey))
-      for (const id of details.value.keys()) if (!ids.has(id)) details.value.delete(id)
-      await readDetails(list, number % previewsEach === 0)
+      for (const id of details.value.keys()) if (!ids.has(id)) { details.value.delete(id); asked.delete(id) }
+      await readDetails(list, number)
       if (stopped) return
       if (pendingOpen !== null && number >= pendingFrom && ids.has(pendingOpen)) {
         const room = pendingOpen
@@ -194,5 +207,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, listed, groups, networks, networksError, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, listed, groups, networks, networksError, more, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened }
 }
