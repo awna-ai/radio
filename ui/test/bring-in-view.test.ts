@@ -250,6 +250,13 @@ it('says why Radio refused, and what to do when it can’t be reached or read', 
   await into('handoff')
   expect(refused()).toBeUndefined()
 })
+it('keeps a network’s name apart from the words around it in a refusal', async () => {
+  const w = await open(radio({ quote_post: { ok: false, error: 'no such network' } }).fake, 'swap')
+  await press(w, 'Bring into…')
+  await into('queue')
+  await pressInside('Post the quote')
+  expect(dialog()!.querySelector('.invalid-feedback')?.textContent).toContain('\u2068studio\u2069')
+})
 it('says when there is no room to bring it into, or the rooms can’t be read', async () => {
   const none = radio()
   none.has.rooms = none.has.rooms.filter(item => item.id === 'swap')

@@ -3,7 +3,7 @@ import { computed, onMounted, ref, useId, watch } from 'vue'
 import { IconArrowBackUp, IconQuote } from '@tabler/icons-vue'
 import { TModal } from 'tabler-vue'
 import { bringIn, leftOut, longestNote, targets } from '../bringing'
-import { local, networkLabel, roomScope, shared, type Network } from '../networks'
+import { apart, local, networkLabel, roomScope, shared, type Network } from '../networks'
 import { cameTo, inQuotes, type Quote } from '../quotes'
 import { quoteRefusalWords } from '../refusals'
 import type { PanelResult } from '../results'
@@ -78,7 +78,7 @@ async function send(): Promise<void> {
       ? "Radio isn't reachable, so nothing was brought in."
       : reason instanceof RadioError && reason.kind === 'unreadable'
         ? "Radio's answer couldn't be read; look in the room before you post the quote again."
-        : quoteRefusalWords((reason as Error).message, room.network === local ? 'this computer' : networkLabel(room.network, known.value), props.result !== undefined)
+        : quoteRefusalWords((reason as Error).message, room.network === local ? 'this computer' : apart(networkLabel(room.network, known.value)), props.result !== undefined)
   } finally { sending.value = false }
 }
 function pickMore(): void { wantsMore = true; open.value = false }
