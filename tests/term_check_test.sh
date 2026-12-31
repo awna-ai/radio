@@ -8,6 +8,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 unset RADIO_STRICT
+# A gate may set these so that git reads the history as it is. The repositories made here need their
+# own grafts file and replace refs, and the check has to catch both by itself.
+unset GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS
 terms="$tmp/terms.txt"
 term_title=Bramble'wick'
 term_lower=bramble'wick'
