@@ -17,7 +17,7 @@ import WhatGoesWhere from './WhatGoesWhere.vue'
 const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; join: Join; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const transport = radioTransport.useBackend()
-const { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh } = useNetworks(transport, () => emit('changed'))
+const { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh, linking } = useNetworks(transport, () => emit('changed'))
 const all = computed(() => networks.value ?? [])
 const marks = useMarks(transport, () => all.value)
 const listed = computed(() => networks.value?.map(network => `${network.id} ${network.state}`).join() ?? null)
@@ -56,10 +56,10 @@ async function leave(network: Network, label: string): Promise<string | null> {
           <div>Radio deleted the rooms of <bdi>{{ halfDeleted }}</bdi>, but couldn't delete all of its files, so its keys may still be on this computer.</div>
           <button type="button" class="btn-close" aria-label="Close" @click="halfDeleted = null" />
         </div>
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" :leave="() => leave(shown!, label)" />
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :linking="linking" :shared-computer="sharedComputer" @named="named(shown.id, $event)" :leave="() => leave(shown!, label)" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
-          <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />
+          <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :asks="links?.asks" :linking="linking" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />
         </template>
       </div>
     </div>

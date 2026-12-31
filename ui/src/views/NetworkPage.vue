@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { apart, countWords, noPostWords, type Network } from '../networks'
 import { inQuotes, type Participant } from '../quotes'
 import type { Marks } from './useMarks'
+import type { Linking } from './useLinking'
 import type { NetworkDetail } from './useNetworks'
 import AppearAs from './AppearAs.vue'
 import DirectConnection from './DirectConnection.vue'
@@ -14,7 +15,7 @@ import ScopeBadge from './ScopeBadge.vue'
 import TreatAs from './TreatAs.vue'
 import WorkTogether from './WorkTogether.vue'
 import WorksTogether from './WorksTogether.vue'
-const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; /** Leaves it, or deletes what stays of it, and answers why it couldn't. */ leave: () => Promise<string | null>; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; linking: Linking; /** Leaves it, or deletes what stays of it, and answers why it couldn't. */ leave: () => Promise<string | null>; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
 const emit = defineEmits<{ named: [participant: Participant | null] }>()
 const own = computed(() => props.detail?.people?.find(person => person.own)?.participant)
 const count = computed(() => props.detail?.people ? countWords(props.detail.people.length, props.detail.more) : null)
@@ -60,7 +61,7 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
     <template v-if="network.state === 'member' && network.scope !== 'personal'">
       <div class="row row-cards mb-3">
         <div v-if="heardOf" class="col-12 col-md-6"><WorkTogether class="h-100" :network="network" :label="label" :marks="marks" :shared-computer="sharedComputer" /></div>
-        <div class="col-12 col-md-6"><NetworkLinks class="h-100" :network="network" :label="label" :networks="networks" :links="detail?.links" :error="detail?.linksError ?? null" :shared-computer="sharedComputer" /></div>
+        <div class="col-12 col-md-6"><NetworkLinks class="h-100" :network="network" :label="label" :networks="networks" :links="detail?.links" :asks="detail?.asks" :linking="linking" :error="detail?.linksError ?? null" :shared-computer="sharedComputer" /></div>
       </div>
       <NetworkPeople :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" />
     </template>

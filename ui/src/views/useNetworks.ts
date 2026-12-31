@@ -1,13 +1,14 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { readLinks, readNetworkList, readPeople, type Network, type NetworkLink, type Person } from '../networks'
+import { readLinks, readNetworkList, readPeople, type LinkAsk, type Network, type NetworkLink, type Person } from '../networks'
 import type { Participant } from '../quotes'
 import { RadioError, type RadioTransport } from '../transport'
+import { useLinking } from './useLinking'
 
 /** Polls between two reads of who is in a network, and of what it links with: once a minute. */
 const detailsEach = 12
 
 /** What Radio says of one network besides its row. Each half keeps its last answer when it can't be read again. */
-export interface NetworkDetail { people?: Person[]; more: boolean; peopleError: string | null; links?: NetworkLink[]; linksError: string | null }
+export interface NetworkDetail { people?: Person[]; more: boolean; peopleError: string | null; links?: NetworkLink[]; /** The asks to link that wait. */ asks?: LinkAsk[]; linksError: string | null }
 type Half = 'people' | 'links'
 
 export function useNetworks(transport: RadioTransport, changed: () => void) {
@@ -21,6 +22,8 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   /** When to read each half of a network again, by the count of polls, and how often in a row it couldn't be. One not here is read next. */
   const next = { people: new Map<string, { at: number; failed: number }>(), links: new Map<string, { at: number; failed: number }>() }
   const reading = new Set<string>()
+  /** The networks whose links changed while they were being read, so the answer on its way is an old one. */
+  const stale = new Set<string>()
   /** Each network with its scope and state. Whether a link counts goes by the scopes of both networks, so one change can change another network's links. */
   let marks = ''
   /** How often they changed. */
@@ -51,7 +54,7 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
       let answer: Partial<NetworkDetail>
       let again = { at: detailsEach, failed: 0 }
       try {
-        answer = half === 'people' ? { ...await readPeople(transport, network.id), peopleError: null } : { links: await readLinks(transport, network.id), linksError: null }
+        answer = half === 'people' ? { ...await readPeople(transport, network.id), peopleError: null } : { ...await readLinks(transport, network.id), linksError: null }
       } catch (reason) {
         const { message } = reason as RadioError
         answer = half === 'people' ? { peopleError: message } : { linksError: message }
@@ -59,12 +62,22 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
         again = { at: Math.min(2 ** failed, detailsEach), failed: failed + 1 }
       }
       // An answer from before a scope or a state changed may be wrong by now.
-      if (stopped || changes !== from) break
+      if (stopped || changes !== from || stale.has(network.id)) break
       next[half].set(network.id, { ...again, at: polls + again.at })
       details.value.set(network.id, { ...(details.value.get(network.id) ?? { more: false, peopleError: null, linksError: null }), ...answer })
     }
     reading.delete(network.id)
+    if (stale.delete(network.id) && !stopped) void read(network)
   }
+  /** Reads a network's links again at once, after the person changed them. */
+  function readLinksAgain(id: string): void {
+    const network = networks.value?.find(item => item.id === id)
+    if (!network) return
+    next.links.delete(id)
+    if (reading.has(id)) stale.add(id)
+    else void read(network)
+  }
+  const linking = useLinking(transport, details, readLinksAgain)
   /** One network after another, the one the person looks at first. The next poll goes on with the others while one is slow. */
   async function readDue(): Promise<void> {
     while (!stopped && !error.value) {
@@ -93,11 +106,13 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
         changes++
         next.people.clear(); next.links.clear()
         for (const [id, detail] of details.value) {
-          if (list.networks.some(network => network.id === id)) details.value.set(id, { ...detail, links: undefined })
+          if (list.networks.some(network => network.id === id)) details.value.set(id, { ...detail, links: undefined, asks: undefined })
           else details.value.delete(id)
         }
         if (changes > 1) changed()
       }
+      // What the person says in Radio's own alert shows here soon.
+      for (const id of linking.waiting()) next.links.delete(id)
       // Not while the list can't be read: every network would fail too, and then wait longer than the list does.
       void readDue()
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
@@ -126,5 +141,5 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   }
   onMounted(poll)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh: poll }
+  return { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh: poll, linking }
 }

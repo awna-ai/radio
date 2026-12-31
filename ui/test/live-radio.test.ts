@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } 
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { bringIn } from '../src/bringing'
 import { askApprove, askDecline } from '../src/held'
+import { takeStep } from '../src/linking'
 import { postAsPerson } from '../src/rooms'
 import { askDeleteKept, askMark, type Mark } from '../src/standing'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
@@ -235,6 +236,18 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect(await app('read', { room: 'trip', networks: true })).toMatchObject({ room_network: personal, messages: [{ kind: 'post', author: { kind: 'human', name: 'sam' }, body: 'Tickets are booked' }] })
     // Refused before Radio would ask anybody: the room of that id is another network's.
     await expect(postAsPerson(transport, { id: 'swap', network: personal }, 'sam', 'Hello')).rejects.toThrow('the room is in another network')
+  })
+
+  it('has a step on links refused as Radio words it', async () => {
+    const { networks } = await app('network_list', {})
+    const personal = networks.find((network: { scope: string }) => network.scope === 'personal').id
+    const [computer, entry] = ['c'.repeat(64), 'e'.repeat(64)]
+    // Each names what doesn't exist, so Radio refuses it before it would ask the person at this computer.
+    await expect(takeStep(transport, personal, { kind: 'ask', other: 'f'.repeat(64) })).rejects.toThrow('no such network')
+    await expect(takeStep(transport, personal, { kind: 'agree', computer, entry })).rejects.toThrow("that network didn't ask to link")
+    await expect(takeStep(transport, personal, { kind: 'mark', entry, scope: 'internal' })).rejects.toThrow("the network isn't linked with that one, and hasn't asked it")
+    await expect(takeStep(transport, personal, { kind: 'decline', computer, entry })).rejects.toThrow("that network didn't ask to link")
+    await expect(takeStep(transport, personal, { kind: 'unlink', entry })).rejects.toThrow("the network isn't linked with that one, and hasn't asked it")
   })
 
   it('draws a quote the person brought in from another network', async () => {

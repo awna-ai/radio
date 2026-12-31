@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { IconMessagePlus, IconMessages } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
-import { local, noPostWords, openedHere, roomScope } from '../networks'
+import { linkStoppedWords, local, noPostWords, openedHere, roomScope } from '../networks'
 import { canPick } from '../bringing'
 import { useRooms, type ListedRoom } from './useRooms'
 import BringIn from './BringIn.vue'
@@ -20,6 +20,7 @@ import Outside from './Outside.vue'
 import { useHeld } from './useHeld'
 import { useNewRoom } from './useNewRoom'
 import { useReview } from './useReview'
+import { useSharedLink } from './useSharedLink'
 import { heldKey, type BoundMember, type LeakCheckPlace, type OutsideConversation } from '../held'
 import { roomKey, type RoomAt } from '../rooms'
 import type { PanelRef } from './usePanel'
@@ -57,10 +58,12 @@ function selectRoom(key: string): void {
   if (room?.panel) emit('panel', { id: room.id, network: room.network })
   else void select(key)
 }
+const linkCounts = useSharedLink(radioTransport.useBackend(), () => openRoom.value, now)
 /** Why the person can't write in the open room, or null when they can. */
 const noPost = computed(() => {
   const at = openRoom.value?.network ?? local
-  return at === local ? null : noPostWords(networks.value.find(network => network.id === at) ?? null)
+  if (at === local) return null
+  return noPostWords(networks.value.find(network => network.id === at) ?? null) ?? (openRoom.value && linkCounts.value === false ? linkStoppedWords(openRoom.value, networks.value) : null)
 })
 /** The messages the person ticks to bring into another room, by their numbers, for each room they choose in: a number means another message in another room. */
 const ticked = ref(new Map<string, number[]>())

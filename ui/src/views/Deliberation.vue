@@ -6,6 +6,7 @@ import { formatWhen } from '../when'
 import { outcomeWords, panelOpen } from '../panels'
 import { usePanel } from './usePanel'
 import { usePost } from './usePost'
+import { useSharedLink } from './useSharedLink'
 import BringIn from './BringIn.vue'
 import NotRunning from './NotRunning.vue'
 import Turns from './Turns.vue'
@@ -14,7 +15,7 @@ import Result from './Result.vue'
 import Interject from './Interject.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { quotable } from '../bringing'
-import { local, noPostWords } from '../networks'
+import { linkStoppedWords, local, noPostWords } from '../networks'
 import { cameOf, type Asked } from '../posting'
 import Outbox from './Outbox.vue'
 import OutsideAlert from './OutsideAlert.vue'
@@ -25,8 +26,9 @@ const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
 const transport = radioTransport.useBackend()
 const { panel, messages, outbox, own, here, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(transport, props.room, () => words.person, props.network)
+const linkCounts = useSharedLink(transport, () => place.value, now)
 /** Why the person can't write here, or null when they can. */
-const noPost = computed(() => props.network === local ? null : noPostWords(networks.value.find(item => item.id === props.network) ?? null))
+const noPost = computed(() => props.network === local ? null : noPostWords(networks.value.find(item => item.id === props.network) ?? null) ?? (linkCounts.value === false ? linkStoppedWords(place.value, networks.value) : null))
 /** What the person writes to the seats, and the post Radio asks them about. Kept and sent from here, since the box goes away while a read fails. */
 const text = ref('')
 const asked = ref<Asked | null>(null)

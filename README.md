@@ -860,7 +860,12 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_list` | none | names the networks this computer is in, and says how far each is trusted |
 | `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations of this computer and of each network |
 | `network_participant_list` | `network`, `after`, `limit` | lists who is in a network, and finds which computer of it is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen shows nobody of a network, names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
-| `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys, though the screen shows none of them |
+| `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys |
+| `network_link_request` | `network`, `other` | asks another network's founder to link the two. Radio asks the person in its own alert first |
+| `network_link_accept` | `network`, `computer`, `entry` | agrees to one ask, exactly as it is shown. Radio asks the person first |
+| `network_link_mark` | `network`, `entry`, `scope` | says whether a network this computer isn't in is internal or external for the person. Radio asks the person first |
+| `network_link_decline` | `network`, `computer`, `entry` | drops one ask, at once |
+| `network_link_unlink` | `network`, `entry` | ends a link for everyone in both networks, or takes back an ask, at once |
 | `network_join` | `code`, `name` | joins a network with an invite code, from **Join a network**, under the name the person typed for it. While nobody there has let this computer in, the screen asks again with the same two: after 1, 2, 4, 8 and then every 15 minutes, for as long as it stays open |
 | `network_scope_set` | `network`, `scope` | asks to treat a network as `internal` or `external`. Radio asks the person in its own alert |
 | `network_direct_set` | `network`, `port` | asks to allow direct connections in an internal network, on a port this screen picks, or with `port` null to stop them, in the same alert |
@@ -903,6 +908,13 @@ In your code:
   `post` as another member isn't always asked about, so the rule on the author below matters here most. So a script that gets into your page could
   write as the person among their own computers, and could make Radio ask about something they never wrote. If
   you would rather not allow that, refuse `network`: the screen then says that Radio refused.
+- **Know what the `network_link_` ops let your page do.** Forward `network_link_request`, `network_link_accept` and
+  `network_link_mark` only from protocol minor 71: an older Radio asks or agrees with nobody asked. From then on nothing is
+  linked, and no network marked, until the person says yes in Radio's own alert. `network_link_decline` and `network_link_unlink`
+  ask nobody. On the computer that started a network, a script that gets into your page could drop the asks that wait and end every
+  link of that network, for everyone in both networks; the rooms they share are then read only. It can't link them again by
+  itself. If you would rather not allow that, refuse those two: the screen then says that Radio refused, and the person
+  uses `radio network link` in a terminal.
 - **Refuse a `quote_post` whose `from_network` isn't a string, or without exactly one of `messages`, a list of numbers, and `result`,
   which is only ever `true`.** Radio reads `null`, and `false` for `result`, as left out, and with neither of the two it
   brings in every post of the room. Forward the op only from protocol minor 66.

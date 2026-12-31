@@ -103,15 +103,21 @@ export async function readPeople(transport: RadioTransport, network: string): Pr
 
 /** A network that one of the person's networks links with. All but `counts` and `whyNot` is what the other one's founder signed. */
 export interface NetworkLink { entry: string; network?: string; name?: string; founder?: string; agreed: boolean; counts: boolean; whyNot?: string }
-export async function readLinks(transport: RadioTransport, network: string): Promise<NetworkLink[]> {
-  const { network_links: links } = await callRadio(transport, 'network_link_list', { network })
+/** An ask to link that waits: `own` for one this computer made, else one that waits for its answer. `network`, `name` and `founder` are the other network's. */
+export interface LinkAsk { own: boolean; network: string; name?: string; founder?: string; computer: string; /** What the asking network's founder signed. */ entry: string; /** The same of the asked one. */ to: string; delivered?: boolean; whyNot?: string }
+export async function readLinks(transport: RadioTransport, network: string): Promise<{ links: NetworkLink[]; asks: LinkAsk[] }> {
+  const { network_links: links, network_link_asks: asks } = await callRadio(transport, 'network_link_list', { network })
   const unreadable = () => new RadioError('network_link_list', 'unreadable', unreadableMessage)
-  if (!Array.isArray(links)) throw unreadable()
-  return links.map((entry): NetworkLink => {
+  if (!Array.isArray(links) || !Array.isArray(asks)) throw unreadable()
+  return { links: links.map((entry): NetworkLink => {
     if (entry === null || typeof entry !== 'object' || typeof entry.entry !== 'string' || typeof entry.agreed !== 'boolean' || typeof entry.counts !== 'boolean'
       || [entry.network, entry.name, entry.founder, entry.why_not].some(value => value !== undefined && typeof value !== 'string')) throw unreadable()
     return { entry: entry.entry, network: entry.network, name: entry.name, founder: entry.founder, agreed: entry.agreed, counts: entry.counts, whyNot: entry.why_not }
-  })
+  }), asks: asks.map((ask): LinkAsk => {
+    if (ask === null || typeof ask !== 'object' || typeof ask.own !== 'boolean' || [ask.network, ask.computer, ask.entry, ask.to].some(value => typeof value !== 'string')
+      || [ask.name, ask.founder, ask.why_not].some(value => value !== undefined && typeof value !== 'string') || (ask.delivered !== undefined && typeof ask.delivered !== 'boolean')) throw unreadable()
+    return { own: ask.own, network: ask.network, name: ask.name, founder: ask.founder, computer: ask.computer, entry: ask.entry, to: ask.to, delivered: ask.delivered, whyNot: ask.why_not }
+  }) }
 }
 
 const linkReasons = new Map([
@@ -120,9 +126,9 @@ const linkReasons = new Map([
   ['shared', "doesn't count here: a shared computer never links networks"],
 ])
 /** Why a link doesn't count, in place of Radio's word for it. */
-export function linkWords(link: NetworkLink): string {
+export function linkWords(link: { agreed?: boolean; whyNot?: string }): string {
   // A shared computer says `agreed: false` of a personal network's link that may well be agreed.
-  if (!link.agreed && link.whyNot !== 'shared') return "doesn't count: the two founders haven't both agreed"
+  if (link.agreed === false && link.whyNot !== 'shared') return "doesn't count: the two founders haven't both agreed"
   return linkReasons.get(link.whyNot ?? '') ?? "doesn't count here"
 }
 
@@ -137,6 +143,11 @@ export function noPostWords(network: Network | null): string | null {
   if (network?.state === 'removed') return `This computer was removed from ${apart(network.name)}, so its rooms are read only here.`
   if (network?.state === 'member') return null
   return "Radio doesn't list this room's network, so the room is read only here."
+}
+
+/** What stands in a shared room in place of the box to write in, once the link between its two networks doesn't count here. */
+export function linkStoppedWords(room: { network: string; sharedWith?: string }, networks: Network[]): string {
+  return `The link between ${apart(networkLabel(room.network, networks))} and ${apart(networkLabel(room.sharedWith ?? '', networks))} doesn't count on this computer now, so this room is read only here.`
 }
 
 /** How far to trust what a room holds: its own scope, or the linked network's when that is trusted less. One Radio has no mark of is trusted least. */
