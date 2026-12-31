@@ -19,7 +19,7 @@ type Overrides = Parameters<typeof fixtureTransport>[0]
 function radio(overrides: Overrides = {}, networks: unknown[] = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', 'external')], shared = false) {
   return fixtureTransport({
     network_list: { ok: true, shared, networks },
-    computer_list: { ok: true, computers: [{ id: id('9'), name: 'birch', state: 'accepted' }] },
+    computer_list: { ok: true, computers: [{ id: id('9'), name: 'birch', state: 'accepted' }, { id: id('8'), name: 'elm', state: 'pending' }] },
     network_participant_list: { ok: true, network_participants: people },
     network_link_list: { ok: true, network_links: [], network_link_asks: [] },
     ...overrides,
@@ -53,7 +53,9 @@ it('lists each network with its scope, its computers and how they connect', asyn
 
 it('says what may go where', async () => {
   const text = plain(card(await screen(), 'What can go where').text())
-  for (const said of ['Your own computers', 'Work and groups you trust', "Communities you don't trust with what you hold", 'Never up by itself', 'never links to an external one']) expect(text).toContain(said)
+  for (const said of ['Your own computers', 'Work and groups you trust', "Communities you don't trust with what you hold", 'Never up by itself', 'never links to an external one',
+    // Only the app can keep these two, so the screen doesn't promise them.
+    'as long as this app tells Radio where the draft came from', 'An assistant that this app keeps to a lower network']) expect(text).toContain(said)
 })
 
 it('keeps the person’s computers under the personal network, with all the Computers tab did', async () => {
@@ -83,7 +85,8 @@ it('marks this computer as shared, and a second personal network has no list her
   expect(w.get('tbody tr').text()).toContain('shared computer')
   expect(w.text()).toContain('never passes anything between them')
   await pick(w, 'grove')
-  expect(entry(w, 'grove').text()).toContain('Direct')
+  expect(plain(entry(w, 'grove').text())).toBe('groveDirectPersonal')
+  expect(w.get('.network-page .card-title').text()).toContain('grove')
   expect(w.find('table').exists()).toBe(false)
   expect(w.text()).toContain("Radio doesn't list the computers of this personal network here")
 })
@@ -91,16 +94,38 @@ it('marks this computer as shared, and a second personal network has no list her
 it('doesn’t say a shared computer is in no personal network when only a later one is left', async () => {
   const only = (scope: string) => screen(radio({ computer_list: { ok: false, error: 'not in a fleet' } }, [network(library, 'grove', scope, { direct_port: 7402 })], true))
   const w = await only('personal')
-  expect(entries(w).map(item => item.get('bdi').text())).toEqual(['Your computers', 'Your computers'])
+  expect(entries(w).map(item => item.get('bdi').text())).toEqual(['Your computers', 'grove'])
   expect(w.text()).not.toContain('No personal network yet')
   expect((await only('internal')).text()).toContain('No personal network yet')
+})
+
+it('says how a shared computer differs', async () => {
+  const networks = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal')]
+  const w = await screen(radio({}, networks, true))
+  expect(plain(card(w, 'Linked networks').text())).toContain('None. A shared computer never links networks.')
+  await pick(w, 'studio')
+  const page = plain(w.get('.network-page').text())
+  expect(page).toContain('A network that a shared computer joins starts as internal, and only its own command line changes that.')
+  expect(page).not.toContain("Radio's own alert")
+  expect(page).toContain('None. A shared computer never links networks.')
+})
+
+it.each([false, true])('says nothing it can’t know of a kind of network it has never heard of, on a shared computer: %j', async shared => {
+  const w = await screen(radio({}, [network(home, 'home', 'personal'), network(studio, 'studio', 'moonlit')], shared))
+  expect(plain(entry(w, 'studio').text())).toBe('studio2 computersunknown network')
+  await pick(w, 'studio')
+  const page = plain(w.get('.network-page').text())
+  expect(page).toContain("This screen doesn't know this kind of network, so it can't say how it connects or what it may link with.")
+  for (const said of ['Relay only', 'relay', 'external', 'internal', 'can link with', 'Work together']) expect(page).not.toContain(said)
+  expect(plain(card(w, 'Linked networks').text())).toBe(shared ? 'Linked networks None. A shared computer never links networks.' : 'Linked networks None.')
+  expect(card(w, 'People').text()).toContain('“Mara”')
 })
 
 it('shows one network: scope, connection, the name here, working together, links and people', async () => {
   const w = await screen()
   await pick(w, 'studio')
   const page = plain(w.get('.network-page').text())
-  for (const said of ['studio', 'Internal', '2 computers', 'Your choice, on this computer only.', "through the network's relay", '“Jordan”', '2222222222222222', 'vouched for',
+  for (const said of ['studio', 'Internal', '2 computers', 'Your choice, on this computer only.', "through the network's relay", "sees this computer's address", '“Jordan”', '2222222222222222', 'vouched for',
     'Off. It turns on only when everyone in studio turns it on.', 'None. studio can link with your personal network or another internal one']) expect(page).toContain(said)
   const rows = card(w, 'People').findAll('.list-group-item')
   expect(plain(rows[0]!.text())).toContain('“Jordan” this computer')
@@ -148,7 +173,7 @@ it.each([
   [{ counts: false, agreed: false, why_not: 'not_agreed' }, ['“library” (dddddddd)', "doesn't count: the two founders haven't both agreed"]],
   [{ counts: false, why_not: 'no_mark' }, ['“library” (dddddddd)', "doesn't count here: Radio doesn't know how you treat one of the two"]],
   [{ counts: false, why_not: 'other_scope' }, ["doesn't count here: you treat one as internal and the other as external"]],
-  [{ counts: false, why_not: 'shared' }, ["doesn't count here: a shared computer never links networks"]],
+  [{ counts: false, agreed: false, why_not: 'shared' }, ["doesn't count here: a shared computer never links networks"]],
   [{ counts: false, why_not: 'moonlight' }, ["doesn't count here"]],
   [{ counts: false, agreed: false, why_not: 'not_agreed', network: undefined, name: undefined, founder: undefined }, ["a network Radio doesn't know yet"]],
 ])('says of a link %j what it is', async (extra, said) => {
@@ -168,6 +193,15 @@ it('never calls a link that doesn’t count by the name the person knows a netwo
   const row = plain(card(w, 'Linked networks').get('.list-group-item').text())
   expect(row).toContain('“elsewhere” (aaaaaaaa)')
   expect(row).not.toContain('Your computers')
+})
+
+it('never gives a link the name of a network this computer left', async () => {
+  const networks = [network(home, 'home', 'personal'), network(makers, 'makers', 'external'), network(library, 'library', 'external', { state: 'left' })]
+  const w = await screen(radio({ network_link_list: request => ({ ok: true, network_links: request?.network === makers ? [link({ name: 'imposter' })] : [], network_link_asks: [] }) }, networks))
+  await pick(w, 'makers')
+  const row = plain(card(w, 'Linked networks').get('.list-group-item').text())
+  expect(row).toContain('“imposter” (dddddddd)')
+  expect(row).not.toContain('library')
 })
 
 it('shows the personal network’s links under the person’s computers', async () => {
@@ -198,18 +232,20 @@ it('shows fifty people at a time, and says when there are more than it reads', a
   const fake = radio({ network_participant_list: request => { if (request?.after === undefined) page = 0; return { ok: true, network_participants: many(1000 * page++, 1000) } } }, [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', 'external')])
   const w = await screen(fake)
   expect(asked(fake, 'network_participant_list')).toHaveLength(20)
-  expect(entry(w, 'makers').text()).toContain('more than 10,000 computers')
+  expect(entry(w, 'makers').text()).toContain('10,000 or more computers')
   await pick(w, 'makers')
   const rows = () => card(w, 'People').findAll('bdi').length
   expect(rows()).toBe(50)
   await card(w, 'People').get('button').trigger('click')
   expect(rows()).toBe(100)
-  expect(card(w, 'People').text()).toContain('Radio has more here than this screen reads')
+  expect(card(w, 'People').text()).toContain('Radio may have more here than this screen reads')
+  expect(plain(w.get('.network-page').text())).toContain("This computer isn't among the first 10,000, which are all this screen reads.")
+  expect(w.text()).not.toContain("Radio doesn't say how this computer appears")
   await pick(w, 'studio')
   expect(rows()).toBe(50)
-})
+}, 20_000)
 
-it('reads a network again once a minute, when it is opened, and when any network changes', async () => {
+it('reads a network again once a minute, when it is opened, and when any network’s scope changes', async () => {
   let scope = 'external'
   const fake = radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', scope)] }) })
   const w = await screen(fake)
@@ -228,13 +264,18 @@ it('reads a network again once a minute, when it is opened, and when any network
 })
 
 it('drops a network that is gone and shows the person’s computers again', async () => {
-  let networks = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal')]
+  const all = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal')]
+  let networks = all
   const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks }) }))
   await pick(w, 'studio')
-  networks = networks.slice(0, 1); await tick()
+  networks = all.slice(0, 1); await tick()
   expect(entries(w)).toHaveLength(1)
   expect(w.find('.network-page').exists()).toBe(false)
   expect(w.get('table').text()).toContain('birch')
+  // When it comes back, the person stays where they are.
+  networks = all; await tick()
+  expect(entries(w)).toHaveLength(2)
+  expect(w.find('.network-page').exists()).toBe(false)
 })
 
 it('says what it can’t read, and keeps the rest', async () => {
@@ -275,6 +316,8 @@ it('says so when Radio doesn’t run, and keeps what it showed when Radio stops 
   stopped = true; await tick()
   expect(entries(w)).toHaveLength(2)
   expect(w.get('.network-list [role=alert]').text()).toContain('Radio is not reachable')
+  stopped = false; await tick()
+  expect(w.find('.network-list [role=alert]').exists()).toBe(false)
 })
 
 it('counts the networks in the header once there is one besides the personal one', async () => {
@@ -292,12 +335,12 @@ it('follows the networks in the header while the tab is open', async () => {
 })
 
 it('reads the network the person looks at before the others', async () => {
-  let name = 'studio'
-  const fake = radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(studio, name, 'internal'), network(makers, 'makers', 'external')] }) })
+  let scope = 'external'
+  const fake = radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', scope)] }) })
   const w = await screen(fake)
   await pick(w, 'makers')
   const before = asked(fake, 'network_participant_list').length
-  name = 'workshop'; await tick()
+  scope = 'internal'; await tick()
   expect(asked(fake, 'network_participant_list').slice(before)).toEqual([makers, studio])
 })
 
@@ -327,4 +370,103 @@ it('stops asking once the tab is closed', async () => {
   const before = asked(fake, 'network_link_list').length
   await tick(13)
   expect(asked(fake, 'network_link_list')).toHaveLength(before)
+  // Nor for the links of a network whose people were on their way.
+  let finish: (answer: Record<string, unknown>) => void = () => {}
+  const slow = radio({ network_participant_list: () => new Promise(resolve => { finish = resolve }) }, [network(studio, 'studio', 'internal')])
+  const closed = await screen(slow)
+  await closed.setProps({ tab: 'status' })
+  finish({ ok: true, network_participants: people }); await flushPromises()
+  expect(asked(slow, 'network_link_list')).toEqual([])
+})
+
+it('takes back an open code when the person picks a network', async () => {
+  const fake = radio({ code_create: { ok: true, code: 'rj1.secret-code', code_id: 'join-id', expires_at: Date.now() / 1000 + 900 } })
+  const w = await screen(fake)
+  await w.findAll('button').find(b => b.text() === 'Add a computer')!.trigger('click'); await flushPromises()
+  expect(w.text()).toContain('rj1.secret-code')
+  await pick(w, 'studio')
+  expect(fake.calls.filter(call => call.op === 'code_revoke').map(call => call.request)).toEqual([{ id: 'join-id' }])
+  await pick(w, 'Your computers')
+  expect(w.text()).not.toContain('rj1.secret-code')
+})
+
+it('reads the network the person picks, and the list, while another one’s answer is slow', async () => {
+  let networks = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', 'external')]
+  const fake = radio({ network_list: () => ({ ok: true, shared: false, networks }),
+    network_participant_list: request => request?.network === studio ? new Promise(() => {}) : { ok: true, network_participants: people } })
+  const w = await screen(fake)
+  expect(plain(entry(w, 'makers').text())).toBe('makersRelay onlyExternal')
+  await tick()
+  expect(plain(entry(w, 'makers').text())).toBe('makers2 computers · Relay onlyExternal')
+  await pick(w, 'makers')
+  expect(card(w, 'People').text()).toContain('“Mara”')
+  networks = networks.slice(0, 2); await tick()
+  expect(entries(w)).toHaveLength(2)
+  // The slow one is asked once, however often the person opens it.
+  await pick(w, 'studio')
+  expect(asked(fake, 'network_participant_list').filter(at => at === studio)).toHaveLength(1)
+})
+
+it('reads no network again when only whether it works together changes', async () => {
+  let on = false
+  const fake = radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(studio, 'studio', 'internal', { work_together: on = !on })] }) })
+  const w = await screen(fake)
+  // The header reads the list too, once and then only when the tab says something changed.
+  expect(asked(fake, 'network_list')).toHaveLength(2)
+  await tick(5)
+  expect(entry(w, 'studio').text()).toMatch(/Internal(works together)?$/)
+  expect(asked(fake, 'network_participant_list')).toEqual([studio])
+  expect(asked(fake, 'network_link_list')).toEqual([home, studio])
+  expect(asked(fake, 'network_list')).toHaveLength(7)
+})
+
+it('drops “linked” at once when a scope changes, and when the links can’t be read', async () => {
+  let scope = 'external'; let failing = false
+  const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(makers, 'makers', scope)] }),
+    network_link_list: request => failing ? { ok: false, error: 'busy' } : { ok: true, network_links: request?.network === makers ? [link()] : [], network_link_asks: [] } }))
+  expect(entry(w, 'makers').text()).toContain('linked')
+  scope = 'internal'; await tick()
+  expect(entry(w, 'makers').text()).toContain('linked')
+  failing = true; scope = 'external'; await tick()
+  expect(entry(w, 'makers').text()).not.toContain('linked')
+  await pick(w, 'makers')
+  expect(card(w, 'Linked networks').findAll('.list-group-item')).toHaveLength(0)
+  failing = false; await pick(w, 'Your computers'); await pick(w, 'makers')
+  expect(entry(w, 'makers').text()).toContain('linked')
+  failing = true; await tick(12)
+  expect(card(w, 'Linked networks').findAll('.list-group-item')).toHaveLength(1)
+  expect(entry(w, 'makers').text()).not.toContain('linked')
+})
+
+it('keeps nothing of an answer from before a scope changed', async () => {
+  let scope = 'external'; let asks = 0; let finish: (answer: Record<string, unknown>) => void = () => {}
+  const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(makers, 'makers', scope)] }),
+    network_link_list: request => request?.network !== makers ? { ok: true, network_links: [], network_link_asks: [] } : asks++ ? { ok: false, error: 'busy' } : new Promise(resolve => { finish = resolve }) }))
+  scope = 'internal'; await tick()
+  finish({ ok: true, network_links: [link()], network_link_asks: [] }); await flushPromises()
+  expect(asks).toBe(2)
+  expect(entry(w, 'makers').text()).not.toContain('linked')
+})
+
+it('asks again soon for what it couldn’t read, then less and less often', async () => {
+  let failing = true
+  const fake = radio({ network_participant_list: request => failing && request?.network === studio ? { ok: false, error: 'busy' } : { ok: true, network_participants: people } })
+  const w = await screen(fake)
+  const reads = (op: string) => asked(fake, op).filter(at => at === studio).length
+  const seen: number[] = []
+  for (let at = 0; at < 40; at++) { const before = reads('network_participant_list'); await tick(); if (reads('network_participant_list') > before) seen.push(at + 1) }
+  expect(seen).toEqual([1, 3, 7, 15, 27, 39])
+  // The half that answers keeps its own pace.
+  expect(reads('network_link_list')).toBe(4)
+  failing = false; await tick(12)
+  expect(entry(w, 'studio').text()).toContain('2 computers')
+  const after = reads('network_participant_list'); failing = true; await tick(13)
+  expect(reads('network_participant_list')).toBe(after + 2)
+})
+
+it('shows no people when one of them can’t be read', async () => {
+  const w = await screen(radio({ network_participant_list: { ok: true, network_participants: [...people, { computer: id('3'), participant: {} }] } }))
+  await pick(w, 'studio')
+  expect(card(w, 'People').get('[role=alert]').text()).toContain('an answer this screen cannot read')
+  expect(card(w, 'People').text()).not.toContain('Mara')
 })

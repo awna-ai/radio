@@ -2,10 +2,10 @@
 import { IconFingerprint, IconLink } from '@tabler/icons-vue'
 import { linkWords, networkLabel, type Network, type NetworkLink } from '../networks'
 import { inQuotes } from '../quotes'
-const props = defineProps<{ network: Network; label: string; networks: Network[]; links?: NetworkLink[]; error: string | null }>()
-/** A network the person knows, by the name they know it by. Only for a link that counts: any other may carry a known id that isn't that network's. */
+const props = defineProps<{ network: Network; label: string; networks: Network[]; links?: NetworkLink[]; error: string | null; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+/** A network this computer is in, by the name the person knows it by. Only for a link that counts: any other may carry the id of a network that isn't that one, and so may one with a network this computer left. */
 function known(link: NetworkLink): string | null {
-  return link.counts && props.networks.some(network => network.id === link.network) ? networkLabel(link.network!, props.networks) : null
+  return link.counts && props.networks.some(network => network.id === link.network && network.state === 'member') ? networkLabel(link.network!, props.networks) : null
 }
 function other(link: NetworkLink): string {
   if (link.network === undefined) return "a network Radio doesn't know yet"
@@ -28,10 +28,11 @@ function other(link: NetworkLink): string {
       </div>
     </div>
     <div v-else-if="links" class="card-body text-secondary small">
-      None. <bdi>{{ label }}</bdi> can link with
-      <template v-if="network.scope === 'personal'">an internal network when both founders agree. It can never link with an external one.</template>
-      <template v-else-if="network.scope === 'internal'">your personal network or another internal one when both founders agree. It can never link with an external one.</template>
-      <template v-else>another external network when both founders agree. It can never link with your personal network or an internal one.</template>
+      None.
+      <template v-if="sharedComputer">A shared computer never links networks.</template>
+      <template v-else-if="network.scope === 'personal'"><bdi>{{ label }}</bdi> can link with an internal network when both founders agree. It can never link with an external one.</template>
+      <template v-else-if="network.scope === 'internal'"><bdi>{{ label }}</bdi> can link with your personal network or another internal one when both founders agree. It can never link with an external one.</template>
+      <template v-else-if="network.scope === 'external'"><bdi>{{ label }}</bdi> can link with another external network when both founders agree. It can never link with your personal network or an internal one.</template>
     </div>
     <div v-else-if="!error" class="card-body text-secondary">Loading links…</div>
   </div>

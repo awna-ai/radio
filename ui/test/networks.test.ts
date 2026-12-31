@@ -28,7 +28,10 @@ describe('networks', () => {
     expect(networkLabel(id('c'), networks)).toBe('studio (cccccccc)')
     expect(networkLabel(id('d'), networks)).toBe('lab')
     expect(networkLabel(id('e'), networks)).toBe('Network eeeeeeee')
-    expect(networkLabel(id('a'), [...networks, known('f', 'theirs', 'personal')])).toBe('Your computers (home)')
+    // A shared computer's later personal networks are other people's own.
+    const theirs = { ...known('f', 'theirs', 'personal'), direct: true }
+    expect(networkLabel(id('f'), [...networks, theirs])).toBe('theirs')
+    expect(networkLabel(id('a'), [...networks, theirs])).toBe('Your computers')
   })
   it('groups rooms by network, the most trusted first', () => {
     const room = (network: string, scope: string, name = network) => ({ id: name, network, scope })

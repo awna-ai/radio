@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { IconBuilding, IconLink, IconLock, IconWorld } from '@tabler/icons-vue'
-import { networkLabel, peopleMost, type Network } from '../networks'
+import { countWords, networkLabel, type Network } from '../networks'
 import type { Computer } from '../transport'
 import type { NetworkDetail } from './useNetworks'
 import ScopeBadge from './ScopeBadge.vue'
@@ -10,19 +10,19 @@ const props = defineProps<{ networks: Network[]; personal: Network | null; other
 const emit = defineEmits<{ select: [id: string | null] }>()
 const icons = { personal: { icon: IconLock, tone: 'bg-green-lt' }, internal: { icon: IconBuilding, tone: 'bg-azure-lt' } } as const
 function look(scope: string) { return Object.hasOwn(icons, scope) ? icons[scope as keyof typeof icons] : { icon: IconWorld, tone: 'bg-orange-lt' } }
-function count(of: number, more = false): string { return more ? `more than ${peopleMost.toLocaleString('en')} computers` : `${of} ${of === 1 ? 'computer' : 'computers'}` }
-function linked(id: string): boolean { return props.details.get(id)?.links?.some(link => link.counts) ?? false }
+function linked(id: string): boolean { const detail = props.details.get(id); return detail?.linksError === null && (detail.links?.some(link => link.counts) ?? false) }
+function connects({ scope, direct }: Network): string[] { return scope === 'personal' ? ['Direct'] : direct ? ['Direct allowed'] : ['internal', 'external'].includes(scope) ? ['Relay only'] : [] }
 interface Entry { id: string | null; label: string; scope: string; says: string[]; worksTogether: boolean; linked: boolean }
 const entries = computed(() => {
   // Always there, since a computer in no network yet starts or joins its first one from here.
   const own: Entry = { id: null, label: props.personal ? networkLabel(props.personal.id, props.networks) : 'Your computers', scope: props.personal ? 'personal' : '', worksTogether: false, linked: props.personal !== null && linked(props.personal.id),
-    says: props.personal ? [...(props.computers ? [count(props.computers.filter(computer => computer.state === 'accepted').length + 1)] : []), 'Direct'] : props.loading || props.error !== null ? [] : props.others.some(network => network.scope === 'personal') ? [] : ['No personal network yet'] }
+    says: props.personal ? [...(props.computers ? [countWords(props.computers.filter(computer => computer.state === 'accepted').length + 1)] : []), 'Direct'] : props.loading || props.error !== null ? [] : props.others.some(network => network.scope === 'personal') ? [] : ['No personal network yet'] }
   return [own, ...props.others.map((network): Entry => {
     const { id, scope } = network
     const detail = props.details.get(id)
     return { id, scope, label: networkLabel(id, props.networks), worksTogether: network.worksTogether, linked: linked(id),
       says: network.state !== 'member' ? [network.state]
-        : [...(detail?.people ? [count(detail.people.length, detail.more)] : []), scope === 'personal' ? 'Direct' : network.direct ? 'Direct allowed' : 'Relay only'] }
+        : [...(detail?.people ? [countWords(detail.people.length, detail.more)] : []), ...connects(network)] }
   })]
 })
 </script>

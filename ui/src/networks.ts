@@ -29,7 +29,8 @@ export async function readNetworks(transport: RadioTransport): Promise<Network[]
 export function networkLabel(id: string, networks: Network[]): string {
   const network = networks.find(item => item.id === id)
   if (!network) return `Network ${id.slice(0, 8)}`
-  if (network.scope === 'personal') return networks.some(item => item.scope === 'personal' && item.id !== id) ? `Your computers (${network.name})` : 'Your computers'
+  // A shared computer's later personal networks, each direct on a port of its own, are other people's.
+  if (network.scope === 'personal' && !network.direct) return 'Your computers'
   return networks.some(item => item.name === network.name && item.id !== id) ? `${network.name} (${id.slice(0, 8)})` : network.name
 }
 
@@ -69,6 +70,8 @@ async function* participantPages(transport: RadioTransport, network: string): As
     if (typeof after !== 'string') throw unreadable()
   }
 }
+/** How many computers a network has, as far as this screen reads. */
+export function countWords(count: number, more = false): string { return more ? `${count.toLocaleString('en')} or more computers` : `${count} ${count === 1 ? 'computer' : 'computers'}` }
 /** Who this computer is in an internal or external network, or null where that isn't found. */
 export async function readOwn(transport: RadioTransport, network: string): Promise<Participant | null> {
   for await (const { list } of participantPages(transport, network)) {
@@ -115,7 +118,8 @@ const linkReasons = new Map([
 ])
 /** Why a link doesn't count, in place of Radio's word for it. */
 export function linkWords(link: NetworkLink): string {
-  if (!link.agreed) return "doesn't count: the two founders haven't both agreed"
+  // A shared computer says `agreed: false` of a personal network's link that may well be agreed.
+  if (!link.agreed && link.whyNot !== 'shared') return "doesn't count: the two founders haven't both agreed"
   return linkReasons.get(link.whyNot ?? '') ?? "doesn't count here"
 }
 

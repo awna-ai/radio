@@ -31,6 +31,6 @@ const rows = computed(() => props.people?.slice(0, most.value) ?? [])
       <div v-if="people.length > most" class="list-group-item"><button type="button" class="btn btn-sm w-100" @click="most += each">Show more of {{ people.length.toLocaleString('en') }}</button></div>
     </div>
     <div v-else-if="!error" class="card-body text-secondary">Loading people…</div>
-    <div v-if="people && more" class="card-footer text-secondary small">Radio has more here than this screen reads.</div>
+    <div v-if="people && more" class="card-footer text-secondary small">Radio may have more here than this screen reads.</div>
   </div>
 </template>
