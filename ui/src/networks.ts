@@ -2,7 +2,7 @@ import { readParticipant, type Participant } from './quotes'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 /** A network this computer is in, or was. */
-export interface Network { id: string; name: string; scope: string; state: string; worksTogether: boolean; direct: boolean; full: boolean }
+export interface Network { id: string; name: string; scope: string; state: string; worksTogether: boolean; direct: boolean; /** The port of its direct connections, while they are allowed. */ port?: number; full: boolean }
 /** The rooms of one network, or this computer's own. */
 export interface RoomGroup<T> { id: string; label: string; scope: string; network: Network | null; rooms: T[] }
 
@@ -20,7 +20,7 @@ export async function readNetworkList(transport: RadioTransport): Promise<{ netw
     if (entry === null || typeof entry !== 'object' || [entry.id, entry.name, entry.scope, entry.state].some(value => typeof value !== 'string')
       || typeof entry.work_together !== 'boolean') throw unreadable()
     return { id: entry.id, name: entry.name, scope: entry.scope, state: entry.state, worksTogether: entry.work_together,
-      direct: entry.direct_port !== undefined && entry.direct_port !== null, full: entry.rooms_full === true }
+      direct: entry.direct_port !== undefined && entry.direct_port !== null, ...(typeof entry.direct_port === 'number' ? { port: entry.direct_port } : {}), full: entry.rooms_full === true }
   }) }
 }
 export async function readNetworks(transport: RadioTransport): Promise<Network[]> { return (await readNetworkList(transport)).networks }

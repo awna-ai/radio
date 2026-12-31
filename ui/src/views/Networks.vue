@@ -4,8 +4,10 @@ import { networkLabel } from '../networks'
 import { radioTransport, type Computer } from '../transport'
 import type { Join } from './useJoin'
 import { useNetworks } from './useNetworks'
+import { useMarks } from './useMarks'
 import Computers from './Computers.vue'
 import JoinNetwork from './JoinNetwork.vue'
+import KeptNetworks from './KeptNetworks.vue'
 import NetworkLinks from './NetworkLinks.vue'
 import NetworkList from './NetworkList.vue'
 import NetworkPage from './NetworkPage.vue'
@@ -13,8 +15,11 @@ import NotRunning from './NotRunning.vue'
 import WhatGoesWhere from './WhatGoesWhere.vue'
 const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; join: Join; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
-const { networks, personal, others, shown, sharedComputer, error, details, select } = useNetworks(radioTransport.useBackend(), () => emit('changed'))
+const transport = radioTransport.useBackend()
+const { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh } = useNetworks(transport, () => emit('changed'))
 const all = computed(() => networks.value ?? [])
+const marks = useMarks(transport, () => all.value)
+const listed = computed(() => networks.value?.map(network => `${network.id} ${network.state}`).join() ?? null)
 const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
 function showJoined(id: string): void { props.join.close(); select(id) }
 const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
@@ -28,9 +33,10 @@ const links = computed(() => personal.value ? details.value.get(personal.value.i
     <div class="row row-cards">
       <div class="col-12 col-lg-4">
         <NetworkList :networks="all" :personal="personal" :others="others" :computers="props.computers" :details="details" :selected="shown?.id ?? null" :loading="networks === null && error === null" :error="error?.message ?? null" :join="join.news" @select="select" @open-join="join.show()" />
+        <KeptNetworks :listed="listed" :shared-computer="sharedComputer" />
       </div>
       <div class="col-12 col-lg-8">
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :shared-computer="sharedComputer" />
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" @changed="refresh" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
           <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />

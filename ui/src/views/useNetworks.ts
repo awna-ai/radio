@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { readLinks, readNetworkList, readPeople, type Network, type NetworkLink, type Person } from '../networks'
+import type { Participant } from '../quotes'
 import { RadioError, type RadioTransport } from '../transport'
 
 /** Polls between two reads of who is in a network, and of what it links with: once a minute. */
@@ -26,6 +27,9 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   let changes = 0
   let polls = 0
   let stopped = false
+  let polling = false
+  /** Whether to read the list again as soon as this read of it ends. */
+  let soon = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
   /** The personal network the person's computers are in. A shared computer's later ones, each direct on a port of its own, answer no other question. */
@@ -71,6 +75,9 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
     }
   }
   async function poll(): Promise<void> {
+    if (polling) { soon = true; return }
+    clearTimeout(timer)
+    polling = true
     polls++
     try {
       const list = await readNetworkList(transport)
@@ -94,7 +101,11 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
       // Not while the list can't be read: every network would fail too, and then wait longer than the list does.
       void readDue()
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
-    finally { if (!stopped) timer = setTimeout(poll, 5000) }
+    finally {
+      polling = false
+      if (!stopped) timer = setTimeout(poll, soon ? 0 : 5000)
+      soon = false
+    }
   }
   function select(id: string | null): void {
     if (id === selected.value) return
@@ -104,7 +115,16 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
     // At once, whatever else is being read.
     void read(shown.value)
   }
+  /** This computer took another name in a network. That can change others' marks too, so its people are read again, and an answer from before is dropped. */
+  function named(id: string, participant: Participant): void {
+    const detail = details.value.get(id)
+    if (detail?.people) details.value.set(id, { ...detail, people: detail.people.map(person => person.own ? { ...person, participant } : person) })
+    changes++
+    next.people.delete(id)
+    const network = networks.value?.find(item => item.id === id)
+    if (network) void read(network)
+  }
   onMounted(poll)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { networks, personal, others, shown, sharedComputer, error, details, select }
+  return { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh: poll }
 }

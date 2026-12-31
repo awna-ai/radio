@@ -4,6 +4,7 @@ import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { bringIn } from '../src/bringing'
 import { askApprove, askDecline } from '../src/held'
 import { postAsPerson } from '../src/rooms'
+import { askDeleteKept, askMark, type Mark } from '../src/standing'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
 
@@ -19,6 +20,8 @@ it('refuses a strict run that has no daemon, instead of skipping the test below'
 describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () => {
   const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
   const juniper = { kind: 'helper', name: 'juniper' }
+  /** The id of no network here. */
+  const nowhere = '0'.repeat(64)
   let radio: LiveRadio
   let version: string
   let wrapper: ReturnType<typeof mount>
@@ -28,6 +31,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     async call(op, request) {
       // A quote with either of these would show Radio's own alert to whoever is at this computer.
       if (op === 'quote_post' && (request?.network !== undefined || request?.assistants_may_read)) throw new Error('this quote would ask the person')
+      // Radio asks about every mark of a network it knows, and about deleting what it keeps of one.
+      if (['network_scope_set', 'network_direct_set', 'network_work_together_set', 'network_left_delete'].includes(op) && request?.network !== nowhere) throw new Error('this change would ask the person')
       const reason = refusal(op, request)
       if (reason === null) { sent.add(op); return radio.call(op, request) }
       refused.push(reason)
@@ -166,6 +171,32 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       expect(wrapper.get('.network-page .list-group-item .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
     })
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('gives this computer a name in a network, leaves it, and deletes what stays of it', async () => {
+    const { network } = await app('network_init', { name: 'paddock', scope: 'internal' })
+    await app('create_room', { room: 'gate', title: 'Gate', network: network.id, author: juniper })
+    await open('Networks')
+    await until(() => named('.network-list .list-group-item', 'paddock'))
+    await named('.network-list .list-group-item', 'paddock').trigger('click')
+    await until(() => named('.network-page button', 'Give it a name'))
+    await named('.network-page button', 'Give it a name').trigger('click')
+    await wrapper.get('.network-page form input').setValue('  Sam at   home ')
+    await wrapper.get('.network-page form').trigger('submit')
+    await until(() => expect(wrapper.get('.network-page').text()).toContain('“Sam at home”'))
+    await named('.network-page button', 'Leave paddock').trigger('click')
+    await named('.network-page button', 'Leave it').trigger('click')
+    await until(() => expect(wrapper.get('.network-page').text()).toContain('This computer left paddock'))
+    await named('.network-page button', 'Delete paddock here').trigger('click')
+    await named('.network-page button', 'Delete it all').trigger('click')
+    await until(() => expect(wrapper.get('.network-list').text()).not.toContain('paddock'))
+    const { networks } = await app('network_list', {})
+    expect(networks.some((item: { id: string }) => item.id === network.id)).toBe(false)
+    expect((await radio.call('read', { room: 'gate', networks: true })).error).toBe('no such room')
+    // No mark is asked for on a network this Radio knows: it would ask the person at this computer in a real alert.
+    const marks: Mark[] = [{ kind: 'scope', scope: 'external' }, { kind: 'direct', port: 7400 }, { kind: 'direct', port: null }, { kind: 'together', on: true }]
+    for (const mark of marks) await expect(askMark(transport, nowhere, mark)).rejects.toThrow('no such network')
+    await expect(askDeleteKept(transport, nowhere)).rejects.toThrow('no such network')
   })
 
   it('lists what a member drafted for the person’s review, with its exact text', async () => {

@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { apart, countWords, noPostWords, type Network } from '../networks'
-import { inQuotes } from '../quotes'
+import { inQuotes, type Participant } from '../quotes'
+import type { Marks } from './useMarks'
 import type { NetworkDetail } from './useNetworks'
+import AppearAs from './AppearAs.vue'
+import DirectConnection from './DirectConnection.vue'
+import LeaveNetwork from './LeaveNetwork.vue'
 import NetworkLinks from './NetworkLinks.vue'
 import NetworkPeople from './NetworkPeople.vue'
 import ParticipantBadges from './ParticipantBadges.vue'
 import ScopeBadge from './ScopeBadge.vue'
+import TreatAs from './TreatAs.vue'
+import WorkTogether from './WorkTogether.vue'
 import WorksTogether from './WorksTogether.vue'
-const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+const emit = defineEmits<{ named: [participant: Participant]; /** The network was left, or deleted here. */ changed: [] }>()
 const own = computed(() => props.detail?.people?.find(person => person.own)?.participant)
 const count = computed(() => props.detail?.people ? countWords(props.detail.people.length, props.detail.more) : null)
 /** Whether this screen knows what a network of this scope does. A later Radio may add one. */
@@ -29,18 +36,14 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
       <div v-else class="card-body">
         <div v-if="network.full" class="alert alert-warning" role="alert">The rooms of <bdi>{{ label }}</bdi> take all the space they may on this computer, so Radio stores nothing new from them.</div>
         <div class="mb-3">
-          <div class="form-label">How you treat this network</div>
-          <div><ScopeBadge :scope="network.scope" /></div>
+          <TreatAs :network="network" :label="label" :marks="marks" :fixed="sharedComputer || !heardOf" />
           <div v-if="heardOf && sharedComputer" class="form-hint">On this computer only. A network that a shared computer joins starts as internal, unless it was marked external there before, and only its own command line changes that.</div>
-          <div v-else-if="heardOf" class="form-hint">Your choice, on this computer only. A network you join counts as external until you say in Radio's own alert that it is internal.</div>
+          <div v-else-if="heardOf" class="form-hint">Your choice, on this computer only. A network you join counts as external until you say in Radio's own alert that it is internal.
+            <template v-if="network.scope === 'external'">Its links count only once you have said which it is, so choose External to keep it so.</template>
+            <template v-else>Marking it external also turns off direct connections and this computer's Work together there.</template></div>
         </div>
         <div v-if="!heardOf" class="mb-3">This screen doesn't know this kind of network, so it can't say how it connects or what it may link with.</div>
-        <div v-else class="mb-3">
-          <div class="form-label">Connection</div>
-          <div>{{ network.direct ? 'Direct allowed' : 'Relay only' }}</div>
-          <div v-if="network.direct" class="form-hint">Computers in <bdi>{{ label }}</bdi> may connect to this one directly. That is faster, but the others learn this computer's address, and so does the network's relay.</div>
-          <div v-else class="form-hint">Everything goes through the network's relay. It sees this computer's address, and which computers talk, when and how much, never what they say. The other computers don't learn that address, unless one of them runs the relay.</div>
-        </div>
+        <div v-else class="mb-3"><DirectConnection :network="network" :label="label" :networks="networks" :marks="marks" :shared-computer="sharedComputer" /></div>
         <div>
           <div class="form-label">How you appear</div>
           <div v-if="own" class="d-flex flex-wrap gap-2 align-items-center">
@@ -49,23 +52,18 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
           </div>
           <div v-else-if="detail?.people && detail.more" class="text-secondary">This computer isn't among the first {{ detail.people.length.toLocaleString('en') }}, which are all this screen reads.</div>
           <div v-else-if="detail?.people" class="text-secondary">Radio doesn't say how this computer appears there.</div>
+          <AppearAs v-if="own" :network="network.id" :label="label" :own="own" @named="emit('named', $event)" />
           <div class="form-hint">This network has a key of its own for this computer, which no other network of yours uses.</div>
         </div>
       </div>
     </div>
     <template v-if="network.state === 'member' && network.scope !== 'personal'">
       <div class="row row-cards mb-3">
-        <div v-if="heardOf" class="col-12 col-md-6"><div class="card h-100">
-          <div class="card-header"><h3 class="card-title">Work together</h3></div>
-          <div class="card-body text-secondary small">
-            <template v-if="network.worksTogether">On. Everyone in <bdi>{{ label }}</bdi> turned it on, so it works like your own computers: apps may send files and messages to each other and run work on each other's computers.</template>
-            <template v-else-if="network.scope === 'internal'">Off. It turns on only when everyone in <bdi>{{ label }}</bdi> turns it on. Then apps may send files and messages to each other and run work on each other's computers.</template>
-            <template v-else>Off. An external network never works together.</template>
-          </div>
-        </div></div>
+        <div v-if="heardOf" class="col-12 col-md-6"><WorkTogether class="h-100" :network="network" :label="label" :marks="marks" :shared-computer="sharedComputer" /></div>
         <div class="col-12 col-md-6"><NetworkLinks class="h-100" :network="network" :label="label" :networks="networks" :links="detail?.links" :error="detail?.linksError ?? null" :shared-computer="sharedComputer" /></div>
       </div>
       <NetworkPeople :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" />
     </template>
+    <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" @changed="emit('changed')" />
   </div>
 </template>

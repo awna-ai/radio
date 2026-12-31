@@ -862,6 +862,14 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_participant_list` | `network`, `after`, `limit` | lists who is in a network, and finds which computer of it is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen shows nobody of a network, names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
 | `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys, though the screen shows none of them |
 | `network_join` | `code`, `name` | joins a network with an invite code, from **Join a network**, under the name the person typed for it. While nobody there has let this computer in, the screen asks again with the same two: after 1, 2, 4, 8 and then every 15 minutes, for as long as it stays open |
+| `network_scope_set` | `network`, `scope` | asks to treat a network as `internal` or `external`. Radio asks the person in its own alert |
+| `network_direct_set` | `network`, `port` | asks to allow direct connections in an internal network, on a port this screen picks, or with `port` null to stop them, in the same alert |
+| `network_work_together_set` | `network`, `on` | asks to turn this computer's part of *Work together* on or off, in the same alert |
+| `network_name_set` | `network`, `name` | changes this computer's name in a network, which everyone there sees |
+| `network_leave` | `network` | leaves a network, once the person has said so twice. Its rooms stay here, read only |
+| `network_forget` | `network` | deletes a network this computer left, with its rooms, its keys and its recovery key's file, once the person has said so twice |
+| `network_left_list` | `limit` | lists what this computer keeps of networks that are gone from `network_list` |
+| `network_left_delete` | `network` | asks to delete what is kept of one of those, in Radio's own alert |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
@@ -931,12 +939,19 @@ In your code:
   `{"kind": "human", "name": <the person>}` nor one of your members that is bound to that network or, in a shared room, to the linked one; a turn, a new room and a new deliberation come without `as`. The page's `leak_check` is
   only the page's word: when a `body` comes with it, run your leak check on that `body` in your own code, and refuse the request when
   yours finds something and the page's word is `passed`: Radio takes either word, and its alert doesn't show it.
+- **Know what the ops that change a network let your page do.** `network_scope_set`, `network_direct_set`, `network_work_together_set` and
+  `network_left_delete` change nothing until the person says yes in Radio's own alert, which names the network and the change. Forward the
+  first three only from protocol minor 43, since an older Radio changes the mark when asked, with no alert, and the fourth from 59.
+  **Radio asks about none of the other three.** With `network_name_set` (from minor 58) a script that gets into your page could change what the
+  person is called in a network. With `network_leave` it could take this computer out of every network, the person's own computers' included, which the
+  screen never leaves, and with `network_forget` then delete the others' rooms and keys for good. The screen asks the person twice before
+  those two, but a script doesn't use the screen, so ask again in your app's own dialog, or refuse the op: the screen then says that Radio refused.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create` and `network_join`.
+  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_leave` and `network_forget`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 

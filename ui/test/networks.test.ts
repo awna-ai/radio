@@ -14,7 +14,7 @@ describe('networks', () => {
     const answer = { ok: true, shared: false, networks: [network('a', 'home', 'personal'), network('b', 'studio', 'internal', { work_together: true, direct_port: 7400, rooms_full: true })] }
     expect(await readNetworks(fixtureTransport({ network_list: answer }))).toEqual([
       known('a', 'home', 'personal'),
-      { id: id('b'), name: 'studio', scope: 'internal', state: 'member', worksTogether: true, direct: true, full: true },
+      { id: id('b'), name: 'studio', scope: 'internal', state: 'member', worksTogether: true, direct: true, port: 7400, full: true },
     ])
     expect(await readNetworks(fixtureTransport())).toEqual([])
   })
