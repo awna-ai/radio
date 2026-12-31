@@ -7,11 +7,21 @@ import Networks from './views/Networks.vue'
 import Status from './views/Status.vue'
 import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
+import type { BoundMember, OutsideConversation } from './held'
+import type { RoomAt } from './rooms'
 import type { PanelRef } from './views/usePanel'
 import { readNetworks, type Network } from './networks'
 import type { HeaderState, RadioTab } from './tabs'
 
-const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown }>()
+const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown
+  /** The app's own leak check, over a text the person edited. */
+  onLeakCheck?: (text: string, to: RoomAt) => unknown
+  /** The app's members that are bound to a network, who may post there in the person's place. */
+  members?: readonly BoundMember[]
+  /** The external conversations the app started from the person's rooms. */
+  outside?: readonly OutsideConversation[]
+  /** Starts one from this room: the app asks what to say and where, and drafts it. */
+  onAskOutside?: (room: RoomAt) => unknown }>()
 const tab = defineModel<RadioTab>('tab', { default: 'rooms' })
 provideRadioWords(reactive({
   get deliberations() { return props.words.deliberations },
@@ -50,7 +60,7 @@ onMounted(readHeader)
   <div class="radio-screen">
     <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" :networks="networks" />
     <section class="radio-view" :data-tab="tab">
-      <Rooms v-if="tab === 'rooms'" :on-start-radio="props.onStartRadio" @log="tab = 'status'" @panel="openPanel" />
+      <Rooms v-if="tab === 'rooms'" :on-start-radio="props.onStartRadio" :on-leak-check="props.onLeakCheck" :members="props.members" :outside="props.outside" :on-ask-outside="props.onAskOutside" @log="tab = 'status'" @panel="openPanel" />
       <Panels v-else-if="tab === 'deliberations'" v-model:panel="panel" :on-start-radio="props.onStartRadio" @log="tab = 'status'" />
       <Networks v-else-if="tab === 'networks'" :apps="appNames" :computers="computers" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
       <Status v-else-if="tab === 'status'" :on-restart-radio="props.onRestartRadio" :on-open-log="props.onOpenLog" @restarted="readHeader" />

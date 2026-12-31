@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { bringIn } from '../src/bringing'
+import { askApprove, askDecline } from '../src/held'
 import { postAsPerson } from '../src/rooms'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
@@ -165,6 +166,24 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       expect(wrapper.get('.network-page .list-group-item .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
     })
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('lists what a member drafted for the person’s review, with its exact text', async () => {
+    const { network } = await app('network_init', { name: 'terrace', scope: 'internal' })
+    await app('create_room', { room: 'pots', title: 'Pots', network: network.id, author: juniper })
+    const post = await app('post', { room: 'pots', author: juniper, body: 'Which pots\nlast longest?', networks: true, drafted_from: 'local', leak_check: 'passed' })
+    expect(post.held).toBe(true)
+    await app('deliberation_convene', { room: 'soil', title: 'Which soil?', network: network.id, author: juniper, kind: 'list', n: 2, seats: [juniper, { kind: 'helper', name: 'fern' }], drafted_from: 'local' })
+    await until(() => expect(wrapper.find('[data-held]').exists()).toBe(true))
+    await until(() => expect(named('[data-held] button', 'Pots').text()).toContain('leak check passed'))
+    expect(named('[data-held] button', 'Which soil?').text()).toContain('no leak check')
+    await named('[data-held] button', 'Pots').trigger('click')
+    expect(wrapper.get('[data-review]').text()).toContain('This computer')
+    expect((wrapper.get('[data-review] textarea').element as HTMLTextAreaElement).value).toBe('Which pots\nlast longest?')
+    // Neither button is pressed: Radio would ask the person at this computer in a real alert.
+    const gone = '0'.repeat(32)
+    await expect(askApprove(transport, gone, { as: { kind: 'human', name: 'sam' }, edited: { body: 'Edited', leakCheck: 'passed' } })).rejects.toThrow('no such held post')
+    await expect(askDecline(transport, gone)).rejects.toThrow('no such held post')
   })
 
   it('opens a room among the person’s own computers and posts in it, and only there', async () => {

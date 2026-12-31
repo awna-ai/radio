@@ -1,4 +1,4 @@
-/** What a person reads in place of Radio's refusal of a post or a new room. `network` is what the screen calls the room's network. */
+/** What a person reads in place of Radio's refusal of a post, a new room or a held write. `network` is what the screen calls the room's network. */
 const said = new Map<string, (network: string) => string>([
   ['a moderator muted this computer in that room', () => "A moderator muted this computer in this room, so you can't post here now."],
   ["that network's rooms are full on this computer", network => `The rooms of ${network} take all the space they may on this computer, so nothing more can be written there.`],
@@ -9,6 +9,8 @@ const said = new Map<string, (network: string) => string>([
   ['the room is unreachable', () => 'Too much waits already for the computer that keeps this room. Try again once it is back.'],
   ['that post already waits for confirmation', () => 'Radio is asking you about this very text already. Answer its own alert.'],
   ['that write already waits for confirmation', () => 'Radio is asking you about this room already. Answer its own alert.'],
+  ['that held post already waits for confirmation', () => 'Radio is asking you about this already. Answer its own alert.'],
+  ['no such held post', () => 'This no longer waits: it was sent, or declined.'],
   ['too many steps wait for confirmation', () => 'Radio has several questions waiting for you already. Answer those first.'],
   ["this computer cannot show Radio's confirmation", network => `Radio can't ask you on this computer, so you can't write in ${network} from here.`],
   ['the room is in another network', () => 'Another room has this id by now, so nothing was sent.'],

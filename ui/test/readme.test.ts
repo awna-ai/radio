@@ -24,7 +24,7 @@ describe('the README’s section for an app that mounts the screen', () => {
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
       'computer_remove computer', 'computer_trust computer', 'create_room room title network', 'deliberation_result room networks',
       'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_link_list network', 'network_list',
-      'network_participant_list network after limit', 'post room author body networks network',
+      'network_participant_list network after limit', 'outbox_approve id body leak_check as', 'outbox_decline id', 'outbox_list', 'post room author body networks network',
       'quote_post from from_network messages result room network author note assistants_may_read', 'read room since limit reader networks', 'status room networks',
     ])
   })
@@ -43,9 +43,10 @@ describe('the README’s section for an app that mounts the screen', () => {
     await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], result: false, room: 'garden' })
     await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], room: 'garden' })
     await fake.call('quote_post', { from: 'swap', from_network: 'a', result: true, room: 'garden' })
+    await fake.call('outbox_approve', { id: 'a', body: 'Edited' })
     await fake.call('hello')
     expect(refused.splice(0)).toEqual(['post with networks alone', 'post with network alone', 'create_room with networks', ...Array(2).fill('quote_post without from_network'),
-      ...Array(5).fill('quote_post without exactly one of messages and result'), 'hello'])
+      ...Array(5).fill('quote_post without exactly one of messages and result'), 'outbox_approve with body alone', 'hello'])
     expect(read('vitest.config.ts')).toContain("setupFiles: ['test/allowlist.ts']")
   })
 

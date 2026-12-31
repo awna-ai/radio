@@ -18,6 +18,7 @@ export function refusal(op: string, request: Record<string, unknown> = {}): stri
   if (!Object.hasOwn(screenFields, op)) return op
   const extra = Object.keys(request).filter((field) => !screenFields[op].includes(field))
   if (extra.length) return `${op} with ${extra.join(', ')}`
+  if (op === 'outbox_approve' && Object.hasOwn(request, 'body') !== Object.hasOwn(request, 'leak_check')) return `outbox_approve with ${Object.hasOwn(request, 'body') ? 'body' : 'leak_check'} alone`
   const [networks, network] = ['networks', 'network'].map((field) => Object.hasOwn(request, field))
   if (op === 'quote_post') {
     if (typeof request.from_network !== 'string') return 'quote_post without from_network'
