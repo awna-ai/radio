@@ -22,7 +22,12 @@ beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(no
 afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
 
 function radio(held: Record<string, unknown>[], overrides: Parameters<typeof fixtureTransport>[0] = {}, listed = rooms) {
-  const has = { held }
+  const has = { held, /** The held writes Radio's alert asks about now: it takes no second question about one. */ alerts: new Set<unknown>() }
+  const ask = (request: Record<string, unknown> | undefined) => {
+    if (has.alerts.has(request?.id)) return { ok: false, error: 'that held post already waits for confirmation' }
+    has.alerts.add(request?.id)
+    return { ok: true, confirming: true }
+  }
   const labels = (request: Record<string, unknown> | undefined) => {
     const at = listed.find(item => item.id === request?.room)
     return request?.networks ? { room_network: at?.network, room_scope: at?.scope } : {}
@@ -36,8 +41,8 @@ function radio(held: Record<string, unknown>[], overrides: Parameters<typeof fix
     deliberation_state: request => request?.room === 'council' ? { ok: true, ...labels(request), deliberation: { kind: 'text', round: 0, seats: [juniper], posted: [], outcome: 'open', expired: false } } : plain,
     network_participant_list: { ok: true, network_participants: [{ computer: id('2'), own: true, participant: { fingerprint: '2'.repeat(16), name: 'Jordan' } }] },
     outbox_list: () => ({ ok: true, held_posts: has.held }),
-    outbox_approve: { ok: true, confirming: true },
-    outbox_decline: { ok: true, confirming: true },
+    outbox_approve: ask,
+    outbox_decline: ask,
     ...overrides,
   }) }
 }
@@ -57,6 +62,7 @@ async function open(w: Screen, index = 0) { await waiting(w).findAll('button')[i
 async function press(w: Screen, text: string) { await button(review(w), text).trigger('click'); await flushPromises() }
 async function edit(w: Screen, text: string) { await review(w).get('textarea').setValue(text) }
 async function tick() { await vi.advanceTimersByTimeAsync(5000); await flushPromises() }
+const note = (w: Screen) => flat(review(w).get('[role=status]').text())
 const sentTo = (fake: Fake, op: string) => fake.calls.filter(call => call.op === op).map(call => call.request)
 
 it('shows nothing where nothing waits', async () => {
@@ -130,7 +136,7 @@ it('approves as the person only once Radio’s own alert has a yes, and says so'
   await tick()
   expect(waiting(w).exists()).toBe(false)
   expect(w.find('[data-review]').exists()).toBe(false)
-  expect(w.get('.col-lg-8 [role=status]').text()).toBe('That no longer waits for your review: it was sent, or declined.')
+  expect(w.get('.col-lg-8 [role=status]').text()).toBe('That no longer waits for your review: it was approved or declined, or its network\'s rooms were deleted here.')
   await w.findAll('.list-group-item').find(item => item.text().includes('Garden'))!.trigger('click')
   await flushPromises()
   expect(w.find('.col-lg-8 [role=status]').exists()).toBe(false)
@@ -151,7 +157,7 @@ it('lets nobody edit the text where the app has no leak check', async () => {
   expect(review(w).text()).not.toContain('Edit it as you like')
 })
 it('runs the app’s leak check on an edited text, and sends both', async () => {
-  const { fake } = radio([write(1)])
+  const { fake, has } = radio([write(1, { shared_with: library })])
   const onLeakCheck = vi.fn(async () => 'passed')
   const w = await screen(fake, { onLeakCheck })
   await open(w)
@@ -159,10 +165,15 @@ it('runs the app’s leak check on an edited text, and sends both', async () => 
   await press(w, 'Approve and post')
   expect(onLeakCheck).not.toHaveBeenCalled()
   await edit(w, 'Which crops like shade?')
-  expect(review(w).find('[role=status]').exists()).toBe(false)
+  expect(note(w)).toBe('Radio may still ask you in its own alert about this as it was before you changed it. Choose Cancel there first, then approve it here.')
   await press(w, 'Approve and post')
-  expect(onLeakCheck.mock.calls).toEqual([['Which crops like shade?', { id: 'swap', network: makers }]])
-  expect(sentTo(fake, 'outbox_approve')).toEqual([{ id: hex(1), as: human }, { id: hex(1), as: human, body: 'Which crops like shade?', leak_check: 'passed' }])
+  expect(review(w).text()).toContain("Radio is asking you about this already, maybe as it was before your last change. Read its alert, and choose Cancel there if it isn't what you see here.")
+  has.alerts.clear()
+  await press(w, 'Approve and post')
+  expect(note(w)).toContain('Nothing goes until you choose Approve there.')
+  expect(onLeakCheck.mock.calls[0]).toEqual(['Which crops like shade?', { id: 'swap', network: makers, sharedWith: library, draftedFrom: studio }])
+  const changed = { id: hex(1), as: human, body: 'Which crops like shade?', leak_check: 'passed' }
+  expect(sentTo(fake, 'outbox_approve')).toEqual([{ id: hex(1), as: human }, changed, changed])
 })
 it('keeps an edited text the check flags until the person approves that very text again', async () => {
   const { fake } = radio([write(1)])
@@ -230,7 +241,7 @@ it('offers the app’s members of that network as who posts it, and no other', a
   expect((review(w).findAll('input[type=radio]')[0]!.element as HTMLInputElement).checked).toBe(true)
 })
 it('sends a turn as its seat, and has this computer open a room or a deliberation', async () => {
-  const convene = { kind: 'list', n: 3, seats: [juniper, { kind: 'helper', name: 'fern' }], time_box: '10m' }
+  const convene = { kind: 'list', n: 3, seats: [juniper, { kind: 'helper', name: 'fern' }], time_box: '15m' }
   const { fake } = radio([write(1, { kind: 'turn', room: 'council' }), write(2, { kind: 'convene', room: 'beds', body: 'Which bed first?', convene })])
   const w = await screen(fake, { members: [{ kind: 'helper', name: 'fern', network: makers }] })
   await open(w)
@@ -239,7 +250,7 @@ it('sends a turn as its seat, and has this computer open a room or a deliberatio
   await press(w, 'Approve and post')
   await open(w, 1)
   const text = flat(review(w).text())
-  for (const part of ['This computer opens it', 'juniper · helper, fern · helper', 'A list of 3', '10m']) expect(text).toContain(part)
+  for (const part of ['This computer opens it', 'juniper · helper, fern · helper', 'A list of 3', '15m']) expect(text).toContain(part)
   await press(w, 'Approve and open')
   expect(sentTo(fake, 'outbox_approve')).toEqual([{ id: hex(1) }, { id: hex(2) }])
 })
@@ -258,7 +269,7 @@ it('says what the leak check said of the draft, and warns where none ran', async
   const w = await screen(radio([write(1), write(2, { leak_check: 'flagged' }), write(3, { leak_check: 'not_run' }), write(4, { leak_check: 'odd' })]).fake)
   await open(w)
   expect(review(w).find('.alert').exists()).toBe(false)
-  expect(review(w).text()).toContain('The app\'s leak check found nothing in it.')
+  expect(review(w).text()).toContain('The app that sent it says its leak check found nothing.')
   await open(w, 1)
   expect(review(w).get('.alert-danger').text()).toContain('Leak check: it found something')
   for (const index of [2, 3]) {
@@ -272,7 +283,7 @@ it('reads a refusal as a plain sentence, and keeps the text', async () => {
   const w = await screen(fake)
   await open(w)
   await press(w, 'Approve and post')
-  expect(review(w).text()).toContain('Radio is asking you about this already. Answer its own alert.')
+  expect(review(w).text()).toContain('Radio is asking you about this already')
   answer = { ok: false, error: "this computer cannot show Radio's confirmation" }
   await press(w, 'Decline')
   expect(review(w).text()).toContain("Radio can't ask you on this computer, so this can be neither sent nor declined from here.")
@@ -281,6 +292,8 @@ it('reads a refusal as a plain sentence, and keeps the text', async () => {
   expect(review(w).text()).toContain("Radio isn't reachable, so nothing was asked or sent.")
   answer = { ok: true, seq: 'odd' }
   await press(w, 'Approve and post')
+  expect(review(w).text()).toContain("Radio's answer couldn't be read; see whether this still waits before trying again.")
+  await press(w, 'Decline')
   expect(review(w).text()).toContain("Radio's answer couldn't be read; see whether this still waits before trying again.")
   expect(review(w).find('[role=status]').exists()).toBe(false)
 })
@@ -352,15 +365,122 @@ it('asks again only once the last answer has come', async () => {
   await tick()
   expect(sentTo(fake, 'outbox_list')).toHaveLength(2)
 })
-it('goes back to the person when the app’s members change, so no other one posts it', async () => {
+it('asks the person to pick again when the member they picked can’t post there any more, and keeps one who can', async () => {
   const { fake } = radio([write(1)])
   const bound = (name: string) => ({ kind: 'helper', name, network: makers })
-  const w = await screen(fake, { members: [bound('fern')] })
+  const w = await screen(fake, { members: [bound('ivy'), bound('fern')] })
   await open(w)
-  await review(w).findAll('input[type=radio]')[1]!.setValue()
-  await w.setProps({ members: [bound('moss')] })
+  await review(w).findAll('input[type=radio]')[2]!.setValue()
+  await w.setProps({ members: [bound('fern')] })
+  expect((review(w).findAll('input[type=radio]')[1]!.element as HTMLInputElement).checked).toBe(true)
+  await w.setProps({ members: [] })
+  expect(review(w).text()).toContain("The member you picked can't post there any more. Pick who posts it.")
+  expect(button(review(w), 'Approve and post').attributes('disabled')).toBeDefined()
+  await review(w).findAll('input[type=radio]')[0]!.setValue()
   await press(w, 'Approve and post')
   expect(sentTo(fake, 'outbox_approve')).toEqual([{ id: hex(1), as: human }])
+})
+function slowCheck() {
+  const answers: ((word: string) => void)[] = []
+  return { onLeakCheck: vi.fn(() => new Promise<string>(resolve => { answers.push(resolve) })), answers }
+}
+it('drops an approval whose leak check is still running when the person turns to something else', async () => {
+  const { fake } = radio([write(1), write(2)])
+  const { onLeakCheck, answers } = slowCheck()
+  const w = await screen(fake, { onLeakCheck })
+  await open(w)
+  await edit(w, 'First')
+  await press(w, 'Approve and post')
+  await open(w, 1)
+  await open(w)
+  await edit(w, 'Second')
+  answers[0]!('passed')
+  await flushPromises()
+  expect(sentTo(fake, 'outbox_approve')).toEqual([])
+  await press(w, 'Approve and post')
+  answers[1]!('passed')
+  await flushPromises()
+  expect(sentTo(fake, 'outbox_approve')).toEqual([{ id: hex(1), as: human, body: 'Second', leak_check: 'passed' }])
+})
+it('holds the text and who posts it while the leak check runs, and still lets the person decline', async () => {
+  const { fake } = radio([write(1)])
+  const { onLeakCheck, answers } = slowCheck()
+  const w = await screen(fake, { onLeakCheck, members: [{ kind: 'helper', name: 'fern', network: makers }] })
+  await open(w)
+  await edit(w, 'Mine')
+  await press(w, 'Approve and post')
+  expect(review(w).get('textarea').attributes('readonly')).toBeDefined()
+  expect(review(w).findAll('input[type=radio]').every(item => item.attributes('disabled') !== undefined)).toBe(true)
+  await press(w, 'Decline')
+  expect(sentTo(fake, 'outbox_decline')).toEqual([{ id: hex(1) }])
+  expect(note(w)).toContain('until you choose Decline there')
+  expect(review(w).get('textarea').attributes('readonly')).toBeUndefined()
+  await press(w, 'Approve and post')
+  answers[0]!('passed')
+  await flushPromises()
+  // The dropped approval neither asks nor frees the text that the new one checks.
+  expect(sentTo(fake, 'outbox_approve')).toEqual([])
+  expect(review(w).get('textarea').attributes('readonly')).toBeDefined()
+  expect(onLeakCheck.mock.calls[0]).toStrictEqual(['Mine', { id: 'swap', network: makers, draftedFrom: studio }])
+})
+it('takes no second step while Radio has the first', async () => {
+  let answer = (_: Record<string, unknown>) => {}
+  const { fake } = radio([write(1)], { outbox_approve: () => new Promise(resolve => { answer = resolve }) as never })
+  const w = await screen(fake)
+  await open(w)
+  await press(w, 'Approve and post')
+  expect(button(review(w), 'Decline').attributes('disabled')).toBeDefined()
+  answer({ ok: true, confirming: true })
+  await flushPromises()
+  expect(button(review(w), 'Decline').attributes('disabled')).toBeUndefined()
+  expect(note(w)).toContain('Nothing goes until you choose Approve there.')
+})
+it('gives a leak check that never answers a minute', async () => {
+  const { fake } = radio([write(1)])
+  const w = await screen(fake, { onLeakCheck: slowCheck().onLeakCheck })
+  await open(w)
+  await edit(w, 'Mine')
+  await press(w, 'Approve and post')
+  await vi.advanceTimersByTimeAsync(59_000)
+  expect(review(w).text()).not.toContain("couldn't be run")
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(review(w).text()).toContain("The leak check couldn't be run, so nothing was asked or sent.")
+  expect(sentTo(fake, 'outbox_approve')).toEqual([])
+})
+it('says that Radio may still ask as before once the person picks somebody else', async () => {
+  const w = await screen(radio([write(1)]).fake, { members: [{ kind: 'helper', name: 'fern', network: makers }] })
+  await open(w)
+  await press(w, 'Approve and post')
+  expect(note(w)).toContain('Nothing goes until you choose Approve there.')
+  await review(w).findAll('input[type=radio]')[1]!.setValue()
+  expect(note(w)).toContain('as it was before you changed it')
+})
+it('lets the person take back an edit when the app has no leak check any more', async () => {
+  const w = await screen(radio([write(1)]).fake, { onLeakCheck: async () => 'passed' })
+  await open(w)
+  await edit(w, 'Mine')
+  await w.setProps({ onLeakCheck: undefined })
+  expect(review(w).text()).not.toContain('This is the exact text.')
+  expect(review(w).text()).toContain("The app can't check your text for leaks now, so it can't go.")
+  expect(review(w).get('textarea').attributes('readonly')).toBeUndefined()
+  await edit(w, String(write(1).body))
+  expect(review(w).get('textarea').attributes('readonly')).toBeDefined()
+})
+it('names the linked network of a shared room in the list and whoever posts there', async () => {
+  const w = await screen(radio([write(1, { room: 'draft', network: studio, shared_with: makers })]).fake, { members: [{ kind: 'helper', name: 'fern', network: makers }] })
+  expect(flat(waiting(w).text())).toMatch(/External studio · with makers/)
+  await open(w)
+  expect(flat(review(w).text())).toContain('People in makers read it too.')
+  await review(w).findAll('input[type=radio]')[1]!.setValue()
+  expect(flat(review(w).text())).toContain('People in makers read it too.')
+})
+it('shows the one under review in the list, however far down it is', async () => {
+  const held = [1, 2, 3, 4, 5, 6].map(n => write(n, n === 6 ? {} : { room: 'council' }))
+  const w = await screen(radio(held).fake, { outside: [{ from: { id: 'draft', network: studio }, to: { id: 'swap', network: makers } }] })
+  await pick(w, 'Grant draft')
+  await button(w.get('[data-outside]'), 'Review').trigger('click')
+  await flushPromises()
+  expect(waiting(w).get('.active').text()).toContain('Seed swap')
 })
 it('leaves the open room as it is for a write into a deliberation, and still says who posts there', async () => {
   const w = await screen(radio([write(1, { room: 'council' })]).fake)

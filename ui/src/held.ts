@@ -28,6 +28,8 @@ export interface HeldWrite {
 export type LeakCheck = 'passed' | 'flagged'
 /** A member of the host's app that is bound to one network, so it may write there. */
 export interface BoundMember extends Member { network: string }
+/** Where a reviewed text goes, as the host app's leak check gets it. */
+export interface LeakCheckPlace extends RoomAt { sharedWith?: string; draftedFrom?: string }
 /** A room in an external network that the host's app opened, or asked to open, from a room of the person's. */
 export interface OutsideConversation { from: RoomAt; to: RoomAt }
 

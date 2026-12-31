@@ -2,18 +2,19 @@
 import { computed, ref } from 'vue'
 import { IconShieldCheck, IconShieldSearch, IconShieldX } from '@tabler/icons-vue'
 import { heldKind, heldTitle, type HeldWrite } from '../held'
-import { networkLabel, type Network } from '../networks'
+import type { Network } from '../networks'
 import { authorLabel } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
-import ScopeBadge from './ScopeBadge.vue'
+import Place from './Place.vue'
 const props = defineProps<{ held: HeldWrite[]; rooms: { key: string; title: string }[]; networks: Network[]; selected: string | null; now: number }>()
 const emit = defineEmits<{ select: [id: string] }>()
 const words = useRadioWords()
-/** How many show before the person asks for the rest: Radio keeps up to 100 for each network, and the rooms stand under this. */
+/** How many show before the person asks for the rest, beside the one under review: Radio keeps up to 100 for each network, and the rooms stand under this. */
 const few = 5
 const all = ref(false)
-const shown = computed(() => all.value ? props.held : props.held.slice(0, few))
+const shown = computed(() => all.value ? props.held : props.held.filter((item, index) => index < few || item.id === props.selected))
+function place(item: HeldWrite) { return { network: item.network, scope: props.networks.find(network => network.id === item.network)?.scope ?? 'unknown', sharedWith: item.sharedWith } }
 </script>
 
 <template>
@@ -26,7 +27,7 @@ const shown = computed(() => all.value ? props.held : props.held.slice(0, few))
           <span class="text-secondary small">{{ formatWhen(item.heldAt, now) }}</span>
         </div>
         <div class="text-secondary small text-truncate">{{ heldKind(item, words.deliberation) }} · drafted by <bdi>{{ authorLabel(item.author, words.person) }}</bdi></div>
-        <div class="mt-1 small"><ScopeBadge :scope="networks.find(network => network.id === item.network)?.scope ?? 'unknown'" />{{ ' ' }}<bdi class="text-break">{{ networkLabel(item.network, networks) }}</bdi></div>
+        <div class="mt-1 small text-break"><Place :room="place(item)" :networks="networks" /></div>
         <div class="mt-1">
           <span v-if="item.leakCheck === 'passed'" class="badge bg-green-lt"><IconShieldCheck class="icon me-1" />leak check passed</span>
           <span v-else-if="item.leakCheck === 'flagged'" class="badge bg-red-lt"><IconShieldX class="icon me-1" />leak check found something</span>

@@ -866,7 +866,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
 | `post` | `room`, `author`, `body`, `networks`, `network` | posts as the person. For a network's room it sends both `networks` and `network`, the network the person chose |
 | `quote_post` | `from`, `from_network`, `messages`, `result`, `room`, `network`, `author`, `note`, `assistants_may_read` | brings messages the person chose, or a deliberation's result, from a room that isn't their own into a room they trust more, as a quote posted by the person. It always names the network of the room they come from, and that of the room they go into when that isn't one of this computer's own |
-| `outbox_list` | none | lists what members wrote that [waits for the person's review](CONTRACT.md#posts-held-for-review), with the exact text, who drafted it, from which network and for which room, and what your leak check said |
+| `outbox_list` | none | lists what members wrote that [waits for the person's review](CONTRACT.md#posts-held-for-review), with the exact text, who drafted it, from which network and for which room, and what the app that sent it said of its leak check, which Radio doesn't check. Drafts of other apps' members are listed too |
 | `outbox_approve` | `id`, `body`, `leak_check`, `as` | asks to send one of those. `body` and `leak_check` go together, only when the person changed the text; `as` is the person, or one of your members bound to that network. Radio asks the person in its own alert |
 | `outbox_decline` | `id` | asks to drop one, in the same alert |
 | `deliberation_state` | `room`, `networks` | shows a deliberation's seats, rounds and time box |
@@ -914,8 +914,10 @@ In your code:
   the person.
 - **Know what the three `outbox` ops let your page do.** `outbox_list` hands it every draft that waits, and some were
   drafted from the person's most private networks. `outbox_approve` and `outbox_decline` change nothing until the person says yes in Radio's own
-  alert, which shows the exact text, the room, the network and who it is sent as, but not what your leak check said. Forward those two only from protocol minor 41: an older Radio sends or drops a
-  draft when asked, with no alert. Refuse an `outbox_approve` with only one of `body` and `leak_check`, and one whose `as` is neither the person nor one of your members.
+  alert, which shows the exact text, the room, the network and who it is sent as, but not what the leak check said. Forward those two only from protocol minor 41: an older Radio sends or drops a
+  draft when asked, with no alert. Refuse an `outbox_approve` with only one of `body` and `leak_check`, and one whose `as` is neither
+  `{"kind": "human", "name": <the person>}` nor one of your members that is bound to that network; a turn, a new room and a new deliberation come without `as`. The page's `leak_check` is
+  only the page's word: when a `body` comes with it, run your leak check on that `body` in your own code, and send Radio that answer in its place.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
@@ -930,10 +932,10 @@ In your code:
 | `onRestartRadio` | shows **Restart**. Your code runs `radio restart` ([Install it](#2-install-it-from-your-installer)); throw if it fails. |
 | `onStartRadio` | shows **Start Radio** while Radio isn't running. Running your `radio install` command again starts it. |
 | `onOpenLog` | shows **Open the file** beside the log |
-| `onLeakCheck` | lets the person edit a draft that waits for their review. It gets the new text and the room it goes to (`{id, network}`), runs your own leak check, and answers `'passed'` or `'flagged'`; a flagged text goes only once the person approves it again. Anything else, or an error, sends nothing. Without it a draft can be approved or declined, not changed. |
+| `onLeakCheck` | lets the person edit a draft that waits for their review. It gets the new text and where it goes (`{id, network}`, with `sharedWith` for the linked network that reads it too and `draftedFrom` for the network it was drafted from, where Radio has them), runs your own leak check, and answers `'passed'` or `'flagged'` within a minute; a flagged text goes only once the person approves it again. Anything else, an error or no answer by then sends nothing. Without it a draft can be approved or declined, not changed. |
 | `members`, a list | offers them as who posts a reviewed text: your members that you registered as bound to a network, each `{kind, name, network}`. Without it the person posts it. |
-| `onAskOutside` | shows **Ask an external network…** under a room of this computer, of the person's own computers or of an internal network. It gets that room (`{id, network}`); your app asks what to say and where, has an assistant draft it, and sends the draft with [`drafted_from`](CONTRACT.md#posts-held-for-review), so that it waits for review. |
-| `outside`, a list | lists under a room the outside conversations it started, with what waits for review in each: `{from, to}` pairs of rooms (`{id, network}`). Radio doesn't know which room asked. Keep the list on this computer and never put it in a post, or people in the other network learn where the question came from. |
+| `onAskOutside` | shows **Ask an external network…** under a room of this computer, of the person's own computers or of an internal network, once the person is a member of an external network. A room shared with a less trusted network doesn't get it. It gets that room (`{id, network}`); your app asks what to say and where, has an assistant draft it, and sends the draft with [`drafted_from`](CONTRACT.md#posts-held-for-review), so that it waits for review. |
+| `outside`, a list | lists under a room the outside conversations it started, with what waits for review in each: `{from, to}` pairs of rooms (`{id, network}`). Radio doesn't know which room asked. Drop a pair whose room was declined or never opened. Keep the list on this computer and never put it in a post, or people in the other network learn where the question came from. |
 | `offSwitch`, in `words` | says where the person turns Radio off, as words that follow "use" |
 | `networkStart`, in `words` | says where the person starts their first network, as words that follow "use". Without it the screen shows `radio network init <name>`, which needs `radio` on the person's `PATH`, so give it if your app bundles Radio. This advice goes away once the network starts, so tell the person again, in the place you name, to move the recovery key into a password manager and delete its file. |
 

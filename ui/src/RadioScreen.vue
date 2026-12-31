@@ -7,7 +7,7 @@ import Networks from './views/Networks.vue'
 import Status from './views/Status.vue'
 import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
-import type { BoundMember, OutsideConversation } from './held'
+import type { BoundMember, LeakCheckPlace, OutsideConversation } from './held'
 import type { RoomAt } from './rooms'
 import type { PanelRef } from './views/usePanel'
 import { readNetworks, type Network } from './networks'
@@ -15,7 +15,7 @@ import type { HeaderState, RadioTab } from './tabs'
 
 const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown
   /** The app's own leak check, over a text the person edited. */
-  onLeakCheck?: (text: string, to: RoomAt) => unknown
+  onLeakCheck?: (text: string, to: LeakCheckPlace) => unknown
   /** The app's members that are bound to a network, who may post there in the person's place. */
   members?: readonly BoundMember[]
   /** The external conversations the app started from the person's rooms. */

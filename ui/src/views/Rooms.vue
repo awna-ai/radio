@@ -19,10 +19,10 @@ import Review from './Review.vue'
 import Outside from './Outside.vue'
 import { useHeld } from './useHeld'
 import { useReview } from './useReview'
-import { heldKey, type BoundMember, type OutsideConversation } from '../held'
+import { heldKey, type BoundMember, type LeakCheckPlace, type OutsideConversation } from '../held'
 import { roomKey, type RoomAt } from '../rooms'
 import type { PanelRef } from './usePanel'
-const props = defineProps<{ onStartRadio?: () => unknown; onLeakCheck?: (text: string, to: RoomAt) => unknown; members?: readonly BoundMember[]; outside?: readonly OutsideConversation[]; onAskOutside?: (room: RoomAt) => unknown }>()
+const props = defineProps<{ onStartRadio?: () => unknown; onLeakCheck?: (text: string, to: LeakCheckPlace) => unknown; members?: readonly BoundMember[]; outside?: readonly OutsideConversation[]; onAskOutside?: (room: RoomAt) => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
 const creating = ref(false)
@@ -119,7 +119,7 @@ watch(now, async () => {
     <div class="col-12 col-lg-8">
       <Review v-if="review" :key="review.id" :held="review" :rooms="listed" :networks="networks" :own="own.get(review.network)" :members="members ?? []" :now="now" :asked="steps.get(review.id)" :on-leak-check="onLeakCheck" :on-asked="asked"
               :text="edits.get(review.id) ?? review.body" @update:text="edits.set(review.id, $event)" />
-      <div v-else-if="settled" class="alert alert-info" role="status">That no longer waits for your review: it was sent, or declined.</div>
+      <div v-else-if="settled" class="alert alert-info" role="status">That no longer waits for your review: it was approved or declined, or its network's rooms were deleted here.</div>
       <OutsideAlert v-if="openRoom" :room="openRoom" :networks="networks" />
       <PickMessages v-if="openRoom && picks !== null" v-model="picks" :room="openRoom" :networks="networks" :messages="messages" :now="now" @bring="bring(picks, false)" @done="picks = null">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
