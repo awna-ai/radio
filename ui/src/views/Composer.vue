@@ -28,7 +28,7 @@ const { sending, error, tooLong, disabled, send, keydown } = usePost(transport, 
     </div>
     <div v-if="tooLong" class="form-hint text-danger">A message can be at most 4 KB.</div>
     <div v-else class="form-hint text-break"><PostAs :room="room" :networks="networks" :own="own" /><template v-if="!shared(room.scope)">{{ ' ' }}Each assistant reads it before its next reply.</template></div>
-    <AskedNote v-if="asked?.body === text">Nothing is sent until you choose Post there, and your words stay here while this view is open. If you said no, or it ran out, send it again.</AskedNote>
+    <AskedNote v-if="asked?.body === text">Nothing is sent until you choose Post there, and your words stay here while this view is open. If Radio no longer asks and they aren't in the room, send them again.</AskedNote>
     <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>
   </div>
 </template>

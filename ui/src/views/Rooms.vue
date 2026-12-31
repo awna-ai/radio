@@ -34,8 +34,9 @@ function created(room: string): void {
   closeForm()
   opened(room)
 }
-watch(listed, async list => {
-  const room = list.find(room => room.key === askedRoom.value)
+// Once a poll, which is when the list can have the room.
+watch(now, async () => {
+  const room = listed.value.find(room => room.key === askedRoom.value)
   if (!room) return
   if (!own.value.has(room.network)) await learnOwn(room, networks.value)
   // Somebody else may have opened one of this id meanwhile, or the person may have closed the form.

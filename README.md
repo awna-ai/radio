@@ -859,7 +859,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `about` | none | shows whether Radio runs, its version and the apps that use it |
 | `network_list` | none | names the networks this computer is in, and says how far each is trusted |
 | `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations of this computer and of each network |
-| `network_participant_list` | `network`, `after`, `limit` | finds the name this computer has in a network, to say who the person posts as there. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
+| `network_participant_list` | `network`, `after`, `limit` | finds which computer of a network is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
@@ -884,8 +884,8 @@ In your code:
   network's room has that id by then.
 - **Know what `network` lets your page do.** With it, `post` and `create_room` write in the rooms of all of the
   person's own computers at once, with nobody asked. In every other network nothing is written as the person until they
-  say yes in Radio's own alert, which shows the network, the room and the text. A Radio older than protocol minor 55 opens a room there
-  without asking, so ask `hello` for that minor before you forward `network`. The alert is for the person's own writes: a
+  say yes in Radio's own alert, which shows the network, the room and the text. Ask `hello` first, and forward `network` only from protocol
+  minor 56: a Radio older than 55 opens a room there without asking, and one older than 56 doesn't take it on a `post`. The alert is for the person's own writes: a
   `post` as another member isn't always asked about, so the rule on the author below matters here most. So a script that gets into your page could
   write as the person among their own computers, and could make Radio ask about something they never wrote. If
   you would rather not allow that, refuse `network`: the screen then says that Radio refused.

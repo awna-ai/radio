@@ -42,7 +42,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   const drafts = ref(new Map<string, string>())
   /** The post Radio asks the person about in each room, by its key. */
   const asks = ref(new Map<string, Asked>())
-  const { own, learnOwn } = useOwn(transport)
+  const { own, learnOwn, retryOwn, here } = useOwn(transport)
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
   const error = ref<RadioError | null>(null)
@@ -88,13 +88,14 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     const current = () => !stopped && version === generation
     conversationChain = conversationChain.then(async () => {
       if (room === null || !current()) return
+      retryOwn(room, networks.value)
       const results = await Promise.allSettled([
         readOn(transport, room, person(), loaded ? messages.value : null, current).then(read => {
           if (read === null) return
           messages.value = read.messages
           outbox.value = read.outbox
           const ask = asks.value.get(room.key)
-          if (ask && arrived(ask, read, own.value.get(room.network))) written(room.key, ask.body)
+          if (ask && arrived(ask, read, here(room.network, networks.value))) written(room.key, ask.body)
           note.value = read.note
           loaded = true
           // Radio leaves some numbers of a network's room out, so the last message's own can be below the room's.
