@@ -630,6 +630,23 @@ fn a_cached_room_stays_thirty_days_after_its_last_push() {
 }
 
 #[test]
+fn each_push_gives_a_cached_room_another_thirty_days() {
+    let fixture = Store::new("cache-pushed-again");
+    let mut store = fixture.open();
+    let mut batch = push();
+    let first = NOW + 31.0 * DAY;
+    let last = first + 10.0 * DAY;
+    for (seq, at) in [(7, first), (8, last)] {
+        batch.after = seq - 1;
+        batch.messages[0].seq = seq;
+        let through = store.cache_push(NETWORK, "home", &key(), &batch, at);
+        assert_eq!(through, Ok(seq));
+    }
+    assert_eq!(store.prune_cache(first + 30.0 * DAY + 1.0), Ok(0));
+    assert_eq!(store.prune_cache(last + 30.0 * DAY + 1.0), Ok(1));
+}
+
+#[test]
 fn a_push_leaves_older_messages_to_the_prune() {
     let fixture = Store::new("cache-own-prune");
     let mut store = fixture.open();

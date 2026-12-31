@@ -155,6 +155,12 @@ fn a_receiver_stores_nothing_more_of_a_full_network() {
         &push("orchard", 'd', 0, vec![]),
     ));
     assert!(store.room("orchard").unwrap().is_none());
+    // One held here under that id would answer the same: nobody learns which it is.
+    store
+        .create_room("desk", "birch", "Desk", NOW, "local")
+        .unwrap();
+    let desk = push("desk", 'd', 0, posts(1, 1));
+    full(receive(&mut store, &network(), &desk));
     assert_eq!(store.since("garden", 0, 500).unwrap().len(), 2);
     // Another network has its own space.
     assert_eq!(store.network_full(&key('f')), Ok(false));
@@ -164,6 +170,8 @@ fn a_receiver_stores_nothing_more_of_a_full_network() {
     assert_eq!(receive(&mut store, &network(), &again).unwrap().through, 2);
     // With space again the room goes on where it stopped.
     fill(&store, "garden", 1);
+    let held = receive(&mut store, &network(), &desk);
+    assert_eq!(held, Err(super::super::cache::ROOM_HELD.into()));
     let next = push("garden", 'd', 2, posts(3, 4));
     assert_eq!(receive(&mut store, &network(), &next).unwrap().through, 4);
     assert_eq!(store.since("garden", 0, 500).unwrap().len(), 4);

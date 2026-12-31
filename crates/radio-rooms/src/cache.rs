@@ -93,13 +93,11 @@ impl RoomStore {
         {
             return Ok(held);
         }
-        if people.is_some() {
-            space::require_space(&self.conn, network)?;
-        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| UNWRITABLE)?;
+        // Again under the lock, so pushes racing on other connections never pass a cap together.
         let (held, participants_held, known) =
             match standing(&tx, network, home_key, push, people.as_ref())? {
                 Standing::Elsewhere(held) => return Ok(held),
@@ -117,10 +115,6 @@ impl RoomStore {
                     (through, participants, known)
                 }
             };
-        // Again under the lock, so pushes racing on other connections never pass a cap together.
-        if people.is_some() {
-            space::require_space(&tx, network)?;
-        }
         let (home, title, created) = clean_room(&push.room, home_name, &push.title, push.created)?;
         not_ahead(created, now)?;
         let people_only = people
@@ -310,6 +304,8 @@ fn standing(
     }
     if let Some(people) = people {
         people.join(&mut known, home_key, push)?;
+        // Before a held room is refused: in a full network a new one would be too, with this answer.
+        space::require_space(conn, network)?;
     }
     if foreign {
         return Err(ROOM_HELD.into());
