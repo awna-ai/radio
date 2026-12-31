@@ -97,6 +97,19 @@ fn an_invitation_lets_nobody_in_before_the_person_says_so() {
 }
 
 #[test]
+fn a_yes_sends_the_room_on_its_way_at_once() {
+    let (_fixture, mut server, _network, _opener, cedar) = invite_fixture();
+    let cedar = cedar.public().to_string();
+    let (wake, woken) = std::sync::mpsc::sync_channel(8);
+    server.room_push_wake = Some(wake);
+    server.confirm = Some(answering(Answer::Confirmed).0);
+    waits(&server.dispatch(invite("garden", &[&cedar])).unwrap());
+    while woken.try_recv().is_ok() {}
+    server.settle_confirmations().remove(0).unwrap();
+    assert!(woken.try_recv().is_ok());
+}
+
+#[test]
 fn one_alert_names_everybody_asked_for() {
     let (_fixture, mut server, network, opener, cedar) = invite_fixture();
     let cedar = cedar.public().to_string();

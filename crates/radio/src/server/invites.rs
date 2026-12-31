@@ -29,14 +29,14 @@ impl Server {
             _ => return Err(INVITE_COUNT.into()),
         };
         let joining = self.joining(&room, &network, &named)?;
-        // The person confirms their write for those in the room when they were asked; the store
-        // refuses the same way while a held write waits.
-        if !joining.is_empty() && confirm::lock(&self.confirmations).writes_into(&room) {
-            return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
-        }
         if joining.is_empty() {
             let inside = self.stored_or_own(&room, &network)?;
             return Ok(self.people(&room, inside));
+        }
+        // The person confirms their write for those in the room when they were asked; the store
+        // refuses the same way while a held write waits.
+        if confirm::lock(&self.confirmations).writes_into(&room) {
+            return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
         }
         let ask = self.invite_ask(&room, &joining)?;
         let row = self.store.room(&room)?.ok_or("no such room")?;

@@ -8,6 +8,33 @@ use serde_json::{Value, json};
 
 const UP: &str = "a quote comes only from a less trusted network's room";
 
+#[test]
+fn an_invitation_compares_the_names_of_everybody_it_would_let_in() {
+    let mut porch = Porch::new();
+    let (garden, library) = (porch.garden.clone(), porch.library.clone());
+    let cedar = porch.member(&garden, "Elm Lee");
+    let birch = porch.member(&library, "elm lee");
+    let (confirm, seen) = answering(Answer::Confirmed);
+    porch.server.confirm = Some(confirm);
+    let invite = json!({
+        "v":1,"op":"room_invite","room":"porch","computers":[cedar,birch],"networks":true
+    });
+    // Each is alone with that name in its own network, and neither is in the room yet.
+    confirmed(&mut porch.server, invite).unwrap();
+    let ask = seen.lock().unwrap().pop().unwrap();
+    for (name, computer, network) in [("Elm Lee", cedar, "garden"), ("elm lee", birch, "library")] {
+        let line = format!(
+            "“{name}”, {}, nobody has vouched for this name, and somebody else goes by it, from {network}",
+            &computer[..16]
+        );
+        assert!(
+            ask.message.lines().any(|one| one == line),
+            "{}",
+            ask.message
+        );
+    }
+}
+
 /// The garden and the library, linked, and `porch`, a room of the garden's shared with the library.
 struct Porch {
     _fixture: Fixture,
