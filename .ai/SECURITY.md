@@ -1924,7 +1924,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   member is offered the steps, and Radio refuses all but the founder. A shared room's box gives way to a sentence once `network_link_list` says its link doesn't count,
   read when the room opens and once a minute; when that can't be read the box stays, and Radio refuses the write.
   What the view says of assistants holds only as far as the app
-  keeps them to a network and names `drafted_from`, so it says so, and the README asks it of every app. The view says that this computer is shared; Radio doesn't say which others are.
+  keeps them to a network and names `drafted_from`, so it says so, and the README asks it of every app. The view says that this computer is shared, and marks each other one that says so of itself (D94).
 - The screen joins a network with `network_join`, its `code` and `name` and nothing else, only when the person presses Join, and after that again with the same two while the answer
   is `waiting: true`: after 1, 2, 4, 8 and then every 15 minutes, one ask at a time, while the screen is mounted. A refusal ends it; no answer doesn't. The code is
   typed into a password field and kept only in the screen's memory until this computer is in, the person cancels, a refusal comes while they look at something else, or the screen goes; it is never stored, logged, emitted
