@@ -2666,9 +2666,38 @@ fn a_shared_computer_says_so_once_in_its_own_record() {
     // Its addresses went with its join, and no app has a section on a shared computer.
     assert!(said.body.addrs.is_empty() && said.body.apps.is_empty());
     assert_eq!(db.computer_record(&node.public()), Ok(Some(said.clone())));
-    // Under another name the others, who know it by the first, would refuse it.
-    assert_eq!(db.sign_shared(&node, "meadow", 99.0), Ok(None));
+    assert_eq!(db.sign_shared(&node, "garden", 99.0), Ok(None));
     assert_eq!(db.computer_record(&node.public()), Ok(Some(said)));
+}
+
+#[test]
+fn a_shared_computer_says_so_again_under_the_name_it_goes_by() {
+    // The others take a record under the name they know alone, so one signed while the computer had
+    // another name must not be the last.
+    let temp = Temp::new();
+    let (mut db, node) = temp.found();
+    for (name, now) in [("meadow", 10.0), ("garden", 20.0)] {
+        let said = db.sign_shared(&node, name, now).unwrap().unwrap();
+        assert_eq!(said.body.name, name);
+        assert_eq!(said.body.roles, [SHARED_ROLE]);
+        assert_eq!(said.body.version, (now * 1000.0) as u64);
+        assert_eq!(db.sign_shared(&node, name, 99.0), Ok(None));
+    }
+}
+
+#[test]
+fn a_role_an_older_radio_let_an_app_set_goes_with_the_next_change() {
+    let temp = Temp::new();
+    let (mut db, node) = temp.found();
+    // What such a Radio kept: the role beside one of the app's own.
+    let hub = ["hub".into()];
+    db.resign(&node, "garden", &[], "lantern", None, Some(&hub), 5.0)
+        .unwrap();
+    db.sign_shared(&node, "garden", 10.0).unwrap().unwrap();
+    let next = db
+        .resign(&node, "garden", &[], "lantern", Some("one"), None, 20.0)
+        .unwrap();
+    assert_eq!(next.body.roles, ["hub"]);
 }
 
 #[test]

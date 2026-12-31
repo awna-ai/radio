@@ -2555,6 +2555,8 @@ impl FleetDb {
         if let Some(roles) = roles {
             body.roles = roles;
         }
+        // An older Radio let an app set it, and no shared computer signs a record for an app.
+        body.roles.retain(|role| role != SHARED_ROLE);
         if let Some(section) = section {
             if section.is_empty() {
                 body.apps.remove(app);
@@ -2576,7 +2578,8 @@ impl FleetDb {
     }
 
     /// Says in this computer's own record of a personal network that it is a shared one, unless that
-    /// says so already. The new record, to hand on.
+    /// says so already under this name: the others take no record under a name they don't know it by.
+    /// The new record, to hand on.
     pub fn sign_shared(
         &mut self,
         node: &iroh::SecretKey,
@@ -2597,13 +2600,11 @@ impl FleetDb {
         let own = node.public().to_string();
         let stored = load_computer_record(&tx, &own)?;
         let mut body = own_body(stored.as_ref(), fleet.body.id, own);
-        let Err(at) = body
-            .roles
-            .binary_search_by(|role| role.as_str().cmp(SHARED_ROLE))
-        else {
-            return Ok(None);
-        };
-        body.roles.insert(at, SHARED_ROLE.into());
+        match (body.roles).binary_search_by(|role| role.as_str().cmp(SHARED_ROLE)) {
+            Ok(_) if body.name == own_name => return Ok(None),
+            Ok(_) => {}
+            Err(at) => body.roles.insert(at, SHARED_ROLE.into()),
+        }
         body.name = own_name.into();
         let record = sign_newer(&tx, body, node, now)?;
         tx.commit().map_err(|_| WRITE)?;

@@ -1891,27 +1891,45 @@ fn shared(computer: &Computer) -> Vec<String> {
 }
 
 #[test]
-fn a_shared_computer_tells_the_one_that_let_it_in_and_the_others_hear_it_in_their_catch_up() {
-    // The first hears of it at once: its own rounds are a minute apart.
+fn a_shared_computer_tells_the_one_that_let_it_in_which_tells_whoever_it_lets_in_next() {
+    // Each hears of it at once: their rounds are a minute apart.
     let (alpha, beta, cedar) = (
         Computer::new("garden"),
         quick("birch", true),
-        quick("cedar", false),
+        Computer::new("cedar"),
     );
     alpha.found();
     beta.node.join(alpha.code(), now()).unwrap();
     let only = vec![beta.node.id().to_string()];
     wait(|| shared(&alpha) == only);
-    assert_eq!(alpha.node.link().catch_up_rounds(), 0);
-
-    // One that says nothing of itself is not marked, and passes on what the shared one said.
     cedar.node.join(alpha.code(), now()).unwrap();
+    assert_eq!(shared(&cedar), only);
+    assert_eq!(cedar.node.link().catch_up_rounds(), 0);
+
+    // One that says nothing of itself is not marked.
     wait(|| alpha.state(&cedar) == Some(State::Accepted));
-    wait(|| shared(&cedar) == only);
     assert_eq!(shared(&alpha), only);
     assert_eq!(shared(&beta), Vec::<String>::new());
     let own = cedar.db.lock().unwrap().computer_record(&cedar.node.id());
     assert_eq!(own, Ok(None));
+}
+
+#[test]
+fn a_computer_that_was_there_before_a_shared_one_hears_of_it_in_its_catch_up() {
+    let (alpha, beta, cedar) = (
+        quick("garden", false),
+        quick("birch", true),
+        quick("cedar", false),
+    );
+    alpha.found();
+    cedar.node.join(alpha.code(), now()).unwrap();
+    beta.node.join(alpha.code(), now()).unwrap();
+    wait(|| cedar.state(&beta) == Some(State::Pending));
+    assert_eq!(shared(&cedar), Vec::<String>::new());
+    // A round asks for the record once the person here has let that computer in.
+    let id = beta.node.id().to_string();
+    cedar.node.accept(&id).unwrap();
+    wait(|| shared(&cedar) == [id.clone()]);
 }
 
 #[test]
