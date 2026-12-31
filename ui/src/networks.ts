@@ -67,6 +67,11 @@ export async function readOwn(transport: RadioTransport, network: string): Promi
   return null
 }
 
+/** Whether this computer opened a room of an internal or external network. A computer's name there is made from its key, whose start `own` has. */
+export function openedHere(room: { home: string }, own: Participant | undefined): boolean {
+  return own !== undefined && room.home.startsWith(`m-${own.fingerprint.slice(0, 30)}`)
+}
+
 /** What stands in a network's room in place of the box to write in, or null where the person can write. */
 export function noPostWords(network: Network | null): string | null {
   if (network?.state === 'left') return `This computer left ${network.name}, so its rooms are read only here.`

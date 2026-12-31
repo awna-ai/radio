@@ -10,7 +10,7 @@ const words = useRadioWords()
 /** How many are drawn: those Radio couldn't deliver stay for thirty days, and a computer that is off can leave a thousand waiting. */
 const most = 50
 const shown = computed(() => props.entries.slice(-most))
-const states = { waiting: 'Sent, not delivered yet', delivered: 'Delivered', unreachable: "Room unreachable. Radio doesn't send this again." }
+const states = { waiting: 'Sent, not delivered yet', delivered: 'Delivered', unreachable: "Room unreachable. Radio doesn't send this again, but it may still have arrived: look for it before you send it again." }
 const icons = { waiting: IconClock, delivered: IconCheck, unreachable: IconAlertTriangle }
 </script>
 

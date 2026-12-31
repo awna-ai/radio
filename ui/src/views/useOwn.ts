@@ -15,7 +15,7 @@ export function useOwn(transport: RadioTransport) {
       const read = await readOwn(transport, room.network)
       if (read === null) own.value.delete(room.network)
       else own.value.set(room.network, read)
-    } catch { /* The screen then names the network alone. */ }
+    } catch { /* The screen then keeps the name it had, or names the network alone. */ }
   }
   return { own, learnOwn }
 }

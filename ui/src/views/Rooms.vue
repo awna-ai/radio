@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { IconMessagePlus, IconMessages } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
-import { local, noPostWords } from '../networks'
+import { local, noPostWords, openedHere } from '../networks'
 import { useRooms } from './useRooms'
 import RoomList from './RoomList.vue'
 import Conversation from './Conversation.vue'
@@ -16,7 +16,7 @@ defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
 const creating = ref(false)
-const { drafts, asks, own, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
+const { drafts, asks, own, learnOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
 function selectRoom(key: string): void {
   const room = listed.value.find(room => room.key === key)
   if (room?.panel) emit('panel', { id: room.id, network: room.network })
@@ -34,9 +34,12 @@ function created(room: string): void {
   closeForm()
   opened(room)
 }
-watch(listed, list => {
+watch(listed, async list => {
   const room = list.find(room => room.key === askedRoom.value)
   if (!room) return
+  if (!own.value.has(room.network)) await learnOwn(room, networks.value)
+  // Somebody else may have opened one of this id meanwhile, or the person may have closed the form.
+  if (askedRoom.value !== room.key || !openedHere(room, own.value.get(room.network))) return
   closeForm()
   selectRoom(room.key)
 })

@@ -76,7 +76,7 @@ function apart(text: string): string { return `\u2068${text}\u2069` }
         <button type="submit" class="btn btn-primary" :disabled="disabled">Open room</button>
         <button type="button" class="btn" :disabled="sending" @click="emit('cancel')">{{ asked === null ? 'Cancel' : 'Close' }}</button>
       </div>
-      <AskedNote v-if="asked !== null">The room opens here once you say yes there. Until then nothing is opened.</AskedNote>
+      <AskedNote v-if="asked !== null">The room opens here once you say yes there. If you said no, or it ran out, choose Open room again.</AskedNote>
       <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>
     </div>
   </form>

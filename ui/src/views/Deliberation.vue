@@ -10,8 +10,9 @@ import Turns from './Turns.vue'
 import Seats from './Seats.vue'
 import Result from './Result.vue'
 import Interject from './Interject.vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { local, noPostWords } from '../networks'
+import type { Asked } from '../posting'
 import Outbox from './Outbox.vue'
 import OutsideAlert from './OutsideAlert.vue'
 import Place from './Place.vue'
@@ -22,6 +23,9 @@ const words = useRadioWords()
 const { panel, messages, outbox, own, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(radioTransport.useBackend(), props.room, () => words.person, props.network)
 /** Why the person can't write here, or null when they can. */
 const noPost = computed(() => props.network === local ? null : noPostWords(networks.value.find(item => item.id === props.network) ?? null))
+/** What the person writes to the seats, and the post Radio asks them about. */
+const text = ref('')
+const asked = ref<Asked | null>(null)
 </script>
 
 <template>
@@ -50,7 +54,7 @@ const noPost = computed(() => props.network === local ? null : noPostWords(netwo
           <div v-if="outbox.length" class="chat mt-3"><div class="chat-bubbles"><Outbox :entries="outbox" :now="now" /></div></div>
         </div>
         <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
-        <Interject v-else-if="panelOpen(panel)" :room="room" :place="place" :networks="networks" :own="own.get(network)" :messages="messages" :outbox="outbox" :on-sent="cycle" />
+        <Interject v-else-if="panelOpen(panel) || text !== ''" v-model:text="text" v-model:asked="asked" :open="panelOpen(panel)" :room="room" :place="place" :networks="networks" :own="own.get(network)" :messages="messages" :outbox="outbox" :on-sent="cycle" />
       </div>
     </div>
     <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>

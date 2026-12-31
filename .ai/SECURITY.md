@@ -1832,7 +1832,8 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 - The screen's Rooms view renders every string from Radio as text. It posts only what the person typed,
   as `human`, on Send. Into a network's room a `post` carries `networks` and always `network` with it, the network whose list the person opened the room from and never one
   read back from the room, so a room of another network that took the id gets nothing. Any network but the personal one asks the person in Radio's own alert (N15); until the
-  post stands in the room or in its outbox the screen says so and keeps the text, since nothing tells it of a Cancel. It says who the person posts as: the host's name for them, and
+  post stands in the room or in its outbox the screen says so and keeps the text, since nothing tells it of a Cancel. Another computer's post of the same words doesn't count:
+  it goes by the fingerprint of the computer the post came from, and where it doesn't know its own it keeps the text. A room it asked for opens by itself only when this computer is its `home`. It says who the person posts as: the host's name for them, and
   this computer's name in that network, from at most 10 pages of 1,000 of `network_participant_list`. A network this computer left, was removed from or doesn't list gets no box to write in.
   It lists and reads the rooms of the person's networks. This computer's own rooms are asked for apart, come first and are read first. Of each network it takes
   500 rooms, from at most 40 pages of 500 over all of them, and says when some are left out. A poll asks for at most 400 previews and deliberations, the rooms
@@ -1868,7 +1869,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   cleaner's set before it shows it, and takes a block with an unknown or a repeated key as no block, as Radio does.
   The result's `markdown` is never rendered; Copy as text copies it to the
   clipboard only on a click. The person only interjects, as a plain `post` as `human`, on Interject
-  or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step, and only in a local room. It shows a network's deliberations
+  or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step, into a network's room as the Rooms view posts. It shows a network's deliberations
   with the same place, warning and writers as the Rooms view. The list asks a closed panel's state
   again only when its room has new messages.
 - The screen's Computers and Status views render every string from Radio as text (computer names,

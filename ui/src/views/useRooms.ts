@@ -94,7 +94,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
           messages.value = read.messages
           outbox.value = read.outbox
           const ask = asks.value.get(room.key)
-          if (ask && arrived(ask, read)) written(room.key, ask.body)
+          if (ask && arrived(ask, read, own.value.get(room.network))) written(room.key, ask.body)
           note.value = read.note
           loaded = true
           // Radio leaves some numbers of a network's room out, so the last message's own can be below the room's.
@@ -225,5 +225,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, asks, own, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, asks, own, learnOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
 }
