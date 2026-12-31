@@ -125,6 +125,29 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect((await app('code_list', {})).codes).toEqual([])
   })
 
+  it('shows a network’s room and its deliberation, whose computer wrote there, and no way to post', async () => {
+    const { network } = await app('network_init', { name: 'grove', scope: 'internal' })
+    await app('create_room', { room: 'swap', title: 'Swap', network: network.id, author: juniper })
+    await app('post', { room: 'swap', author: juniper, body: 'Bean seeds here', networks: true })
+    await app('status_set', { room: 'swap', author: juniper, key: 'mood', line: 'Ready', networks: true })
+    await app('deliberation_convene', { room: 'beds', title: 'Beds', network: network.id, author: juniper, kind: 'list', n: 2, seats: [juniper, { kind: 'helper', name: 'fern' }] })
+    await until(() => expect(named('.list-group-item', 'Swap').text()).toContain('juniper · helper'))
+    expect(named('.list-group-header', 'grove').text()).toContain('Internal')
+    await named('.list-group-item', 'Swap').trigger('click')
+    await until(() => {
+      expect(wrapper.get('.chat-bubble').text()).toContain('Bean seeds here')
+      expect(wrapper.get('.chat-bubble .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
+      expect(wrapper.get('.card-body.border-bottom .badge').text()).toMatch(/^mood · Ready · juniper · helper · .*[0-9a-f]{16}/)
+    })
+    expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove · relay only')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    await until(() => expect(named('.list-group-item', 'Beds').text()).toContain('Round 1'))
+    await named('.list-group-item', 'Beds').trigger('click')
+    await until(() => expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove'))
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    expect(wrapper.find('textarea').exists()).toBe(false)
+  })
+
   it('draws a quote the person brought in from another network', async () => {
     const { network } = await app('network_init', { name: 'orchard', scope: 'internal' })
     await app('create_room', { room: 'seed-swap', title: 'Seed swap', network: network.id, author: juniper })

@@ -1,4 +1,6 @@
-import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
+import { local } from './networks'
+import { callRoom } from './rooms'
+import { RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 type Answer = string[] | string | null
 export interface PanelResult {
@@ -13,9 +15,9 @@ function object(value: unknown): value is Record<string, unknown> { return value
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === 'string') }
 function validAnswer(value: unknown): value is Answer { return value === null || typeof value === 'string' || strings(value) }
 function unreadable(): never { throw new RadioError('deliberation_result', 'unreadable', unreadableMessage) }
-export async function readResult(transport: RadioTransport, room: string): Promise<PanelResult | null> {
+export async function readResult(transport: RadioTransport, room: string, network = local): Promise<PanelResult | null> {
   let response: Record<string, unknown>
-  try { response = await callRadio(transport, 'deliberation_result', { room }) }
+  try { response = await callRoom(transport, 'deliberation_result', { room }, network) }
   catch (error) {
     if (error instanceof RadioError && error.kind === 'refused' && error.message === 'no round has finished yet') return null
     throw error

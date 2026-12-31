@@ -26,6 +26,13 @@ export function fixture(name: string): Record<string, any> {
 export const refused: string[] = []
 
 type Answer = Record<string, unknown> | 'unreachable'
+/** Asked for every network's rooms, Radio says where each one is. */
+function placed(answer: Record<string, unknown>, op: string, request: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (op !== 'list_rooms' || !request?.networks || !Array.isArray(answer.rooms)) return answer
+  return { ...answer, rooms: answer.rooms.map(room => ({ network: 'local', scope: 'local', ...room })) }
+}
+/** Whether a request is for this computer's own rooms: each poll asks for them once. */
+export function ownRooms({ op, request }: { op: string; request?: Record<string, unknown> }): boolean { return op === 'list_rooms' && !request?.networks }
 export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer | Promise<Answer>)> = {}) {
   const calls: { op: string; request: Record<string, unknown> | undefined }[] = []
   const transport: RadioTransport = {
@@ -37,12 +44,12 @@ export function fixtureTransport(overrides: Record<string, Answer | ((request: R
         const override = overrides[op]
         const answer = await (typeof override === 'function' ? override(request) : override)
         if (answer === 'unreachable') throw new Error('unreachable')
-        return structuredClone(answer)
+        return placed(structuredClone(answer), op, request)
       }
       const matches = fixtures.filter((fixture) => fixture.request.op === op)
       const fixture = matches.find((fixture) => fixture.response.ok === true) ?? matches[0]
       if (!fixture) throw new Error(`no fixture for ${op}`)
-      return replacePlaceholders(fixture.response)
+      return placed(replacePlaceholders(fixture.response) as Record<string, unknown>, op, request)
     },
   }
   return { ...transport, calls }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport, type RadioTransport } from '../src/transport'
 import { usePanel } from '../src/views/usePanel'
-import { fixture, fixtureTransport } from './fake-transport'
+import { fixture, fixtureTransport, ownRooms } from './fake-transport'
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const mounted: ReturnType<typeof mount>[] = []
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers() })
@@ -130,8 +130,8 @@ it('refreshes the result when outcome or expiry changes and retries a failed res
   expect(fake.calls.filter(c => c.op === 'deliberation_result')).toHaveLength(4)
 })
 it('reads a known title only once and preserves the room id when missing', async () => {
-  const fake = fakePanels(); await open(fake); const count = fake.calls.filter(c => c.op === 'list_rooms').length
-  await tick(); expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(count)
+  const fake = fakePanels(); await open(fake); const count = fake.calls.filter(ownRooms).length
+  await tick(); expect(fake.calls.filter(ownRooms)).toHaveLength(count)
   let missing = false; const list = rooms()
   const other = fakePanels({ list_rooms: () => missing ? { ok: true, rooms: [] } : list })
   const w = screen(other); await flushPromises(); missing = true; await w.get('.list-group-item').trigger('click'); await flushPromises()
@@ -140,7 +140,7 @@ it('reads a known title only once and preserves the room id when missing', async
 })
 it('shows loading refused and unreadable list states and the optional start action', async () => {
   let finish!: (answer: Record<string, unknown>) => void
-  const w = screen(fakePanels({ list_rooms: () => new Promise(resolve => { finish = resolve }) }))
+  const w = screen(fakePanels({ list_rooms: request => request?.networks ? rooms() : new Promise(resolve => { finish = resolve }) }))
   expect(w.text()).toContain('Loading panels…'); finish({ ok: false, error: 'not allowed' }); await flushPromises()
   expect(w.get('.alert-danger').text()).toContain("Panels can't be shown"); expect(w.text()).toContain('not allowed')
   const unreadable = screen(fakePanels({ list_rooms: { ok: true, rooms: 'wrong' } })); await flushPromises(); expect(unreadable.text()).toContain('Radio sent an answer this screen cannot read')
@@ -234,10 +234,10 @@ it('gives up looking for a missing title after three tries', async () => {
   let missing = false
   const fake = fakePanels({ list_rooms: () => missing ? { ok: true, rooms: [] } : rooms() })
   const w = screen(fake); await flushPromises(); missing = true
-  const before = fake.calls.filter(c => c.op === 'list_rooms').length
+  const before = fake.calls.filter(ownRooms).length
   await w.get('.list-group-item').trigger('click'); await flushPromises()
   for (let cycle = 1; cycle < 5; cycle++) await tick()
-  expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(before + 3)
+  expect(fake.calls.filter(ownRooms)).toHaveLength(before + 3)
   expect(w.get('.col-lg-8 .card-title').text()).toBe('council')
 })
 it('keeps the message array when an empty catch up arrives', async () => {

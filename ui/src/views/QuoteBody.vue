@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { IconAlertTriangle, IconFingerprint, IconInfoCircle, IconUserCheck, IconUserQuestion } from '@tabler/icons-vue'
+import { IconInfoCircle } from '@tabler/icons-vue'
 import { inQuotes } from '../quotes'
 import type { Quote, QuotedMessage, QuotedResult } from '../quotes'
 import type { Message } from '../rooms'
 import { formatWhen } from '../when'
-defineProps<{ message: Message; now: number }>()
-/** Radio's own word for a person, else the kind the writer's side gave. Only in these scopes is `human` always the person here. */
+import ParticipantBadges from './ParticipantBadges.vue'
+/** `here`: this computer's own room, so what it holds was brought in here. */
+const props = defineProps<{ message: Message; now: number; here: boolean }>()
+/** Radio's own word for a person, else the kind the writer's side gave. Only in these scopes is `human` always the person of the computer that brought it in. */
 function writer(quote: Quote, { author }: QuotedMessage): string {
-  if (author.kind === 'human' && ['internal', 'external'].includes(quote.scope)) return 'person at this computer'
+  if (props.here && author.kind === 'human' && ['internal', 'external'].includes(quote.scope)) return 'person at this computer'
   return ['human', 'person'].includes(author.kind) ? 'person' : inQuotes(author.kind)
 }
 /** How it ended or stood, in this screen's own words. One whose time ran out has no outcome, as one that went on. */
@@ -57,12 +59,7 @@ function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
         from <template v-if="!said.participant">a computer that calls itself <bdi>{{ inQuotes(said.authorHost) }}</bdi></template>
         <template v-else-if="said.participant.name === undefined">a computer with no name</template>
         <bdi v-else>{{ inQuotes(said.participant.name) }}</bdi>
-        <span class="d-inline-flex flex-wrap gap-1">
-          <span v-if="said.participant" class="badge bg-secondary-lt font-monospace text-wrap" title="Key fingerprint"><IconFingerprint class="icon me-1" />{{ said.participant.fingerprint }}</span>
-          <span v-if="said.participant?.vouched" class="badge bg-green-lt" title="Someone who lets computers into that network vouched for this name"><IconUserCheck class="icon me-1" />vouched for</span>
-          <span v-else-if="said.participant?.name !== undefined || !said.participant" class="badge bg-yellow-lt" title="Nobody has vouched for this name"><IconUserQuestion class="icon me-1" />unverified</span>
-          <span v-if="said.participant?.duplicateName" class="badge bg-red-lt"><IconAlertTriangle class="icon me-1" />name used by another computer too</span>
-        </span>
+        <ParticipantBadges :participant="said.participant" />
       </footer>
     </blockquote>
     <div class="text-secondary small text-break">From <bdi>{{ message.quote.networkName ?? message.quote.network }}</bdi>, room <bdi>{{ inQuotes(message.quote.title || message.quote.room) }}</bdi></div>

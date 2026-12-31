@@ -10,10 +10,14 @@ import Turns from './Turns.vue'
 import Seats from './Seats.vue'
 import Result from './Result.vue'
 import Interject from './Interject.vue'
-const props = defineProps<{ room: string; onStartRadio?: () => unknown }>()
+import { local, noPostWords } from '../networks'
+import OutsideAlert from './OutsideAlert.vue'
+import Place from './Place.vue'
+import RoomNotes from './RoomNotes.vue'
+const props = defineProps<{ room: string; network: string; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle } = usePanel(radioTransport.useBackend(), props.room, () => words.person)
+const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(radioTransport.useBackend(), props.room, () => words.person, props.network)
 </script>
 
 <template>
@@ -21,11 +25,13 @@ const { panel, messages, result, title, created, loading, error, conversationErr
   <div v-else-if="loading" class="card"><div class="card-body text-secondary">Loading {{ words.deliberation.toLowerCase() }}…</div></div>
   <div v-else-if="panel" class="row row-cards">
     <div class="col-12 col-lg-8">
+      <OutsideAlert :room="place" :networks="networks" />
       <div class="card">
         <div class="card-header">
           <div>
             <h3 class="card-title">{{ title }}</h3>
             <div class="text-secondary small">{{ words.deliberation }} · {{ panel.kind === 'list' ? (panel.n === undefined ? 'a list' : `a list of ${panel.n}`) : panel.kind === 'text' ? 'a text' : panel.kind }}<template v-if="created !== null"> · started {{ formatWhen(created, now) }}</template></div>
+            <div v-if="network !== local" class="text-secondary small"><Place :room="place" :networks="networks" /></div>
           </div>
           <div class="card-actions">
             <TStatus v-if="panelOpen(panel)" color="green" dot animated>Round {{ panel.round + 1 }}</TStatus>
@@ -34,10 +40,12 @@ const { panel, messages, result, title, created, loading, error, conversationErr
         </div>
         <div class="card-body">
           <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
+          <RoomNotes :note="note" :network="network" :networks="networks" />
           <p v-if="!messages.length" class="text-secondary">No turns yet.</p>
-          <Turns v-else :groups="groups" :now="now" />
+          <Turns v-else :groups="groups" :now="now" :room="place" :networks="networks" />
         </div>
-        <Interject v-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
+        <div v-if="network !== local" class="card-footer text-secondary small">{{ noPostWords(networks.find(item => item.id === network) ?? null) }}</div>
+        <Interject v-else-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
       </div>
     </div>
     <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>

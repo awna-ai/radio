@@ -7,6 +7,7 @@ import Computers from './views/Computers.vue'
 import Status from './views/Status.vue'
 import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
+import type { PanelRef } from './views/usePanel'
 import type { HeaderState, RadioTab } from './tabs'
 
 const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown }>()
@@ -20,8 +21,8 @@ provideRadioWords(reactive({
   get networkStart() { return props.words.networkStart },
 }))
 const transport = radioTransport.useBackend()
-const panel = ref<string | null>(null)
-function openPanel(room: string): void { panel.value = room; tab.value = 'deliberations' }
+const panel = ref<PanelRef | null>(null)
+function openPanel(room: PanelRef): void { panel.value = room; tab.value = 'deliberations' }
 const state = ref<HeaderState>('checking')
 const about = ref<About | null>(null)
 const computers = ref<Computer[] | null>(null)

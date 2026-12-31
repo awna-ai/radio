@@ -1,10 +1,17 @@
-import { readQuote, type Quote } from './quotes'
+import { local, readNetworks, type Network } from './networks'
+import { readParticipant, readQuote, type Participant, type Quote } from './quotes'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
-export interface Room { id: string; home: string; title: string; created: number; lastSeq: number }
+export interface Room { id: string; home: string; title: string; created: number; lastSeq: number; network: string; scope: string; /** The linked network it is shared with. */ sharedWith?: string }
 export interface Member { kind: string; name: string }
-export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number; quote?: Quote }
-export interface StatusLine { key: string; line: string; setBy: Member; setAt: number }
+export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number; quote?: Quote
+  /** Whose computer wrote it, as the room's home says. Only in a room of an internal or external network. */
+  participant?: Participant
+  /** A moderator hid it: the author and the body are Radio's own words. */
+  hidden?: true
+  /** A sentence of Radio's to show with it. */
+  note?: string }
+export interface StatusLine { key: string; line: string; setBy: Member; setAt: number; participant?: Participant }
 export interface PanelState { kind: string; round: number; seats: Member[]; posted: Member[]; outcome: string; expired: boolean; n?: number; timeBox?: string; timeBoxEnds?: number; turns: { round: number; seqs: number[] }[] }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -22,17 +29,59 @@ function member(value: unknown, op: string): Member {
   if (!object(value) || typeof value.kind !== 'string' || typeof value.name !== 'string') return unreadable(op)
   return { kind: value.kind, name: value.name }
 }
+/** Whose computer a message or a line came from. One that doesn't read is no answer, or it would show without its warning. */
+function participant(value: unknown, op: string): { participant?: Participant } {
+  if (value === undefined) return {}
+  const read = readParticipant(value)
+  return read === null ? unreadable(op) : { participant: read }
+}
 
-export async function readRooms(transport: RadioTransport): Promise<Room[]> {
+/** One room's key among the rooms of every network, since two networks can use one id. */
+export function roomKey(room: { id: string; network: string }): string { return room.network === local ? room.id : `${room.network}/${room.id}` }
+
+/** An op on one room. For a network's room it opts in, and takes the answer only when it is that network's: another network's room can hold the id by now. */
+export async function callRoom(transport: RadioTransport, op: string, request: { room: string } & Record<string, unknown>, network: string): Promise<Record<string, unknown>> {
+  if (network === local) return callRadio(transport, op, request)
+  const answer = await callRadio(transport, op, { ...request, networks: true })
+  if (answer.room_network !== network) throw new RadioError(op, 'refused', 'the room is in another network')
+  return answer
+}
+
+export interface ListedRooms {
+  rooms: Room[]
+  /** Null when Radio didn't list them. */
+  networks: Network[] | null
+  /** Why the networks' rooms are missing, or null when they are here. */
+  failed: string | null
+}
+/** This computer's own rooms, asked for apart so that no network can crowd them out, then every network's. */
+export async function readListed(transport: RadioTransport): Promise<ListedRooms> {
+  const [own, others, networks] = await Promise.allSettled([readRooms(transport), readNetworkRooms(transport), readNetworks(transport)])
+  if (own.status === 'rejected') throw own.reason
+  return {
+    rooms: others.status === 'fulfilled' ? [...own.value, ...others.value] : own.value,
+    networks: networks.status === 'fulfilled' ? networks.value : null,
+    failed: others.status === 'rejected' ? (others.reason as RadioError).message : null,
+  }
+}
+async function readNetworkRooms(transport: RadioTransport): Promise<Room[]> {
+  return (await readRooms(transport, true)).filter(room => room.network !== local)
+}
+
+export async function readRooms(transport: RadioTransport, networks = false): Promise<Room[]> {
   const rooms: Room[] = []
   let after: string | undefined
   for (let page = 0; page < 10; page++) {
-    const answer = await callRadio(transport, 'list_rooms', { limit: 500, ...(after === undefined ? {} : { after }) })
+    const answer = await callRadio(transport, 'list_rooms', { limit: 500, ...(after === undefined ? {} : { after }), ...(networks ? { networks } : {}) })
     if (!Array.isArray(answer.rooms)) return unreadable('list_rooms')
     for (const room of answer.rooms.slice(0, 500)) {
       if (!object(room) || typeof room.id !== 'string' || typeof room.home !== 'string' || typeof room.title !== 'string'
-        || !finite(room.created) || !integer(room.last_seq)) return unreadable('list_rooms')
-      rooms.push({ id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq })
+        || !finite(room.created) || !integer(room.last_seq)
+        || (networks && (typeof room.network !== 'string' || typeof room.scope !== 'string'))
+        || (room.shared_with !== undefined && typeof room.shared_with !== 'string')) return unreadable('list_rooms')
+      rooms.push({ id: room.id, home: room.home, title: room.title, created: room.created, lastSeq: room.last_seq,
+        network: networks ? room.network as string : local, scope: networks ? room.scope as string : local,
+        ...(room.shared_with === undefined ? {} : { sharedWith: room.shared_with }) })
     }
     if (answer.rooms.length !== 500) break
     after = rooms[rooms.length - 1]!.id
@@ -40,40 +89,45 @@ export async function readRooms(transport: RadioTransport): Promise<Room[]> {
   return rooms
 }
 
+export interface RoomRead { messages: Message[]; /** A sentence of Radio's to show with the room. */ note: string | null }
+interface ReadOptions { since?: number; limit?: number; network?: string }
+
 /** Reads as the person, who alone gets a quote's parts. */
-export async function readMessages(transport: RadioTransport, room: string, person: string, options: { since?: number; limit?: number } = {}): Promise<Message[]> {
-  const request: Record<string, unknown> = { room }
-  if (options.since !== undefined) request.since = options.since
-  if (options.limit !== undefined) request.limit = options.limit
-  const { messages } = await callRadio(transport, 'read', { ...request, reader: { kind: 'human', name: person } }).catch((error: unknown) => {
+export async function readRoom(transport: RadioTransport, room: string, person: string, { since, limit, network = local }: ReadOptions = {}): Promise<RoomRead> {
+  const request = { room, ...(since === undefined ? {} : { since }), ...(limit === undefined ? {} : { limit }) }
+  const { messages, note } = await callRoom(transport, 'read', { ...request, reader: { kind: 'human', name: person } }, network).catch((error: unknown) => {
     // An older Radio and a shared computer take no reader. Without one a quote is only its sentence, so the room still reads.
-    if (error instanceof RadioError && error.kind === 'refused') return callRadio(transport, 'read', request)
+    if (error instanceof RadioError && error.kind === 'refused') return callRoom(transport, 'read', request, network)
     throw error
   })
-  if (!Array.isArray(messages)) return unreadable('read')
-  const limit = options.limit ?? (options.since === undefined ? 50 : 500)
-  return messages.slice(-limit).map((message): Message => {
+  if (!Array.isArray(messages) || (note !== undefined && typeof note !== 'string')) return unreadable('read')
+  return { note: note ?? null, messages: messages.slice(-(limit ?? (since === undefined ? 50 : 500))).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
-      || typeof message.body !== 'string' || !finite(message.sent_at)) return unreadable('read')
+      || typeof message.body !== 'string' || !finite(message.sent_at)
+      || (message.hidden !== undefined && typeof message.hidden !== 'boolean') || (message.note !== undefined && typeof message.note !== 'string')) return unreadable('read')
     // One this screen can't read shows as its sentence, so it never keeps the rest of the room from the person.
     const quote = readQuote(message.quote)
     return { seq: message.seq, kind: message.kind, authorHost: message.author_host, author: member(message.author, 'read'), body: message.body, sentAt: message.sent_at,
-      ...(quote === null ? {} : { quote }) }
-  })
+      ...(quote === null ? {} : { quote }), ...participant(message.participant, 'read'),
+      ...(message.hidden ? { hidden: true as const } : {}), ...(message.note === undefined ? {} : { note: message.note }) }
+  }) }
+}
+export async function readMessages(transport: RadioTransport, room: string, person: string, options: ReadOptions = {}): Promise<Message[]> {
+  return (await readRoom(transport, room, person, options)).messages
 }
 
-export async function readStatus(transport: RadioTransport, room: string): Promise<StatusLine[]> {
-  const { status } = await callRadio(transport, 'status', { room })
+export async function readStatus(transport: RadioTransport, room: string, network = local): Promise<StatusLine[]> {
+  const { status } = await callRoom(transport, 'status', { room }, network)
   if (!Array.isArray(status)) return unreadable('status')
   return status.map((line): StatusLine => {
     if (!object(line) || typeof line.key !== 'string' || typeof line.line !== 'string' || !finite(line.set_at)) return unreadable('status')
-    return { key: line.key, line: line.line, setBy: member(line.set_by, 'status'), setAt: line.set_at }
+    return { key: line.key, line: line.line, setBy: member(line.set_by, 'status'), setAt: line.set_at, ...participant(line.participant, 'status') }
   })
 }
 
-export async function readPanel(transport: RadioTransport, room: string): Promise<PanelState | null> {
+export async function readPanel(transport: RadioTransport, room: string, network = local): Promise<PanelState | null> {
   let answer: Record<string, unknown>
-  try { answer = await callRadio(transport, 'deliberation_state', { room }) }
+  try { answer = await callRoom(transport, 'deliberation_state', { room }, network) }
   catch (error) {
     if (error instanceof RadioError && error.kind === 'refused' && error.message === 'not a deliberation') return null
     throw error

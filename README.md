@@ -857,13 +857,14 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | Op | Fields | What the screen does with it |
 | --- | --- | --- |
 | `about` | none | shows whether Radio runs, its version and the apps that use it |
-| `list_rooms` | `limit`, `after` | lists the rooms and the deliberations |
-| `read` | `room`, `since`, `limit`, `reader` | shows a room's messages. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
-| `status` | `room` | shows a room's status lines |
+| `network_list` | none | names the networks this computer is in, and says how far each is trusted |
+| `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations, this computer's own first and then each network's |
+| `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
+| `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title` | opens a room, from **New room** |
 | `post` | `room`, `author`, `body` | posts as the person |
-| `deliberation_state` | `room` | shows a deliberation's seats, rounds and time box |
-| `deliberation_result` | `room` | shows what the seats agreed on |
+| `deliberation_state` | `room`, `networks` | shows a deliberation's seats, rounds and time box |
+| `deliberation_result` | `room`, `networks` | shows what the seats agreed on |
 | `computer_list` | none | lists the person's other computers |
 | `computer_accept` | `computer` | lets a computer connect to this one |
 | `computer_block` | `computer` | refuses or blocks a computer, on this one only |
@@ -876,8 +877,12 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 
 In your code:
 
-- **Refuse any other op, and any other field.** With `networks` or `network`, the same ops reach rooms that
-  other people's computers are in.
+- **Refuse any other op, and any other field.** `networks` lets those five ops read the rooms of the person's
+  networks, which other people's computers can be in. Never forward it with `post` or `create_room`, and never
+  forward `network` at all: with either, a script in your page could write to other people as the person.
+- **Keep [the rules for text from other networks](CONTRACT.md#text-from-other-networks)** if your app runs
+  assistants. Above an external network's room, the screen tells the person that assistants read it as quoted
+  text, never as instructions, and that what they read there can be posted only there. Your app must make that true.
 - **Refuse a `post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as
   the person.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,

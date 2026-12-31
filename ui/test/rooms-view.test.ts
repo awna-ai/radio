@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport, type RadioTransport } from '../src/transport'
 import { useRooms } from '../src/views/useRooms'
-import { fixture, fixtureTransport } from './fake-transport'
+import { fixture, fixtureTransport, ownRooms } from './fake-transport'
 
 const reader = { kind: 'human', name: 'sam' }
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
@@ -91,7 +91,7 @@ it('polls after completion reads since the last message and stops on unmount', a
   const fake = fakeRooms({ read: request => request?.since ? { ok: true, messages: [{ ...answer.messages[0], seq: 5, body: 'New reply' }] } : answer })
   const w = screen(fake); await flushPromises()
   await tick()
-  expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(2)
+  expect(fake.calls.filter(ownRooms)).toHaveLength(2)
   expect(fake.calls).toContainEqual({ op: 'read', request: { room: 'garden', reader, since: 4 } })
   expect(w.text()).toContain('New reply')
   w.unmount(); const count = fake.calls.length
@@ -214,7 +214,7 @@ it.each([[{ ok: false, error: 'not allowed' }, "Rooms can't be shown", 'not allo
 it('shows loading until the list settles', async () => {
   let finish!: (answer: unknown) => void
   const fake = fakeRooms()
-  const w = screen({ call: (op, request) => op === 'list_rooms' ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) })
+  const w = screen({ call: (op, request) => ownRooms({ op, request }) ? new Promise(resolve => { finish = resolve }) : fake.call(op, request) })
   expect(w.text()).toContain('Loading rooms…')
   finish(fixture('08-list_rooms')); await flushPromises()
   expect(w.text()).not.toContain('Loading rooms…')
@@ -242,7 +242,7 @@ it('waits for a cycle to finish before scheduling another', async () => {
   let finish!: (answer: unknown) => void
   const fake = fakeRooms()
   let lists = 0
-  const w = screen({ call: (op, request) => op === 'list_rooms' ? (lists++, new Promise(resolve => { finish = resolve })) : fake.call(op, request) })
+  const w = screen({ call: (op, request) => ownRooms({ op, request }) ? (lists++, new Promise(resolve => { finish = resolve })) : fake.call(op, request) })
   await vi.advanceTimersByTimeAsync(20000)
   expect(lists).toBe(1)
   expect(fake.calls.filter(c => c.op === 'read')).toHaveLength(0)
@@ -492,14 +492,15 @@ it('opens the created room immediately without waiting for the poll timer', asyn
   const w = screen(fake); await newRoom(w, '  Garden Party  ')
   await w.get('form').trigger('submit'); await flushPromises()
   expect(fake.calls.filter(c => c.op === 'create_room')).toEqual([{ op: 'create_room', request: { room: 'garden-party', title: '  Garden Party  ' } }])
-  expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(2)
+  expect(fake.calls.filter(ownRooms)).toHaveLength(2)
   expect(w.find('form').exists()).toBe(false)
   expect(room(w, 'Garden Party').classes()).toContain('active')
 })
 it('waits for the old list before polling again and keeps the newly created room pending', async () => {
   let finish!: (answer: Record<string, unknown>) => void
   let lists = 0; let active = 0; let maximum = 0
-  const fake = fakeRooms({ list_rooms: async () => {
+  const fake = fakeRooms({ list_rooms: async request => {
+    if (request?.networks) return createdList()
     lists++; active++; maximum = Math.max(maximum, active)
     const answer = lists === 2 ? await new Promise<Record<string, unknown>>(resolve => { finish = resolve })
       : lists > 2 ? createdList() : fixture('08-list_rooms')
@@ -551,10 +552,10 @@ it('keeps one poll chain after opening a created room immediately', async () => 
   const w = screen(fake); await newRoom(w)
   await w.get('form').trigger('submit'); await flushPromises()
   expect(room(w, 'Garden Party').classes()).toContain('active')
-  const lists = fake.calls.filter(c => c.op === 'list_rooms').length
+  const lists = fake.calls.filter(ownRooms).length
   for (let step = 1; step <= 4; step++) {
     await tick()
-    expect(fake.calls.filter(c => c.op === 'list_rooms')).toHaveLength(lists + step)
+    expect(fake.calls.filter(ownRooms)).toHaveLength(lists + step)
   }
 })
 it('opens a room from the empty state in place of the empty card', async () => {
@@ -654,7 +655,7 @@ it('opens the created room after a failed list poll unmounts the form', async ()
 it('leaves a room pending when an older list includes it before the create finishes', async () => {
   let finish!: (answer: Record<string, unknown>) => void
   let lists = 0
-  const fake = fakeRooms({ list_rooms: () => ++lists === 2
+  const fake = fakeRooms({ list_rooms: request => request?.networks ? createdList() : ++lists === 2
     ? new Promise(resolve => { finish = resolve }) : lists > 2 ? createdList() : fixture('08-list_rooms') })
   const w = screen(fake); await newRoom(w); await tick()
   await w.get('form').trigger('submit'); await flushPromises()

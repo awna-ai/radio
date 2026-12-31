@@ -22,17 +22,18 @@ describe('the README’s section for an app that mounts the screen', () => {
   it('lets an app forward these fields and no other: a wider list is a decision, not a slip', () => {
     expect(Object.entries(screenFields).map(([op, fields]) => [op, ...fields].join(' ')).sort()).toEqual([
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
-      'computer_remove computer', 'computer_trust computer', 'create_room room title', 'deliberation_result room',
-      'deliberation_state room', 'deliveries app after limit', 'list_rooms limit after', 'log_read after limit',
-      'post room author body', 'read room since limit reader', 'status room',
+      'computer_remove computer', 'computer_trust computer', 'create_room room title', 'deliberation_result room networks',
+      'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_list',
+      'post room author body', 'read room since limit reader networks', 'status room networks',
     ])
   })
 
   it('is what every test holds the screen to', async () => {
     const fake = fixtureTransport()
-    await fake.call('read', { room: 'garden', networks: true })
+    await fake.call('post', { room: 'garden', networks: true })
+    await fake.call('create_room', { room: 'garden', network: 'a' })
     await fake.call('hello')
-    expect(refused.splice(0)).toEqual(['read with networks', 'hello'])
+    expect(refused.splice(0)).toEqual(['post with networks', 'create_room with network', 'hello'])
     expect(read('vitest.config.ts')).toContain("setupFiles: ['test/allowlist.ts']")
   })
 

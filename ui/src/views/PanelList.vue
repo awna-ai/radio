@@ -6,11 +6,14 @@ import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
 import { outcomeWords, panelOpen } from '../panels'
 import { usePanelList } from './usePanelList'
+import { local } from '../networks'
+import type { PanelRef } from './usePanel'
 import NotRunning from './NotRunning.vue'
+import Place from './Place.vue'
 defineProps<{ onStartRadio?: () => unknown }>()
-const emit = defineEmits<{ panel: [id: string]; log: [] }>()
+const emit = defineEmits<{ panel: [panel: PanelRef]; log: [] }>()
 const words = useRadioWords()
-const { listed, loading, error, now } = usePanelList(radioTransport.useBackend())
+const { listed, networks, networksError, loading, error, now } = usePanelList(radioTransport.useBackend())
 </script>
 
 <template>
@@ -18,13 +21,15 @@ const { listed, loading, error, now } = usePanelList(radioTransport.useBackend()
   <div v-else-if="!loading && !listed.length" class="card"><div class="card-body"><div class="empty">
     <div class="empty-icon"><IconScale class="icon" /></div>
     <p class="empty-title">No {{ words.deliberations.toLowerCase() }} yet</p>
+    <p v-if="networksError !== null" class="text-danger" role="alert">Your networks' {{ words.deliberations.toLowerCase() }} can't be read now: {{ networksError }}</p>
     <p class="empty-subtitle text-secondary">A {{ words.deliberation.toLowerCase() }} appears here when an app asks several assistants one question.</p>
   </div></div></div>
   <div v-else class="card">
     <div class="card-header"><h3 class="card-title">{{ words.deliberations }}</h3></div>
     <div v-if="loading" class="card-body text-secondary">Loading {{ words.deliberations.toLowerCase() }}…</div>
-    <div v-else class="list-group list-group-flush">
-      <button v-for="room in listed" :key="room.id" type="button" class="list-group-item list-group-item-action" @click="emit('panel', room.id)">
+    <div v-if="networksError !== null" class="card-body text-danger" role="alert">Your networks' {{ words.deliberations.toLowerCase() }} can't be read now: {{ networksError }}</div>
+    <div v-if="!loading" class="list-group list-group-flush">
+      <button v-for="room in listed" :key="room.key" type="button" class="list-group-item list-group-item-action" @click="emit('panel', { id: room.id, network: room.network })">
         <div class="d-flex align-items-start gap-2">
           <span class="avatar avatar-sm bg-yellow-lt"><IconScale class="icon" /></span>
           <div class="flex-fill text-truncate">
@@ -34,6 +39,7 @@ const { listed, loading, error, now } = usePanelList(radioTransport.useBackend()
               <template v-else>{{ outcomeWords(room.panel) }}</template>
             </div>
             <div v-if="panelOpen(room.panel)" class="mt-1"><TStatus color="green" dot animated>in progress</TStatus></div>
+            <div v-if="room.network !== local" class="mt-1 text-secondary small"><Place :room="room" :networks="networks" /></div>
           </div>
         </div>
       </button>

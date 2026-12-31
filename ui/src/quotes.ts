@@ -2,7 +2,7 @@ import { parseTurn, type Turn } from './panels'
 import type { Member } from './rooms'
 
 /** What Radio knows of the computer a message came from. Its name is its own word, unless somebody vouches for it. */
-export interface Participant { fingerprint: string; name?: string; vouched: boolean; duplicateName: boolean }
+export interface Participant { fingerprint: string; name?: string; vouched: boolean; duplicateName: boolean; /** Another computer's key starts the same, so this one is whole. */ sameFingerprint?: true; /** In a shared room, which of the two networks it is of. */ network?: string }
 export interface QuotedMessage { seq: number; authorHost: string; author: Member; participant?: Participant; sentAt: number; body: string; /** A result's turn by its parts, when its block reads. */ turn?: Turn }
 /** What a deliberation had come to when the person brought in its result. Radio works it out; the answer and the seats' names are other people's words. */
 export interface QuotedResult {
@@ -35,11 +35,13 @@ function whole(value: unknown): value is number { return typeof value === 'numbe
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === 'string') }
 function optional<T>(value: unknown, is: 'string' | 'boolean'): value is T | undefined { return value === undefined || typeof value === is }
 
-function readParticipant(value: unknown): Participant | null {
+export function readParticipant(value: unknown): Participant | null {
   if (!object(value) || typeof value.fingerprint !== 'string' || !optional<string>(value.name, 'string')
-    || !optional<string>(value.vouched_by, 'string') || !optional<boolean>(value.duplicate_name, 'boolean')) return null
+    || !optional<string>(value.vouched_by, 'string') || !optional<boolean>(value.duplicate_name, 'boolean')
+    || !optional<boolean>(value.same_fingerprint, 'boolean') || !optional<string>(value.network, 'string')) return null
   return { fingerprint: value.fingerprint, vouched: value.vouched_by !== undefined, duplicateName: value.duplicate_name ?? false,
-    ...(value.name === undefined ? {} : { name: value.name }) }
+    ...(value.name === undefined ? {} : { name: value.name }), ...(value.same_fingerprint ? { sameFingerprint: true as const } : {}),
+    ...(value.network === undefined ? {} : { network: value.network }) }
 }
 
 function readQuoted(value: unknown): QuotedMessage | null {

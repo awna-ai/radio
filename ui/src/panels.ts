@@ -120,7 +120,7 @@ export function groupRounds(messages: Message[], panel: PanelState): RoundGroup[
     const current = latest > panel.round ? latest : latest + 1
     const number = round ?? turns[cursor]?.[1] ?? (open ? current : Math.min(current, last))
     const entries = groups.get(number) ?? []
-    entries.push({ kind: round !== undefined ? (turn ? 'turn' : 'note') : message.kind === 'post' && message.author.kind === 'human' ? 'interjection' : 'note', message, ...(turn ? { turn } : {}) })
+    entries.push({ kind: round !== undefined ? (turn ? 'turn' : 'note') : message.kind === 'post' && ['human', 'person'].includes(message.author.kind) ? 'interjection' : 'note', message, ...(turn ? { turn } : {}) })
     groups.set(number, entries)
   }
   for (const round of counted.values()) if (!groups.has(round)) groups.set(round, [])

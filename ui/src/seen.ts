@@ -28,14 +28,15 @@ export function createSeen(store: SeenStore) {
     return map !== null && Object.hasOwn(map, id) ? map[id]! : 0
   }
   function save() {
-    const entries = rooms.slice(0, 1000).map(room => [room.id, numberFor(room.id)] as const)
-    store.save(Object.fromEntries(entries))
+    const ids = [...new Set([...rooms.map(room => room.id), ...Object.keys(map ?? {})])].slice(0, 1000)
+    store.save(Object.fromEntries(ids.map(id => [id, numberFor(id)] as const)))
   }
   return {
-    update(list: SeenRoom[]) {
+    /** `whole`: the list is every room, so one that isn't on it is gone. */
+    update(list: SeenRoom[], whole = true) {
       rooms = list
       const firstRun = map === null
-      map = Object.fromEntries(rooms.map(room => [room.id, firstRun ? room.lastSeq : numberFor(room.id)]))
+      map = Object.fromEntries([...(whole ? [] : Object.entries(map ?? {})), ...rooms.map(room => [room.id, firstRun ? room.lastSeq : numberFor(room.id)] as const)])
       save()
     },
     mark(room: string, seq: number) {

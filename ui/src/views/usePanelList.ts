@@ -1,10 +1,15 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { readPanel, readRooms, type PanelState, type Room } from '../rooms'
+import { groupRooms, local, type Network } from '../networks'
+import { readListed, readPanel, roomKey, type PanelState, type Room } from '../rooms'
 import { panelOpen } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
+import { tasksEach } from './useRooms'
 
 export function usePanelList(transport: RadioTransport) {
   const rooms = ref<Room[]>([])
+  const networks = ref<Network[]>([])
+  /** Why the networks' rooms can't be read, or null when they can. */
+  const networksError = ref<string | null>(null)
   const panels = ref(new Map<string, PanelState | null>())
   const panelSeq = new Map<string, number>()
   const loading = ref(true)
@@ -14,30 +19,35 @@ export function usePanelList(transport: RadioTransport) {
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   const listed = computed(() => rooms.value.flatMap(room => {
-    const panel = panels.value.get(room.id)
-    return panel ? [{ ...room, panel }] : []
+    const key = roomKey(room)
+    const panel = panels.value.get(key)
+    return panel ? [{ ...room, key, panel }] : []
   }).sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)))
   async function cycle(): Promise<void> {
     const version = ++generation
     const current = () => !stopped && version === generation
     try {
-      const list = await readRooms(transport)
+      const read = await readListed(transport)
       if (!current()) return
+      if (read.networks) networks.value = read.networks
+      networksError.value = read.failed
+      const list = groupRooms(read.failed === null ? read.rooms : [...read.rooms, ...rooms.value.filter(room => room.network !== local)], networks.value).flatMap(group => group.rooms)
       rooms.value = list
-      const ids = new Set(list.map(room => room.id))
+      const ids = new Set(list.map(roomKey))
       for (const id of panels.value.keys()) if (!ids.has(id)) { panels.value.delete(id); panelSeq.delete(id) }
       const pending = list.filter(room => {
-        const panel = panels.value.get(room.id)
-        return panel !== null && (panel === undefined || panelOpen(panel) || panelSeq.get(room.id) !== room.lastSeq)
-      })
+        const panel = panels.value.get(roomKey(room))
+        return panel !== null && (panel === undefined || panelOpen(panel) || panelSeq.get(roomKey(room)) !== room.lastSeq)
+      }).slice(0, tasksEach)
       let index = 0
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
         while (index < pending.length && current()) {
           const room = pending[index++]!
+          const key = roomKey(room)
           try {
-            const panel = await readPanel(transport, room.id)
-            if (current()) { panels.value.set(room.id, panel); panelSeq.set(room.id, room.lastSeq) }
-          } catch { if (current()) panelSeq.delete(room.id) }
+            const panel = await readPanel(transport, room.id, room.network)
+            if (current()) { panels.value.set(key, panel); panelSeq.set(key, room.lastSeq) }
+          } catch { if (current()) panelSeq.delete(key) }
         }
       }))
       if (current()) error.value = null
@@ -48,5 +58,5 @@ export function usePanelList(transport: RadioTransport) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { listed, loading, error, now }
+  return { listed, networks, networksError, loading, error, now }
 }

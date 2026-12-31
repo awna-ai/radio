@@ -6,8 +6,8 @@ const reader = { kind: 'human', name: 'sam' }
 describe('room readers', () => {
   it('reads the recorded rooms', async () => {
     expect(await readRooms(fixtureTransport({ list_rooms: fixture('08-list_rooms') }))).toEqual([
-      { id: 'garden', home: 'test-host', title: 'Garden', created: 1700000000, lastSeq: 4 },
-      { id: 'test-host', home: 'test-host', title: 'Room on test-host', created: 1700000000, lastSeq: 0 },
+      { id: 'garden', home: 'test-host', title: 'Garden', created: 1700000000, lastSeq: 4, network: 'local', scope: 'local' },
+      { id: 'test-host', home: 'test-host', title: 'Room on test-host', created: 1700000000, lastSeq: 0, network: 'local', scope: 'local' },
     ])
   })
   it('pages with the last id and stops after ten pages', async () => {

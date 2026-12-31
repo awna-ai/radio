@@ -1,10 +1,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { readRooms, readMessages, readStatus, readPanel, type Room, type Message, type StatusLine, type PanelState } from '../rooms'
+import { groupRooms, local, shared, type Network } from '../networks'
+import { readListed, readMessages, readStatus, readPanel, roomKey, type Room, type Message, type StatusLine, type PanelState } from '../rooms'
 import { RadioError, type RadioTransport } from '../transport'
 import { createSeen, localSeenStore } from '../seen'
 import { describeMessage } from '../people'
+import { readOn } from './conversation'
+
+/** Tasks for a poll's details, so a network that opens room after room can't keep the screen busy. This computer's own rooms go first. */
+export const tasksEach = 400
+/** Polls between two reads of the newest message of a room others write in, which a moderator can hide: once a minute. */
+const previewsEach = 12
 
 export interface ListedRoom extends Room {
+  /** `roomKey` of it, since two networks can use one id. */
+  key: string
   preview: string
   when: number
   unread: number
@@ -14,12 +23,16 @@ interface Detail { preview?: Message; previewSeq?: number; panel?: PanelState | 
 
 export function useRooms(transport: RadioTransport, person: () => string) {
   const rooms = ref<Room[]>([])
+  const networks = ref<Network[]>([])
+  /** Why the networks' rooms can't be read, or null when they can. */
+  const networksError = ref<string | null>(null)
   const drafts = ref(new Map<string, string>())
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
   const error = ref<RadioError | null>(null)
   const selected = ref<string | null>(null)
   const messages = ref<Message[]>([])
+  const note = ref<string | null>(null)
   const status = ref<StatusLine[]>([])
   const conversationError = ref<string | null>(null)
   const now = ref(Date.now() / 1000)
@@ -36,46 +49,39 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   let loaded = false
   let conversationChain = Promise.resolve()
 
-  const listed = computed<ListedRoom[]>(() => {
+  const groups = computed(() => {
     seenVersion.value
-    return rooms.value.map(room => {
-      const detail = details.value.get(room.id)
+    return groupRooms(rooms.value.map((room): ListedRoom => {
+      const key = roomKey(room)
+      const detail = details.value.get(key)
       const panel = detail?.panel
       const live = panel?.outcome === 'open' && !panel.expired
       const preview = live
         ? `Round ${panel.round + 1} · ${panel.posted.length} of ${panel.seats.length} ${panel.posted.length === 1 ? 'has' : 'have'} posted`
         : detail?.preview ? describeMessage(detail.preview, person()) : 'No messages yet'
-      return { ...room, preview, when: detail?.preview?.sentAt ?? room.created, unread: seen.unread(room), panel }
-    }).sort((a, b) => b.when - a.when || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      return { ...room, key, preview, when: detail?.preview?.sentAt ?? room.created, unread: seen.unread({ id: key, lastSeq: room.lastSeq }), panel }
+    }).sort((a, b) => b.when - a.when || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), networks.value)
   })
-  const openRoom = computed(() => listed.value.find(room => room.id === selected.value) ?? null)
+  const listed = computed(() => groups.value.flatMap(group => group.rooms))
+  const openRoom = computed(() => listed.value.find(room => room.key === selected.value) ?? null)
 
   function refresh(): Promise<void> {
-    const room = selected.value
+    const room = openRoom.value
     const version = generation
     const current = () => !stopped && version === generation
     conversationChain = conversationChain.then(async () => {
       if (room === null || !current()) return
-      const since = loaded ? messages.value.at(-1)?.seq ?? 0 : undefined
       const results = await Promise.allSettled([
-        (async () => {
-          let page = await readMessages(transport, room, person(), since === undefined ? {} : { since })
-          let incoming = page
-          for (let pages = 1; pages < 10 && page.length === 500 && current(); pages++) {
-            const cursor = page.at(-1)!.seq
-            page = await readMessages(transport, room, person(), { since: cursor })
-            incoming = incoming.concat(page).slice(-500)
-            if (page.length && page.at(-1)!.seq <= cursor) break
-          }
-          if (!current()) return
-          const combined = since === undefined ? incoming : messages.value.concat(incoming)
-          messages.value = [...new Map(combined.map(message => [message.seq, message])).values()]
-            .sort((a, b) => a.seq - b.seq).slice(-500)
+        readOn(transport, room, person(), loaded ? messages.value : null, current).then(read => {
+          if (read === null) return
+          messages.value = read.messages
+          note.value = read.note
           loaded = true
-          seen.mark(room, messages.value.at(-1)?.seq ?? 0)
+          // Radio leaves some numbers of a network's room out, so the last message's own can be below the room's.
+          seen.mark(room.key, Math.max(read.messages.at(-1)?.seq ?? 0, room.network === local ? 0 : room.lastSeq))
           seenVersion.value++
-        })(),
-        readStatus(transport, room).then(lines => { if (current()) status.value = lines }),
+        }),
+        readStatus(transport, room.id, room.network).then(lines => { if (current()) status.value = lines }),
       ])
       if (!current()) return
       const failed = results.find(result => result.status === 'rejected')
@@ -92,6 +98,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     generation++
     selected.value = room
     messages.value = []
+    note.value = null
     status.value = []
     loaded = false
     conversationError.value = null
@@ -99,27 +106,29 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     return refresh()
   }
 
-  async function readDetails(list: Room[]): Promise<void> {
+  async function readDetails(list: Room[], previews: boolean): Promise<void> {
     const tasks: (() => Promise<void>)[] = []
     for (const room of list) {
-      const detail = details.value.get(room.id) ?? {}
-      details.value.set(room.id, detail)
+      const key = roomKey(room)
+      const detail = details.value.get(key) ?? {}
+      details.value.set(key, detail)
       if (detail.panel !== null && (detail.panel === undefined || detail.panel.outcome === 'open' || detail.panelSeq !== room.lastSeq)) {
         tasks.push(async () => {
-          const panel = await readPanel(transport, room.id)
-          if (!stopped) Object.assign(details.value.get(room.id)!, { panel, panelSeq: room.lastSeq })
+          const panel = await readPanel(transport, room.id, room.network)
+          if (!stopped) Object.assign(details.value.get(key)!, { panel, panelSeq: room.lastSeq })
         })
       }
-      if (room.lastSeq > 0 && detail.previewSeq !== room.lastSeq) {
+      if (room.lastSeq > 0 && (detail.previewSeq !== room.lastSeq || (previews && shared(room.scope)))) {
         tasks.push(async () => {
-          const page = await readMessages(transport, room.id, person(), { limit: 1 })
-          if (!stopped) Object.assign(details.value.get(room.id)!, { preview: page.at(-1), previewSeq: room.lastSeq })
+          const page = await readMessages(transport, room.id, person(), { limit: 1, network: room.network })
+          if (!stopped) Object.assign(details.value.get(key)!, { preview: page.at(-1), previewSeq: room.lastSeq })
         })
       }
     }
     let index = 0
-    await Promise.all(Array.from({ length: Math.min(4, tasks.length) }, async () => {
-      while (index < tasks.length && !stopped) {
+    const count = Math.min(tasksEach, tasks.length)
+    await Promise.all(Array.from({ length: Math.min(4, count) }, async () => {
+      while (index < count && !stopped) {
         const task = tasks[index++]!
         try { await task() } catch { /* Retry unknown kinds and missing previews on the next poll. */ }
       }
@@ -139,16 +148,20 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     const number = ++started
     running = true
     try {
-      const list = await readRooms(transport)
+      const read = await readListed(transport)
       if (stopped) return
+      if (read.networks) networks.value = read.networks
+      networksError.value = read.failed
+      // In the list's own order, so what a poll has no time for is the least trusted network's.
+      const list = groupRooms(read.failed === null ? read.rooms : [...read.rooms, ...rooms.value.filter(room => room.network !== local)], networks.value).flatMap(group => group.rooms)
       rooms.value = list
       loading.value = false
       error.value = null
-      seen.update(list)
+      seen.update(list.map(room => ({ id: roomKey(room), lastSeq: room.lastSeq })), read.failed === null)
       seenVersion.value++
-      const ids = new Set(list.map(room => room.id))
+      const ids = new Set(list.map(roomKey))
       for (const id of details.value.keys()) if (!ids.has(id)) details.value.delete(id)
-      await readDetails(list)
+      await readDetails(list, number % previewsEach === 0)
       if (stopped) return
       if (pendingOpen !== null && number >= pendingFrom && ids.has(pendingOpen)) {
         const room = pendingOpen
@@ -157,11 +170,12 @@ export function useRooms(transport: RadioTransport, person: () => string) {
       } else {
         if (pendingOpen !== null && number >= pendingFrom) pendingOpen = null
         if (!selected.value || !ids.has(selected.value)) {
-          if (listed.value.length) await select(listed.value[0]!.id)
+          if (listed.value.length) await select(listed.value[0]!.key)
           else {
             generation++
             selected.value = null
             messages.value = []
+            note.value = null
             status.value = []
           }
         } else await refresh()
@@ -180,5 +194,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, listed, openRoom, messages, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, listed, groups, networks, networksError, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened }
 }

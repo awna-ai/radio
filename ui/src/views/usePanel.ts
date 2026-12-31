@@ -1,12 +1,21 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { readMessages, readPanel, readRooms, type Message, type PanelState } from '../rooms'
+import { local, readNetworks, type Network } from '../networks'
+import { readPanel, readRooms, type Message, type PanelState, type Room } from '../rooms'
 import { readResult, type PanelResult } from '../results'
 import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
+import { readOn } from './conversation'
 
-export function usePanel(transport: RadioTransport, room: string, person: () => string) {
+/** A deliberation's room. Two networks can use one id. */
+export interface PanelRef { id: string; network: string }
+
+export function usePanel(transport: RadioTransport, room: string, person: () => string, network = local) {
   const panel = ref<PanelState | null>(null)
   const messages = ref<Message[]>([])
+  const note = ref<string | null>(null)
+  const networks = ref<Network[]>([])
+  /** Where the room is. Until the list says, a network's room counts as one nobody vouches for. */
+  const place = ref<Pick<Room, 'network' | 'scope' | 'sharedWith'>>({ network, scope: network === local ? local : 'unknown' })
   const result = ref<PanelResult | null>(null)
   const title = ref(room)
   const created = ref<number | null>(null)
@@ -32,39 +41,35 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
     const version = ++generation
     const current = () => !stopped && version === generation
     try {
-      const state = await readPanel(transport, room)
+      const state = await readPanel(transport, room, network)
       if (!current()) return
       if (!state) throw new RadioError('deliberation_state', 'refused', 'not a deliberation')
       panel.value = state
       error.value = null
       const nextSignature = JSON.stringify([state.round, state.outcome, state.expired])
       const reads = await Promise.allSettled([
-        (async () => {
-          const since = loaded ? messages.value.at(-1)?.seq ?? 0 : undefined
-          let page = await readMessages(transport, room, person(), since === undefined ? {} : { since })
-          let incoming = page
-          for (let pages = 1; pages < 10 && page.length === 500 && current(); pages++) {
-            const cursor = page.at(-1)!.seq
-            page = await readMessages(transport, room, person(), { since: cursor })
-            incoming = incoming.concat(page).slice(-500)
-            if (page.length && page.at(-1)!.seq <= cursor) break
-          }
-          if (!current()) return
-          const combined = loaded ? messages.value.concat(incoming) : incoming
-          if (!loaded || incoming.length) messages.value = [...new Map(combined.map(message => [message.seq, message])).values()].sort((a, b) => a.seq - b.seq).slice(-500)
+        readOn(transport, { id: room, network, scope: place.value.scope }, person(), loaded ? messages.value : null, current).then(read => {
+          if (read === null) return
+          messages.value = read.messages
+          note.value = read.note
           loaded = true
-        })(),
+        }),
         (async () => {
           if (signature === nextSignature) return
-          const answer = await readResult(transport, room)
+          const answer = await readResult(transport, room, network)
           if (current()) { result.value = answer; signature = nextSignature }
         })(),
         (async () => {
           if (knownTitle || titleAttempts >= 3) return
           titleAttempts++
-          const rooms = await readRooms(transport)
-          const found = rooms.find(item => item.id === room)
-          if (current() && found) { title.value = found.title; created.value = found.created; knownTitle = true }
+          const rooms = await readRooms(transport, network !== local)
+          const found = rooms.find(item => item.id === room && item.network === network)
+          if (current() && found) { place.value = found; title.value = found.title; created.value = found.created; knownTitle = true }
+        })(),
+        (async () => {
+          if (network === local) return
+          const list = await readNetworks(transport)
+          if (current()) networks.value = list
         })(),
       ])
       if (!current()) return
@@ -83,5 +88,5 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle }
+  return { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note }
 }
