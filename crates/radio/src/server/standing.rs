@@ -153,7 +153,7 @@ impl Server {
             );
             if self.founded(network) {
                 lines.push(
-                    "This computer founded it. Once it leaves, nobody can change the network's relays or \
+                    "This computer founded it. Once it leaves, nobody in it can change its relays or \
                      links, or who lets people in."
                         .into(),
                 );

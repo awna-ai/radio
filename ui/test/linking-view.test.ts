@@ -92,6 +92,19 @@ it('keeps the choice and what Radio said of it while the links are read again, a
   expect(button(w, 'Link with another network…')).toBeDefined()
 })
 
+it('takes no choice over to another personal network', async () => {
+  const listed = [...networks]
+  const w = mount(RadioScreen, { props: { words, tab: 'networks' }, global: { provide: { [radioTransport.key as symbol]: radio({}, {}, listed) } } })
+  mounted.push(w); await flushPromises()
+  await press(w, 'Link with another network…')
+  await card(w).findAll('label.form-check')[0]!.get('input').setValue()
+  expect(button(w, 'Ask to link')!.attributes('disabled')).toBeUndefined()
+  listed[0] = network(id('9'), 'cabin', 'personal')
+  await tick()
+  expect(button(w, 'Ask to link')).toBeUndefined()
+  expect(button(w, 'Link with another network…')).toBeDefined()
+})
+
 it('reads the links at every poll only while Radio asks', async () => {
   const fake = radio()
   const w = await studioPage(fake)

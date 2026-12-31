@@ -940,8 +940,9 @@ In your code:
   apps may send files and messages here and have your app run work here, and rooms this computer kept from that network go to them. All that the other
   ops put unasked into the person's own network then goes to them too, a quote from an internal network's room included. So a script that gets
   into your page could hand this computer to a stranger. Being in a personal network protects this computer only while your app refuses
-  a `network_leave` of that network (below): a script that may send both can leave it first, at once where Radio has no alert, and elsewhere after one
-  yes to an alert that says nothing of the join. Before you forward such a code, ask the person in your app's own
+  a `network_leave` of that network (below), and any field of `network_join` but `code` and `name`. A script that may send both ops can leave it first: at once
+  on a shared computer or where Radio has no alert, and elsewhere after one yes to an alert that says nothing of the join. With `shared` and `port`, a shared computer joins
+  another personal network beside its own. Before you forward such a code, ask the person in your app's own
   dialog, in words from your own code, never from the page. Or refuse it: the screen then says that Radio refused. An `rn1.` code joins an internal or external network,
   only through relays the person marked as theirs, and sends it the `name`. It counts as external until the person says in Radio's own
   alert that it is internal, but only from protocol minor 71: an older Radio takes it as internal with nobody asked, so forward the op only from there.

@@ -119,8 +119,8 @@ fn a_name_a_leave_and_a_delete_change_nothing_until_the_person_says_yes() {
                         "{of}Its rooms stay on this computer, read only.\n\
                          To come back, this computer needs a new code.\n\
                          Radio doesn't tell the others, so this computer stays in their lists.\n\
-                         This computer founded it. Once it leaves, nobody can change the network's relays \
-                         or links, or who lets people in."
+                         This computer founded it. Once it leaves, nobody in it can change its relays or \
+                         links, or who lets people in."
                     ),
                 },
                 Ask {
