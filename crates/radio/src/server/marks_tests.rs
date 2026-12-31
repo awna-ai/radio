@@ -499,7 +499,7 @@ fn a_member_whose_name_breaks_a_line_still_takes_one_line() {
 }
 
 /// The fixture's computer with its Radio stopped.
-fn stopped(fixture: &Fixture, server: Server) -> Stopped {
+pub(super) fn stopped(fixture: &Fixture, server: Server) -> Stopped {
     let stopped = Stopped {
         socket: fixture.socket(),
         rooms_db: fixture.db(),
@@ -510,7 +510,7 @@ fn stopped(fixture: &Fixture, server: Server) -> Stopped {
     stopped
 }
 
-fn typed(request: serde_json::Value) -> Request {
+pub(super) fn typed(request: serde_json::Value) -> Request {
     let mut request = request;
     request.as_object_mut().unwrap().remove("v");
     serde_json::from_value(request).unwrap()
@@ -800,7 +800,7 @@ fn rejoined(source: &NetworkJoinFixture, server: &mut Server) -> radio_client::N
     let network = source.code.network.clone();
     for op in ["network_leave", "network_forget"] {
         server
-            .dispatch(serde_json::json!({"v":1,"op":op,"network":network}))
+            .stepped(serde_json::json!({"v":1,"op":op,"network":network}))
             .unwrap();
     }
     assert!(server.require_network(&network).is_err());

@@ -723,23 +723,13 @@ fn network_commands_send_the_exact_contract_requests() {
 fn network_commands_replay_the_contract_against_a_real_daemon() {
     let daemon = Daemon::start();
     let mut network = String::new();
-    let removal_daemon = Daemon::start();
-    let mut scoped_network = String::new();
     for (number, words) in network_fixture_commands() {
-        let scoped_daemon = (number == 75).then(Daemon::start);
-        let daemon = if number >= 82 {
-            &removal_daemon
-        } else {
-            scoped_daemon.as_ref().unwrap_or(&daemon)
-        };
-        if number == 82 {
-            let output = daemon
-                .home
-                .run(&["network", "init", "orchard", "--scope", "internal"]);
-            assert!(output.status.success(), "{output:?}");
-            let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-            scoped_network = answer["network"]["id"].as_str().unwrap().into();
+        // Leaving a network and deleting it ask whoever sits at this computer, in a real alert.
+        if matches!(number, 82 | 83) {
+            continue;
         }
+        let scoped_daemon = (number == 75).then(Daemon::start);
+        let daemon = scoped_daemon.as_ref().unwrap_or(&daemon);
         if number == 75 {
             let output = daemon.home.run(&["network", "list"]);
             assert!(output.status.success(), "{output:?}");
@@ -750,11 +740,7 @@ fn network_commands_replay_the_contract_against_a_real_daemon() {
             .iter()
             .map(|word| {
                 if *word == "<network>" {
-                    if number >= 82 {
-                        scoped_network.as_str()
-                    } else {
-                        network.as_str()
-                    }
+                    network.as_str()
                 } else {
                     *word
                 }
@@ -766,11 +752,7 @@ fn network_commands_replay_the_contract_against_a_real_daemon() {
         } else {
             daemon.home.run(&args)
         };
-        let code = if number <= 63 || number == 75 || number == 82 || number == 83 {
-            0
-        } else {
-            1
-        };
+        let code = if number <= 63 || number == 75 { 0 } else { 1 };
         assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1277,8 +1259,21 @@ fn what_is_left_of_a_network_is_listed_and_deleted_at_the_command_line() {
         &["network", "init", "orchard", "--scope", "external"],
     );
     let network = founded["network"]["id"].as_str().unwrap().to_owned();
-    run(&daemon, &["network", "leave", &network]);
-    run(&daemon, &["network", "forget", &network]);
+    // With Radio stopped, leaving and deleting ask here and not in an alert.
+    let home = daemon.stop();
+    for (step, question) in [
+        ("leave", "Leave a network?"),
+        ("forget", "Delete a network this computer left?"),
+    ] {
+        let args = ["network", step, &network];
+        let output = home.input(&args, b"no\n");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let output = home.input(&args, b"yes\n");
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.contains(question), "{said}");
+    }
+    let daemon = Daemon::start_on(home);
     let left = serde_json::json!({
         "ok":true,"left_networks":[{"network":network,"rooms":0,"external":true}]
     });

@@ -1281,7 +1281,7 @@ fn removing_a_participant_keeps_their_later_messages_muted() {
 fn leave_room_network(fixture: &mut RecordPushFixture) {
     fixture
         .member
-        .dispatch(serde_json::json!({
+        .stepped(serde_json::json!({
             "v":1,"op":"network_leave","network":fixture.network
         }))
         .unwrap();
@@ -2258,7 +2258,7 @@ fn a_removed_members_own_server_refuses_writes_and_still_reads_and_leaves() {
     assert_eq!(
         fixture
             .member
-            .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}))
             .unwrap_err(),
         "leave the network first"
     );
@@ -2269,7 +2269,7 @@ fn a_removed_members_own_server_refuses_writes_and_still_reads_and_leaves() {
     assert_eq!(revoked.unwrap().removed, Some(true));
     let left = fixture
         .member
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap()
         .network
         .unwrap();
@@ -2277,13 +2277,13 @@ fn a_removed_members_own_server_refuses_writes_and_still_reads_and_leaves() {
     assert_eq!(
         fixture
             .member
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
             .unwrap_err(),
         "that network was left"
     );
     fixture
         .member
-        .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}))
         .unwrap();
 }
 
@@ -2463,7 +2463,7 @@ fn network_write_checks_pass_on_store_errors_and_still_leave() {
             "member"
         );
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
             .unwrap();
     }
 }
@@ -3494,7 +3494,7 @@ fn a_status_answer_fails_when_only_the_hidden_lookup_cannot_be_read() {
     undo(&mut fixture.founder, &network, hide).unwrap();
     fixture
         .founder
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert_eq!(
         status_answer(&mut fixture.founder, "garden")[0]["line"],

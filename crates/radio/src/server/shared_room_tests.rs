@@ -201,7 +201,7 @@ fn a_room_is_shared_only_over_a_link_that_counts_here_now() {
     written(&mut server, open("create_room", "study", &library, &garden)).unwrap();
 
     let leave = serde_json::json!({"v":1,"op":"network_leave","network":library});
-    server.dispatch(leave).unwrap();
+    server.stepped(leave).unwrap();
     let left = written(&mut server, open("create_room", "shed", &garden, &library));
     assert_eq!(left.unwrap_err(), "that network was left");
     let rooms: Vec<_> = listed(&mut server, true);

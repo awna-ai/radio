@@ -79,29 +79,8 @@ impl Server {
             .left_networks()?
             .remove(network)
             .ok_or("no such network")?;
-        // The count of messages also shows that a room changed while the person was asked.
-        let messages = self.store.messages_in(network)?;
-        let mut lines = vec![
-            format!("Network: {network}"),
-            format!("Rooms to delete: {}", left.rooms),
-            format!("Messages in them: {messages}"),
-        ];
-        if left.rooms > 0 {
-            // A title may be somebody else's text: each stays on the one line, in its quotes, and the
-            // rooms homed here come first.
-            let mut titles = self
-                .store
-                .titles_in(network, TITLES_MAX)?
-                .iter()
-                .map(|title| in_quotes(title))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if left.rooms > TITLES_MAX as u64 {
-                titles.push_str(&format!(" and {} more", left.rooms - TITLES_MAX as u64));
-            }
-            lines.push(format!("Titles: {titles}"));
-            lines.push("Deleted rooms can't be brought back.".into());
-        }
+        let mut lines = vec![format!("Network: {network}")];
+        lines.extend(self.rooms_to_delete(network, left.rooms)?);
         if left.external {
             lines.push(
                 "It was external here. Joined again it is not, and what agents write there no longer waits \
@@ -123,6 +102,33 @@ impl Server {
             members: None,
             moved: LEFT_MOVED,
         })
+    }
+
+    /// What a question says of the `rooms` of a network that go with it.
+    pub(super) fn rooms_to_delete(&self, network: &str, rooms: u64) -> Result<Vec<String>, String> {
+        // The count of messages also shows that a room changed while the person was asked.
+        let messages = self.store.messages_in(network)?;
+        let mut lines = vec![
+            format!("Rooms to delete: {rooms}"),
+            format!("Messages in them: {messages}"),
+        ];
+        if rooms > 0 {
+            // A title may be somebody else's text: each stays on the one line, in its quotes, and the
+            // rooms homed here come first.
+            let mut titles = self
+                .store
+                .titles_in(network, TITLES_MAX)?
+                .iter()
+                .map(|title| in_quotes(title))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if rooms > TITLES_MAX as u64 {
+                titles.push_str(&format!(" and {} more", rooms - TITLES_MAX as u64));
+            }
+            lines.push(format!("Titles: {titles}"));
+            lines.push("Deleted rooms can't be brought back.".into());
+        }
+        Ok(lines)
     }
 
     /// Deletes all that is left of `network` and answers what that was. With the rooms

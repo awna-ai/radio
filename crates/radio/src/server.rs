@@ -17,6 +17,7 @@ mod room_home;
 mod room_outbox;
 mod room_push;
 mod shared_links;
+mod standing;
 use crate::confirm::{self, Ask, HumanRoom, HumanText, HumanWrite, Step, StepKind};
 use crate::deliberation::{NOT_DELIBERATION, NOT_SEAT, Record, TIME_BOX};
 use crate::install::{FileLock, names_file};
@@ -971,8 +972,12 @@ impl Server {
             _ => None,
         };
         let mut response = success();
+        let unasked = self
+            .leaves_unasked(&request)
+            .map_err(|error| network_phrase(&error).to_owned())?;
         match request {
-            request if asks_person(&request) => {
+            Request::Leave {} => return self.leave_fleet(now),
+            request if asks_person(&request) && !unasked => {
                 return self
                     .ask_mark(request)
                     .map_err(|error| network_phrase(&error).to_owned());
@@ -1026,7 +1031,6 @@ impl Server {
             }
             request @ (Request::Join { .. }
             | Request::ComputerRemove { .. }
-            | Request::Leave { .. }
             | Request::FleetInit { .. }
             | Request::CodeCreate { .. }
             | Request::CodeList { .. }
@@ -1054,7 +1058,6 @@ impl Server {
             | Request::NetworkModerate { .. }
             | Request::NetworkModerateUndo { .. }
             | Request::NetworkParticipantBlock { .. }
-            | Request::NetworkNameSet { .. }
             | Request::NetworkVouch { .. }
             | Request::NetworkVouchRemove { .. }
             | Request::NetworkParticipantList { .. }
@@ -1065,16 +1068,13 @@ impl Server {
             | Request::NetworkRelayKnown { .. }
             | Request::NetworkJoin { .. }
             | Request::NetworkLeave { .. }
-            | Request::NetworkForget { .. }
             | Request::NetworkComputerList { .. }
             | Request::NetworkComputerAccept { .. }
             | Request::NetworkComputerBlock { .. }
             | Request::NetworkComputerTrust { .. }
             | Request::NetworkComputerRemove { .. }) => {
-                let stop = match &request {
-                    Request::NetworkLeave { network } | Request::NetworkForget { network } => {
-                        Some(network.clone())
-                    }
+                let leaving = match &request {
+                    Request::NetworkLeave { network } => Some(network.clone()),
                     _ => None,
                 };
                 let joining = matches!(
@@ -1085,7 +1085,6 @@ impl Server {
                 let sync = matches!(
                     &request,
                     Request::NetworkLeave { .. }
-                        | Request::NetworkForget { .. }
                         | Request::NetworkRelayRemove { .. }
                         | Request::NetworkInit { .. }
                         | Request::NetworkAdmitterAdd { .. }
@@ -1097,20 +1096,16 @@ impl Server {
                         | Request::NetworkComputerTrust { .. }
                         | Request::NetworkComputerRemove { .. }
                 ) || joining;
-                let result = self
-                    .network_request(request, now)
-                    .map_err(|error| network_phrase(&error).to_owned());
+                let result = match &leaving {
+                    Some(network) => self.take_leave(network, request, now),
+                    None => self.network_request(request, now),
+                }
+                .map_err(|error| network_phrase(&error).to_owned());
                 if sync
                     && result.as_ref().is_ok_and(|response| {
                         response.ok && (!joining || response.network.is_some())
                     })
                 {
-                    if let Some(id) = stop {
-                        self.network_links
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .stop_one(&id, &self.log);
-                    }
                     self.sync_network_links();
                 }
                 return result;
@@ -1121,6 +1116,8 @@ impl Server {
             | Request::NetworkLinkMark { .. }
             | Request::NetworkLinkRequest { .. }
             | Request::NetworkLinkAccept { .. }
+            | Request::NetworkNameSet { .. }
+            | Request::NetworkForget { .. }
             | Request::NetworkLeftDelete { .. } => unreachable!("the person is asked above"),
             Request::Id {} => {
                 let dir = self.link_dir.as_deref().ok_or("the link is not set up")?;
@@ -2499,9 +2496,6 @@ impl Server {
             } => {
                 return self.network_participant_block(&network, computer.as_deref(), on);
             }
-            Request::NetworkNameSet { network, name } => {
-                return self.network_name_set(&network, &name, now);
-            }
             Request::NetworkVouch {
                 network,
                 computer,
@@ -2571,23 +2565,7 @@ impl Server {
             }
             Request::NetworkForget { network } => {
                 self.prune_removed_later()?;
-                radio_link::fleet_db::network_store_path(Path::new(""), &network)
-                    .map_err(|_| "not a network")?;
-                if self
-                    .fleet_db()?
-                    .later_personals()?
-                    .iter()
-                    .any(|row| row.id == network)
-                {
-                    return Err("the personal network is never forgotten; leave it instead".into());
-                }
-                let info = self.require_network(&network)?;
-                if info.scope == "personal" {
-                    return Err("the personal network is never forgotten; leave it instead".into());
-                }
-                if info.state != "left" {
-                    return Err("leave the network first".into());
-                }
+                let info = self.require_forgettable(&network)?;
                 let _guard = self.relay_guard(&network, false)?;
                 self.store.delete_network_rooms(&network)?;
                 self.fleet_db()?.forget_network(&network)?;
@@ -4465,7 +4443,9 @@ impl Server {
                 let unlinked = marks::signs_link(&request)
                     || matches!(
                         request,
-                        Request::NetworkRelayKnown { .. } | Request::NetworkLeftDelete { .. }
+                        Request::NetworkRelayKnown { .. }
+                            | Request::NetworkLeftDelete { .. }
+                            | Request::NetworkNameSet { .. }
                     );
                 response = self
                     .change_mark(request, &step.ask, members.as_deref(), now()?)

@@ -146,7 +146,7 @@ fn a_deliberation_result_fails_when_its_hidden_lookup_cannot_be_read() {
     undo(&mut fixture.founder, &network, hide).unwrap();
     fixture
         .founder
-        .dispatch(serde_json::json!({
+        .stepped(serde_json::json!({
             "v":1,"op":"network_leave","network":network
         }))
         .unwrap();

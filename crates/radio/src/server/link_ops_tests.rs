@@ -296,7 +296,7 @@ fn every_mark_is_checked_again_when_the_links_are_listed() {
     assert_eq!(one(&mut server, &garden), (true, true, None));
 
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":library}))
         .unwrap();
     let left = (true, false, Some("no_mark".into()));
     assert_eq!(one(&mut server, &garden), left);
@@ -846,7 +846,7 @@ fn nothing_is_shown_of_a_network_left_since_the_round_began() {
     };
     let read_before = [garden.clone(), library.clone()];
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":garden}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":garden}))
         .unwrap();
     sync.show_linked(&marks, &library, &read_before).unwrap();
     assert!(told(&server, &library), "garden's record stays here");
@@ -1423,7 +1423,7 @@ fn a_network_left_before_the_person_said_its_scope_goes_by_the_mark_they_make_th
     drop(index);
     unsaid(&server, &library);
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":library}))
         .unwrap();
     let left = (true, false, Some("no_mark".into()));
     assert_eq!(one(&mut server, &garden), left);
@@ -1637,7 +1637,7 @@ fn a_network_this_computer_is_in_goes_by_its_own_mark_alone() {
 
     // One it left goes by the mark the person makes then.
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":library}))
         .unwrap();
     let left = (true, false, Some("no_mark".into()));
     assert_eq!(one(&mut server, &garden), left);
@@ -1727,7 +1727,7 @@ fn an_ask_to_a_network_this_computer_left_is_not_brought_back_by_a_mark() {
             answer(&mut server, "accept", &library, &asker, &asking).unwrap();
         }
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":library}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":library}))
             .unwrap();
         let mut index = server.fleet_db().unwrap();
         index

@@ -457,7 +457,7 @@ fn a_name_that_is_not_its_own_is_not_taken() {
     };
     let ask_name =
         serde_json::json!({"v":1,"op":"network_name_set","network":network,"name":"wren"});
-    fixture.founder.dispatch(ask_name).unwrap();
+    fixture.founder.stepped(ask_name).unwrap();
 
     let elsewhere = "ab".repeat(32);
     let mut other = vouched(&member);

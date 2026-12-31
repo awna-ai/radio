@@ -471,7 +471,7 @@ fn a_quote_keeps_who_each_computer_was_when_it_was_brought_in() {
         .dispatch(json!({"v":1,"op":"create_room","room":"hearth","title":"Hearth"}))
         .unwrap();
     founder
-        .dispatch(json!({"v":1,"op":"network_name_set","network":network,"name":"ash"}))
+        .stepped(json!({"v":1,"op":"network_name_set","network":network,"name":"ash"}))
         .unwrap();
     let mut request = quote(&[1, says]);
     request["from"] = "garden".into();
@@ -490,7 +490,7 @@ fn a_quote_keeps_who_each_computer_was_when_it_was_brought_in() {
 
     // A later name is another quote's.
     founder
-        .dispatch(json!({"v":1,"op":"network_name_set","network":network,"name":"elm"}))
+        .stepped(json!({"v":1,"op":"network_name_set","network":network,"name":"elm"}))
         .unwrap();
     assert_eq!(read_as(founder, Some(person()))[0]["quote"], quoted);
 
@@ -541,7 +541,7 @@ fn a_fence_says_what_radio_knows_of_each_computer_before_any_name() {
     let says = member_says(&mut fixture, "a1", "one");
     let name = |server: &mut Server, name: &str| {
         let sign = json!({"v":1,"op":"network_name_set","network":network,"name":name});
-        server.dispatch(sign).unwrap();
+        server.stepped(sign).unwrap();
     };
     name(&mut fixture.founder, "ash (vouched for)");
     let founder = &mut fixture.founder;
@@ -618,7 +618,7 @@ fn a_quote_is_not_posted_when_only_a_name_in_it_changed_while_the_person_was_ask
     request["from"] = "garden".into();
     waits(&founder.dispatch(request).unwrap());
     founder
-        .dispatch(json!({"v":1,"op":"network_name_set","network":network,"name":"elm"}))
+        .network_name_set(&network, "elm", now().unwrap())
         .unwrap();
     assert_eq!(
         refusals(founder),

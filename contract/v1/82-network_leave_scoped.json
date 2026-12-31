@@ -6,14 +6,7 @@
   },
   "response": {
     "ok": true,
-    "network": {
-      "name": "orchard",
-      "scope": "internal",
-      "state": "member",
-      "id": "<string>",
-      "work_together": false
-    },
-    "delivered": 0
+    "confirming": true
   },
-  "exact": false
+  "exact": true
 }

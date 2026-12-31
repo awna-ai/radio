@@ -6,7 +6,7 @@ use radio_client::{NetworkParticipant, Participant};
 /// Signs a name for this computer in the network.
 fn name(server: &mut Server, network: &str, name: &str) {
     let request = serde_json::json!({"v":1,"op":"network_name_set","network":network,"name":name});
-    server.dispatch(request).unwrap();
+    server.stepped(request).unwrap();
 }
 
 /// What `read` answers of `garden`, by number.

@@ -7,7 +7,7 @@ use radio_link::participant::Record;
 const NOT_AN_ADMITTER: &str = "only the founder or an admitter does that";
 
 fn change(server: &mut Server, request: serde_json::Value) -> Result<NetworkParticipant, String> {
-    let answer = server.dispatch(request)?;
+    let answer = server.stepped(request)?;
     assert_eq!(answer.network_participants, None);
     Ok(answer.network_participant.unwrap())
 }
@@ -293,7 +293,7 @@ fn the_personal_network_a_left_one_and_an_unknown_one_sign_nothing() {
 
     put_name(&server, &network, &cedar_key, "cedar");
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     for answer in every(&mut server, &network) {
         assert_eq!(answer, Err("that network was left".into()));
@@ -498,7 +498,7 @@ fn a_left_network_still_lists_who_waited() {
     let (_fixture, mut server, network, _own, _cedar) = invite_fixture();
     let named = waits_as(&mut server, &network, "wren");
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     let one = computer_of(&mut server, &network, &named);
     assert_eq!(one.participant.unwrap().name.as_deref(), Some("wren"));

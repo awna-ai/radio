@@ -99,11 +99,12 @@ fn link_replay_major_one_contract() {
     }
 }
 
-/// An alert whose person opens the rooms they are asked about, so that later fixtures find them,
+/// An alert whose person opens the rooms they are asked about, and leaves and deletes the network
+/// they are asked about, so that later fixtures find them so,
 /// and cancels everything else.
 fn room_confirm() -> Arc<confirm::Confirm> {
     Arc::new(|ask: &Ask| match ask.confirm_label.as_str() {
-        "Open" => confirm::Answer::Confirmed,
+        "Open" | "Leave" | "Delete" => confirm::Answer::Confirmed,
         _ => confirm::Answer::Cancelled,
     })
 }

@@ -145,7 +145,7 @@ fn everyone_in_a_shared_room_is_shown_with_their_own_network_and_name() {
     // In the library and not in the room, under the name the home has in the garden.
     porch.member(&library, "ash");
     let named = json!({"v":1,"op":"network_name_set","network":garden,"name":"ash"});
-    porch.server.dispatch(named).unwrap();
+    porch.server.stepped(named).unwrap();
     let vouch = json!({
         "v":1,"op":"network_vouch","network":library,"computer":birch,"name":"elm lee"
     });

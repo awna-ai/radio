@@ -3,6 +3,7 @@
 //! person confirms it in Radio's own alert; with Radio stopped, `radio` asks at its command line.
 //! `link_ops` has the mark of a linked network this computer isn't in.
 //! Deleting what is left of a network (`left_networks`) drops marks for good, and is asked the same way.
+//! So is how this computer stands in a network (`standing`): its name there, leaving, and deleting one it left.
 //! So is what a founder signs for a link (`link_ops`), but only while Radio runs: signing needs its links.
 use super::*;
 use radio_link::fleet_db::Scope;
@@ -48,8 +49,9 @@ impl MarkAsk {
     }
 }
 
-/// Whether `request` changes a mark, or deletes what is left of a network and its marks with it.
-/// Listing the relays the person trusts changes none.
+/// Whether `request` changes a mark or how this computer stands in a network, or deletes what is left
+/// of one: what the person can also say at the command line while Radio is stopped. Listing the relays
+/// the person trusts changes none.
 pub fn changes_mark(request: &Request) -> bool {
     match request {
         Request::NetworkScopeSet { .. }
@@ -58,12 +60,12 @@ pub fn changes_mark(request: &Request) -> bool {
         | Request::NetworkLinkMark { .. }
         | Request::NetworkLeftDelete { .. } => true,
         Request::NetworkRelayKnown { url, .. } => url.is_some(),
-        _ => false,
+        _ => standing::changes_standing(request),
     }
 }
 
-/// Whether only the person's confirmation in Radio's own alert takes the step: a changed mark, or a
-/// founder's side of a link. Declining one and ending it need none.
+/// Whether only the person's confirmation in Radio's own alert takes the step: a changed mark, how this
+/// computer stands in a network, or a founder's side of a link. Declining one and ending it need none.
 pub(super) fn asks_person(request: &Request) -> bool {
     changes_mark(request) || signs_link(request)
 }
@@ -80,6 +82,8 @@ impl Server {
     pub(super) fn ask_mark(&mut self, request: Request) -> Result<Response, String> {
         let shared = if matches!(request, Request::NetworkLeftDelete { .. }) {
             SHARED_LEFT
+        } else if standing::changes_standing(&request) {
+            standing::SHARED_STANDING
         } else {
             SHARED_MARKS
         };
@@ -126,7 +130,7 @@ impl Server {
     }
 
     /// None for a network whose store can't be read, which never fails the ask.
-    fn founder_line(&self, network: &str) -> Option<String> {
+    pub(super) fn founder_line(&self, network: &str) -> Option<String> {
         self.network_store_file(network).ok()?;
         let record = self.network_store(network).ok()?.fleet().ok()??;
         let founder = radio_link::participant::fingerprint(&record.body.founder);
@@ -170,6 +174,9 @@ impl Server {
         } = request
         {
             return self.link_mark_ask(network, entry, scope);
+        }
+        if standing::changes_standing(request) {
+            return self.standing_ask(request);
         }
         let mut members = None;
         let (about, header, mut lines, now, new) = match request {
@@ -354,6 +361,13 @@ impl Server {
             }
             Request::NetworkRelayKnown { url, known } => self.network_relay_known(url, known, now),
             Request::NetworkLeftDelete { network } => self.delete_left(&network),
+            Request::NetworkNameSet { network, name } => {
+                self.network_name_set(&network, &name, now)
+            }
+            Request::NetworkLeave { ref network } | Request::NetworkForget { ref network } => {
+                let network = network.clone();
+                self.take_leave(&network, request, now)
+            }
             Request::NetworkLinkMark {
                 network,
                 entry,
@@ -458,7 +472,15 @@ impl Stopped {
             return Err(radio_client::NOT_RUNNING.into());
         }
         let named = |error: String| network_phrase(&error).to_owned();
-        let asked = self.open()?.mark_ask(&request).map_err(named)?;
+        let mut server = self.open()?;
+        if let Request::NetworkLeave { network } = &request
+            && server.is_personal(network)?
+        {
+            // Its other computers are told, which only a running Radio does.
+            return Err(radio_client::NOT_RUNNING.into());
+        }
+        let asked = server.mark_ask(&request).map_err(named)?;
+        drop(server);
         if !confirm(&format!("{}\n\n{}", asked.ask.header, asked.ask.message)) {
             return Err(NOT_CHANGED.into());
         }

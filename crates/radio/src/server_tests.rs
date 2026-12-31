@@ -52,6 +52,8 @@ mod rate_tests;
 pub(super) mod shared_personal_tests;
 #[path = "server/shared_room_tests.rs"]
 mod shared_room_tests;
+#[path = "server/standing_tests.rs"]
+mod standing_tests;
 #[path = "server/write_network_tests.rs"]
 mod write_network_tests;
 
@@ -611,7 +613,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":82},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":83},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4730,7 +4732,7 @@ fn network_leave_answers_with_the_row_it_removes() {
         .unwrap();
     let left = serde_json::to_value(
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":id}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":id}))
             .unwrap(),
     )
     .unwrap();
@@ -6245,7 +6247,7 @@ fn scoped_leave_retains_store_keys_and_rooms_and_answers_original_row() {
         .unwrap();
     let rooms = room_contents(&server);
     let answer = server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert_eq!(answer.network, Some(before));
     assert_eq!(answer.delivered, Some(0));
@@ -6283,7 +6285,7 @@ fn scoped_leave_retains_store_keys_and_rooms_and_answers_original_row() {
     );
     assert_eq!(
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
             .unwrap_err(),
         "that network was left"
     );
@@ -6300,7 +6302,7 @@ fn scoped_leave_records_a_removal_with_its_network_key() {
         .query_row("SELECT next_counter FROM local", [], |r| r.get(0))
         .unwrap();
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert_eq!(
         db.query_row("SELECT next_counter FROM local", [], |r| r.get::<_, i64>(0))
@@ -6332,7 +6334,7 @@ fn scoped_leave_succeeds_without_store_or_key() {
         };
         fs::remove_file(&path).unwrap();
         let answer = server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
             .unwrap();
         assert_eq!(answer.delivered, Some(0));
         assert_eq!(server.require_network(&network).unwrap().state, "left");
@@ -6639,7 +6641,7 @@ fn scoped_forget_removes_rooms_messages_index_and_all_network_files() {
     leave_index(&fixture, &network);
     let before = server.require_network(&network).unwrap();
     let answer = server
-        .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}))
         .unwrap();
     assert_eq!(answer.network, Some(before));
     assert!(server.store.room("panel").unwrap().is_none());
@@ -6688,7 +6690,7 @@ fn scoped_forget_refuses_member_personal_missing_and_malformed_ids() {
     ] {
         assert_eq!(
             server
-                .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+                .stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}))
                 .unwrap_err(),
             error
         );
@@ -6702,8 +6704,7 @@ fn scoped_forget_file_failure_keeps_row_deleted_and_init_retries_cleanup() {
     leave_index(&fixture, &network);
     let folder = fixture.0.join("link/networks");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
-    let answer =
-        server.dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}));
+    let answer = server.stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}));
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(answer.unwrap_err(), "the network folder is not usable");
     assert_eq!(
@@ -7276,10 +7277,10 @@ fn relay_worker_blocks_leave_and_forget() {
         };
         let (release, worker) = blocked_relay(&mut server, request);
         let leave =
-            server.dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}));
+            server.stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}));
         leave_index(&fixture, &network);
         let forget =
-            server.dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}));
+            server.stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}));
         release.send(()).unwrap();
         let _ = worker.join().unwrap();
         assert_eq!(
@@ -7955,7 +7956,7 @@ fn membership_push_reserves_its_network_until_the_transport_returns() {
     let refused = server.dispatch(serde_json::json!({
         "v": 1, "op": "network_relay_remove", "network": network, "url": "https://relay.example/"
     }));
-    let leave = server.dispatch(serde_json::json!({
+    let leave = server.stepped(serde_json::json!({
         "v": 1, "op": "network_leave", "network": network
     }));
     let admitter = server.dispatch(serde_json::json!({
@@ -8014,11 +8015,14 @@ fn local_network_changes_reserve_the_network_until_the_store_change_finishes() {
         let (started, entered) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
             started.send(()).unwrap();
-            let mut request = serde_json::json!({"v":1,"op":op,"network":network});
             if names_a_computer(op) {
-                request["computer"] = computer.into();
+                return server.dispatch(
+                    serde_json::json!({"v":1,"op":op,"network":network,"computer":computer}),
+                );
             }
-            server.dispatch(request)
+            // Past the question for the person, which holds nothing while it waits.
+            let request = serde_json::json!({"op":op,"network":network});
+            server.network_request(serde_json::from_value(request).unwrap(), now().unwrap())
         });
         entered.recv_timeout(Duration::from_secs(10)).unwrap();
         // Stay under the store's 5-second busy limit so an op that waits for the store
@@ -8612,7 +8616,7 @@ fn network_links_rebind_after_relay_removal_and_stop_when_none_remain() {
 fn network_links_stop_on_leave_and_stay_stopped_after_forgetting() {
     let (_fixture, mut server, network) = running_network_fixture();
     let left = server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert_eq!(left.delivered, Some(0));
     assert!(
@@ -8623,7 +8627,7 @@ fn network_links_stop_on_leave_and_stay_stopped_after_forgetting() {
     );
     assert!(
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_forget","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_forget","network":network}))
             .unwrap()
             .ok
     );
@@ -8642,7 +8646,7 @@ fn network_links_stop_on_leave_when_the_index_snapshot_is_missing() {
     server.fleet_db_path = Some(fixture.0.join("missing.db"));
     assert!(
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
             .unwrap()
             .ok
     );
@@ -9523,7 +9527,7 @@ fn network_computer_accept_refusals_on_a_scoped_network() {
         "no such computer"
     );
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert_eq!(
         server.dispatch(unknown).unwrap_err(),
@@ -9723,7 +9727,7 @@ fn network_work_together_set_refusals() {
         .work_together
     );
     let left = server
-        .dispatch(serde_json::json!({
+        .stepped(serde_json::json!({
             "v":1,"op":"network_leave","network":network
         }))
         .unwrap();
@@ -9924,7 +9928,7 @@ fn app_network_refusals_never_start_the_personal_link() {
         .unwrap()
         .id;
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":left}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":left}))
         .unwrap();
     ids.push((left, "that network was left"));
     ids.push((internal.clone(), radio_link::node::NOT_TOGETHER));
@@ -10163,7 +10167,7 @@ fn network_direct_refusals_through_the_socket() {
         .unwrap()
         .id;
     server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":left}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":left}))
         .unwrap();
     server
         .dispatch(serde_json::json!({"v":1,"op":"link_address_add","address":"127.0.0.1"}))
@@ -10219,7 +10223,7 @@ fn network_direct_leave_answer_drops_the_port() {
         .set_network_direct(&network, Some(7400))
         .unwrap();
     let answer = server
-        .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
         .unwrap();
     assert!(
         serde_json::to_value(answer).unwrap()["network"]
@@ -16098,6 +16102,13 @@ fn store_room(server: &mut Server, room: &str, network: &str) {
         .store
         .create_room(room, &host, "Orchard", now().unwrap(), network)
         .unwrap();
+}
+
+impl Server {
+    /// Answers `request` as [`written`] does: a step that waits for the person is confirmed by them.
+    pub(super) fn stepped(&mut self, request: serde_json::Value) -> Result<Response, String> {
+        written(self, request)
+    }
 }
 
 /// Makes a write of the person's: as they confirm it when it waits for them, whatever alert the

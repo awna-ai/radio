@@ -267,7 +267,7 @@ mod tests {
         let candidates = server.fleet_db().unwrap().networks().unwrap();
         assert_eq!(candidates[0].state, "member");
         server
-            .dispatch(serde_json::json!({"v":1,"op":"network_leave","network":id}))
+            .stepped(serde_json::json!({"v":1,"op":"network_leave","network":id}))
             .unwrap();
         let transport = Arc::new(CountingRelay(AtomicUsize::new(0)));
         let worker = Pusher {
