@@ -415,6 +415,19 @@ describe('leaving a network, and deleting what stays of it', () => {
     expect(page(w).find('[role=status]').exists()).toBe(false)
   })
 
+  it('keeps a name that waits and a refused leave while the person looks at Join', async () => {
+    const w = await screen(radio({ network_leave: refuse('a relay change for this network is still running') }), 'studio')
+    await press(w, 'Change name')
+    await page(w).get('form input').setValue('Ash'); await page(w).get('form').trigger('submit'); await flushPromises()
+    await w.findAll('button').find(item => plain(item.text()) === 'Leave studio')!.trigger('click'); await flushPromises()
+    const stands = () => { expect(says(w)).toContain('until you choose Change there.'); expect(says(w)).toContain("Radio is still telling this network's relay about a change") }
+    stands()
+    await press(w, 'Join a network')
+    expect(w.find('.network-page').exists()).toBe(false)
+    await press(w, 'Cancel')
+    stands()
+  })
+
   it('asks Radio to delete a left network, and nothing goes before a yes', async () => {
     const fake = radio({}, left)
     const w = await screen(fake, 'makers')

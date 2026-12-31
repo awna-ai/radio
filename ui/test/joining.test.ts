@@ -34,6 +34,10 @@ it('knows each refusal by the words Radio has for it', () => {
   expect(daemon).toContain(`NETWORKS_OTHER_MAX: usize = ${networksMost};`)
   expect(joinRefusalWords('constructor')).toBe('Radio refused it: constructor')
 })
+it('names the step that the screen has for a network that is in the way', () => {
+  const words = ['that network was left', 'this computer was removed from that network', 'too many networks; at most 8 besides the personal one'].map(joinRefusalWords)
+  for (const said of words) { expect(said).toMatch(/delete it here/i); expect(said).toContain('page'); expect(said).not.toContain('forget') }
+})
 it('asks again only where nobody said no', () => {
   const failed = (kind: 'unreachable' | 'refused' | 'unreadable', message: string) => unanswered(new RadioError('network_join', kind, message))
   expect([failed('unreachable', 'Radio is not reachable'), failed('refused', 'the computer could not be reached'), failed('refused', 'the computer did not answer'), failed('refused', 'the network store is busy')]).toEqual([true, true, true, true])

@@ -33,7 +33,7 @@ export async function askToJoin(transport: RadioTransport, code: string, name?: 
   return { id, name: called, scope, confirming: confirming === true }
 }
 
-/** The most internal and external networks a computer can have, those it left and hasn't forgotten included. */
+/** The most internal and external networks a computer can have, those it left and hasn't deleted included. */
 export const networksMost = 8
 /** Radio's refusal of a relay the person hasn't marked. */
 export const relayNotMarked = 'a relay this network uses is not marked as yours'
@@ -51,9 +51,9 @@ const said = new Map<string, string>([
   ['not a display name', "Radio can't show that name. Use at most 64 letters, fewer with accents or emoji, and no hidden characters."],
   ['already a member of that network', 'This computer is in that network already.'],
   ['already in a personal network', 'This computer is in a personal network already, and can be in only one.'],
-  ['that network was left', 'This computer left that network and still keeps its rooms. Have Radio forget it first, then ask for a new code.'],
-  ['this computer was removed from that network', 'This computer was removed from that network. Leave it and have Radio forget it, then ask for a new code.'],
-  ['too many networks; at most 8 besides the personal one', 'This computer has 8 networks already, the most it can have besides your own computers. Leave one first and have Radio forget it.'],
+  ['that network was left', "This computer left that network and still keeps its rooms. Delete it here first, on that network's page, then ask for a new code."],
+  ['this computer was removed from that network', "This computer was removed from that network. Leave it, then delete it here, both on that network's page. Then ask for a new code."],
+  ['too many networks; at most 8 besides the personal one', 'This computer has 8 networks already, the most it can have besides your own computers. Leave one first, then delete it here, on its page.'],
   ['that network was personal here; it can\'t be another kind', 'This was a personal network on this computer, so it can\'t be joined as another kind.'],
   ['that network was external here; it can\'t be a personal network', "This network was marked external on this computer, so it can't be your personal one."],
   ['that network has the id of a personal network this computer left, but other keys', 'This code passes for a personal network this computer was in, but has other keys. Don\'t use it.'],

@@ -237,7 +237,7 @@ it('says when this computer is in as many networks as it can be, but still joins
   const eight = Array.from({ length: 8 }, (_, i) => network(id(String(i)), `net-${i}`, i % 2 ? 'internal' : 'external', i ? {} : { state: 'left' }))
   const fake = radio(joined(), eight)
   const w = await open(fake)
-  expect(plain(w.get('.alert-danger').text())).toContain('one you left counts until Radio forgets it')
+  expect(plain(w.get('.alert-danger').text())).toContain('Leave one first, then delete it here, on its page: one you left counts until then.')
   await input(w, 'Invite code').setValue(invite())
   expect(button(w, 'Join')!.attributes('disabled')).toBeDefined()
   await w.get('form').trigger('submit'); await flushPromises()
@@ -290,7 +290,8 @@ it('says nothing of an alert that Radio doesn’t show, and draws a network’s 
   expect(w.find('b').exists()).toBe(false)
   expect(w.text()).toContain('You joined “<b>bold</b>”')
   expect(w.text()).toContain("It counts as external here, and Radio isn't asking you")
-  expect(w.text()).toContain('radio network scope <network> internal')
+  expect(plain(w.text())).toContain("say so on this network's page, under How you treat this network: until then")
+  expect(w.text()).not.toContain('radio network scope')
   expect(w.text()).not.toContain('in its own alert')
 })
 

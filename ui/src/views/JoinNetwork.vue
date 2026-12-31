@@ -43,7 +43,7 @@ function submit(): void { if (!disabled.value) props.join.start() }
         <div class="card-body">
           <template v-if="join.network.scope === 'personal'">This computer is one of the computers in <bdi>{{ inQuotes(join.network.name) }}</bdi> now.</template>
           <template v-else-if="join.network.confirming">Radio asks you in its own alert whether this network is internal: a trusted work or group network. It counts as external until you choose Change there. If you don't trust it with what you hold, choose Cancel.</template>
-          <template v-else-if="join.network.scope === 'external'">It counts as external here, and Radio isn't asking you whether it is internal. If you haven't said which it is, say so with <code>radio network scope &lt;network&gt; internal</code> or <code>external</code> in a terminal: until then no link of this network with another one counts here.</template>
+          <template v-else-if="join.network.scope === 'external'">It counts as external here, and Radio isn't asking you whether it is internal. If you haven't said which it is, say so on this network's page, under <em>How you treat this network</em>: until then no link of this network with another one counts here.</template>
           <template v-else>It counts as {{ join.network.scope }} here.</template>
         </div>
         <div class="card-footer d-flex justify-content-end gap-2">
@@ -114,7 +114,7 @@ function submit(): void { if (!disabled.value) props.join.start() }
         <IconAlertTriangle class="icon alert-icon flex-shrink-0" />
         <div>
           <h4 class="alert-heading">This computer has {{ others.length }} networks</h4>
-          <div class="alert-description">That's the most one computer can have, besides your own computers. Leave one first; one you left counts until Radio forgets it.</div>
+          <div class="alert-description">That's the most one computer can have, besides your own computers. Leave one first, then delete it here, on its page: one you left counts until then.</div>
         </div>
       </div></div>
     </div>
