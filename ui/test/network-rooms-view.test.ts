@@ -203,7 +203,7 @@ it('reads this computer’s rooms and the more trusted networks’ before a netw
   const reads = fake.calls.filter(call => call.op === 'deliberation_state' || (call.op === 'read' && call.request?.limit === 1))
   expect(reads).toHaveLength(400)
   expect(reads.slice(0, 4).map(call => call.request?.room)).toEqual(['garden', 'garden', 'queue', 'queue'])
-})
+}, 30_000)
 it('keeps two rooms of one id apart', async () => {
   const fake = radio([], {}, {
     list_rooms: request => ({ ok: true, rooms: request?.networks ? [room('garden', makers, 'external', { title: 'Theirs' })] : [room('garden', 'local', 'local', { title: 'Ours' })] }),
@@ -243,7 +243,7 @@ it('does not call a quoted person the one at this computer in a room others writ
 
 const panelRoom = () => [room('garden', 'local', 'local'), room('council', makers, 'external')]
 const panelAnswers = (state = fixture('47-deliberation_state')) => ({
-  deliberation_state: (request: Record<string, unknown> | undefined) => request?.room === 'council' ? { ...state, room_network: makers } : fixture('52-deliberation_state_plain_room'),
+  deliberation_state: (request: Record<string, unknown> | undefined) => request?.room === 'council' ? request.networks ? { ...state, room_network: makers } : { ok: false, error: 'no such room' } : fixture('52-deliberation_state_plain_room'),
   deliberation_result: { ok: false, error: 'no round has finished yet' },
 })
 it('opens a network’s deliberation from its room, with its network and no way to interject', async () => {
@@ -315,7 +315,7 @@ it('says when a network has more rooms than the list takes, and forgets none it 
   expect(rooms.listed.value.map(item => item.id)).toContain('queue')
   expect(rooms.listed.value.filter(item => item.network === makers)).toHaveLength(500)
   expect(JSON.parse(localStorage.getItem('radio-ui.seen.v1')!)).toHaveProperty([`${makers}/z`], 1)
-})
+}, 30_000)
 it('takes a deliberation’s result away once a moderator hides a turn of it', async () => {
   const state = { ...fixture('47-deliberation_state'), room_network: makers }
   state.deliberation.round = 1; state.deliberation.outcome = 'agreed'

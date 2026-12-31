@@ -12,7 +12,7 @@ export const tasksEach = 400
 const previewsEach = 12
 
 export interface ListedRoom extends Room {
-  /** `roomKey` of it, since two networks can use one id. */
+  /** `roomKey` of it. */
   key: string
   preview: string
   when: number

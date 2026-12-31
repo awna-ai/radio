@@ -6,7 +6,7 @@ import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
 import { readOn } from './conversation'
 
-/** A deliberation's room. Two networks can use one id. */
+/** A deliberation's room, with its network, since an id can pass to another network's room. */
 export interface PanelRef { id: string; network: string }
 
 export function usePanel(transport: RadioTransport, room: string, person: () => string, network = local) {

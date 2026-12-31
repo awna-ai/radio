@@ -36,7 +36,7 @@ function participant(value: unknown, op: string): { participant?: Participant } 
   return read === null ? unreadable(op) : { participant: read }
 }
 
-/** One room's key among the rooms of every network, since two networks can use one id. */
+/** One room's key among the rooms of every network, since an id can pass to another network's room. */
 export function roomKey(room: { id: string; network: string }): string { return room.network === local ? room.id : `${room.network}/${room.id}` }
 
 /** An op on one room. For a network's room it opts in, and takes the answer only when it is that network's: another network's room can hold the id by now. */
