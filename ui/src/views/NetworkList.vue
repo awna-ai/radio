@@ -13,7 +13,7 @@ const icons = { personal: { icon: IconLock, tone: 'bg-green-lt' }, internal: { i
 function look(scope: string) { return Object.hasOwn(icons, scope) ? icons[scope as keyof typeof icons] : { icon: IconWorld, tone: 'bg-orange-lt' } }
 function linked(id: string): boolean { const detail = props.details.get(id); return detail?.linksError === null && (detail.links?.some(link => link.counts) ?? false) }
 function connects({ scope, direct }: Network): string[] { return scope === 'personal' ? ['Direct'] : direct ? ['Direct allowed'] : ['internal', 'external'].includes(scope) ? ['Relay only'] : [] }
-const joins = { waiting: { tone: 'status-azure status-dot-animated', says: 'Waiting to be let in' }, joined: { tone: 'status-green', says: 'You joined a network' }, ended: { tone: 'status-red', says: "You weren't let in" } } as const
+const joins = { waiting: { tone: 'status-azure status-dot-animated', says: 'Waiting to be let in' }, joined: { tone: 'status-green', says: 'You joined a network' }, ended: { tone: 'status-red', says: 'The join ended' } } as const
 interface Entry { id: string | null; label: string; scope: string; says: string[]; worksTogether: boolean; linked: boolean }
 const entries = computed(() => {
   // Always there, since a computer in no network yet starts or joins its first one from here.

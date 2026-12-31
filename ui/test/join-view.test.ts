@@ -325,11 +325,40 @@ it('forgets the code when a refusal comes while the person looks at something el
   const w = await join(radio(() => answers.shift()!))
   await press(w, 'Back to your networks')
   await minutes(1)
-  await press(w, "You weren't let in")
+  await press(w, 'The join ended')
   expect(w.get('form').text()).toContain('The computer that made this code refused')
   expect((input(w, 'Invite code').element as HTMLInputElement).value).toBe('')
   await press(w, 'Cancel')
   expect(button(w, 'Join')).toBeDefined()
+  // Another tab is something else too.
+  answers.push(waiting, refusal('the join was refused'))
+  await press(w, 'Join')
+  await input(w, 'Invite code').setValue(invite())
+  await w.get('form').trigger('submit'); await flushPromises()
+  await w.setProps({ tab: 'status' }); await minutes(1)
+  await w.setProps({ tab: 'networks' }); await flushPromises()
+  expect(w.get('form').text()).toContain('The computer that made this code refused')
+  expect((input(w, 'Invite code').element as HTMLInputElement).value).toBe('')
+})
+
+it('goes on with a join put out of sight before Radio has answered it', async () => {
+  let answer!: (value: Record<string, unknown>) => void
+  let answers = 0
+  const fake = radio(() => answers++ ? waiting : new Promise<Record<string, unknown>>(resolve => { answer = resolve }))
+  let listed!: () => void
+  const slow = { ...fake, call: (op: string, request?: Record<string, unknown>) => op === 'network_list' && answers ? new Promise(resolve => { listed = () => resolve(fake.call(op, request)) }) : fake.call(op, request) }
+  const w = mount(RadioScreen, { props: { words, tab: 'networks' }, global: { provide: { [radioTransport.key as symbol]: slow } } })
+  mounted.push(w); await flushPromises()
+  await press(w, 'Join a network')
+  await input(w, 'Invite code').setValue(invite())
+  await input(w, 'Your name in this network').setValue('Jordan')
+  await w.get('form').trigger('submit'); await flushPromises()
+  await w.setProps({ tab: 'status' }); await w.setProps({ tab: 'networks' }); await flushPromises()
+  expect(w.text()).toContain('Loading networks…')
+  await press(w, 'Back to your networks')
+  answer(waiting); listed(); await flushPromises()
+  await minutes(1)
+  expect(joins(fake)).toEqual(Array(2).fill({ code: invite(), name: 'Jordan' }))
 })
 
 it('says beside the list that this computer is in, when that came while the person looked at something else', async () => {

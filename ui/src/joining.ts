@@ -44,7 +44,7 @@ export function unanswered({ kind, message }: RadioError): boolean { return kind
 const said = new Map<string, string>([
   ['not a join code', "This isn't a whole invite code. Copy it again, from its first letter to its last."],
   ['the join code has no address to dial', "This code doesn't say how to reach the computer that made it. Ask for a new one."],
-  ['the computer could not be reached', "The computer that made this code couldn't be reached. It must be on, with Radio running, and a relay between the two must let a new computer through. Try again later."],
+  ['the computer could not be reached', "The computer that made this code couldn't be reached. It must be on, with Radio running, and the two must reach each other, or a relay between them must let a new computer through. Try again later."],
   ['the computer did not answer', "The computer that made this code didn't answer. Try again later."],
   ['the join was refused', 'The computer that made this code refused. The code may have run out, been used or been cancelled, or they said no. Ask for a new one.'],
   ['the join answer is not valid', "The answer to this code wasn't that network's own, so this computer didn't join. Ask for a new code."],

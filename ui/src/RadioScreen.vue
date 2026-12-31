@@ -55,7 +55,7 @@ async function readHeader(): Promise<void> {
   if (networksResult.status === 'fulfilled') networks.value = networksResult.value
 }
 onMounted(readHeader)
-const join = useJoin(transport, readHeader)
+const join = useJoin(transport, readHeader, () => tab.value === 'networks')
 function openJoin(): void { join.show(); tab.value = 'networks' }
 </script>
 

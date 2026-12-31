@@ -6,8 +6,9 @@ import { RadioError, type RadioTransport } from '../transport'
 const waits = [1, 2, 4, 8, 15]
 
 /** One join at a time. It lives as long as the screen, so it goes on while the person looks at another tab. The code is kept here alone, and no longer than it can be used. */
-export function useJoin(transport: RadioTransport, joined: () => void) {
-  /** Whether the person has the join in front of them. */
+/** `shown` is whether the person is on the tab that has the join. */
+export function useJoin(transport: RadioTransport, joined: () => void, shown: () => boolean = () => true) {
+  /** Whether the join stands there in place of the networks. */
   const open = ref(false)
   const code = ref('')
   const name = ref('')
@@ -60,7 +61,7 @@ export function useJoin(transport: RadioTransport, joined: () => void) {
       if (waiting.value && unanswered(failure)) { wait(true); return }
       waiting.value = false
       // Out of sight, nobody is there to try the same code again.
-      if (!open.value) forget()
+      if (!open.value || !shown()) forget()
       relayRefused.value = failure.message === relayNotMarked
       if (!relayRefused.value) {
         error.value = failure.kind === 'unreachable' ? "Radio didn't answer in time. It may have asked or joined all the same, so look at your networks before you try again."
@@ -70,10 +71,10 @@ export function useJoin(transport: RadioTransport, joined: () => void) {
   }
   function start(): void { asks = 0; void ask() }
   function show(): void { open.value = true }
-  /** Puts the join out of sight. One that waits goes on. */
+  /** Puts the join out of sight. One that waits, or that Radio is sending, goes on. */
   function close(): void {
     open.value = false
-    if (!waiting.value) { network.value = null; forget(); clear() }
+    if (!waiting.value && !asking.value) { network.value = null; forget(); clear() }
   }
   function stop(): void { if (asking.value) return; clearTimeout(timer); waiting.value = false; close() }
   onUnmounted(() => { stopped = true; clearTimeout(timer); forget() })

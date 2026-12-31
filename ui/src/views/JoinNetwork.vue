@@ -11,6 +11,7 @@ const emit = defineEmits<{ show: [id: string] }>()
 const codeId = useId()
 const nameId = useId()
 const hintId = useId()
+const nameHintId = useId()
 const others = computed(() => (props.networks ?? []).filter(network => network.scope !== 'personal'))
 const full = computed(() => others.value.length >= networksMost)
 const personal = computed(() => props.join.invite?.kind === 'personal')
@@ -55,7 +56,7 @@ function submit(): void { if (!disabled.value) props.join.start() }
           <span class="status status-azure"><span class="status-dot status-dot-animated"></span></span>
           <div>
             <h3 class="card-title mb-1">Waiting to be let in</h3>
-            <p class="text-secondary small">Whoever made the code sees {{ join.name.trim() ? "the name you gave and this computer's key there" : "this computer's key there" }}. The network's founder, or somebody the founder chose for it, can let you in on the computer that made the code. You'll see the network's rooms once they do.</p>
+            <p class="text-secondary small">Whoever made the code sees {{ join.name.trim() ? "the name you gave and this computer's key there" : "this computer's key there" }}. Only the network's founder, or somebody the founder chose for it, can let you in, and only on the computer that made the code. You'll see the network's rooms once they do.</p>
             <p class="text-secondary small mb-0"><template v-if="join.asking">Radio is asking now.</template><template v-else><template v-if="join.silent">But nobody answered last time. </template>This screen asks again {{ minutes }} after it last asked, for as long as it stays open. If you close it or stop asking, the network keeps your request, but you're in only once you join again with the same code and the same name.</template></p>
           </div>
         </div>
@@ -89,8 +90,8 @@ function submit(): void { if (!disabled.value) props.join.start() }
             </div>
             <div>
               <label class="form-label" :for="nameId">Your name in this network</label>
-              <input :id="nameId" v-model="join.name" type="text" class="form-control" maxlength="64" autocomplete="off" :readonly="join.asking" />
-              <div class="form-hint">Whoever made the code gets it as you ask. Then the people in this network get it, and those of a linked network in a room you share with them. Radio makes a new key for this network, so no key tells another network that it's you. Without a name they see only that key's fingerprint. Once you send a name you can't take it back, only change it.</div>
+              <input :id="nameId" v-model="join.name" type="text" class="form-control" maxlength="64" autocomplete="off" :readonly="join.asking" :aria-describedby="nameHintId" />
+              <div :id="nameHintId" class="form-hint">Whoever made the code gets it as you ask. Then the people in this network get it, and those of a linked network in a room you share with them. Radio makes a new key for this network, so no key tells another network that it's you. Without a name they see only that key's fingerprint. Once you send a name you can't take it back, only change it.</div>
             </div>
           </template>
           <div v-if="join.error" class="alert alert-danger mt-3 mb-0 text-break" role="alert">{{ join.error }}</div>
@@ -106,7 +107,7 @@ function submit(): void { if (!disabled.value) props.join.start() }
         <IconShieldCheck class="icon alert-icon flex-shrink-0" />
         <div>
           <h4 class="alert-heading">Not yet: a relay that isn't marked as yours</h4>
-          <div class="alert-description">This network uses a relay that you haven't marked as yours or your household's<template v-if="relays">. The code names <bdi class="text-break">{{ relays }}</bdi>, and the network may use others, which its founder knows</template>. Networks on other people's relays open once Radio's outside security review is done. Until then you can join networks on a relay you run. If you run this one, mark it first with <code>radio network relay known &lt;address&gt;</code>, say yes in Radio's own alert, and join again.</div>
+          <div class="alert-description">This network uses a relay that you haven't marked as yours or your household's<template v-if="relays">. The code names <bdi class="text-break">{{ relays }}</bdi>, and the network may use others, which its founder knows</template>. Networks on other people's relays open once Radio's outside security review is done. Until then you can join networks on a relay you run, as long as it lets through computers it doesn't know yet. If you run this one, mark it first with <code>radio network relay known &lt;address&gt;</code>, say yes in Radio's own alert, and join again.</div>
         </div>
       </div></div>
       <div v-if="full" class="alert alert-danger" role="alert"><div class="d-flex gap-2">
