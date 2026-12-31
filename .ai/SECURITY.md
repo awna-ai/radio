@@ -68,11 +68,12 @@ joining, accepting, leaving, removing and blocking; direct addresses; app delive
   reach its peer fails within the dial's 5 seconds rather than waiting in Radio.
 
 The numbers each step tests: at most 32 link connections from other computers at once and, apart
-from them, 64 this computer dialed, each 4 per key, and 4 joins; 16
-bidirectional streams open at once per connection and one unidirectional stream for the fleet topic; one
-computer brings in at most 1 MiB at once on its connections for the topic and 64 KiB a second after that,
-128 KiB of it on a new connection, one that is refused for it can come back once that much is free again (two
-seconds, if its other connections bring nothing), and a topic connection on which a stream was reset is closed; Radio closes a
+from them, 64 this computer dialed, each 4 per key, and 4 joins; 16 bidirectional streams open at once per
+connection and one unidirectional stream for the fleet topic; one computer brings in 1 MiB at once on its
+connections for the topic and 64 KiB a second after that (one that fills packets with nothing can save up
+about 10 MiB). Each new topic connection takes 128 KiB of that and is refused when less is left; that much
+is free again after two seconds, if its other connections bring nothing. A topic connection on which a
+stream was reset is closed. Radio closes a
 connection with no open stream for 11 minutes (the transport's keep-alives don't count); the dialer
 closes an unused, unkept connection after 10 minutes. Kept connections heartbeat every 15 seconds
 and fail after 45 seconds without a successful heartbeat, then retry with backoff from 1 second
@@ -2399,4 +2400,4 @@ missing objects, and reads ref names.
 - 2026-12-31: the person confirms a new name of this computer's in a network, leaving one and deleting one it left, in Radio's own alert (N15, D95, protocol minor 83): `network_name_set`, `network_leave` and `network_forget` change nothing when asked, nor does `leave` where an alert can ask, so an app's page can't take any of them unasked. The screen asks no second question. Narrows the gap on a script in the page and the one on the steps N15 leaves out. Opens one: where no alert can ask, any process of the user can still take a computer out of its personal network. No op, field or schema change.
 - 2026-12-31: the person confirms who comes into a room, in Radio's own alert (N12, N15, D96, protocol minor 84): `room_invite` lets nobody in when asked, for one computer or up to 20 at once, and a computer that can't show the alert lets nobody in. Closes the part of the gap on rounds and participants that was about inviting. `room_participant_list` says who is in a room, to any process of the person's, as `read` does its messages.
 - 2026-12-31: a network's page on the screen lists its relays and which of them the person marked as theirs or their household's, and asks Radio to change a mark (N10, N15). An app that shows the screen forwards two more ops, `network_relay_list` and `network_relay_known`; the second changes a mark only in Radio's own alert, from protocol minor 43. Adding and removing a relay stay at the command line. Opens one gap: a script in the page can read the marks and make Radio ask. No op, field or schema change.
-- 2026-12-31: one computer brings in at most 64 KiB a second on the personal network's topic, after 1 MiB at once, over all its topic connections (§ *The link*, D29). QUIC's own flow control holds it: a topic connection is given room for more only by the gate, once a second. Before, a member could make gossip hold as much as the line carried in 30 seconds. Narrows that gap (the row on what gossip holds). An older Radio is held to it when it sends, but not protected by it. No op, field, minor or schema change.
+- 2026-12-31: one computer brings in 64 KiB a second on the personal network's topic, after 1 MiB at once (about 10 MiB if it first fills packets with nothing), over all its topic connections (§ *The link*, D29). QUIC's own flow control holds it: a topic connection is given room for more only by the gate, once a second. Before, a member could make gossip hold as much as the line carried in 30 seconds. Narrows that gap (the row on what gossip holds). An older Radio is held to it when it sends, but not protected by it. No op, field, minor or schema change.

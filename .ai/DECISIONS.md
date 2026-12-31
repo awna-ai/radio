@@ -1072,10 +1072,10 @@ also tries computers other members told it of, as 0.101 did, and now again on a 
 neighbour, or only one or two. Every one of these dials passes the gate. The messages between
 computers are the same, and a computer on 0.101 still links.
 
-Added 2026-12-31: one computer may bring in 1 MiB at once on its topic connections, and 64 KiB a second
-after that (`src/topic_rate.rs`). Gossip has no limit of its own and keeps each message for 30 seconds, so a
-member's computer could fill the memory of every other one. A fleet of 3,000 whose computers all announce
-as often as they may says about 1 KiB a second.
+Added 2026-12-31: one computer may bring in 1 MiB at once on its topic connections, and 64 KiB a second after
+that (`src/topic_rate.rs`). One that fills packets with nothing can save up about 10 MiB. Gossip has no limit of
+its own and keeps each message for 30 seconds, so a member's computer could fill the memory of every other one.
+A fleet of 3,000 whose computers all announce as often as they may says about 1 KiB a second.
 
 - **QUIC holds the sender back, not gossip.** iroh-gossip has no place to look at a message before it keeps
   it. But the gate sees every topic connection first, dialed or accepted. It takes away the room QUIC gives a
@@ -1087,12 +1087,15 @@ as often as they may says about 1 KiB a second.
   open connections of one computer were given more than 8 MiB in all, the one given the most is closed. Honest ones
   get there too, and connect again: after about two minutes of passing a flood on at the full rate, after about two
   hours at the 1 KiB a second of the largest fleet, and after some days with keep-alives only (by reckoning).
-- **A stream that is reset closes the connection.** noq-proto 1.3 counts what came in on a stream as read twice when
-  the reader refuses the stream and the sender then resets it. That much room comes back by itself, past the rate: a
-  member got 120 MB through in five seconds that way. noq-proto 1.6 counts it once. Here the next stream on a topic
-  connection is allowed only by the same turn that gives room back, which then looks for a reset, so the extra
-  room is never used. Gossip resets a stream only after the other side refused it, so honest computers seldom do. A
-  stream that ends waits up to a second for the next.
+- **A stream that is reset closes the connection.** noq-proto 1.3 counts what came in on a stream as read twice
+  when the reader refuses the stream and the sender then resets it. That much room comes back by itself, past
+  the rate: a member got 120 MB through in five seconds that way. noq-proto 1.6 counts it once. Here the next
+  stream on a topic connection is allowed only by the same turn that gives room back, which then looks for a
+  reset, so what the extra room brings never reaches gossip. Gossip resets a stream only after the other side
+  refused it, so honest computers seldom do. A stream that ends waits up to a second for the next.
+- **An older Radio can lose messages to a computer that closed on it.** iroh-gossip 0.102's source says that 0.101 loses
+  every later message to a peer that closes a connection which is no neighbour's. Such a close is rare here
+  outside a flood, and catch-up brings what was lost.
 - **Not a shorter time in the cache.** Memory would still grow with the line's speed, and iroh-gossip wants
   one value on every computer of a topic, which an older Radio wouldn't have.
 

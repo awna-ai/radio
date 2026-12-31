@@ -185,17 +185,19 @@ async fn a_topic_connection_is_given_more_after_a_time_with_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let (incoming, outgoing) = between(&client, &server, GOSSIP_ALPN).await;
-        let reading = async {
-            let mut stream = incoming.accept_uni().await.unwrap();
-            stream.read_to_end(1 << 20).await.unwrap().len()
-        };
-        let writing = async {
-            let mut send = outgoing.open_uni().await.unwrap();
-            // More than a connection may bring in at first.
-            send.write_all(&[7; 300 << 10]).await.unwrap();
-            send.finish().unwrap();
-        };
-        assert_eq!(tokio::join!(reading, writing).0, 300 << 10);
+        // More than a connection may bring in at first, and then a second stream.
+        for length in [300 << 10, 1] {
+            let reading = async {
+                let mut stream = incoming.accept_uni().await.unwrap();
+                stream.read_to_end(1 << 20).await.unwrap().len()
+            };
+            let writing = async {
+                let mut send = outgoing.open_uni().await.unwrap();
+                send.write_all(&vec![7; length]).await.unwrap();
+                send.finish().unwrap();
+            };
+            assert_eq!(tokio::join!(reading, writing).0, length);
+        }
     })
     .await
     .unwrap();

@@ -277,16 +277,15 @@ impl Pourer {
                 if let Ok(connection) = endpoint.connect(to.clone(), GOSSIP_ALPN).await {
                     let each = match how {
                         Pours::OnMany(each) => Some(each),
-                        Pours::OnOne => None,
-                        Pours::AfterReset => {
-                            if reset_one(&connection).await.is_none() {
-                                continue;
-                            }
-                            resets.fetch_add(1, Ordering::SeqCst);
-                            None
-                        }
+                        Pours::OnOne | Pours::AfterReset => None,
                     };
-                    let _ = pour(connection, &header, length, each, &mut nth, &count).await;
+                    let ready = match how {
+                        Pours::AfterReset => reset_one(&connection, &resets).await,
+                        Pours::OnOne | Pours::OnMany(_) => Some(()),
+                    };
+                    if ready.is_some() {
+                        let _ = pour(connection, &header, length, each, &mut nth, &count).await;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -312,12 +311,14 @@ impl Drop for Pourer {
     }
 }
 
-async fn reset_one(connection: &Connection) -> Option<()> {
+async fn reset_one(connection: &Connection, resets: &AtomicU64) -> Option<()> {
     let mut send = connection.open_uni().await.ok()?;
     // The start of a frame longer than any may be.
     send.write_all(&vec![0xff; 120 << 10]).await.ok()?;
     send.stopped().await.ok()?;
-    send.reset(VarInt::from_u32(0)).ok()
+    send.reset(VarInt::from_u32(0)).ok()?;
+    resets.fetch_add(1, Ordering::SeqCst);
+    Some(())
 }
 
 async fn pour(

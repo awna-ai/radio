@@ -12,8 +12,8 @@
 //!
 //! QUIC here (noq-proto 1.3) counts what came in on a stream as read twice when the stream is
 //! refused and then reset, and would let that much more come by itself. So a connection on which a
-//! stream was reset is closed. To use that room it needs one stream more, and it gets the next one
-//! only from a turn, which looks for a reset after that.
+//! stream was reset is closed. For that room to bring gossip anything it takes one stream more, and
+//! a connection gets the next one only from a turn, which looks for a reset after that.
 
 use std::collections::HashMap;
 
