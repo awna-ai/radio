@@ -58,6 +58,6 @@ async function end(link: NetworkLink): Promise<void> {
       <template v-else-if="network.scope === 'external'"><bdi>{{ label }}</bdi> can link with another external network when both founders agree. It can never link with your personal network or an internal one.</template>
     </div>
     <div v-else-if="!error" class="card-body text-secondary">Loading links…</div>
-    <LinkWith v-if="links && asks && !sharedComputer && kindOf(network.scope) !== null" :network="network" :label="label" :networks="networks" :links="links" :asks="asks" :linking="linking" />
+    <LinkWith v-if="!sharedComputer && kindOf(network.scope) !== null" :network="network" :label="label" :networks="networks" :links="links" :asks="asks" :linking="linking" />
   </div>
 </template>

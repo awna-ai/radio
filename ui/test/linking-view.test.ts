@@ -64,6 +64,34 @@ it('asks another network of the same kind to link, and says why the others can�
   expect(card(w).find('label.form-check').exists()).toBe(false)
 })
 
+it('keeps the choice and what Radio said of it while the links are read again, and lets go of one that no longer fits', async () => {
+  const listed = [...networks]
+  let answer: Promise<void> | undefined
+  const fake = radio({}, {
+    network_link_list: async () => { await answer; return { ok: true, network_links: [], network_link_asks: [] } },
+    network_link_request: { ok: false, error: "only the network's founder links it with another" },
+  }, listed)
+  const w = await studioPage(fake)
+  await press(w, 'Link with another network…')
+  await card(w).findAll('label.form-check')[1]!.get('input').setValue()
+  await press(w, 'Ask to link')
+  expect(says(w)).toContain('Only the founder of studio can do this')
+  // Any network's change has the links read again, and no choice stands meanwhile.
+  let done!: () => void
+  answer = new Promise(resolve => { done = resolve })
+  listed[3] = network(makers, 'makers', 'external', { state: 'left' })
+  await tick()
+  expect(says(w)).toContain('Loading links…')
+  expect(card(w).find('label.form-check').exists()).toBe(false)
+  done(); await flushPromises()
+  expect((card(w).findAll('label.form-check')[1]!.get('input').element as HTMLInputElement).checked).toBe(true)
+  expect(says(w)).toContain('Only the founder of studio can do this')
+  listed[2] = network(library, 'library', 'external')
+  await tick()
+  expect(card(w).find('label.form-check').exists()).toBe(false)
+  expect(button(w, 'Link with another network…')).toBeDefined()
+})
+
 it('reads the links at every poll only while Radio asks', async () => {
   const fake = radio()
   const w = await studioPage(fake)
