@@ -417,7 +417,7 @@ fn what_is_out_of_date_changes_nothing_when_it_is_said_again() {
 }
 
 /// The most a flood says in the gate, where three computers in one process each keep it for 30
-/// seconds: about 1 GB in all. The test is over long before.
+/// seconds: about 1 GB in all. The test is over after about 3,000.
 const FLOOD: u64 = 200_000;
 
 /// Says as much as the topic takes, until it is told to stop or has said `most`. How much that was.
@@ -714,7 +714,7 @@ fn members_that_hold_every_place_cannot_hide_a_removal_or_stay_once_blocked() {
     );
     let elsewhere = Elsewhere::new();
     let on = &elsewhere.handle;
-    // The first also names computers it made up, so the ones to try next are all of its choosing.
+    // The first also names computers it made up, so the ones gossip tries next are of its choosing.
     let nowhere = UdpSocket::bind("127.0.0.1:0").unwrap();
     let made_up = nowhere.local_addr().unwrap();
     let hold: Vec<_> = keys
@@ -751,6 +751,7 @@ fn members_that_hold_every_place_cannot_hide_a_removal_or_stay_once_blocked() {
         garden.state(&cedar) == Some(State::Removed)
     });
     assert_eq!(garden.neighbors(), all);
+    let dials = garden.node.link().topic_dials();
     for key in &keys {
         garden.node.block(&key.public().to_string()).unwrap();
     }
@@ -765,6 +766,10 @@ fn members_that_hold_every_place_cannot_hide_a_removal_or_stay_once_blocked() {
     let only = HashSet::from([birch.public()]);
     within(WAIT, "nobody else ever got a place", || {
         garden.neighbors() == only
+    });
+    // The places they left went to the made up ones first, and none of those is there.
+    within(WAIT, "nobody made up was ever asked", || {
+        garden.node.link().topic_dials() >= dials + 10
     });
     // They go on asking, and get no further.
     let asked = |hold: &[Squatter]| hold.iter().map(Squatter::taken).sum::<u64>();
