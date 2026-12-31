@@ -1058,6 +1058,69 @@ fn a_removed_place_still_counts_for_those_who_come_after_it() {
     assert_eq!(add(&key('c')), Ok(PARTICIPANTS_MAX as usize));
 }
 
+/// Asks for each letter's computer at once, as the home of `garden`.
+fn invite_all(store: &mut RoomStore, members: &[String]) -> Result<Vec<String>, String> {
+    store.add_participants("garden", &network(), "maple", &home_key(), members)
+}
+
+#[test]
+fn several_come_in_together_in_the_order_given() {
+    let fixture = Store::new("participants-several");
+    let mut store = home(&fixture);
+    remove(&mut store, &key('b')).unwrap();
+    let asked = [key('d'), key('b'), key('c')];
+    assert_eq!(store.newcomers("garden", &asked), Ok(asked.to_vec()));
+    assert_eq!(
+        invite_all(&mut store, &asked),
+        Ok(vec![home_key(), key('b'), key('d'), key('c')]),
+        "one taken out before is back in its old place"
+    );
+    assert_eq!(
+        store.participants("garden"),
+        Ok(vec![home_key(), key('b'), key('d'), key('c')])
+    );
+    assert_eq!(store.newcomers("garden", &asked), Ok(vec![]));
+    assert_eq!(
+        store.newcomers("garden", &[key('c'), key('9'), home_key()]),
+        Ok(vec![key('9')])
+    );
+}
+
+#[test]
+fn all_come_in_or_nobody() {
+    let fixture = Store::new("participants-all-or-none");
+    let mut store = home(&fixture);
+    let tx = store.conn.transaction().unwrap();
+    for position in 2..PARTICIPANTS_MAX - 1 {
+        insert_participant(&tx, "garden", &format!("{position:064x}"), position).unwrap();
+    }
+    tx.commit().unwrap();
+    remove(&mut store, &key('b')).unwrap();
+    let two = [key('c'), key('d')];
+    let full = Err(TOO_MANY_PARTICIPANTS.to_owned());
+    assert_eq!(store.newcomers("garden", &two), full);
+    assert_eq!(invite_all(&mut store, &two), full);
+    assert!(!store.is_participant("garden", &key('c')).unwrap());
+    // One has the last place; the other had one already.
+    let both = [key('c'), key('b')];
+    assert_eq!(store.newcomers("garden", &both), Ok(both.to_vec()));
+    assert_eq!(
+        invite_all(&mut store, &both).map(|all| all.len()),
+        Ok(PARTICIPANTS_MAX as usize)
+    );
+    // A room nobody was let into yet counts its home, which takes the first place.
+    store
+        .create_room("shed", "maple", "Shed", NOW, &network())
+        .unwrap();
+    let many: Vec<String> = (0..PARTICIPANTS_MAX).map(|n| format!("{n:064x}")).collect();
+    assert_eq!(store.newcomers("shed", &many), full);
+    assert_eq!(
+        store.newcomers("shed", &many[1..]).map(|new| new.len()),
+        Ok(many.len() - 1)
+    );
+    assert_eq!(store.participants("shed"), Ok(vec![]));
+}
+
 #[test]
 fn a_removed_participant_waits_like_anyone_while_a_write_awaits_approval() {
     let fixture = Store::new("participants-back-held");
@@ -1078,6 +1141,15 @@ fn a_removed_participant_waits_like_anyone_while_a_write_awaits_approval() {
     assert_eq!(
         store.add_participant("garden", &network(), "maple", &home_key(), &key('b')),
         Err(ROOM_AWAITS_APPROVAL.into())
+    );
+    assert_eq!(
+        store.newcomers("garden", &[key('b')]),
+        Err(ROOM_AWAITS_APPROVAL.into())
+    );
+    assert_eq!(
+        store.newcomers("garden", &[home_key()]),
+        Ok(vec![]),
+        "nobody new"
     );
     assert_eq!(owed(&store), Vec::<String>::new());
 }

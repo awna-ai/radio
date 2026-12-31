@@ -1,0 +1,5 @@
+{
+  "request": {"v": 1, "op": "room_participant_list", "room": "garden"},
+  "response": {"ok": false, "error": "the room has no participants"},
+  "exact": true
+}

@@ -2,6 +2,17 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-31: D96. The person says who comes into a room
+
+An app could let any accepted member of a network into a room of it, with no word from the person, and the newcomer was sent the last thirty days (`SECURITY.md`, N15's gap).
+
+- **Radio asks, in its own alert, before anybody is in.** What a newcomer has read can't be taken back, so this belongs with the writes a person confirms. Every app waits for it, those that invited by themselves too, and a computer that can't show the alert lets nobody in: a way around it there would be the way every app takes.
+- **One alert for everybody asked for at once, at most 20.** Three alerts for three people teach the person to press through them. Twenty lines can each be read, with the fingerprint beside the name. All come in or nobody does, so the yes is for what the alert said.
+- **The yes is for what was shown.** Radio puts the same alert together again when the person presses Invite, and refuses when it would say anything else: another name, a vouch taken back, a new scope.
+- **A write that waits keeps newcomers out, and an invitation that waits stops no write.** A write asked for first was confirmed for those in the room then (N12). One asked for later is shown after the invitation, so the person knows who reads it.
+- **Taking somebody out asks nothing.** It takes reading away, and may be urgent.
+- **Who is in a room is a question of its own.** An app used to learn it from the answer to an invitation. Now that this answers before anybody is in, `room_participant_list` says it, also on a computer that has a copy, which knows it from the room's home.
+
 ## 2026-12-31: D95. The person says yes to a name, a leave and a delete in a network
 
 `network_name_set`, `network_leave` and `network_forget` acted when they were asked. So any program of the same user, or a script in the page of an app that shows

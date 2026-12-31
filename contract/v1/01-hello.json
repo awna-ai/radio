@@ -8,7 +8,7 @@
     "radio": "<string>",
     "protocol": {
       "major": 1,
-      "minor": 83
+      "minor": 84
     },
     "majors": [
       1
@@ -101,7 +101,8 @@
       "network_link_decline",
       "network_link_unlink",
       "network_link_list",
-      "network_link_mark"
+      "network_link_mark",
+      "room_participant_list"
     ]
   },
   "exact": false

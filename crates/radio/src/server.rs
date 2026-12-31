@@ -1,5 +1,6 @@
 mod blocks;
 mod hides;
+mod invites;
 mod left_networks;
 mod link_ops;
 mod marks;
@@ -1925,20 +1926,19 @@ impl Server {
             Request::RoomInvite {
                 room,
                 computer,
+                computers,
                 networks,
-            } => {
-                let keys = self.room_invite(&room, &computer, networks)?;
-                response.room_participants = self.room_participants(&room, &keys);
-                response.participants = Some(keys);
-            }
+            } => response = self.room_invite(room, computer, computers, networks)?,
             Request::RoomRemove {
                 room,
                 computer,
                 networks,
             } => {
-                let keys = self.room_remove(&room, &computer, networks)?;
-                response.room_participants = self.room_participants(&room, &keys);
-                response.participants = Some(keys);
+                let left = self.room_remove(&room, &computer, networks)?;
+                response = self.people(&room, left);
+            }
+            Request::RoomParticipantList { room, networks } => {
+                response = self.room_participant_list(&room, networks)?;
             }
             Request::OutboxList { network } => {
                 if let Some(network) = &network {
@@ -3576,53 +3576,6 @@ impl Server {
         })
     }
 
-    /// Adds an accepted member of a room's network, or in a shared room of the linked one, to the
-    /// room's participants, the room's opener first, and answers them all. Local rooms take no
-    /// invitations, and of the personal network's only those shared with a linked one do.
-    fn room_invite(
-        &mut self,
-        room: &str,
-        computer: &str,
-        networks: bool,
-    ) -> Result<Vec<String>, String> {
-        let network = self.network_with_participants(room, networks, NO_INVITATIONS)?;
-        let key = computer_id(computer)?;
-        let db = self.linking_store(&network)?;
-        let opener = self.linking_key(&network)?.public().to_string();
-        // This computer's own key has no accepted row in its own network store.
-        let standing = db.standing(&key)?;
-        drop(db);
-        let shared_with = self.store.room(room)?.and_then(|row| row.shared_with);
-        if computer != opener && standing != radio_link::admit::Standing::Accepted {
-            // One that the room's own network removed comes in by no card of the other's.
-            let Some(other) = shared_with
-                .as_deref()
-                .filter(|_| standing != radio_link::admit::Standing::Refused)
-            else {
-                return Err(NOT_NETWORK_MEMBER.into());
-            };
-            self.require_linked_member(&network, other, &key)?;
-        }
-        let joins = computer != opener && !self.store.is_participant(room, computer)?;
-        // The person confirms their write for those in the room when they were asked; the store
-        // refuses the same way while a held write waits.
-        if joins && confirm::lock(&self.confirmations).writes_into(room) {
-            return Err(radio_rooms::ROOM_AWAITS_APPROVAL.into());
-        }
-        let participants = self
-            .store
-            .add_participant(room, &network, &self.host, &opener, computer)?;
-        // The other network is to know who joined. The invitation stands without it: a later round
-        // does the same.
-        if joins
-            && shared_with.is_some()
-            && let Ok(sync) = self.network_sync()
-        {
-            sync.start_link_round();
-        }
-        Ok(participants)
-    }
-
     /// Takes a computer out of a room homed here and answers who is left, the room's opener
     /// first. It need not be in the network any more.
     fn room_remove(
@@ -3650,16 +3603,18 @@ impl Server {
             return Err(SHARED_NO_ROOMS.into());
         }
         let row = self.require_own_room(room, networks)?;
-        if row.network == "local"
-            || row.shared_with.is_none()
-                && self
-                    .fleet_db()?
-                    .personal_network()?
-                    .is_some_and(|personal| personal.id == row.network)
-        {
+        if !self.has_participants(&row)? {
             return Err(without.into());
         }
         Ok(row.network)
+    }
+
+    fn has_participants(&mut self, row: &RoomRow) -> Result<bool, String> {
+        if row.network == "local" {
+            return Ok(false);
+        }
+        let personal = self.fleet_db()?.personal_network()?;
+        Ok(row.shared_with.is_some() || personal.is_none_or(|personal| personal.id != row.network))
     }
 
     /// Checks that a room is homed here and nobody has left its network.
@@ -4464,6 +4419,10 @@ impl Server {
             }
             StepKind::Quote(quote) => {
                 self.confirmed_quote(quote, &mut response)?;
+                self.wake_rooms();
+            }
+            StepKind::Invite(invitation) => {
+                response = self.confirmed_invite(&invitation, &step.ask)?;
                 self.wake_rooms();
             }
         }

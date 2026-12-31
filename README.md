@@ -425,9 +425,17 @@ answers as a missing one, and the left-network check is part of that op's room l
 A room of an internal or external network has participants: the computers that may post to it over
 that network's link (protocol minor 40). The computer that opened it is the first. To let another
 computer in, send `room_invite` with the `room`, `networks: true` and `computer`, that computer's
-id in the room's network as `network_computer_list` shows it; it must already be accepted there, and
-no write into the room may be waiting for the person's approval. The answer lists every participant, first to last, in `participants`, and in `room_participants` with what to show each as (protocol minor 60). A post from any other computer answers as if the room
+id in the room's network as `network_computer_list` shows it, or `computers`, up to 20 at once; each must already be accepted there, and
+no write into the room may be waiting for the person's approval. A post from any other computer answers as if the room
 did not exist.
+
+**Letting somebody in is the person's own step** (protocol minor 84), since whoever comes in reads the room's last thirty days. `room_invite`
+answers `confirming: true`, and Radio asks the person in its own alert, once for everybody you named. Nobody is in
+before they press Invite. An app that invites by itself today will wait for that yes, and a computer that can't show an alert, every one but a Mac today, lets
+nobody in.
+
+`room_participant_list` says who is in a room, on the computer that keeps it and on one that has a copy: `participants`, first to last, and
+`room_participants` with what to show each as. `room_invite` answers the same at once when everybody you named is in already.
 
 To take a computer out of a room you keep, send `room_remove` with the same fields; the answer lists who is
 left. Your computer sends it nothing more of the room and takes nothing from it. What it already has stays

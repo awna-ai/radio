@@ -48,7 +48,7 @@ impl Porch {
         let invite = json!({
             "v":1,"op":"room_invite","room":"porch","computer":computer,"networks":true
         });
-        let answer = self.server.dispatch(invite).unwrap();
+        let answer = written(&mut self.server, invite).unwrap();
         let people = serde_json::to_value(answer.room_participants).unwrap();
         people.as_array().unwrap().clone()
     }

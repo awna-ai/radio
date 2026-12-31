@@ -53,11 +53,10 @@ fn stranger(key: &str) -> Participant {
 }
 
 fn room_change(server: &mut Server, op: &str, computer: &str) -> Response {
-    server
-        .dispatch(serde_json::json!({
-            "v":1,"op":op,"room":"garden","computer":computer,"networks":true
-        }))
-        .unwrap()
+    let change = serde_json::json!({
+        "v":1,"op":op,"room":"garden","computer":computer,"networks":true
+    });
+    written(server, change).unwrap()
 }
 
 #[test]

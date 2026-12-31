@@ -32,6 +32,8 @@ fn build_hash_is_read_once_and_matches_the_binary() {
 mod human_post_tests;
 #[path = "server/human_write_tests.rs"]
 mod human_write_tests;
+#[path = "server/invite_tests.rs"]
+mod invite_tests;
 #[path = "server/left_personal_tests.rs"]
 mod left_personal_tests;
 #[path = "server/link_ops_tests.rs"]
@@ -613,7 +615,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":83},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":84},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -15056,21 +15058,21 @@ fn members(server: &Server, network: &str) -> Arc<Mutex<radio_link::fleet_db::Fl
     Arc::new(Mutex::new(server.network_store_and_key(network).unwrap().0))
 }
 
+/// Invites `computer`, to which the person says yes, and answers who is in the room then.
 fn room_invite(
     server: &mut Server,
     room: &str,
     computer: &str,
     networks: bool,
 ) -> Result<Vec<String>, String> {
-    server
-        .dispatch(serde_json::json!({
-            "v":1,"op":"room_invite","room":room,"computer":computer,"networks":networks
-        }))
-        .map(|answer| {
-            answer
-                .participants
-                .expect("room_invite answers its participants")
-        })
+    let invite = serde_json::json!({
+        "v":1,"op":"room_invite","room":room,"computer":computer,"networks":networks
+    });
+    written(server, invite).map(|answer| {
+        answer
+            .participants
+            .expect("room_invite answers its participants")
+    })
 }
 
 #[test]

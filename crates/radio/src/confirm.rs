@@ -92,6 +92,18 @@ pub(crate) enum StepKind {
     Open(HumanRoom),
     /// A quote from another network's room that assistants may read, or that others get.
     Quote(HumanQuote),
+    /// Computers let into a room, which they read from then on.
+    Invite(Invitation),
+}
+
+/// Whom the person was asked to let in, and the room as it was then: only that very room, not a later
+/// one of the same name, takes them.
+pub(crate) struct Invitation {
+    pub(crate) network: String,
+    pub(crate) home: String,
+    pub(crate) created: f64,
+    pub(crate) room: String,
+    pub(crate) computers: Vec<String>,
 }
 
 /// A quote as the person was shown it, and the room it goes into, as it was then.
@@ -172,13 +184,15 @@ impl StepKind {
             Self::Open(open) if open.terms.is_some() => "deliberation_convene",
             Self::Open(_) => "create_room",
             Self::Quote(_) => "quote_post",
+            Self::Invite(_) => "room_invite",
         }
     }
 
-    /// True for the person's own writes, a room or deliberation they open included.
+    /// True for the person's own writes, a room or deliberation they open included, and for an
+    /// invitation, since another room is all an app needs to ask for one more.
     fn is_own_write(&self) -> bool {
         match self {
-            Self::Write(_) | Self::Open(_) | Self::Quote(_) => true,
+            Self::Write(_) | Self::Open(_) | Self::Quote(_) | Self::Invite(_) => true,
             Self::Approve { .. } | Self::Decline | Self::Mark { .. } => false,
         }
     }
@@ -188,8 +202,12 @@ impl StepKind {
         match self {
             Self::Write(write) => Some(&write.room),
             Self::Quote(quote) => Some(&quote.room),
-            // Nobody is in a room that is not open yet.
-            Self::Approve { .. } | Self::Decline | Self::Mark { .. } | Self::Open(_) => None,
+            // Nobody is in a room that is not open yet, and an invitation writes nothing.
+            Self::Approve { .. }
+            | Self::Decline
+            | Self::Mark { .. }
+            | Self::Open(_)
+            | Self::Invite(_) => None,
         }
     }
 }
@@ -207,8 +225,8 @@ pub(crate) struct Queue {
 
 /// The most steps that wait for the person's confirmation behind the one on screen.
 pub(crate) const WAITING_MAX: usize = 16;
-/// The most of those places the person's own writes take. An app needs nothing but a new
-/// text, status key, expiry or room id to ask for another, so the rest are kept for steps on held
+/// The most of those places the person's own writes and invitations take. An app needs nothing but a new
+/// text, status key, expiry or room to ask for another, so the rest are kept for steps on held
 /// posts and marks, which can still take every place.
 pub(crate) const OWN_WRITES_WAITING_MAX: usize = 8;
 

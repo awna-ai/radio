@@ -890,10 +890,19 @@ impl RoomStore {
         places(&self.conn, room)
     }
 
-    /// Adds `key` to a room homed here, on `network`, first storing `opener` as the room's first
-    /// participant when it has none. One removed before comes back in its old place. Answers every
-    /// participant, first to last. While a write into the room waits for the person's approval, nobody
-    /// joins who would then receive it.
+    /// Who is in this room, first to last, its home first. Nobody, until the first is let in or its home
+    /// said.
+    pub fn participants(&self, room: &str) -> Result<Vec<String>, String> {
+        participants(&self.conn, room)
+    }
+
+    /// Those of `keys` who aren't in `room`. While a write into it waits for the person's approval nobody
+    /// may join who would then receive it, nor may more than the room holds.
+    pub fn newcomers(&self, room: &str, keys: &[String]) -> Result<Vec<String>, String> {
+        newcomers(&self.conn, room, keys)
+    }
+
+    /// [`Self::add_participants`] for one.
     pub fn add_participant(
         &mut self,
         room: &str,
@@ -901,6 +910,20 @@ impl RoomStore {
         home: &str,
         opener: &str,
         key: &str,
+    ) -> Result<Vec<String>, String> {
+        self.add_participants(room, network, home, opener, &[key.to_owned()])
+    }
+
+    /// Adds `keys`, each named once, to a room homed here, on `network`, all or none, first storing
+    /// `opener` as the room's first participant when it has none. One removed before comes back in its
+    /// old place. Refuses as [`Self::newcomers`] does. Answers every participant, first to last.
+    pub fn add_participants(
+        &mut self,
+        room: &str,
+        network: &str,
+        home: &str,
+        opener: &str,
+        keys: &[String],
     ) -> Result<Vec<String>, String> {
         let tx = self
             .conn
@@ -912,22 +935,13 @@ impl RoomStore {
             insert_participant(&tx, room, opener, 0)?;
             places.push(opener.to_owned());
         }
-        if !participants(&tx, room)?.iter().any(|stored| stored == key) {
-            let waiting: bool = tx
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM held WHERE room = ?1)")
-                .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
-                .map_err(|_| UNREADABLE)?;
-            if waiting {
-                return Err(ROOM_AWAITS_APPROVAL.into());
-            }
-            if places.iter().any(|stored| stored == key) {
-                mark_removed(&tx, room, key, false)?;
+        for key in newcomers(&tx, room, keys)? {
+            if places.contains(&key) {
+                mark_removed(&tx, room, &key, false)?;
             } else {
                 let next = i64::try_from(places.len()).map_err(|_| UNREADABLE)?;
-                if next >= PARTICIPANTS_MAX {
-                    return Err(TOO_MANY_PARTICIPANTS.into());
-                }
-                insert_participant(&tx, room, key, next)?;
+                insert_participant(&tx, room, &key, next)?;
+                places.push(key);
             }
         }
         let participants = participants(&tx, room)?;
@@ -1874,6 +1888,32 @@ fn participants(conn: &Connection, room: &str) -> Result<Vec<String>, String> {
         room,
         "SELECT key FROM room_participants WHERE room = ?1 AND removed = 0 ORDER BY position",
     )
+}
+
+fn newcomers(conn: &Connection, room: &str, keys: &[String]) -> Result<Vec<String>, String> {
+    let inside = participants(conn, room)?;
+    let new: Vec<String> = keys
+        .iter()
+        .filter(|key| !inside.contains(key))
+        .cloned()
+        .collect();
+    if new.is_empty() {
+        return Ok(new);
+    }
+    let waiting: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM held WHERE room = ?1)")
+        .and_then(|mut stmt| stmt.query_row([room], |row| row.get(0)))
+        .map_err(|_| UNREADABLE)?;
+    if waiting {
+        return Err(ROOM_AWAITS_APPROVAL.into());
+    }
+    let places = places(conn, room)?;
+    let further = new.iter().filter(|key| !places.contains(key)).count();
+    // The room's home has the first place, also before it is stored.
+    if further > 0 && places.len().max(1) + further > PARTICIPANTS_MAX as usize {
+        return Err(TOO_MANY_PARTICIPANTS.into());
+    }
+    Ok(new)
 }
 
 /// Everyone with a place in the room, first to last: its participants, and those it had, who may
