@@ -883,6 +883,8 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_forget` | `network` | asks to delete a network this computer left, with its rooms, its keys and its recovery key's file, in the same alert |
 | `network_left_list` | `limit` | lists what this computer keeps of networks that are gone from `network_list` |
 | `network_left_delete` | `network` | asks to delete what is kept of one of those, in Radio's own alert |
+| `network_relay_list` | `network` | shows the addresses of a network's relays |
+| `network_relay_known` | `url`, `known` | with neither, lists the relays marked on this computer as the person's or their household's. With both, asks to mark one or to take its mark off. Radio asks the person in its own alert |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
@@ -969,6 +971,11 @@ In your code:
     script's choice to everyone in that network, and one to `network_forget` deletes the network's rooms, keys and recovery key's file for good.
   - **Refuse a `network_leave` of a network that `network_list` gives the scope `personal`:** the screen never sends that, and on a shared computer or where Radio has no alert
     it takes this computer out of the person's own network at once.
+- **Know what `network_relay_known` lets your page do.** With a `url` it changes nothing until the person says yes in Radio's own alert, which
+  shows the relay's address. Forward `url` and `known` only from protocol minor 43: an older Radio changes the mark when asked, with no
+  alert, and until an outside security review passes, a mark is what lets this computer join a network on that relay. A script that gets
+  into your page can make Radio ask about any address, again after each Cancel, and can read which relays the person marked. If you would
+  rather not allow the first, refuse those two fields: the screen then says that Radio refused.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web

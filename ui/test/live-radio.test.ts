@@ -4,6 +4,7 @@ import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
 import { bringIn } from '../src/bringing'
 import { askApprove, askDecline } from '../src/held'
 import { takeStep } from '../src/linking'
+import { askRelayMark } from '../src/relays'
 import { postAsPerson } from '../src/rooms'
 import { askDeleteKept, askMark, type Mark } from '../src/standing'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
@@ -26,6 +27,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   let radio: LiveRadio
   let version: string
   let wrapper: ReturnType<typeof mount>
+  /** No relay's address, so Radio refuses to mark it before it would ask anybody. */
+  const noRelay = 'http://relay.example'
   const refused: string[] = []
   const sent = new Set<string>()
   const transport: RadioTransport = {
@@ -34,6 +37,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       if (op === 'quote_post' && (request?.network !== undefined || request?.assistants_may_read)) throw new Error('this quote would ask the person')
       // Radio asks about every mark of a network it knows, about this computer's name there, and about leaving or deleting it.
       if (['network_scope_set', 'network_direct_set', 'network_work_together_set', 'network_name_set', 'network_leave', 'network_forget', 'network_left_delete'].includes(op) && request?.network !== nowhere) throw new Error('this change would ask the person')
+      // So would a mark of any relay.
+      if (op === 'network_relay_known' && request?.url !== undefined && request.url !== noRelay) throw new Error('this mark would ask the person')
       const reason = refusal(op, request)
       if (reason === null) { sent.add(op); return radio.call(op, request) }
       refused.push(reason)
@@ -171,7 +176,9 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       for (const said of ['Internal', 'This computer has no name in', 'no name', 'this computer', 'None.', 'Off.']) expect(page).toContain(said)
       expect(wrapper.get('.network-page .list-group-item .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
     })
+    await until(() => expect(named('.network-page .card', 'radio network relay add').text()).toMatch(/None\. Until\s+grove\s+has one/))
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    for (const known of [true, false]) await expect(askRelayMark(transport, noRelay, known)).rejects.toThrow('not a relay address')
   })
 
   it('offers to change how this computer stands in a network, which Radio refuses for one it isn’t in', async () => {

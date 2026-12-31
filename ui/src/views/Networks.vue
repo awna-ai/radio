@@ -5,6 +5,7 @@ import { radioTransport, type Computer } from '../transport'
 import type { Join } from './useJoin'
 import { useNetworks } from './useNetworks'
 import { useMarks } from './useMarks'
+import { useRelays } from './useRelays'
 import Computers from './Computers.vue'
 import JoinNetwork from './JoinNetwork.vue'
 import KeptNetworks from './KeptNetworks.vue'
@@ -24,6 +25,8 @@ watch(networks, list => { for (const { id } of list ?? []) if (marks.of(id, 'nam
 const listed = computed(() => networks.value?.map(network => `${network.id} ${network.state}`).join() ?? null)
 const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
 function showJoined(id: string): void { props.join.close(); select(id) }
+/** Here and not on the network's page, so what waits for the person's yes stays while they look at another network. */
+const relays = useRelays(transport, () => shown.value?.state === 'member' && ['internal', 'external'].includes(shown.value.scope) ? shown.value.id : null)
 const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
 </script>
 
@@ -38,7 +41,7 @@ const links = computed(() => personal.value ? details.value.get(personal.value.i
         <KeptNetworks :listed="listed" :shared-computer="sharedComputer" />
       </div>
       <div class="col-12 col-lg-8">
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :linking="linking" :shared-computer="sharedComputer" />
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :linking="linking" :relays="relays" :shared-computer="sharedComputer" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
           <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :asks="links?.asks" :linking="linking" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />

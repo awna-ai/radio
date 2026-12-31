@@ -33,6 +33,10 @@ function placed(answer: Record<string, unknown>, op: string, request: Record<str
 }
 /** Whether a request is for this computer's own rooms: each poll asks for them once. */
 export function ownRooms({ op, request }: { op: string; request?: Record<string, unknown> }): boolean { return op === 'list_rooms' && !request?.networks }
+/** Answers no fixture holds, since each needs the id of a network. */
+const plainAnswers: Record<string, (request: Record<string, unknown> | undefined) => Answer> = {
+  network_relay_list: request => ({ ok: true, network: { id: request?.network, relays: [], relay_weights: [] } }),
+}
 export function fixtureTransport(overrides: Record<string, Answer | ((request: Record<string, unknown> | undefined) => Answer | Promise<Answer>)> = {}) {
   const calls: { op: string; request: Record<string, unknown> | undefined }[] = []
   const transport: RadioTransport = {
@@ -48,6 +52,7 @@ export function fixtureTransport(overrides: Record<string, Answer | ((request: R
       }
       const matches = fixtures.filter((fixture) => fixture.request.op === op)
       const fixture = matches.find((fixture) => fixture.response.ok === true) ?? matches[0]
+      if (!fixture && Object.hasOwn(plainAnswers, op)) return plainAnswers[op]!(request)
       if (!fixture) throw new Error(`no fixture for ${op}`)
       return placed(replacePlaceholders(fixture.response) as Record<string, unknown>, op, request)
     },
