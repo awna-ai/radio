@@ -2,7 +2,7 @@
 //! link, and writes on it what no Radio would; each test says what a real one at the other end makes
 //! of it. The founder's computer is the one it writes to, in networks the member is not in too.
 use super::super::{
-    link_ops_tests::{entry, founded, linked_over_the_link},
+    link_ops_tests::{self, entry, founded, linked_over_the_link},
     name_ops_tests,
 };
 use super::*;
@@ -139,8 +139,60 @@ fn pushed(fixture: &RecordPushFixture, room: &str) -> radio_link::wire::RoomPush
     push
 }
 
-/// Each frame that names a room and does not hand one over.
-fn about(fixture: &RecordPushFixture, room: &str) -> Vec<Request> {
+/// `room` as the founder's computer has it from `home` over the link of `network`, with `other` in it too
+/// and its one message hidden.
+fn copied(
+    fixture: &mut RecordPushFixture,
+    network: &str,
+    room: &str,
+    [home, other]: [&str; 2],
+    shared: Option<radio_rooms::SharedRoom>,
+) {
+    let own = link_ops_tests::key(&fixture.founder, network);
+    let time = now().unwrap();
+    let hidden = radio_rooms::Message {
+        seq: 1,
+        kind: radio_rooms::MessageKind::Post,
+        author_host: home.into(),
+        author: Author::member("hidden", "Hidden"),
+        body: "A moderator hid this message.".into(),
+        sent_at: time,
+        delivered_at: None,
+    };
+    let push = radio_rooms::ParticipantPush {
+        batch: radio_rooms::CachedPush {
+            room: room.into(),
+            title: "Orchard".into(),
+            created: time,
+            after: 0,
+            from_start: true,
+            messages: vec![hidden],
+            status: vec![],
+            quotes: Default::default(),
+        },
+        after: 0,
+        keys: [home, &own, other].map(String::from).into(),
+        shared,
+    };
+    let store = &mut fixture.founder.store;
+    store
+        .cache_participant_push(network, &own, "elm", home, &push, |_| None, RATE, time)
+        .unwrap();
+}
+
+/// What the home of `room` says of it when nothing but an undone hide is new.
+fn undone(room: &str) -> Request {
+    Request::SharedModeration {
+        moderation: wire::SharedModeration {
+            room: room.into(),
+            records: vec![],
+            undone: vec!["ab".repeat(32)],
+        },
+    }
+}
+
+/// Each frame that names a room, whose home is `home`, and does not hand one over.
+fn about(room: &str, home: &str) -> Vec<Request> {
     vec![
         Request::Room {
             post: post(room, 1),
@@ -151,7 +203,7 @@ fn about(fixture: &RecordPushFixture, room: &str) -> Vec<Request> {
         Request::RoomCheck {
             check: wire::RoomCheck {
                 room: room.into(),
-                home: fixture.founder_key.public().to_string(),
+                home: home.into(),
                 proof: wire::Proof("ab".repeat(32)),
             },
         },
@@ -159,7 +211,7 @@ fn about(fixture: &RecordPushFixture, room: &str) -> Vec<Request> {
             secret: wire::RoomSecret {
                 room: room.into(),
                 secret: "cd".repeat(32),
-                removed: vec![1],
+                removed: vec![2],
             },
         },
         Request::Lifted {
@@ -172,13 +224,7 @@ fn about(fixture: &RecordPushFixture, room: &str) -> Vec<Request> {
                 quote: None,
             },
         },
-        Request::SharedModeration {
-            moderation: wire::SharedModeration {
-                room: room.into(),
-                records: vec![],
-                undone: vec!["ab".repeat(32)],
-            },
-        },
+        undone(room),
     ]
 }
 
@@ -197,22 +243,42 @@ fn a_member_reaches_no_room_of_another_network_and_learns_of_none() {
     let place = "INSERT INTO room_participants (room, key, position) VALUES ('safe', ?1, ?2)";
     let own = fixture.founder.network_store_and_key(&vault).unwrap().1;
     let member = fixture.member_key.public().to_string();
-    for (at, key) in [own.public().to_string(), member].iter().enumerate() {
+    for (at, key) in [&own.public().to_string(), &member].iter().enumerate() {
         conn.execute(place, (key, at as i64)).unwrap();
     }
     let desk = serde_json::json!({"v":1,"op":"create_room","room":"desk","title":"Desk"});
     fixture.founder.dispatch(desk).unwrap();
     say(&mut fixture.founder, "desk", "nor this");
+    // Two that are homed elsewhere: at the member's own key, and at another with the member in it.
+    let network = fixture.network.clone();
+    let stranger = radio_link::SecretKey::generate().public().to_string();
+    let copies = |fixture: &mut RecordPushFixture, network: &str, rooms: [&str; 2]| {
+        copied(fixture, network, rooms[0], [&member, &stranger], None);
+        copied(fixture, network, rooms[1], [&stranger, &member], None);
+        let secret = "ef".repeat(32);
+        let store = &mut fixture.founder.store;
+        store
+            .keep_secret(network, &stranger, rooms[1], &secret)
+            .unwrap();
+    };
+    copies(&mut fixture, &vault, ["cellar", "loft"]);
     let before = rooms(&fixture);
 
     // A room there is gives nothing away that one there is not would not.
-    let nowhere = asks(&fixture, &about(&fixture, "nowhere"));
+    let founder = fixture.founder_key.public().to_string();
+    let nowhere = asks(&fixture, &about("nowhere", &founder));
     let mut expected = vec![refused(wire::NO_ROOM); 6];
     // Taken with nothing done: where the room is held, that is what it says too.
     expected[4] = Some(Answer::Ok);
     assert_eq!(nowhere, expected);
-    for room in ["den", "safe", "desk"] {
-        assert_eq!(asks(&fixture, &about(&fixture, room)), nowhere, "{room}");
+    for (room, home) in [
+        ("den", &founder),
+        ("safe", &founder),
+        ("desk", &founder),
+        ("cellar", &member),
+        ("loft", &stranger),
+    ] {
+        assert_eq!(asks(&fixture, &about(room, home)), nowhere, "{room}");
         let push = pushed(&fixture, room);
         let said = ask(&fixture, Request::RoomPush { push });
         assert_eq!(said, refused(wire::BAD_POST), "{room}");
@@ -230,6 +296,19 @@ fn a_member_reaches_no_room_of_another_network_and_learns_of_none() {
         },
     );
     assert_eq!(said, Some(Answer::Posted { seq: 2 }), "its own room");
+    // The same frames are taken for two of its own network that are homed as those were.
+    copies(&mut fixture, &network, ["shed", "barn"]);
+    let said = asks(&fixture, &about("shed", &member));
+    assert_eq!(said[3..5], [Some(Answer::Ok), Some(Answer::Ok)]);
+    let lifted = fixture.founder.store.since("shed", 0, 10).unwrap();
+    assert_eq!(lifted[0].body, "never said");
+    let secret = fixture.founder.store.held_secret(&network, "shed");
+    assert_eq!(secret, Ok(Some("cd".repeat(32))));
+    let said = asks(&fixture, &about("barn", &stranger));
+    assert!(
+        matches!(said[2], Some(Answer::RoomCheck { .. })),
+        "{said:?}"
+    );
 
     // A whole room under an id that is free is taken, and is there to be seen.
     let push = pushed(&fixture, "nowhere");
@@ -540,26 +619,47 @@ fn a_link_with_one_network_lets_nothing_of_a_third_through() {
         .unwrap();
     let store = fixture.founder.network_store(&fixture.network).unwrap();
     let to = store.fleet().unwrap().unwrap();
-    let (member, time) = (&fixture.member_key, now().unwrap());
-    // Asked for by somebody else, so it is not the member's to hand over.
-    let stolen = db.ask_to_link(&third, &third.public(), &to).unwrap();
+    let (member, time) = (fixture.member_key.clone(), now().unwrap());
+    // Asked for by another member, so it is not this one's to hand over; and one for another network.
+    let founder = fixture.founder_key.public();
+    let stolen = db.ask_to_link(&third, &founder, &to).unwrap();
+    let (theirs, theirs_key) = fixture.member.network_store_and_key(&orchard).unwrap();
+    let orchards = theirs.fleet().unwrap().unwrap();
+    let elsewhere = db.ask_to_link(&third, &member.public(), &orchards).unwrap();
+    let own_ask = db.ask_to_link(&third, &member.public(), &to).unwrap();
     let record = db.link_network(&third, &to).unwrap();
     assert_eq!(record.body.links, [to.body.link_entry()]);
     let other = record.body.link_entry();
     let member_id = member.public().to_string();
     let card = sign_card(other.clone(), member_id.clone(), time, &third);
-    let name = participant::NameBody {
-        network: id.clone(),
-        key: member_id,
-        version: 1,
-        name: "Wren".into(),
+    let named = |network: &str| {
+        let body = participant::NameBody {
+            network: network.into(),
+            key: member_id.clone(),
+            version: 1,
+            name: "Wren".into(),
+        };
+        let records = vec![Record::Name(participant::sign_name(body, &member))];
+        Request::LinkedNames { records }
     };
+    // A room of the fixture's network that its founder's computer has through the other one's link.
+    let shared = radio_rooms::SharedRoom {
+        network: fixture.network.clone(),
+        theirs: true,
+        ended: vec![],
+    };
+    let stranger = third.public().to_string();
+    let homed = [&*member_id, &*stranger];
+    copied(&mut fixture, &orchard, "well", homed, Some(shared));
     let before = links(&fixture);
     let said = asks(
         &fixture,
         &[
             Request::LinkAsk {
                 ask: Box::new(stolen),
+            },
+            Request::LinkAsk {
+                ask: Box::new(elsewhere),
             },
             Request::LinkedCopy {
                 copy: Box::new(LinkedCopy {
@@ -568,9 +668,7 @@ fn a_link_with_one_network_lets_nothing_of_a_third_through() {
                 }),
             },
             Request::MemberCards { cards: vec![card] },
-            Request::LinkedNames {
-                records: vec![Record::Name(participant::sign_name(name, member))],
-            },
+            named(&id),
         ],
     );
     assert!(
@@ -595,14 +693,49 @@ fn a_link_with_one_network_lets_nothing_of_a_third_through() {
         let said = ask(&fixture, Request::RoomPush { push });
         assert_eq!(said, refused(wire::BAD_POST), "{theirs}");
     }
+    // What is hidden in that one is said over the link it came by, and no other.
+    assert_eq!(ask(&fixture, undone("well")), refused(wire::NO_ROOM));
     assert_eq!(links(&fixture), before);
 
-    // The network it does link with is shown here as before.
+    // An ask of the member's own is taken, whichever network it is from.
+    let ask_to_link = Request::LinkAsk {
+        ask: Box::new(own_ask),
+    };
+    assert_eq!(ask(&fixture, ask_to_link), Some(Answer::Ok));
+    assert_eq!(links(&fixture).1, before.1 + 1);
+    // The network it does link with is shown here as before, and so are its members, their names and
+    // a room of its.
     let entry = entry(&fixture.member, &orchard);
-    let store = fixture.member.network_store(&fixture.network).unwrap();
-    let copy = Box::new(store.linked_copy(&entry).unwrap().unwrap());
-    let said = ask(&fixture, Request::LinkedCopy { copy });
-    assert_eq!(said, Some(Answer::Ok));
+    let theirs = fixture.member.network_store(&fixture.network).unwrap();
+    let copy = Box::new(theirs.linked_copy(&entry).unwrap().unwrap());
+    let card = sign_card(entry.clone(), member_id.clone(), time, &theirs_key);
+    let mut push = pushed(&fixture, "porch");
+    push.shared = Some(wire::PushedShare {
+        network: orchard.clone(),
+        theirs: true,
+        ended: vec![],
+    });
+    let said = asks(
+        &fixture,
+        &[
+            Request::LinkedCopy { copy },
+            Request::MemberCards { cards: vec![card] },
+            named(&orchard),
+            Request::RoomPush { push },
+            undone("porch"),
+        ],
+    );
+    let [copy, card, name, push, undone] = &said[..] else {
+        panic!("an answer to each")
+    };
+    for said in [copy, card, name, undone] {
+        assert_eq!(*said, Some(Answer::Ok));
+    }
+    assert!(matches!(push, Some(Answer::Cached { .. })), "{push:?}");
+    let shown = store
+        .linked_participants(&entry, std::slice::from_ref(&member_id), time)
+        .unwrap();
+    assert_eq!(shown[0].name.as_deref(), Some("Wren"));
 }
 
 #[test]
